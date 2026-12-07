@@ -20,6 +20,17 @@ def test_agent_model_identifier_is_trimmed():
     assert agent.role == "Research"
     assert agent.model == "groq/llama-3.3-70b-versatile"
 
+def test_model_identifier_allows_slashes_inside_the_upstream_model_id():
+    agent = AgentCreate(
+        name="Analyst",
+        role="Research",
+        model="groq/openai/gpt-oss-120b",
+        system_prompt="You are a careful analyst.",
+    )
+    provider_prefix, model_id = agent.model.split("/", 1)
+    assert provider_prefix == "groq"
+    assert model_id == "openai/gpt-oss-120b"
+
 
 def test_update_rejects_null_for_required_database_fields():
     with pytest.raises(ValidationError):
