@@ -350,3 +350,18 @@ input::placeholder, textarea::placeholder { color: #586881; }
 .model-preview > span { color: #8293ad; font-size: 10px; }
 .model-preview code { color: #c2d0f2; font: 10px "DM Mono", monospace; overflow-wrap: anywhere; }
 .model-preview small { grid-column: 1 / -1; color: #71839d; font-size: 9px; }
+
+
+/* Web research controls and privacy disclosure. */
+.workspace-data-note { justify-content: space-between; gap: 18px; }
+.workspace-data-copy { min-width: 0; display: grid; gap: 5px; flex: 1; }
+.workspace-data-copy strong { color: #c0cbea; font-weight: 600; }
+.workspace-data-copy span { color: #8998ae; }
+.workspace-data-copy small { color: #71829b; font-size: 9px; line-height: 1.5; }
+.web-search-toggle { display: flex; flex: 0 0 auto; align-items: center; gap: 8px; color: #c5d2ea; font-size: 10px; font-weight: 600; white-space: nowrap; cursor: pointer; }
+.web-search-toggle input { width: 15px; height: 15px; margin: 0; accent-color: #809afa; }
+.web-search-toggle input:disabled { cursor: not-allowed; opacity: .45; }
+@media (max-width: 760px) {
+  .workspace-data-note { align-items: flex-start; flex-direction: column; }
+  .web-search-toggle { white-space: normal; }
+}
