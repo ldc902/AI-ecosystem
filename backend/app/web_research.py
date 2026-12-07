@@ -67,6 +67,7 @@ class TavilyWebSearch:
             "include_answer": False,
             "include_raw_content": "markdown",
             "include_published_date": True,
+            "include_usage": True,
         }
         headers = {
             "Authorization": f"Bearer {self.api_key}",
