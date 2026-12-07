@@ -3,7 +3,7 @@ import {
   Activity, ArrowDown, ArrowDownRight, ArrowRight, ArrowUp, Bot, Boxes, Check, CheckCircle2,
   ChevronRight, CircleHelp, Cpu, GitBranch, KeyRound, LayoutDashboard,
   LoaderCircle, LockKeyhole, Network, Plus, RefreshCw, Rocket, Server,
-  Settings2, ShieldCheck, Sparkles, Trash2, Workflow, X, Zap
+  Settings2, ShieldCheck, Sparkles, Trash2, Workflow, X, Zap, Eye, EyeOff, Copy
 } from "lucide-react";
 import { api, getAppKey, saveAppKey, type Agent, type Metrics, type Provider, type Run } from "./api";
 
@@ -31,18 +31,65 @@ function ProviderCard({ provider, onSave, onDelete }: {
   onDelete: (id: string) => Promise<void>;
 }) {
   const [base, setBase] = useState(provider.api_base ?? "");
-  const [secret, setSecret] = useState("");
+  const [secretDraft, setSecretDraft] = useState<string | null>(null);
+  const [savedSecret, setSavedSecret] = useState<string | null>(null);
+  const [keyVisible, setKeyVisible] = useState(false);
+  const [keyBusy, setKeyBusy] = useState(false);
+  const [copied, setCopied] = useState(false);
   const [enabled, setEnabled] = useState(provider.enabled);
   const [saving, setSaving] = useState(false);
   const [localError, setLocalError] = useState("");
-  useEffect(() => { setBase(provider.api_base ?? ""); setSecret(""); setEnabled(provider.enabled); }, [provider]);
+  useEffect(() => {
+    setBase(provider.api_base ?? "");
+    setSecretDraft(null);
+    setSavedSecret(null);
+    setKeyVisible(false);
+    setCopied(false);
+    setEnabled(provider.enabled);
+  }, [provider]);
+  const loadSavedSecret = async () => {
+    if (savedSecret !== null) return savedSecret;
+    const result = await api.providerApiKey(provider.id);
+    setSavedSecret(result.api_key);
+    return result.api_key;
+  };
+  const revealKey = async () => {
+    if (keyVisible) { setKeyVisible(false); return; }
+    setKeyBusy(true);
+    setLocalError("");
+    try {
+      if (secretDraft === null && provider.has_api_key) await loadSavedSecret();
+      setKeyVisible(true);
+    } catch (error) {
+      setLocalError(error instanceof Error ? error.message : "Could not reveal API key.");
+    } finally { setKeyBusy(false); }
+  };
+  const copyKey = async () => {
+    setKeyBusy(true);
+    setLocalError("");
+    setCopied(false);
+    try {
+      let value = secretDraft?.trim() || savedSecret;
+      if (!value && provider.has_api_key) value = await loadSavedSecret();
+      if (!value) throw new Error("Enter or save an API key before copying it.");
+      if (!navigator.clipboard?.writeText) throw new Error("Clipboard access is unavailable in this browser.");
+      setKeyVisible(true);
+      await navigator.clipboard.writeText(value);
+      setCopied(true);
+    } catch (error) {
+      setLocalError(error instanceof Error ? error.message : "Could not copy API key.");
+    } finally { setKeyBusy(false); }
+  };
   const submit = async () => {
     setSaving(true); setLocalError("");
     try {
       const body: { api_base: string | null; api_key?: string; enabled: boolean } = { api_base: base.trim() || null, enabled };
-      if (secret.trim()) body.api_key = secret.trim();
+      if (secretDraft?.trim()) body.api_key = secretDraft.trim();
       await onSave(provider.id, body);
-      setSecret("");
+      setSecretDraft(null);
+      setSavedSecret(null);
+      setKeyVisible(false);
+      setCopied(false);
     } catch (error) { setLocalError(error instanceof Error ? error.message : "Could not save provider."); }
     finally { setSaving(false); }
   };
@@ -61,8 +108,14 @@ function ProviderCard({ provider, onSave, onDelete }: {
     <label className="field-label">API base URL</label>
     <input value={base} onChange={event => setBase(event.target.value)} placeholder="https://api.example.com/v1" />
     <label className="field-label">API key</label>
-    <input type="password" autoComplete="new-password" value={secret} onChange={event => setSecret(event.target.value)} placeholder={provider.has_api_key ? "Saved — enter a new key to replace" : provider.provider_type === "ollama" ? "Not required for local Ollama" : "Paste provider API key"} />
-    <small className="field-help">{provider.has_api_key ? "Leave blank to keep the saved key. A new value replaces it." : "Enter the provider API key here. It is encrypted before being stored."}</small>
+    <div className="provider-api-key-row">
+      <input type={keyVisible ? "text" : "password"} autoComplete="new-password" value={secretDraft ?? savedSecret ?? ""} onChange={event => { setSecretDraft(event.target.value); setCopied(false); }} placeholder={provider.has_api_key ? "Saved — reveal or copy, or enter a new key" : provider.provider_type === "ollama" ? "Not required for local Ollama" : "Paste provider API key"} />
+      <div className="provider-api-key-actions">
+        <button type="button" className="icon-button" onClick={() => void revealKey()} disabled={keyBusy} title={keyVisible ? "Hide API key" : "Reveal API key"} aria-label={keyVisible ? "Hide API key" : "Reveal API key"}>{keyBusy ? <LoaderCircle className="spin" size={15} /> : keyVisible ? <EyeOff size={15} /> : <Eye size={15} />}</button>
+        <button type="button" className="icon-button" onClick={() => void copyKey()} disabled={keyBusy} title={copied ? "Copied" : "Copy API key"} aria-label="Copy API key">{copied ? <Check size={15} /> : <Copy size={15} />}</button>
+      </div>
+    </div>
+    <small className="field-help">{provider.has_api_key ? "Reveal the saved key or copy it. Leave unchanged to keep it; enter a new value to replace it." : "Enter the provider API key here. It is encrypted before being stored."}</small>
     {provider.provider_type === "meta_llama" && <small className="field-help">Meta's first-party Llama API has been retired. Use an active host such as Groq or Together AI for Llama models, or enter your own compatible endpoint here.</small>}
     <div className="provider-actions"><label className="switch-label"><input type="checkbox" checked={enabled} onChange={event => setEnabled(event.target.checked)} /><span>Enabled</span></label><div className="button-row"><button className="button button-secondary button-small" onClick={remove} title="Remove provider"><Trash2 size={14} /></button><button className="button button-primary button-small" disabled={saving} onClick={submit}>{saving ? <LoaderCircle className="spin" size={14} /> : <Check size={14} />} Save</button></div></div>
     {localError && <div className="inline-error">{localError}</div>}
