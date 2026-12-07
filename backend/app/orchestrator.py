@@ -65,6 +65,16 @@ class AgentOrchestrator:
         def provider_for(agent: Agent) -> ProviderRuntime | None:
             return providers.get(agent.model.split("/", 1)[0])
 
+        def summarize_input(actual_prompt: str, context: list[tuple[str, str]] | None) -> str:
+            if not context:
+                return actual_prompt[:2000]
+            contributor_names = ", ".join(
+                " ".join(str(name).split())[:48] or "Unnamed agent"
+                for name, _ in context
+            )
+            context_note = f"[Prior context from: {contributor_names}]\\n"
+            return (context_note + actual_prompt)[:2000]
+
         async def invoke(agent, phase, context=None, prompt=None, system_prompt=None):
             started = time.perf_counter()
             actual_prompt = prompt if prompt is not None else request.prompt
@@ -85,7 +95,7 @@ class AgentOrchestrator:
                     model=agent.model,
                     phase=phase,
                     status="completed",
-                    input_summary=actual_prompt[:2000],
+                    input_summary=summarize_input(actual_prompt, context),
                     output=output,
                     duration_ms=int((time.perf_counter() - started) * 1000),
                 )
@@ -98,7 +108,7 @@ class AgentOrchestrator:
                     model=agent.model,
                     phase=phase,
                     status="failed",
-                    input_summary=actual_prompt[:2000],
+                    input_summary=summarize_input(actual_prompt, context),
                     error=str(exc)[:500],
                     duration_ms=int((time.perf_counter() - started) * 1000),
                 )
