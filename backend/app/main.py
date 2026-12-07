@@ -24,7 +24,7 @@ from app.schemas import (
     RunCreate,
     RunOut,
 )
-from app.security import constant_time_equal, encrypt_secret
+from app.security import constant_time_equal, decrypt_secret, encrypt_secret
 
 
 DEFAULT_PROVIDERS = [
@@ -160,6 +160,20 @@ async def list_providers(session: AsyncSession = Depends(get_session)):
         await session.scalars(select(Provider).order_by(Provider.name.asc()))
     ).all()
     return [provider_output(item) for item in providers]
+
+
+@app.get("/api/v1/providers/{provider_id}/api-key")
+async def reveal_provider_api_key(provider_id: str, session: AsyncSession = Depends(get_session)):
+    provider = await session.get(Provider, provider_id)
+    if not provider:
+        raise HTTPException(status_code=404, detail="Provider not found.")
+    if not provider.api_key_encrypted:
+        raise HTTPException(status_code=404, detail="No API key is saved for this provider.")
+    try:
+        secret = decrypt_secret(provider.api_key_encrypted)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    return {"api_key": secret}
 
 
 @app.post("/api/v1/providers", response_model=ProviderOut, status_code=201)
