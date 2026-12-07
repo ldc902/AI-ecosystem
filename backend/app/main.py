@@ -178,6 +178,14 @@ async def health(session: AsyncSession = Depends(get_session)):
     }
 
 
+@app.get("/api/v1/capabilities")
+async def capabilities():
+    return {
+        "web_search_configured": bool(settings.tavily_api_key),
+        "web_search_provider": "Tavily",
+    }
+
+
 @app.get("/api/v1/providers", response_model=list[ProviderOut])
 async def list_providers(session: AsyncSession = Depends(get_session)):
     providers = (
