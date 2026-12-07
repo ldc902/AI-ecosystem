@@ -9,6 +9,7 @@ class Settings(BaseSettings):
     app_env: str = "development"
     app_api_key: str | None = None
     encryption_key: str | None = None
+    tavily_api_key: str | None = None
     database_url: str = "sqlite+aiosqlite:///./ecosystem.db"
     ollama_base_url: str = "http://localhost:11434"
     cors_origins: str = "http://localhost:5173,http://localhost:8080"
@@ -23,7 +24,7 @@ class Settings(BaseSettings):
             raise ValueError("APP_ENV must be either 'development' or 'production'.")
         return normalized
 
-    @field_validator("app_api_key", "encryption_key")
+    @field_validator("app_api_key", "encryption_key", "tavily_api_key")
     @classmethod
     def empty_secrets_are_unset(cls, value: str | None) -> str | None:
         if value is None or not value.strip():
