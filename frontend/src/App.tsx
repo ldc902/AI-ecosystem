@@ -421,7 +421,7 @@ function AgentsPage({ agents, providers, onSaveKey, onCreated, onToggle, onDelet
       await onCreated();
       if (isCreating) {
         const provider = providers.find(item => item.provider_type === modelPrefix);
-        if (provider && provider.provider_type !== "ollama") {
+        if (provider && provider.provider_type !== "ollama" && !provider.has_api_key) {
           setKeyDialogProvider(provider);
           setProviderKey("");
           setProviderKeyError("");
