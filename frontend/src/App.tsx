@@ -49,7 +49,7 @@ function ProviderCard({ provider, onSave, onDelete }: {
   return <div className="provider-card">
     <div className="provider-head">
       <div className="provider-mark"><Server size={19} /></div>
-      <div className="provider-identity"><strong>{provider.name}</strong><span>{provider.provider_type}/model-name</span></div>
+      <div className="provider-identity"><strong>{provider.name}</strong><span>Provider prefix: {provider.provider_type}</span></div>
       <Status good={provider.enabled && (provider.has_api_key || provider.provider_type === "ollama")}>
         {provider.has_api_key ? "Key saved" : provider.provider_type === "ollama" ? "Local endpoint" : "Needs setup"}
       </Status>
@@ -61,15 +61,15 @@ function ProviderCard({ provider, onSave, onDelete }: {
   </div>;
 }
 
-function AgentCard({ agent, onToggle, onDelete, onEdit }: {
-  agent: Agent; onToggle: (agent: Agent) => void; onDelete: (id: string) => void; onEdit: (agent: Agent) => void;
+function AgentCard({ agent, providerName, onToggle, onDelete, onEdit }: {
+  agent: Agent; providerName?: string; onToggle: (agent: Agent) => void; onDelete: (id: string) => void; onEdit: (agent: Agent) => void;
 }) {
   const [providerPrefix, ...modelParts] = agent.model.split("/");
   const modelId = modelParts.join("/");
   return <div className="agent-card">
     <div className="agent-card-top"><div className="agent-avatar"><Bot size={20} /></div><Status good={agent.enabled}>{agent.enabled ? "Active" : "Paused"}</Status></div>
     <h3>{agent.name}</h3><div className="agent-role">{agent.role}</div><p>{agent.description || "No description added yet."}</p>
-    <div className="model-chip"><Cpu size={13} /><span className="model-provider">{providerPrefix}</span><span className="model-divider">/</span><span className="model-name">{modelId}</span></div>
+    <div className="model-chip"><Cpu size={13} /><span><small>PROVIDER</small><strong>{providerName ?? providerPrefix} ({providerPrefix})</strong></span><span><small>MODEL ID</small><strong>{modelId}</strong></span></div>
     <div className="agent-card-foot"><div className="agent-card-actions"><button className="text-button" onClick={() => onEdit(agent)}>Edit</button><button className="text-button" onClick={() => onToggle(agent)}>{agent.enabled ? "Pause agent" : "Enable agent"}</button></div><button className="icon-button danger" onClick={() => onDelete(agent.id)} aria-label="Delete agent"><Trash2 size={16} /></button></div>
   </div>;
 }
@@ -324,7 +324,7 @@ function AgentsPage({ agents, providers, onSaveKey, onCreated, onToggle, onDelet
   const [role, setRole] = useState("Research");
   const [description, setDescription] = useState("Finds key facts, evaluates evidence, and identifies open questions.");
   const [providerType, setProviderType] = useState("openai");
-  const [modelId, setModelId] = useState("gpt-4o-mini");
+  const [modelId, setModelId] = useState("");
   const [systemPrompt, setSystemPrompt] = useState("You are a careful research analyst. Separate verified facts from assumptions, state uncertainty, and provide a structured answer.");
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState("");
@@ -350,7 +350,7 @@ function AgentsPage({ agents, providers, onSaveKey, onCreated, onToggle, onDelet
     setRole("Research");
     setDescription("Finds key facts, evaluates evidence, and identifies open questions.");
     setProviderType(providers.find(provider => provider.provider_type === "openai")?.provider_type ?? providers[0]?.provider_type ?? "openai");
-    setModelId("gpt-4o-mini");
+    setModelId("");
     setSystemPrompt("You are a careful research analyst. Separate verified facts from assumptions, state uncertainty, and provide a structured answer.");
     setError("");
     setOpen(true);
@@ -413,7 +413,7 @@ function AgentsPage({ agents, providers, onSaveKey, onCreated, onToggle, onDelet
       </form>
     </div>}
     {open && <form className="panel agent-form" onSubmit={submit}><div className="panel-heading"><div><div className="eyebrow">{editingId ? "EDIT SPECIALIST" : "NEW SPECIALIST"}</div><h2>{editingId ? "Update agent" : "Define an agent"}</h2></div><button type="button" className="icon-button" onClick={closeForm} aria-label="Close agent form"><X size={17} /></button></div><div className="form-grid"><div><label className="field-label">Agent name</label><input required value={name} onChange={event => setName(event.target.value)} /></div><div><label className="field-label">Specialist role</label><input required value={role} onChange={event => setRole(event.target.value)} /></div><div><label className="field-label">Provider</label><select required value={providerType} onChange={event => setProviderType(event.target.value)}>{providers.map(provider => <option key={provider.id} value={provider.provider_type}>{provider.name} ({provider.provider_type})</option>)}</select><small>Choose the service that hosts the model.</small></div><div><label className="field-label">Model ID</label><input required value={modelId} onChange={event => setModelId(event.target.value)} placeholder="openai/gpt-oss-120b" /><small>Enter the provider's model ID only, exactly as documented.</small></div><div className="span-two model-preview"><span>Final model identifier</span><code>{providerType || "provider"}/{modelId.trim() || "model-name"}</code><small>Provider prefix is added automatically.</small></div><div className="span-two"><label className="field-label">Short description</label><input value={description} onChange={event => setDescription(event.target.value)} /></div><div className="span-two"><label className="field-label">System instructions</label><textarea required rows={4} value={systemPrompt} onChange={event => setSystemPrompt(event.target.value)} /></div></div>{error && <div className="inline-error">{error}</div>}<div className="form-footer"><span>Specialist instructions shape every task this agent receives.</span><button className="button button-primary button-small" disabled={creating}>{creating ? <LoaderCircle className="spin" size={14} /> : <Check size={14} />} {editingId ? "Save changes" : "Create agent"}</button></div></form>}
-    {agents.length ? <div className="agent-grid">{agents.map(agent => <AgentCard key={agent.id} agent={agent} onToggle={onToggle} onDelete={onDelete} onEdit={beginEdit} />)}</div> : <Empty icon={<Bot size={24} />} title="Your agent network starts here" detail="Create a specialist such as a researcher, architect, critic, or coordinator. Assign different providers and models to each one." action={<button className="button button-primary button-small" onClick={startNew}><Plus size={14} /> Create first agent</button>} />}
+    {agents.length ? <div className="agent-grid">{agents.map(agent => <AgentCard key={agent.id} agent={agent} providerName={providers.find(provider => provider.provider_type === agent.model.split("/", 1)[0])?.name} onToggle={onToggle} onDelete={onDelete} onEdit={beginEdit} />)}</div> : <Empty icon={<Bot size={24} />} title="Your agent network starts here" detail="Create a specialist such as a researcher, architect, critic, or coordinator. Assign different providers and models to each one." action={<button className="button button-primary button-small" onClick={startNew}><Plus size={14} /> Create first agent</button>} />}
   </>;
 }
 
@@ -472,7 +472,7 @@ function WorkspacePage({ agents, providers, onRun }: {
           return <div className={"team-option " + (selected.includes(agent.id) ? "team-option-selected" : "") + (!isReady ? " team-option-disabled" : "")} key={agent.id}>
             <input type="checkbox" aria-label={"Select " + agent.name} disabled={!isReady} checked={selected.includes(agent.id)} onChange={() => toggle(agent.id)} />
             <span className="team-index">{order >= 0 ? String(order + 1).padStart(2, "0") : "—"}</span>
-            <span className="team-details"><strong>{agent.name}</strong><small>{agent.role} · {agent.model.split("/", 1)[0]} / {agent.model.split("/").slice(1).join("/")}</small>{!isReady && <small className="team-provider-warning">Provider not ready</small>}</span>
+            <span className="team-details"><strong>{agent.name}</strong><small>Provider: {providers.find(provider => provider.provider_type === agent.model.split("/", 1)[0])?.name ?? agent.model.split("/", 1)[0]} · Model ID: {agent.model.split("/").slice(1).join("/")}</small>{!isReady && <small className="team-provider-warning">Provider not ready</small>}</span>
             <div className="team-order-controls">
               <button type="button" disabled={order <= 0} aria-label={"Move " + agent.name + " up"} onClick={() => moveSelected(agent.id, -1)}><ArrowUp size={13} /></button>
               <button type="button" disabled={order < 0 || order === selected.length - 1} aria-label={"Move " + agent.name + " down"} onClick={() => moveSelected(agent.id, 1)}><ArrowDown size={13} /></button>
@@ -492,7 +492,7 @@ function RunsPage({ runs }: { runs: Run[] }) {
     <PageTitle eyebrow="EXECUTION LOG" title="Run history" description="Inspect completed tasks, agent contributions, model choices, and execution timings." />
     {!runs.length ? <Empty icon={<Activity size={24} />} title="No execution history" detail="When you launch a task, its result and per-agent trace will be saved here." /> : <div className="runs-layout">
       <section className="panel run-list-panel"><div className="panel-heading"><div><div className="eyebrow">RECENT EXECUTIONS</div><h2>{runs.length} runs</h2></div></div>{runs.map(run => <button className={"run-list-item " + (current?.id === run.id ? "run-list-selected" : "")} key={run.id} onClick={() => setSelectedId(run.id)}><div className="run-list-main"><strong>{run.prompt}</strong><small>{new Date(run.created_at).toLocaleString()}</small></div><div className="run-list-meta"><span className="strategy-tag">{run.strategy}</span><Status good={run.status === "completed"}>{run.status}</Status></div></button>)}</section>
-      {current && <section className="panel run-detail"><div className="panel-heading"><div><div className="eyebrow">RUN DETAIL</div><h2>Execution trace</h2></div><Status good={current.status === "completed"}>{current.status}</Status></div><div className="run-prompt"><span>ORIGINAL TASK</span><p>{current.prompt}</p></div><div className="run-detail-meta"><span><Workflow size={14} /> {current.strategy}</span><span><Bot size={14} /> {current.steps.length} agent steps</span><span><Activity size={14} /> {new Date(current.created_at).toLocaleString()}</span></div><div className="trace-heading">AGENT CONTRIBUTIONS</div>{current.steps.map((step, index) => <div className="trace-item" key={step.id}><div className="trace-step-no">{String(index + 1).padStart(2, "0")}</div><div className="trace-content"><div className="trace-title"><strong>{step.agent_name}</strong><span><strong>{step.model.split("/", 1)[0]}</strong> / {step.model.split("/").slice(1).join("/")}</span><Status good={step.status === "completed"}>{step.phase}</Status></div>{step.output ? <p>{step.output}</p> : <p className="trace-error">{step.error || "No output"}</p>}<small>{step.duration_ms.toLocaleString()} ms</small></div></div>)}{current.result && <div className="final-result"><div className="eyebrow">FINAL RESULT</div><pre>{current.result}</pre></div>}</section>}
+      {current && <section className="panel run-detail"><div className="panel-heading"><div><div className="eyebrow">RUN DETAIL</div><h2>Execution trace</h2></div><Status good={current.status === "completed"}>{current.status}</Status></div><div className="run-prompt"><span>ORIGINAL TASK</span><p>{current.prompt}</p></div><div className="run-detail-meta"><span><Workflow size={14} /> {current.strategy}</span><span><Bot size={14} /> {current.steps.length} agent steps</span><span><Activity size={14} /> {new Date(current.created_at).toLocaleString()}</span></div><div className="trace-heading">AGENT CONTRIBUTIONS</div>{current.steps.map((step, index) => <div className="trace-item" key={step.id}><div className="trace-step-no">{String(index + 1).padStart(2, "0")}</div><div className="trace-content"><div className="trace-title"><strong>{step.agent_name}</strong><span>Provider: {step.model.split("/", 1)[0]} · Model ID: {step.model.split("/").slice(1).join("/")}</span><Status good={step.status === "completed"}>{step.phase}</Status></div>{step.output ? <p>{step.output}</p> : <p className="trace-error">{step.error || "No output"}</p>}<small>{step.duration_ms.toLocaleString()} ms</small></div></div>)}{current.result && <div className="final-result"><div className="eyebrow">FINAL RESULT</div><pre>{current.result}</pre></div>}</section>}
     </div>}
   </>;
 }
