@@ -3,11 +3,11 @@ import {
   Activity, ArrowDown, ArrowDownRight, ArrowRight, ArrowUp, Bot, Boxes, Check, CheckCircle2,
   ChevronRight, CircleHelp, Cpu, GitBranch, KeyRound, LayoutDashboard,
   LoaderCircle, LockKeyhole, Network, Plus, RefreshCw, Rocket, Server,
-  Settings2, ShieldCheck, Sparkles, Trash2, Workflow, X, Zap, Eye, EyeOff, Copy
+  Settings2, ShieldCheck, Sparkles, Trash2, Workflow, X, Zap
 } from "lucide-react";
 import { api, getAppKey, saveAppKey, type Agent, type Metrics, type Provider, type Run } from "./api";
 
-type Tab = "overview" | "providers" | "api-keys" | "agents" | "workspace" | "runs";
+type Tab = "overview" | "providers" | "agents" | "workspace" | "runs";
 const emptyMetrics: Metrics = { providers: 0, configured_providers: 0, agents: 0, runs: 0 };
 
 function Status({ good, children }: { good: boolean; children: ReactNode }) {
@@ -154,7 +154,6 @@ function App() {
   const nav = [
     { id: "overview" as const, label: "Overview", icon: LayoutDashboard },
     { id: "providers" as const, label: "Providers", icon: Boxes, count: providers.length },
-    { id: "api-keys" as const, label: "API keys", icon: KeyRound, count: providers.filter(provider => provider.has_api_key).length },
     { id: "agents" as const, label: "Agents", icon: Bot, count: agents.length },
     { id: "workspace" as const, label: "Workspace", icon: Workflow },
     { id: "runs" as const, label: "Run history", icon: Activity }
@@ -190,7 +189,6 @@ function App() {
         {loading ? <div className="loading-state"><LoaderCircle className="spin" size={25} /><span>Connecting to your AI workspace…</span></div> : <>
           {tab === "overview" && <Overview metrics={metrics} providers={providers} agents={agents} runs={runs} onNavigate={setTab} />}
           {tab === "providers" && <ProvidersPage providers={providers} onSave={saveProvider} onDelete={deleteProvider} onCreated={async () => { await load(true); flash("Provider added."); }} />}
-          {tab === "api-keys" && <APIKeysPage providers={providers} onSaveKey={saveProviderKey} />}
           {tab === "agents" && <AgentsPage agents={agents} providers={providers} onSaveKey={saveProviderKey} onCreated={async () => { await load(true); flash("Agent created."); }} onToggle={saveAgent} onDelete={removeAgent} />}
           {tab === "workspace" && <WorkspacePage agents={activeAgents} providers={configuredProviders} onRun={async body => { const created = await api.run(body); await load(true); setTab("runs"); flash("Run " + created.status + "."); }} />}
           {tab === "runs" && <RunsPage runs={runs} />}
@@ -257,113 +255,6 @@ function ProvidersPage({ providers, onSave, onDelete, onCreated }: {
     <div className="section-intro"><div><strong>{providers.length} provider adapters</strong><span>Choose a provider in Agent settings; provider prefixes are added automatically.</span></div><div className="legend"><Status good>Configured</Status><Status good={false}>Needs setup</Status></div></div>
     {providers.length ? <div className="provider-grid">{providers.map(provider => <ProviderCard key={provider.id} provider={provider} onSave={onSave} onDelete={onDelete} />)}</div> : <Empty icon={<Boxes size={24} />} title="No providers yet" detail="Add a provider endpoint to give agents access to a model." />}
     <form className="panel add-provider" onSubmit={submit}><div className="panel-heading"><div><div className="eyebrow">EXTEND THE NETWORK</div><h2>Add provider</h2></div><Plus size={19} /></div><p className="panel-description">Connect a provider by entering its display name, API key, and optional API base URL. The provider prefix is generated from the display name. You can manage saved credentials in API keys.</p><div className="form-grid three"><div><label className="field-label">Display name</label><input required minLength={2} value={name} onChange={event => setName(event.target.value)} placeholder="Groq" /></div><div><label className="field-label">API key</label><input type="password" autoComplete="new-password" value={secret} onChange={event => setSecret(event.target.value)} placeholder="Paste provider API key" /></div><div><label className="field-label">API base URL</label><input value={base} onChange={event => setBase(event.target.value)} placeholder="https://host/v1" /></div></div>{error && <div className="inline-error">{error}</div>}<div className="form-footer"><span>The technical provider prefix is generated automatically from the display name.</span><button className="button button-primary button-small" disabled={adding}>{adding ? <LoaderCircle className="spin" size={14} /> : <Plus size={14} />} Add provider</button></div></form>
-  </>;
-}
-
-function APIKeysPage({ providers, onSaveKey }: {
-  providers: Provider[];
-  onSaveKey: (providerId: string, key: string) => Promise<void>;
-}) {
-  const manageableProviders = providers.filter(provider => provider.provider_type !== "ollama");
-  const [revealed, setRevealed] = useState<Record<string, string>>({});
-  const [visible, setVisible] = useState<Record<string, boolean>>({});
-  const [busy, setBusy] = useState<string | null>(null);
-  const [error, setError] = useState("");
-  const [copied, setCopied] = useState<string | null>(null);
-  const [activeProvider, setActiveProvider] = useState<Provider | null>(null);
-  const [draftKey, setDraftKey] = useState("");
-  const [savingKey, setSavingKey] = useState(false);
-  const [saveError, setSaveError] = useState("");
-
-  const openKeyDialog = (provider: Provider) => {
-    setActiveProvider(provider);
-    setDraftKey("");
-    setSaveError("");
-  };
-
-  const saveKey = async (event: FormEvent) => {
-    event.preventDefault();
-    if (!activeProvider || !draftKey.trim()) return;
-    setSavingKey(true);
-    setSaveError("");
-    try {
-      await onSaveKey(activeProvider.id, draftKey.trim());
-      setActiveProvider(null);
-      setDraftKey("");
-    } catch (issue) {
-      setSaveError(issue instanceof Error ? issue.message : "Could not save API key.");
-    } finally {
-      setSavingKey(false);
-    }
-  };
-
-  const reveal = async (provider: Provider) => {
-    if (visible[provider.id]) {
-      setVisible(current => ({ ...current, [provider.id]: false }));
-      return;
-    }
-    setBusy(provider.id);
-    setError("");
-    try {
-      const value = revealed[provider.id] ?? (await api.providerApiKey(provider.id)).api_key;
-      setRevealed(current => ({ ...current, [provider.id]: value }));
-      setVisible(current => ({ ...current, [provider.id]: true }));
-    } catch (issue) {
-      setError(issue instanceof Error ? issue.message : "Could not reveal API key.");
-    } finally {
-      setBusy(null);
-    }
-  };
-
-  const copy = async (provider: Provider) => {
-    setBusy(provider.id);
-    setError("");
-    setCopied(null);
-    try {
-      const value = revealed[provider.id] ?? (await api.providerApiKey(provider.id)).api_key;
-      setRevealed(current => ({ ...current, [provider.id]: value }));
-      if (!navigator.clipboard?.writeText) {
-        setVisible(current => ({ ...current, [provider.id]: true }));
-        throw new Error("Clipboard access is unavailable. Reveal the key and copy it manually.");
-      }
-      await navigator.clipboard.writeText(value);
-      setCopied(provider.id);
-    } catch (issue) {
-      setError(issue instanceof Error ? issue.message : "Could not copy API key.");
-    } finally {
-      setBusy(null);
-    }
-  };
-
-  return <>
-    <PageTitle eyebrow="CREDENTIAL VAULT" title="API keys" description="Add, replace, reveal, and copy provider credentials here. Keys remain encrypted until you reveal or copy them." />
-    {error && <div className="alert alert-error"><CircleHelp size={17} /><span>{error}</span></div>}
-    {manageableProviders.length ? <div className="api-key-grid">{manageableProviders.map(provider => <section className="panel api-key-card" key={provider.id}>
-      <div className="provider-head"><div className="provider-mark"><KeyRound size={18} /></div><div className="provider-identity"><strong>{provider.name}</strong><span>{provider.provider_type}</span></div><Status good={provider.has_api_key}>{provider.has_api_key ? "Saved" : "Key required"}</Status></div>
-      {provider.has_api_key ? <>
-        <label className="field-label">Stored API key</label>
-        {visible[provider.id] ? <input className="api-key-value" readOnly value={revealed[provider.id] ?? ""} aria-label={provider.name + " API key"} /> : <div className="api-key-masked">••••••••••••••••••••••••</div>}
-        <div className="api-key-actions">
-          <button type="button" className="button button-secondary button-small" onClick={() => void reveal(provider)} disabled={busy === provider.id}>{busy === provider.id ? <LoaderCircle className="spin" size={14} /> : visible[provider.id] ? <EyeOff size={14} /> : <Eye size={14} />}{visible[provider.id] ? "Hide" : "Reveal"}</button>
-          <button type="button" className="button button-primary button-small" onClick={() => void copy(provider)} disabled={busy === provider.id}>{busy === provider.id ? <LoaderCircle className="spin" size={14} /> : <Copy size={14} />}{copied === provider.id ? "Copied" : "Copy key"}</button>
-          <button type="button" className="text-button" onClick={() => openKeyDialog(provider)}>Replace key</button>
-        </div>
-      </> : <>
-        <p className="panel-description">No API key saved for this provider. Add one to let Agents call its models.</p>
-        <div className="api-key-actions"><button type="button" className="button button-primary button-small" onClick={() => openKeyDialog(provider)}><Plus size={14} /> Add API key</button></div>
-      </>}
-    </section>)}</div> : <Empty icon={<KeyRound size={24} />} title="No providers available for API keys" detail="Add a provider first. Local Ollama connections do not require an API key." />}
-    <p className="api-key-footnote"><ShieldCheck size={14} /> API keys are encrypted at rest and only revealed on request.</p>
-    {activeProvider && <div className="modal-backdrop" role="presentation">
-      <form className="panel key-dialog" role="dialog" aria-modal="true" aria-labelledby="provider-key-title" onSubmit={saveKey}>
-        <div className="panel-heading"><div><div className="eyebrow">PROVIDER CREDENTIAL</div><h2 id="provider-key-title">{activeProvider.has_api_key ? "Replace API key" : "Add API key"}</h2></div><button type="button" className="icon-button" onClick={() => { setActiveProvider(null); setDraftKey(""); }} aria-label="Close API key dialog"><X size={17} /></button></div>
-        <p className="panel-description">Save the API key for {activeProvider.name}. It will be encrypted by the backend and used by Agents assigned to this provider.</p>
-        <label className="field-label">API key</label>
-        <input required type="password" autoComplete="new-password" value={draftKey} onChange={event => setDraftKey(event.target.value)} placeholder="Paste provider API key" />
-        {saveError && <div className="inline-error">{saveError}</div>}
-        <div className="form-footer"><button type="button" className="button button-secondary button-small" onClick={() => { setActiveProvider(null); setDraftKey(""); }}>Cancel</button><button className="button button-primary button-small" disabled={savingKey}>{savingKey ? <LoaderCircle className="spin" size={14} /> : <Check size={14} />} Save API key</button></div>
-      </form>
-    </div>}
   </>;
 }
 
