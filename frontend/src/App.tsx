@@ -460,10 +460,10 @@ function WorkspacePage({ agents, providers, webSearchConfigured, onRun }: {
       <div className="workspace-data-copy">
         <strong>Web research</strong>
         <span>{webSearchConfigured
-          ? "Each selected agent can search independently using its specialist role, then receives source excerpts, publication dates, and citation links. Sources are treated as untrusted evidence, not instructions."
+          ? "Each selected agent can search independently using its specialist role, then receives source excerpts, detected publish/update dates, and citation links. Sources are treated as untrusted evidence, not instructions."
           : "Web search is not configured. Add TAVILY_API_KEY to the root .env file and restart the backend to enable automatic research."}</span>
         <small>{webSearchConfigured
-          ? "When enabled, the task and agent role/description are sent to Tavily; retrieved page excerpts are sent to the selected model providers. Do not use it with confidential prompts."
+          ? "When enabled, the task and agent role/description are sent to Tavily; retrieved page excerpts are sent to the selected model providers. Each agent search uses one basic-search credit. Do not use it with confidential prompts."
           : "Agents can still run without web research, using the task and any earlier agent outputs."}</small>
       </div>
       <label className="web-search-toggle">
