@@ -49,6 +49,7 @@ def test_tavily_search_returns_extracted_source_content_and_metadata():
         assert captured["payload"]["query"] == "battery recycling research"
         assert captured["payload"]["include_raw_content"] == "markdown"
         assert captured["payload"]["include_answer"] is False
+        assert captured["payload"]["include_usage"] is True
         assert len(result.sources) == 1
         assert result.sources[0].source_id == "research-analyst-S1"
         assert result.sources[0].content.startswith("# Full report")
