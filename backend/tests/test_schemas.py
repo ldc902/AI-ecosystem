@@ -56,6 +56,17 @@ def test_provider_base_must_be_http_url_without_embedded_credentials():
         )
 
 
+def test_provider_creation_generates_prefix_and_accepts_api_key():
+    provider = ProviderCreate(name="Together AI", api_key="provider-secret")
+    assert provider.provider_type == "together_ai"
+    assert provider.api_key == "provider-secret"
+
+
+def test_provider_creation_rejects_blank_api_key():
+    with pytest.raises(ValidationError):
+        ProviderCreate(name="Groq", api_key="   ")
+
+
 def test_provider_api_key_can_be_cleared_but_not_updated_ambiguously():
     assert ProviderUpdate(clear_api_key=True).clear_api_key is True
     with pytest.raises(ValidationError):
