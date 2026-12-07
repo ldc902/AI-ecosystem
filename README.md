@@ -16,7 +16,7 @@ A self-hosted multi-agent workspace for configuring model providers, specialist 
 
 ## Enable automatic web research
 
-The first web-research adapter uses Tavily Search. It searches the web and returns extracted page content, titles, URLs, and publication dates for agents to analyse.
+The first web-research adapter uses Tavily Search. It searches the web and returns extracted page content, titles, URLs, and estimated publication or update dates when detected, for agents to analyse.
 
 1. Create a Tavily API key at https://www.tavily.com/.
 2. Add it to the root `.env` file:
@@ -28,7 +28,7 @@ The first web-research adapter uses Tavily Search. It searches the web and retur
 3. Restart the backend:
 
    ```bash
-   docker compose up -d --build backend
+   docker compose up -d --build backend frontend
    ```
 
 4. Open Workspace. The **Search the web for each agent** option becomes available when the backend detects the key. It is enabled by default and can be switched off for an individual run.
