@@ -3,11 +3,11 @@ import {
   Activity, ArrowDown, ArrowDownRight, ArrowRight, ArrowUp, Bot, Boxes, Check, CheckCircle2,
   ChevronRight, CircleHelp, Cpu, GitBranch, KeyRound, LayoutDashboard,
   LoaderCircle, LockKeyhole, Network, Plus, RefreshCw, Rocket, Server,
-  Settings2, ShieldCheck, Sparkles, Trash2, Workflow, X, Zap, Eye, EyeOff
+  Settings2, ShieldCheck, Sparkles, Trash2, Workflow, X, Zap, Eye, EyeOff, Copy
 } from "lucide-react";
 import { api, getAppKey, saveAppKey, type Agent, type Metrics, type Provider, type Run } from "./api";
 
-type Tab = "overview" | "providers" | "agents" | "workspace" | "runs";
+type Tab = "overview" | "providers" | "api-keys" | "agents" | "workspace" | "runs";
 const emptyMetrics: Metrics = { providers: 0, configured_providers: 0, agents: 0, runs: 0 };
 
 function Status({ good, children }: { good: boolean; children: ReactNode }) {
@@ -27,28 +27,18 @@ function StatCard({ label, value, helper, icon }: { label: string; value: string
 
 function ProviderCard({ provider, onSave, onDelete }: {
   provider: Provider;
-  onSave: (id: string, body: { api_base: string | null; api_key?: string; clear_api_key?: boolean; enabled: boolean }) => Promise<void>;
+  onSave: (id: string, body: { api_base: string | null; enabled: boolean }) => Promise<void>;
   onDelete: (id: string) => Promise<void>;
 }) {
   const [base, setBase] = useState(provider.api_base ?? "");
-  const [key, setKey] = useState("");
   const [enabled, setEnabled] = useState(provider.enabled);
   const [saving, setSaving] = useState(false);
-  const [showKey, setShowKey] = useState(false);
-  const [clearKey, setClearKey] = useState(false);
   const [localError, setLocalError] = useState("");
-  useEffect(() => { setBase(provider.api_base ?? ""); setEnabled(provider.enabled); setClearKey(false); }, [provider]);
+  useEffect(() => { setBase(provider.api_base ?? ""); setEnabled(provider.enabled); }, [provider]);
   const submit = async () => {
     setSaving(true); setLocalError("");
     try {
-      await onSave(provider.id, {
-        api_base: base.trim() || null,
-        api_key: key || undefined,
-        clear_api_key: clearKey || undefined,
-        enabled
-      });
-      setKey("");
-      setClearKey(false);
+      await onSave(provider.id, { api_base: base.trim() || null, enabled });
     } catch (error) { setLocalError(error instanceof Error ? error.message : "Could not save provider."); }
     finally { setSaving(false); }
   };
@@ -59,31 +49,27 @@ function ProviderCard({ provider, onSave, onDelete }: {
   return <div className="provider-card">
     <div className="provider-head">
       <div className="provider-mark"><Server size={19} /></div>
-      <div className="provider-identity"><strong>{provider.name}</strong><span>{provider.provider_type}/model-name</span></div>
+      <div className="provider-identity"><strong>{provider.name}</strong><span>Provider prefix: {provider.provider_type}</span></div>
       <Status good={provider.enabled && (provider.has_api_key || provider.provider_type === "ollama")}>
         {provider.has_api_key ? "Key saved" : provider.provider_type === "ollama" ? "Local endpoint" : "Needs setup"}
       </Status>
     </div>
     <label className="field-label">API base URL</label>
     <input value={base} onChange={event => setBase(event.target.value)} placeholder="https://api.example.com/v1" />
-    {provider.provider_type !== "ollama" && <>
-      <label className="field-label">API key <span>{provider.has_api_key ? "A key is stored; leave blank to keep it." : "Stored encrypted by the backend."}</span></label>
-      <div className="password-wrap"><input type={showKey ? "text" : "password"} value={key} onChange={event => { setKey(event.target.value); if (event.target.value) setClearKey(false); }} placeholder={provider.has_api_key ? "••••••••••••••••" : "Paste provider API key"} /><button className="icon-button" type="button" onClick={() => setShowKey(!showKey)} aria-label={showKey ? "Hide key" : "Show key"}>{showKey ? <EyeOff size={16} /> : <Eye size={16} />}</button></div>
-      {provider.has_api_key && <button type="button" className="text-button provider-clear-key" onClick={() => { setClearKey(true); setKey(""); }}>Remove saved key</button>}
-      {clearKey && <small className="provider-clear-note">The saved key will be removed when you save.</small>}
-    </>}
     <div className="provider-actions"><label className="switch-label"><input type="checkbox" checked={enabled} onChange={event => setEnabled(event.target.checked)} /><span>Enabled</span></label><div className="button-row"><button className="button button-secondary button-small" onClick={remove} title="Remove provider"><Trash2 size={14} /></button><button className="button button-primary button-small" disabled={saving} onClick={submit}>{saving ? <LoaderCircle className="spin" size={14} /> : <Check size={14} />} Save</button></div></div>
     {localError && <div className="inline-error">{localError}</div>}
   </div>;
 }
 
-function AgentCard({ agent, onToggle, onDelete, onEdit }: {
-  agent: Agent; onToggle: (agent: Agent) => void; onDelete: (id: string) => void; onEdit: (agent: Agent) => void;
+function AgentCard({ agent, providerName, onToggle, onDelete, onEdit }: {
+  agent: Agent; providerName?: string; onToggle: (agent: Agent) => void; onDelete: (id: string) => void; onEdit: (agent: Agent) => void;
 }) {
+  const [providerPrefix, ...modelParts] = agent.model.split("/");
+  const modelId = modelParts.join("/");
   return <div className="agent-card">
     <div className="agent-card-top"><div className="agent-avatar"><Bot size={20} /></div><Status good={agent.enabled}>{agent.enabled ? "Active" : "Paused"}</Status></div>
     <h3>{agent.name}</h3><div className="agent-role">{agent.role}</div><p>{agent.description || "No description added yet."}</p>
-    <div className="model-chip"><Cpu size={13} />{agent.model}</div>
+    <div className="model-chip"><Cpu size={13} /><span><small>PROVIDER</small><strong>{providerName ?? providerPrefix} ({providerPrefix})</strong></span><span><small>MODEL ID</small><strong>{modelId}</strong></span></div>
     <div className="agent-card-foot"><div className="agent-card-actions"><button className="text-button" onClick={() => onEdit(agent)}>Edit</button><button className="text-button" onClick={() => onToggle(agent)}>{agent.enabled ? "Pause agent" : "Enable agent"}</button></div><button className="icon-button danger" onClick={() => onDelete(agent.id)} aria-label="Delete agent"><Trash2 size={16} /></button></div>
   </div>;
 }
@@ -137,8 +123,13 @@ function App() {
     }
   };
   const flash = (message: string) => { setNotice(message); window.setTimeout(() => setNotice(""), 3200); };
-  const saveProvider = async (id: string, body: { api_base: string | null; api_key?: string; clear_api_key?: boolean; enabled: boolean }) => {
+  const saveProvider = async (id: string, body: { api_base: string | null; enabled: boolean }) => {
     await api.updateProvider(id, body); await load(true); flash("Provider settings saved.");
+  };
+  const saveProviderKey = async (id: string, api_key: string) => {
+    await api.updateProvider(id, { api_key });
+    await load(true);
+    flash("API key saved.");
   };
   const deleteProvider = async (id: string) => {
     if (!window.confirm("Remove this provider configuration? Agents using it will no longer be able to run.")) return;
@@ -155,6 +146,7 @@ function App() {
   const nav = [
     { id: "overview" as const, label: "Overview", icon: LayoutDashboard },
     { id: "providers" as const, label: "Providers", icon: Boxes, count: providers.length },
+    { id: "api-keys" as const, label: "API keys", icon: KeyRound, count: providers.filter(provider => provider.has_api_key).length },
     { id: "agents" as const, label: "Agents", icon: Bot, count: agents.length },
     { id: "workspace" as const, label: "Workspace", icon: Workflow },
     { id: "runs" as const, label: "Run history", icon: Activity }
@@ -190,7 +182,8 @@ function App() {
         {loading ? <div className="loading-state"><LoaderCircle className="spin" size={25} /><span>Connecting to your AI workspace…</span></div> : <>
           {tab === "overview" && <Overview metrics={metrics} providers={providers} agents={agents} runs={runs} onNavigate={setTab} />}
           {tab === "providers" && <ProvidersPage providers={providers} onSave={saveProvider} onDelete={deleteProvider} onCreated={async () => { await load(true); flash("Provider added."); }} />}
-          {tab === "agents" && <AgentsPage agents={agents} onCreated={async () => { await load(true); flash("Agent created."); }} onToggle={saveAgent} onDelete={removeAgent} />}
+          {tab === "api-keys" && <APIKeysPage providers={providers} />}
+          {tab === "agents" && <AgentsPage agents={agents} providers={providers} onSaveKey={saveProviderKey} onCreated={async () => { await load(true); flash("Agent created."); }} onToggle={saveAgent} onDelete={removeAgent} />}
           {tab === "workspace" && <WorkspacePage agents={activeAgents} providers={configuredProviders} onRun={async body => { const created = await api.run(body); await load(true); setTab("runs"); flash("Run " + created.status + "."); }} />}
           {tab === "runs" && <RunsPage runs={runs} />}
         </>}
@@ -234,50 +227,119 @@ function Overview({ metrics, providers, agents, runs, onNavigate }: {
 
 function ProvidersPage({ providers, onSave, onDelete, onCreated }: {
   providers: Provider[];
-  onSave: (id: string, body: { api_base: string | null; api_key?: string; clear_api_key?: boolean; enabled: boolean }) => Promise<void>;
+  onSave: (id: string, body: { api_base: string | null; enabled: boolean }) => Promise<void>;
   onDelete: (id: string) => Promise<void>;
   onCreated: () => Promise<void>;
 }) {
   const [name, setName] = useState("");
   const [prefix, setPrefix] = useState("");
   const [base, setBase] = useState("");
-  const [secret, setSecret] = useState("");
   const [adding, setAdding] = useState(false);
   const [error, setError] = useState("");
   const submit = async (event: FormEvent) => {
     event.preventDefault(); setAdding(true); setError("");
     try {
-      await api.createProvider({ name, provider_type: prefix.toLowerCase().replace(/[^a-z0-9_]/g, "_"), api_base: base || null, api_key: secret || undefined });
-      setName(""); setPrefix(""); setBase(""); setSecret(""); await onCreated();
+      await api.createProvider({ name, provider_type: prefix.toLowerCase().replace(/[^a-z0-9_]/g, "_"), api_base: base || null });
+      setName(""); setPrefix(""); setBase(""); await onCreated();
     } catch (issue) { setError(issue instanceof Error ? issue.message : "Could not add provider."); }
     finally { setAdding(false); }
   };
   return <>
-    <PageTitle eyebrow="MODEL CONNECTIVITY" title="Providers" description="Configure the model services your agents can use. Credentials are encrypted by the backend." />
-    <div className="section-intro"><div><strong>{providers.length} provider adapters</strong><span>Use the exact provider prefix in each agent's model identifier.</span></div><div className="legend"><Status good>Configured</Status><Status good={false}>Needs setup</Status></div></div>
+    <PageTitle eyebrow="MODEL CONNECTIVITY" title="Providers" description="Configure the services that host models. Select one provider separately from its upstream model ID in Agent settings." />
+    <div className="section-intro"><div><strong>{providers.length} provider adapters</strong><span>Choose a provider in Agent settings; provider prefixes are added automatically.</span></div><div className="legend"><Status good>Configured</Status><Status good={false}>Needs setup</Status></div></div>
     {providers.length ? <div className="provider-grid">{providers.map(provider => <ProviderCard key={provider.id} provider={provider} onSave={onSave} onDelete={onDelete} />)}</div> : <Empty icon={<Boxes size={24} />} title="No providers yet" detail="Add a provider endpoint to give agents access to a model." />}
-    <form className="panel add-provider" onSubmit={submit}><div className="panel-heading"><div><div className="eyebrow">EXTEND THE NETWORK</div><h2>Add a custom provider</h2></div><Plus size={19} /></div><p className="panel-description">For LiteLLM-supported services or an OpenAI-compatible endpoint. The provider prefix must be unique.</p><div className="form-grid four"><div><label className="field-label">Display name</label><input required minLength={2} value={name} onChange={event => setName(event.target.value)} placeholder="My inference server" /></div><div><label className="field-label">Model prefix</label><input required pattern="[a-z][a-z0-9_]+" value={prefix} onChange={event => setPrefix(event.target.value)} placeholder="my_provider" /></div><div><label className="field-label">API base URL</label><input value={base} onChange={event => setBase(event.target.value)} placeholder="https://host/v1" /></div><div><label className="field-label">API key</label><input type="password" value={secret} onChange={event => setSecret(event.target.value)} placeholder="Optional" /></div></div>{error && <div className="inline-error">{error}</div>}<div className="form-footer"><span>Model format: prefix/model-name</span><button className="button button-primary button-small" disabled={adding}>{adding ? <LoaderCircle className="spin" size={14} /> : <Plus size={14} />} Add provider</button></div></form>
+    <form className="panel add-provider" onSubmit={submit}><div className="panel-heading"><div><div className="eyebrow">EXTEND THE NETWORK</div><h2>Add a custom provider</h2></div><Plus size={19} /></div><p className="panel-description">For LiteLLM-supported services or an OpenAI-compatible endpoint. The provider prefix must be unique. API credentials are managed separately in API keys.</p><div className="form-grid three"><div><label className="field-label">Display name</label><input required minLength={2} value={name} onChange={event => setName(event.target.value)} placeholder="My inference server" /></div><div><label className="field-label">Provider prefix (technical ID)</label><input required pattern="[a-z][a-z0-9_]+" value={prefix} onChange={event => setPrefix(event.target.value)} placeholder="my_provider" /></div><div><label className="field-label">API base URL</label><input value={base} onChange={event => setBase(event.target.value)} placeholder="https://host/v1" /></div></div>{error && <div className="inline-error">{error}</div>}<div className="form-footer"><span>Provider prefix is added automatically before the model ID.</span><button className="button button-primary button-small" disabled={adding}>{adding ? <LoaderCircle className="spin" size={14} /> : <Plus size={14} />} Add provider</button></div></form>
   </>;
 }
 
-function AgentsPage({ agents, onCreated, onToggle, onDelete }: {
-  agents: Agent[]; onCreated: () => Promise<void>; onToggle: (agent: Agent) => void; onDelete: (id: string) => void;
+function APIKeysPage({ providers }: { providers: Provider[] }) {
+  const savedProviders = providers.filter(provider => provider.has_api_key);
+  const [revealed, setRevealed] = useState<Record<string, string>>({});
+  const [visible, setVisible] = useState<Record<string, boolean>>({});
+  const [busy, setBusy] = useState<string | null>(null);
+  const [error, setError] = useState("");
+  const [copied, setCopied] = useState<string | null>(null);
+
+  const reveal = async (provider: Provider) => {
+    if (visible[provider.id]) {
+      setVisible(current => ({ ...current, [provider.id]: false }));
+      return;
+    }
+    setBusy(provider.id);
+    setError("");
+    try {
+      const value = revealed[provider.id] ?? (await api.providerApiKey(provider.id)).api_key;
+      setRevealed(current => ({ ...current, [provider.id]: value }));
+      setVisible(current => ({ ...current, [provider.id]: true }));
+    } catch (issue) {
+      setError(issue instanceof Error ? issue.message : "Could not reveal API key.");
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const copy = async (provider: Provider) => {
+    setBusy(provider.id);
+    setError("");
+    setCopied(null);
+    try {
+      const value = revealed[provider.id] ?? (await api.providerApiKey(provider.id)).api_key;
+      setRevealed(current => ({ ...current, [provider.id]: value }));
+      if (!navigator.clipboard?.writeText) {
+        setVisible(current => ({ ...current, [provider.id]: true }));
+        throw new Error("Clipboard access is unavailable. Reveal the key and copy it manually.");
+      }
+      await navigator.clipboard.writeText(value);
+      setCopied(provider.id);
+    } catch (issue) {
+      setError(issue instanceof Error ? issue.message : "Could not copy API key.");
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  return <>
+    <PageTitle eyebrow="CREDENTIAL VAULT" title="API keys" description="View and copy the provider credentials saved for your models. Keys remain encrypted until you reveal or copy them." />
+    {error && <div className="alert alert-error"><CircleHelp size={17} /><span>{error}</span></div>}
+    {savedProviders.length ? <div className="api-key-grid">{savedProviders.map(provider => <section className="panel api-key-card" key={provider.id}>
+      <div className="provider-head"><div className="provider-mark"><KeyRound size={18} /></div><div className="provider-identity"><strong>{provider.name}</strong><span>{provider.provider_type}</span></div><Status good>Saved</Status></div>
+      <label className="field-label">Stored API key</label>
+      {visible[provider.id] ? <input className="api-key-value" readOnly value={revealed[provider.id] ?? ""} aria-label={provider.name + " API key"} /> : <div className="api-key-masked">••••••••••••••••••••••••</div>}
+      <div className="api-key-actions">
+        <button className="button button-secondary button-small" onClick={() => void reveal(provider)} disabled={busy === provider.id}>{busy === provider.id ? <LoaderCircle className="spin" size={14} /> : visible[provider.id] ? <EyeOff size={14} /> : <Eye size={14} />}{visible[provider.id] ? "Hide" : "Reveal"}</button>
+        <button className="button button-primary button-small" onClick={() => void copy(provider)} disabled={busy === provider.id}>{busy === provider.id ? <LoaderCircle className="spin" size={14} /> : <Copy size={14} />}{copied === provider.id ? "Copied" : "Copy key"}</button>
+      </div>
+    </section>)}</div> : <Empty icon={<KeyRound size={24} />} title="No saved API keys" detail="Create an agent with a provider model, then save its API key when prompted. Saved keys will appear here for reveal and copy." />}
+    <p className="api-key-footnote"><ShieldCheck size={14} /> API keys are encrypted at rest and only revealed on request.</p>
+  </>;
+}
+
+function AgentsPage({ agents, providers, onSaveKey, onCreated, onToggle, onDelete }: {
+  agents: Agent[]; providers: Provider[]; onSaveKey: (providerId: string, key: string) => Promise<void>;
+  onCreated: () => Promise<void>; onToggle: (agent: Agent) => void; onDelete: (id: string) => void;
 }) {
   const [open, setOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [name, setName] = useState("Research analyst");
   const [role, setRole] = useState("Research");
   const [description, setDescription] = useState("Finds key facts, evaluates evidence, and identifies open questions.");
-  const [model, setModel] = useState("openai/gpt-4o-mini");
+  const [providerType, setProviderType] = useState("openai");
+  const [modelId, setModelId] = useState("");
   const [systemPrompt, setSystemPrompt] = useState("You are a careful research analyst. Separate verified facts from assumptions, state uncertainty, and provide a structured answer.");
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState("");
+  const [keyDialogProvider, setKeyDialogProvider] = useState<Provider | null>(null);
+  const [providerKey, setProviderKey] = useState("");
+  const [savingProviderKey, setSavingProviderKey] = useState(false);
+  const [providerKeyError, setProviderKeyError] = useState("");
   const beginEdit = (agent: Agent) => {
     setEditingId(agent.id);
     setName(agent.name);
     setRole(agent.role);
     setDescription(agent.description);
-    setModel(agent.model);
+    const [agentProvider, ...agentModelParts] = agent.model.split("/");
+    setProviderType(agentProvider);
+    setModelId(agentModelParts.join("/"));
     setSystemPrompt(agent.system_prompt);
     setError("");
     setOpen(true);
@@ -287,7 +349,8 @@ function AgentsPage({ agents, onCreated, onToggle, onDelete }: {
     setName("Research analyst");
     setRole("Research");
     setDescription("Finds key facts, evaluates evidence, and identifies open questions.");
-    setModel("openai/gpt-4o-mini");
+    setProviderType(providers.find(provider => provider.provider_type === "openai")?.provider_type ?? providers[0]?.provider_type ?? "openai");
+    setModelId("");
     setSystemPrompt("You are a careful research analyst. Separate verified facts from assumptions, state uncertainty, and provide a structured answer.");
     setError("");
     setOpen(true);
@@ -296,18 +359,61 @@ function AgentsPage({ agents, onCreated, onToggle, onDelete }: {
   const submit = async (event: FormEvent) => {
     event.preventDefault(); setCreating(true); setError("");
     try {
+      const isCreating = !editingId;
+      const normalizedModelId = modelId.trim().replace(/^\/+|\/+$/g, "");
+      if (!providerType) throw new Error("Select a provider.");
+      if (!normalizedModelId) throw new Error("Enter a model ID.");
+      if (normalizedModelId.toLowerCase().startsWith(providerType.toLowerCase() + "/")) {
+        throw new Error("Enter only the model ID, without repeating the provider prefix.");
+      }
+      const model = providerType + "/" + normalizedModelId;
+      const modelPrefix = providerType;
       const existingAgent = editingId ? agents.find(agent => agent.id === editingId) : undefined;
       const payload = { name, role, description, model, system_prompt: systemPrompt, enabled: existingAgent?.enabled ?? true };
       if (editingId) await api.updateAgent(editingId, payload);
       else await api.createAgent(payload);
-      closeForm(); await onCreated();
+      closeForm();
+      await onCreated();
+      if (isCreating) {
+        const provider = providers.find(item => item.provider_type === modelPrefix);
+        if (provider && provider.provider_type !== "ollama") {
+          setKeyDialogProvider(provider);
+          setProviderKey("");
+          setProviderKeyError("");
+        }
+      }
     } catch (issue) { setError(issue instanceof Error ? issue.message : "Could not save agent."); }
     finally { setCreating(false); }
   };
+  const submitProviderKey = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!keyDialogProvider || !providerKey.trim()) return;
+    setSavingProviderKey(true);
+    setProviderKeyError("");
+    try {
+      await onSaveKey(keyDialogProvider.id, providerKey.trim());
+      setKeyDialogProvider(null);
+      setProviderKey("");
+    } catch (issue) {
+      setProviderKeyError(issue instanceof Error ? issue.message : "Could not save API key.");
+    } finally {
+      setSavingProviderKey(false);
+    }
+  };
   return <>
     <PageTitle eyebrow="SPECIALIST WORKFORCE" title="Agents" description="Create focused AI specialists and assign each one the best model for its role." action={<button className="button button-primary" onClick={() => { if (open) closeForm(); else startNew(); }}>{open ? <X size={16} /> : <Plus size={16} />} {open ? "Close form" : "New agent"}</button>} />
-    {open && <form className="panel agent-form" onSubmit={submit}><div className="panel-heading"><div><div className="eyebrow">{editingId ? "EDIT SPECIALIST" : "NEW SPECIALIST"}</div><h2>{editingId ? "Update agent" : "Define an agent"}</h2></div><button type="button" className="icon-button" onClick={closeForm} aria-label="Close agent form"><X size={17} /></button></div><div className="form-grid"><div><label className="field-label">Agent name</label><input required value={name} onChange={event => setName(event.target.value)} /></div><div><label className="field-label">Specialist role</label><input required value={role} onChange={event => setRole(event.target.value)} /></div><div className="span-two"><label className="field-label">Model identifier</label><input required value={model} onChange={event => setModel(event.target.value)} placeholder="groq/llama-3.3-70b-versatile" /><small>Format: provider-prefix/model-name. Add that provider first.</small></div><div className="span-two"><label className="field-label">Short description</label><input value={description} onChange={event => setDescription(event.target.value)} /></div><div className="span-two"><label className="field-label">System instructions</label><textarea required rows={4} value={systemPrompt} onChange={event => setSystemPrompt(event.target.value)} /></div></div>{error && <div className="inline-error">{error}</div>}<div className="form-footer"><span>Specialist instructions shape every task this agent receives.</span><button className="button button-primary button-small" disabled={creating}>{creating ? <LoaderCircle className="spin" size={14} /> : <Check size={14} />} {editingId ? "Save changes" : "Create agent"}</button></div></form>}
-    {agents.length ? <div className="agent-grid">{agents.map(agent => <AgentCard key={agent.id} agent={agent} onToggle={onToggle} onDelete={onDelete} onEdit={beginEdit} />)}</div> : <Empty icon={<Bot size={24} />} title="Your agent network starts here" detail="Create a specialist such as a researcher, architect, critic, or coordinator. Assign different providers and models to each one." action={<button className="button button-primary button-small" onClick={startNew}><Plus size={14} /> Create first agent</button>} />}
+    {keyDialogProvider && <div className="modal-backdrop" role="presentation">
+      <form className="panel key-dialog" role="dialog" aria-modal="true" aria-labelledby="save-provider-key-title" onSubmit={submitProviderKey}>
+        <div className="panel-heading"><div><div className="eyebrow">MODEL CREDENTIAL</div><h2 id="save-provider-key-title">{keyDialogProvider.has_api_key ? "Replace saved API key?" : "Save an API key?"}</h2></div><button type="button" className="icon-button" onClick={() => { setKeyDialogProvider(null); setProviderKey(""); }} aria-label="Close key dialog"><X size={17} /></button></div>
+        <p className="panel-description">Save a key for {keyDialogProvider.name}. It will be encrypted and available from the API keys section in the sidebar. {keyDialogProvider.has_api_key ? "Saving will replace the current key." : "You can skip this and add a key later."}</p>
+        <label className="field-label">API key</label>
+        <input required type="password" autoComplete="new-password" value={providerKey} onChange={event => setProviderKey(event.target.value)} placeholder="Paste provider API key" />
+        {providerKeyError && <div className="inline-error">{providerKeyError}</div>}
+        <div className="form-footer"><button type="button" className="button button-secondary button-small" onClick={() => { setKeyDialogProvider(null); setProviderKey(""); }}>Not now</button><button className="button button-primary button-small" disabled={savingProviderKey}>{savingProviderKey ? <LoaderCircle className="spin" size={14} /> : <Check size={14} />} Save API key</button></div>
+      </form>
+    </div>}
+    {open && <form className="panel agent-form" onSubmit={submit}><div className="panel-heading"><div><div className="eyebrow">{editingId ? "EDIT SPECIALIST" : "NEW SPECIALIST"}</div><h2>{editingId ? "Update agent" : "Define an agent"}</h2></div><button type="button" className="icon-button" onClick={closeForm} aria-label="Close agent form"><X size={17} /></button></div><div className="form-grid"><div><label className="field-label">Agent name</label><input required value={name} onChange={event => setName(event.target.value)} /></div><div><label className="field-label">Specialist role</label><input required value={role} onChange={event => setRole(event.target.value)} /></div><div><label className="field-label">Provider</label><select required value={providerType} onChange={event => setProviderType(event.target.value)}>{providers.map(provider => <option key={provider.id} value={provider.provider_type}>{provider.name} ({provider.provider_type})</option>)}</select><small>Choose the service that hosts the model.</small></div><div><label className="field-label">Model ID</label><input required value={modelId} onChange={event => setModelId(event.target.value)} placeholder="openai/gpt-oss-120b" /><small>Enter the provider's model ID only, exactly as documented.</small></div><div className="span-two model-preview"><span>Final model identifier</span><code>{providerType || "provider"}/{modelId.trim() || "model-name"}</code><small>Provider prefix is added automatically.</small></div><div className="span-two"><label className="field-label">Short description</label><input value={description} onChange={event => setDescription(event.target.value)} /></div><div className="span-two"><label className="field-label">System instructions</label><textarea required rows={4} value={systemPrompt} onChange={event => setSystemPrompt(event.target.value)} /></div></div>{error && <div className="inline-error">{error}</div>}<div className="form-footer"><span>Specialist instructions shape every task this agent receives.</span><button className="button button-primary button-small" disabled={creating}>{creating ? <LoaderCircle className="spin" size={14} /> : <Check size={14} />} {editingId ? "Save changes" : "Create agent"}</button></div></form>}
+    {agents.length ? <div className="agent-grid">{agents.map(agent => <AgentCard key={agent.id} agent={agent} providerName={providers.find(provider => provider.provider_type === agent.model.split("/", 1)[0])?.name} onToggle={onToggle} onDelete={onDelete} onEdit={beginEdit} />)}</div> : <Empty icon={<Bot size={24} />} title="Your agent network starts here" detail="Create a specialist such as a researcher, architect, critic, or coordinator. Assign different providers and models to each one." action={<button className="button button-primary button-small" onClick={startNew}><Plus size={14} /> Create first agent</button>} />}
   </>;
 }
 
@@ -366,7 +472,7 @@ function WorkspacePage({ agents, providers, onRun }: {
           return <div className={"team-option " + (selected.includes(agent.id) ? "team-option-selected" : "") + (!isReady ? " team-option-disabled" : "")} key={agent.id}>
             <input type="checkbox" aria-label={"Select " + agent.name} disabled={!isReady} checked={selected.includes(agent.id)} onChange={() => toggle(agent.id)} />
             <span className="team-index">{order >= 0 ? String(order + 1).padStart(2, "0") : "—"}</span>
-            <span className="team-details"><strong>{agent.name}</strong><small>{agent.role} · {agent.model}</small>{!isReady && <small className="team-provider-warning">Provider not ready</small>}</span>
+            <span className="team-details"><strong>{agent.name}</strong><small>Provider: {providers.find(provider => provider.provider_type === agent.model.split("/", 1)[0])?.name ?? agent.model.split("/", 1)[0]} · Model ID: {agent.model.split("/").slice(1).join("/")}</small>{!isReady && <small className="team-provider-warning">Provider not ready</small>}</span>
             <div className="team-order-controls">
               <button type="button" disabled={order <= 0} aria-label={"Move " + agent.name + " up"} onClick={() => moveSelected(agent.id, -1)}><ArrowUp size={13} /></button>
               <button type="button" disabled={order < 0 || order === selected.length - 1} aria-label={"Move " + agent.name + " down"} onClick={() => moveSelected(agent.id, 1)}><ArrowDown size={13} /></button>
@@ -386,7 +492,7 @@ function RunsPage({ runs }: { runs: Run[] }) {
     <PageTitle eyebrow="EXECUTION LOG" title="Run history" description="Inspect completed tasks, agent contributions, model choices, and execution timings." />
     {!runs.length ? <Empty icon={<Activity size={24} />} title="No execution history" detail="When you launch a task, its result and per-agent trace will be saved here." /> : <div className="runs-layout">
       <section className="panel run-list-panel"><div className="panel-heading"><div><div className="eyebrow">RECENT EXECUTIONS</div><h2>{runs.length} runs</h2></div></div>{runs.map(run => <button className={"run-list-item " + (current?.id === run.id ? "run-list-selected" : "")} key={run.id} onClick={() => setSelectedId(run.id)}><div className="run-list-main"><strong>{run.prompt}</strong><small>{new Date(run.created_at).toLocaleString()}</small></div><div className="run-list-meta"><span className="strategy-tag">{run.strategy}</span><Status good={run.status === "completed"}>{run.status}</Status></div></button>)}</section>
-      {current && <section className="panel run-detail"><div className="panel-heading"><div><div className="eyebrow">RUN DETAIL</div><h2>Execution trace</h2></div><Status good={current.status === "completed"}>{current.status}</Status></div><div className="run-prompt"><span>ORIGINAL TASK</span><p>{current.prompt}</p></div><div className="run-detail-meta"><span><Workflow size={14} /> {current.strategy}</span><span><Bot size={14} /> {current.steps.length} agent steps</span><span><Activity size={14} /> {new Date(current.created_at).toLocaleString()}</span></div><div className="trace-heading">AGENT CONTRIBUTIONS</div>{current.steps.map((step, index) => <div className="trace-item" key={step.id}><div className="trace-step-no">{String(index + 1).padStart(2, "0")}</div><div className="trace-content"><div className="trace-title"><strong>{step.agent_name}</strong><span>{step.model}</span><Status good={step.status === "completed"}>{step.phase}</Status></div>{step.output ? <p>{step.output}</p> : <p className="trace-error">{step.error || "No output"}</p>}<small>{step.duration_ms.toLocaleString()} ms</small></div></div>)}{current.result && <div className="final-result"><div className="eyebrow">FINAL RESULT</div><pre>{current.result}</pre></div>}</section>}
+      {current && <section className="panel run-detail"><div className="panel-heading"><div><div className="eyebrow">RUN DETAIL</div><h2>Execution trace</h2></div><Status good={current.status === "completed"}>{current.status}</Status></div><div className="run-prompt"><span>ORIGINAL TASK</span><p>{current.prompt}</p></div><div className="run-detail-meta"><span><Workflow size={14} /> {current.strategy}</span><span><Bot size={14} /> {current.steps.length} agent steps</span><span><Activity size={14} /> {new Date(current.created_at).toLocaleString()}</span></div><div className="trace-heading">AGENT CONTRIBUTIONS</div>{current.steps.map((step, index) => <div className="trace-item" key={step.id}><div className="trace-step-no">{String(index + 1).padStart(2, "0")}</div><div className="trace-content"><div className="trace-title"><strong>{step.agent_name}</strong><span>Provider: {step.model.split("/", 1)[0]} · Model ID: {step.model.split("/").slice(1).join("/")}</span><Status good={step.status === "completed"}>{step.phase}</Status></div>{step.output ? <p>{step.output}</p> : <p className="trace-error">{step.error || "No output"}</p>}<small>{step.duration_ms.toLocaleString()} ms</small></div></div>)}{current.result && <div className="final-result"><div className="eyebrow">FINAL RESULT</div><pre>{current.result}</pre></div>}</section>}
     </div>}
   </>;
 }

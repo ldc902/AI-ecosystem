@@ -48,7 +48,7 @@ def _validate_model_identifier(value: str) -> str:
     cleaned = value.strip()
     prefix, separator, model_name = cleaned.partition("/")
     if not separator or not PROVIDER_PREFIX_PATTERN.fullmatch(prefix) or not model_name.strip():
-        raise ValueError("Use the LiteLLM model format provider/model-name with a lowercase provider prefix.")
+        raise ValueError("Use provider-prefix/model-id with a lowercase provider prefix; the model ID may itself contain slashes.")
     return cleaned
 
 
@@ -56,7 +56,6 @@ class ProviderCreate(BaseModel):
     name: str = Field(min_length=2, max_length=120)
     provider_type: str = Field(pattern=r"^[a-z][a-z0-9_]{1,79}$")
     api_base: str | None = Field(default=None, max_length=500)
-    api_key: str | None = Field(default=None, max_length=4096)
     enabled: bool = True
 
     @field_validator("name")
@@ -68,11 +67,6 @@ class ProviderCreate(BaseModel):
     @classmethod
     def api_base_is_valid(cls, value: str | None) -> str | None:
         return _validate_api_base(value)
-
-    @field_validator("api_key")
-    @classmethod
-    def api_key_is_not_blank(cls, value: str | None) -> str | None:
-        return _validate_api_key(value)
 
 
 class ProviderUpdate(BaseModel):

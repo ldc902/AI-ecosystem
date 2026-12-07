@@ -24,7 +24,7 @@ from app.schemas import (
     RunCreate,
     RunOut,
 )
-from app.security import constant_time_equal, encrypt_secret
+from app.security import constant_time_equal, decrypt_secret, encrypt_secret
 
 
 DEFAULT_PROVIDERS = [
@@ -162,6 +162,20 @@ async def list_providers(session: AsyncSession = Depends(get_session)):
     return [provider_output(item) for item in providers]
 
 
+@app.get("/api/v1/providers/{provider_id}/api-key")
+async def reveal_provider_api_key(provider_id: str, session: AsyncSession = Depends(get_session)):
+    provider = await session.get(Provider, provider_id)
+    if not provider:
+        raise HTTPException(status_code=404, detail="Provider not found.")
+    if not provider.api_key_encrypted:
+        raise HTTPException(status_code=404, detail="No API key is saved for this provider.")
+    try:
+        secret = decrypt_secret(provider.api_key_encrypted)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    return {"api_key": secret}
+
+
 @app.post("/api/v1/providers", response_model=ProviderOut, status_code=201)
 async def create_provider(payload: ProviderCreate, session: AsyncSession = Depends(get_session)):
     existing = await session.scalar(
@@ -173,19 +187,11 @@ async def create_provider(payload: ProviderCreate, session: AsyncSession = Depen
             detail="A provider with this model prefix already exists.",
         )
 
-    encrypted = None
-    if payload.api_key:
-        try:
-            encrypted = encrypt_secret(payload.api_key)
-        except RuntimeError as exc:
-            raise HTTPException(status_code=503, detail=str(exc)) from exc
-
     provider = Provider(
         id=str(uuid4()),
         provider_type=payload.provider_type,
         name=payload.name,
         api_base=payload.api_base,
-        api_key_encrypted=encrypted,
         enabled=payload.enabled,
     )
     session.add(provider)
