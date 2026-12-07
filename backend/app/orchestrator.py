@@ -105,6 +105,19 @@ class AgentOrchestrator:
 
         all_web_sources: list[WebSource] = []
 
+        def synthesis_sources(sources: list[WebSource], limit: int = 12) -> list[WebSource]:
+            selected: list[WebSource] = []
+            seen_urls: set[str] = set()
+            for source in sources:
+                normalized_url = source.url.rstrip("/").lower()
+                if normalized_url in seen_urls:
+                    continue
+                seen_urls.add(normalized_url)
+                selected.append(source)
+                if len(selected) >= limit:
+                    break
+            return selected
+
         def make_search_query(agent: Agent, actual_prompt: str) -> str:
             task_text = " ".join(str(actual_prompt).split())[:1250]
             specialist_focus = " ".join(
@@ -145,7 +158,7 @@ class AgentOrchestrator:
                 except Exception:
                     web_search_status = "Web search failed unexpectedly; no external sources were supplied."
             elif request.web_search and phase == "synthesis":
-                web_evidence = list(all_web_sources)
+                web_evidence = synthesis_sources(all_web_sources)
                 web_search_status = (
                     f"Synthesis is using {len(web_evidence)} source(s) retrieved by the contributing agents; "
                     "no additional search was run."
