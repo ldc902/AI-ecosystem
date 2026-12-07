@@ -54,9 +54,21 @@ def _validate_model_identifier(value: str) -> str:
 
 class ProviderCreate(BaseModel):
     name: str = Field(min_length=2, max_length=120)
-    provider_type: str = Field(pattern=r"^[a-z][a-z0-9_]{1,79}$")
+    # Generated from the display name when omitted by the UI. Kept in the
+    # request schema for clients that need to provide an explicit LiteLLM prefix.
+    provider_type: str = Field(default="", pattern=r"^[a-z][a-z0-9_]{1,79}$")
     api_base: str | None = Field(default=None, max_length=500)
+    api_key: str | None = Field(default=None, max_length=4096)
     enabled: bool = True
+
+    @model_validator(mode="before")
+    @classmethod
+    def derive_provider_prefix(cls, value):
+        if isinstance(value, dict) and not value.get("provider_type"):
+            name = str(value.get("name") or "").strip().lower()
+            prefix = re.sub(r"[^a-z0-9]+", "_", name).strip("_")[:80]
+            value = {**value, "provider_type": prefix}
+        return value
 
     @field_validator("name")
     @classmethod
@@ -67,6 +79,11 @@ class ProviderCreate(BaseModel):
     @classmethod
     def api_base_is_valid(cls, value: str | None) -> str | None:
         return _validate_api_base(value)
+
+    @field_validator("api_key")
+    @classmethod
+    def api_key_is_not_blank(cls, value: str | None) -> str | None:
+        return _validate_api_key(value)
 
 
 class ProviderUpdate(BaseModel):
