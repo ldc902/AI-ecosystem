@@ -72,7 +72,7 @@ class AgentOrchestrator:
                 " ".join(str(name).split())[:48] or "Unnamed agent"
                 for name, _ in context
             )
-            context_note = f"[Prior context from: {contributor_names}]\\n"
+            context_note = f"[Prior context from: {contributor_names}]\n"
             return (context_note + actual_prompt)[:2000]
 
         async def invoke(agent, phase, context=None, prompt=None, system_prompt=None):
