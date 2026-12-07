@@ -452,7 +452,7 @@ function WorkspacePage({ agents, providers, onRun }: {
   };
   return <>
     <PageTitle eyebrow="ORCHESTRATION STUDIO" title="Workspace" description="Give your agents a task and choose how they should collaborate." />
-    <div className="workspace-data-note"><strong>Data access</strong><span>Agents currently have no built-in web search, browsing, file, or database retrieval. They work from your task text and pass prior agent outputs between steps. Paste relevant source excerpts into the task, and verify model-generated claims and citations against the original sources.</span></div>
+    <div className="workspace-data-note"><strong>Data access</strong><span>Agents currently have no built-in web search, browsing, file, or database retrieval. They work from your task text and pass prior agent outputs between steps. Paste relevant source excerpts into the task, and verify model-generated claims and citations against the original sources. Your task and any context passed between agents are sent to their configured model providers, so avoid including secrets.</span></div>
     {!providers.length && <div className="alert alert-warning"><CircleHelp size={17} />No provider is configured yet. Connect one in the Providers section before starting a run.</div>}
     {providers.length > 0 && readyAgents.length < agents.length && <div className="alert alert-warning"><CircleHelp size={17} />Some agents are unavailable because their provider is disabled or has no saved API key. Configure the provider before selecting those agents.</div>}
     {!agents.length ? <Empty icon={<Bot size={24} />} title="No active agents" detail="Create at least one agent and assign it a model before orchestrating a task." /> : <form className="workspace-layout" onSubmit={submit}>
