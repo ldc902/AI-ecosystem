@@ -64,10 +64,12 @@ function ProviderCard({ provider, onSave, onDelete }: {
 function AgentCard({ agent, onToggle, onDelete, onEdit }: {
   agent: Agent; onToggle: (agent: Agent) => void; onDelete: (id: string) => void; onEdit: (agent: Agent) => void;
 }) {
+  const [providerPrefix, ...modelParts] = agent.model.split("/");
+  const modelId = modelParts.join("/");
   return <div className="agent-card">
     <div className="agent-card-top"><div className="agent-avatar"><Bot size={20} /></div><Status good={agent.enabled}>{agent.enabled ? "Active" : "Paused"}</Status></div>
     <h3>{agent.name}</h3><div className="agent-role">{agent.role}</div><p>{agent.description || "No description added yet."}</p>
-    <div className="model-chip"><Cpu size={13} />{agent.model}</div>
+    <div className="model-chip"><Cpu size={13} /><span className="model-provider">{providerPrefix}</span><span className="model-divider">/</span><span className="model-name">{modelId}</span></div>
     <div className="agent-card-foot"><div className="agent-card-actions"><button className="text-button" onClick={() => onEdit(agent)}>Edit</button><button className="text-button" onClick={() => onToggle(agent)}>{agent.enabled ? "Pause agent" : "Enable agent"}</button></div><button className="icon-button danger" onClick={() => onDelete(agent.id)} aria-label="Delete agent"><Trash2 size={16} /></button></div>
   </div>;
 }
@@ -244,7 +246,7 @@ function ProvidersPage({ providers, onSave, onDelete, onCreated }: {
   };
   return <>
     <PageTitle eyebrow="MODEL CONNECTIVITY" title="Providers" description="Configure the model services your agents can use. Credentials are encrypted by the backend." />
-    <div className="section-intro"><div><strong>{providers.length} provider adapters</strong><span>Use the exact provider prefix in each agent's model identifier.</span></div><div className="legend"><Status good>Configured</Status><Status good={false}>Needs setup</Status></div></div>
+    <div className="section-intro"><div><strong>{providers.length} provider adapters</strong><span>Choose a provider in Agent settings; provider prefixes are added automatically.</span></div><div className="legend"><Status good>Configured</Status><Status good={false}>Needs setup</Status></div></div>
     {providers.length ? <div className="provider-grid">{providers.map(provider => <ProviderCard key={provider.id} provider={provider} onSave={onSave} onDelete={onDelete} />)}</div> : <Empty icon={<Boxes size={24} />} title="No providers yet" detail="Add a provider endpoint to give agents access to a model." />}
     <form className="panel add-provider" onSubmit={submit}><div className="panel-heading"><div><div className="eyebrow">EXTEND THE NETWORK</div><h2>Add a custom provider</h2></div><Plus size={19} /></div><p className="panel-description">For LiteLLM-supported services or an OpenAI-compatible endpoint. The provider prefix must be unique. API credentials are managed separately in API keys.</p><div className="form-grid three"><div><label className="field-label">Display name</label><input required minLength={2} value={name} onChange={event => setName(event.target.value)} placeholder="My inference server" /></div><div><label className="field-label">Model prefix</label><input required pattern="[a-z][a-z0-9_]+" value={prefix} onChange={event => setPrefix(event.target.value)} placeholder="my_provider" /></div><div><label className="field-label">API base URL</label><input value={base} onChange={event => setBase(event.target.value)} placeholder="https://host/v1" /></div></div>{error && <div className="inline-error">{error}</div>}<div className="form-footer"><span>Model format: prefix/model-name</span><button className="button button-primary button-small" disabled={adding}>{adding ? <LoaderCircle className="spin" size={14} /> : <Plus size={14} />} Add provider</button></div></form>
   </>;
@@ -321,7 +323,8 @@ function AgentsPage({ agents, providers, onSaveKey, onCreated, onToggle, onDelet
   const [name, setName] = useState("Research analyst");
   const [role, setRole] = useState("Research");
   const [description, setDescription] = useState("Finds key facts, evaluates evidence, and identifies open questions.");
-  const [model, setModel] = useState("openai/gpt-4o-mini");
+  const [providerType, setProviderType] = useState("openai");
+  const [modelId, setModelId] = useState("gpt-4o-mini");
   const [systemPrompt, setSystemPrompt] = useState("You are a careful research analyst. Separate verified facts from assumptions, state uncertainty, and provide a structured answer.");
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState("");
@@ -334,7 +337,9 @@ function AgentsPage({ agents, providers, onSaveKey, onCreated, onToggle, onDelet
     setName(agent.name);
     setRole(agent.role);
     setDescription(agent.description);
-    setModel(agent.model);
+    const [agentProvider, ...agentModelParts] = agent.model.split("/");
+    setProviderType(agentProvider);
+    setModelId(agentModelParts.join("/"));
     setSystemPrompt(agent.system_prompt);
     setError("");
     setOpen(true);
@@ -344,7 +349,8 @@ function AgentsPage({ agents, providers, onSaveKey, onCreated, onToggle, onDelet
     setName("Research analyst");
     setRole("Research");
     setDescription("Finds key facts, evaluates evidence, and identifies open questions.");
-    setModel("openai/gpt-4o-mini");
+    setProviderType(providers.find(provider => provider.provider_type === "openai")?.provider_type ?? providers[0]?.provider_type ?? "openai");
+    setModelId("gpt-4o-mini");
     setSystemPrompt("You are a careful research analyst. Separate verified facts from assumptions, state uncertainty, and provide a structured answer.");
     setError("");
     setOpen(true);
@@ -354,7 +360,14 @@ function AgentsPage({ agents, providers, onSaveKey, onCreated, onToggle, onDelet
     event.preventDefault(); setCreating(true); setError("");
     try {
       const isCreating = !editingId;
-      const modelPrefix = model.split("/", 1)[0];
+      const normalizedModelId = modelId.trim().replace(/^\/+|\/+$/g, "");
+      if (!providerType) throw new Error("Select a provider.");
+      if (!normalizedModelId) throw new Error("Enter a model ID.");
+      if (normalizedModelId.toLowerCase().startsWith(providerType.toLowerCase() + "/")) {
+        throw new Error("Enter only the model ID, without repeating the provider prefix.");
+      }
+      const model = providerType + "/" + normalizedModelId;
+      const modelPrefix = providerType;
       const existingAgent = editingId ? agents.find(agent => agent.id === editingId) : undefined;
       const payload = { name, role, description, model, system_prompt: systemPrompt, enabled: existingAgent?.enabled ?? true };
       if (editingId) await api.updateAgent(editingId, payload);
@@ -399,7 +412,7 @@ function AgentsPage({ agents, providers, onSaveKey, onCreated, onToggle, onDelet
         <div className="form-footer"><button type="button" className="button button-secondary button-small" onClick={() => { setKeyDialogProvider(null); setProviderKey(""); }}>Not now</button><button className="button button-primary button-small" disabled={savingProviderKey}>{savingProviderKey ? <LoaderCircle className="spin" size={14} /> : <Check size={14} />} Save API key</button></div>
       </form>
     </div>}
-    {open && <form className="panel agent-form" onSubmit={submit}><div className="panel-heading"><div><div className="eyebrow">{editingId ? "EDIT SPECIALIST" : "NEW SPECIALIST"}</div><h2>{editingId ? "Update agent" : "Define an agent"}</h2></div><button type="button" className="icon-button" onClick={closeForm} aria-label="Close agent form"><X size={17} /></button></div><div className="form-grid"><div><label className="field-label">Agent name</label><input required value={name} onChange={event => setName(event.target.value)} /></div><div><label className="field-label">Specialist role</label><input required value={role} onChange={event => setRole(event.target.value)} /></div><div className="span-two"><label className="field-label">Model identifier</label><input required value={model} onChange={event => setModel(event.target.value)} placeholder="groq/llama-3.3-70b-versatile" /><small>Format: provider-prefix/model-name. Credentials are managed in the API keys section.</small></div><div className="span-two"><label className="field-label">Short description</label><input value={description} onChange={event => setDescription(event.target.value)} /></div><div className="span-two"><label className="field-label">System instructions</label><textarea required rows={4} value={systemPrompt} onChange={event => setSystemPrompt(event.target.value)} /></div></div>{error && <div className="inline-error">{error}</div>}<div className="form-footer"><span>Specialist instructions shape every task this agent receives.</span><button className="button button-primary button-small" disabled={creating}>{creating ? <LoaderCircle className="spin" size={14} /> : <Check size={14} />} {editingId ? "Save changes" : "Create agent"}</button></div></form>}
+    {open && <form className="panel agent-form" onSubmit={submit}><div className="panel-heading"><div><div className="eyebrow">{editingId ? "EDIT SPECIALIST" : "NEW SPECIALIST"}</div><h2>{editingId ? "Update agent" : "Define an agent"}</h2></div><button type="button" className="icon-button" onClick={closeForm} aria-label="Close agent form"><X size={17} /></button></div><div className="form-grid"><div><label className="field-label">Agent name</label><input required value={name} onChange={event => setName(event.target.value)} /></div><div><label className="field-label">Specialist role</label><input required value={role} onChange={event => setRole(event.target.value)} /></div><div><label className="field-label">Provider</label><select required value={providerType} onChange={event => setProviderType(event.target.value)}>{providers.map(provider => <option key={provider.id} value={provider.provider_type}>{provider.name} ({provider.provider_type})</option>)}</select><small>Choose the service that hosts the model.</small></div><div><label className="field-label">Model ID</label><input required value={modelId} onChange={event => setModelId(event.target.value)} placeholder="openai/gpt-oss-120b" /><small>Enter the provider's model ID only, exactly as documented.</small></div><div className="span-two model-preview"><span>Final model identifier</span><code>{providerType || "provider"}/{modelId.trim() || "model-name"}</code><small>Provider prefix is added automatically.</small></div><div className="span-two"><label className="field-label">Short description</label><input value={description} onChange={event => setDescription(event.target.value)} /></div><div className="span-two"><label className="field-label">System instructions</label><textarea required rows={4} value={systemPrompt} onChange={event => setSystemPrompt(event.target.value)} /></div></div>{error && <div className="inline-error">{error}</div>}<div className="form-footer"><span>Specialist instructions shape every task this agent receives.</span><button className="button button-primary button-small" disabled={creating}>{creating ? <LoaderCircle className="spin" size={14} /> : <Check size={14} />} {editingId ? "Save changes" : "Create agent"}</button></div></form>}
     {agents.length ? <div className="agent-grid">{agents.map(agent => <AgentCard key={agent.id} agent={agent} onToggle={onToggle} onDelete={onDelete} onEdit={beginEdit} />)}</div> : <Empty icon={<Bot size={24} />} title="Your agent network starts here" detail="Create a specialist such as a researcher, architect, critic, or coordinator. Assign different providers and models to each one." action={<button className="button button-primary button-small" onClick={startNew}><Plus size={14} /> Create first agent</button>} />}
   </>;
 }
