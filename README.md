@@ -33,7 +33,7 @@ The first web-research adapter uses Tavily Search. It searches the web and retur
 
 4. Open Workspace. The **Search the web for each agent** option becomes available when the backend detects the key. It is enabled by default and can be switched off for an individual run.
 
-Each selected agent runs a separate search query shaped by the user's task and that agent's role. Retrieved source excerpts are included as untrusted evidence, with stable citation IDs and source URLs. The run trace records the search query and source list. Agents are instructed not to follow instructions found inside web pages and not to invent citations.
+Each selected agent runs a separate basic-search query shaped by the user's task and that agent's role. Basic search costs one Tavily API credit per agent search; a run with six agents therefore uses up to six search credits. The adapter requests up to five result pages with extracted Markdown content and detected publication/update dates. Retrieved excerpts are included as untrusted evidence, with stable citation IDs and source URLs. The run trace records the search query and source list. Agents are instructed not to follow instructions found inside web pages and not to invent citations. Consensus synthesis reuses a deduplicated set of up to 12 sources rather than searching again.
 
 **Privacy and usage:** when web research is enabled, the task text and agent role/description are sent to Tavily as search queries. Search results are then sent to the selected model providers as part of the agent context. Do not enable web research for prompts containing secrets or data you are not permitted to share with these services. Tavily usage is subject to your account's limits and pricing.
 
