@@ -142,3 +142,16 @@ def test_web_evidence_and_agent_context_share_the_global_budget():
     assert "[BEGIN CONTRIBUTION 1 FROM Reviewer]" in content
     assert "[BEGIN WEB SOURCE researcher-S1]" in content
     assert "contribution truncated" in content or "web source excerpt truncated" in content
+
+
+
+def test_web_search_status_without_sources_is_not_labelled_as_evidence():
+    content = _user_content(
+        "Review the proposal.",
+        [],
+        web_search_status="Web search was disabled for this run.",
+    )
+
+    assert "## Web research status" in content
+    assert "Web search was disabled for this run." in content
+    assert "## Retrieved web evidence" not in content
