@@ -237,6 +237,9 @@ input::placeholder, textarea::placeholder { color: #586881; }
 .trace-title { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .trace-title strong { font-size: 11px; }
 .trace-title > span { color: #71819a; font: 9px "DM Mono", monospace; }
+.trace-input { margin-top: 8px; }
+.trace-input summary { color: #8495b0; font-size: 9px; cursor: pointer; }
+.trace-input pre { max-height: 180px; overflow: auto; margin: 7px 0 0; padding: 9px; color: #aab8ce; border: 1px solid rgba(143,164,201,.1); border-radius: 7px; background: rgba(6,12,22,.38); font: 9px/1.55 "DM Mono", monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
 .trace-content p { margin: 8px 0 5px; color: #aab8ce; font-size: 10px; line-height: 1.6; white-space: pre-wrap; }
 .trace-content > small { color: #697b94; font: 9px "DM Mono", monospace; }
 .trace-content .trace-error { color: #ff9ba7; }
