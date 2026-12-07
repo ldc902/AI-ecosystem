@@ -127,7 +127,7 @@ class AgentOrchestrator:
                     async with self._web_semaphore:
                         research_result = await self.web_searcher.search(
                             web_query,
-                            source_prefix=agent.name,
+                            source_prefix=f"{agent.name[:14]}-{agent.id[:8]}",
                         )
                     web_evidence = research_result.sources
                     all_web_sources.extend(web_evidence)
