@@ -61,15 +61,15 @@ function ProviderCard({ provider, onSave, onDelete }: {
   </div>;
 }
 
-function AgentCard({ agent, providerName, isEditing, onToggle, onDelete, onEdit }: {
-  agent: Agent; providerName?: string; isEditing: boolean; onToggle: (agent: Agent) => void; onDelete: (id: string) => void; onEdit: (agent: Agent) => void;
+function AgentCard({ agent, providerName, onToggle, onDelete, onEdit }: {
+  agent: Agent; providerName?: string; onToggle: (agent: Agent) => void; onDelete: (id: string) => void; onEdit: (agent: Agent) => void;
 }) {
   const [providerPrefix, ...modelParts] = agent.model.split("/");
   const modelId = modelParts.join("/");
   return <div className="agent-card">
     <div className="agent-card-top"><div className="agent-avatar"><Bot size={20} /></div><Status good={agent.enabled}>{agent.enabled ? "Active" : "Paused"}</Status></div>
     <h3>{agent.name}</h3><div className="agent-role">{agent.role}</div><p>{agent.description || "No description added yet."}</p>
-    {!isEditing && <div className="model-chip"><Cpu size={13} /><span><small>PROVIDER</small><strong>{providerName ?? providerPrefix} ({providerPrefix})</strong></span><span><small>MODEL ID</small><strong>{modelId}</strong></span></div>}
+    <div className="model-chip"><Cpu size={13} /><span><small>PROVIDER</small><strong>{providerName ?? providerPrefix} ({providerPrefix})</strong></span><span><small>MODEL ID</small><strong>{modelId}</strong></span></div>
     <div className="agent-card-foot"><div className="agent-card-actions"><button className="text-button" onClick={() => onEdit(agent)}>Edit</button><button className="text-button" onClick={() => onToggle(agent)}>{agent.enabled ? "Pause agent" : "Enable agent"}</button></div><button className="icon-button danger" onClick={() => onDelete(agent.id)} aria-label="Delete agent"><Trash2 size={16} /></button></div>
   </div>;
 }
@@ -413,7 +413,7 @@ function AgentsPage({ agents, providers, onSaveKey, onCreated, onToggle, onDelet
       </form>
     </div>}
     {open && <form className="panel agent-form" onSubmit={submit}><div className="panel-heading"><div><div className="eyebrow">{editingId ? "EDIT SPECIALIST" : "NEW SPECIALIST"}</div><h2>{editingId ? "Update agent" : "Define an agent"}</h2></div><button type="button" className="icon-button" onClick={closeForm} aria-label="Close agent form"><X size={17} /></button></div><div className="form-grid"><div><label className="field-label">Agent name</label><input required value={name} onChange={event => setName(event.target.value)} /></div><div><label className="field-label">Specialist role</label><input required value={role} onChange={event => setRole(event.target.value)} /></div><div><label className="field-label">Provider</label><select required value={providerType} onChange={event => setProviderType(event.target.value)}>{providers.map(provider => <option key={provider.id} value={provider.provider_type}>{provider.name} ({provider.provider_type})</option>)}</select><small>Choose the service that hosts the model.</small></div><div><label className="field-label">Model ID</label><input required value={modelId} onChange={event => setModelId(event.target.value)} placeholder="openai/gpt-oss-120b" /><small>Enter the provider's model ID only, exactly as documented.</small></div><div className="span-two model-preview"><span>Final model identifier</span><code>{providerType || "provider"}/{modelId.trim() || "model-name"}</code><small>Provider prefix is added automatically.</small></div><div className="span-two"><label className="field-label">Short description</label><input value={description} onChange={event => setDescription(event.target.value)} /></div><div className="span-two"><label className="field-label">System instructions</label><textarea required rows={4} value={systemPrompt} onChange={event => setSystemPrompt(event.target.value)} /></div></div>{error && <div className="inline-error">{error}</div>}<div className="form-footer"><span>Specialist instructions shape every task this agent receives.</span><button className="button button-primary button-small" disabled={creating}>{creating ? <LoaderCircle className="spin" size={14} /> : <Check size={14} />} {editingId ? "Save changes" : "Create agent"}</button></div></form>}
-    {agents.length ? <div className="agent-grid">{agents.map(agent => <AgentCard key={agent.id} agent={agent} providerName={providers.find(provider => provider.provider_type === agent.model.split("/", 1)[0])?.name} isEditing={editingId === agent.id} onToggle={onToggle} onDelete={onDelete} onEdit={beginEdit} />)}</div> : <Empty icon={<Bot size={24} />} title="Your agent network starts here" detail="Create a specialist such as a researcher, architect, critic, or coordinator. Assign different providers and models to each one." action={<button className="button button-primary button-small" onClick={startNew}><Plus size={14} /> Create first agent</button>} />}
+    {!editingId && (agents.length ? <div className="agent-grid">{agents.map(agent => <AgentCard key={agent.id} agent={agent} providerName={providers.find(provider => provider.provider_type === agent.model.split("/", 1)[0])?.name} onToggle={onToggle} onDelete={onDelete} onEdit={beginEdit} />)}</div> : <Empty icon={<Bot size={24} />} title="Your agent network starts here" detail="Create a specialist such as a researcher, architect, critic, or coordinator. Assign different providers and models to each one." action={<button className="button button-primary button-small" onClick={startNew}><Plus size={14} /> Create first agent</button>} />)}
   </>;
 }
 
