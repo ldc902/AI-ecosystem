@@ -49,6 +49,19 @@ async def seed_providers() -> None:
             provider.provider_type: provider
             for provider in (await session.scalars(select(Provider))).all()
         }
+
+        # Remove the accidental placeholder provider shown as
+        # "Custom OpenAI-compatible". Keep it only if an Agent still uses it.
+        accidental_custom_provider = existing.get("custom_openai")
+        if accidental_custom_provider:
+            assigned_agent_id = await session.scalar(
+                select(Agent.id)
+                .where(Agent.model.startswith("custom_openai/"))
+                .limit(1)
+            )
+            if assigned_agent_id is None:
+                await session.delete(accidental_custom_provider)
+
         for provider_type, name, api_base in DEFAULT_PROVIDERS:
             effective_api_base = api_base or (
                 settings.ollama_base_url if provider_type == "ollama" else None
