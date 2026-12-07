@@ -78,7 +78,7 @@ def test_sequential_passes_previous_outputs_as_context():
             await session.commit()
             run = await AgentOrchestrator(llm).execute(
                 session,
-                RunCreate(prompt="Review the proposal", strategy="sequential", agent_ids=["agent-1", "agent-2"]),
+                RunCreate(prompt="Review the proposal", strategy="sequential", agent_ids=["agent-1", "agent-2"], web_search=False),
             )
             assert run.status == "completed"
             assert run.result == "Answer from Reviewer"
@@ -108,6 +108,7 @@ def test_parallel_agents_do_not_receive_each_others_outputs():
                     prompt="Compare the proposal",
                     strategy="parallel",
                     agent_ids=["agent-1", "agent-2"],
+                    web_search=False,
                 ),
             )
             assert run.status == "completed"
@@ -256,6 +257,7 @@ def test_requested_agent_order_is_preserved_for_sequential_runs():
                     prompt="Review the proposal",
                     strategy="sequential",
                     agent_ids=["agent-2", "agent-1"],
+                    web_search=False,
                 ),
             )
             assert [call["agent"] for call in llm.calls] == ["Reviewer", "Researcher"]
@@ -277,7 +279,7 @@ def test_consensus_keeps_independent_answers_if_synthesis_fails():
             await session.commit()
             run = await AgentOrchestrator(llm).execute(
                 session,
-                RunCreate(prompt="Compare the options", strategy="consensus", agent_ids=["agent-1", "agent-2"]),
+                RunCreate(prompt="Compare the options", strategy="consensus", agent_ids=["agent-1", "agent-2"], web_search=False),
             )
             assert run.status == "partial"
             assert "Answer from Researcher" in run.result
@@ -310,7 +312,7 @@ def test_cancelled_run_is_marked_terminal_instead_of_stuck_running():
             task = asyncio.create_task(
                 AgentOrchestrator(llm).execute(
                     session,
-                    RunCreate(prompt="Do a slow task", strategy="parallel", agent_ids=["agent-1"]),
+                    RunCreate(prompt="Do a slow task", strategy="parallel", agent_ids=["agent-1"], web_search=False),
                 )
             )
             await llm.started.wait()
