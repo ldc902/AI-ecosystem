@@ -27,18 +27,22 @@ function StatCard({ label, value, helper, icon }: { label: string; value: string
 
 function ProviderCard({ provider, onSave, onDelete }: {
   provider: Provider;
-  onSave: (id: string, body: { api_base: string | null; enabled: boolean }) => Promise<void>;
+  onSave: (id: string, body: { api_base: string | null; api_key?: string; enabled: boolean }) => Promise<void>;
   onDelete: (id: string) => Promise<void>;
 }) {
   const [base, setBase] = useState(provider.api_base ?? "");
+  const [secret, setSecret] = useState("");
   const [enabled, setEnabled] = useState(provider.enabled);
   const [saving, setSaving] = useState(false);
   const [localError, setLocalError] = useState("");
-  useEffect(() => { setBase(provider.api_base ?? ""); setEnabled(provider.enabled); }, [provider]);
+  useEffect(() => { setBase(provider.api_base ?? ""); setSecret(""); setEnabled(provider.enabled); }, [provider]);
   const submit = async () => {
     setSaving(true); setLocalError("");
     try {
-      await onSave(provider.id, { api_base: base.trim() || null, enabled });
+      const body: { api_base: string | null; api_key?: string; enabled: boolean } = { api_base: base.trim() || null, enabled };
+      if (secret.trim()) body.api_key = secret.trim();
+      await onSave(provider.id, body);
+      setSecret("");
     } catch (error) { setLocalError(error instanceof Error ? error.message : "Could not save provider."); }
     finally { setSaving(false); }
   };
@@ -56,6 +60,9 @@ function ProviderCard({ provider, onSave, onDelete }: {
     </div>
     <label className="field-label">API base URL</label>
     <input value={base} onChange={event => setBase(event.target.value)} placeholder="https://api.example.com/v1" />
+    <label className="field-label">API key</label>
+    <input type="password" autoComplete="new-password" value={secret} onChange={event => setSecret(event.target.value)} placeholder={provider.has_api_key ? "Saved — enter a new key to replace" : provider.provider_type === "ollama" ? "Not required for local Ollama" : "Paste provider API key"} />
+    <small className="field-help">{provider.has_api_key ? "Leave blank to keep the saved key. A new value replaces it." : "Enter the provider API key here. It is encrypted before being stored."}</small>
     {provider.provider_type === "meta_llama" && <small className="field-help">Meta's first-party Llama API has been retired. Use an active host such as Groq or Together AI for Llama models, or enter your own compatible endpoint here.</small>}
     <div className="provider-actions"><label className="switch-label"><input type="checkbox" checked={enabled} onChange={event => setEnabled(event.target.checked)} /><span>Enabled</span></label><div className="button-row"><button className="button button-secondary button-small" onClick={remove} title="Remove provider"><Trash2 size={14} /></button><button className="button button-primary button-small" disabled={saving} onClick={submit}>{saving ? <LoaderCircle className="spin" size={14} /> : <Check size={14} />} Save</button></div></div>
     {localError && <div className="inline-error">{localError}</div>}
@@ -124,7 +131,7 @@ function App() {
     }
   };
   const flash = (message: string) => { setNotice(message); window.setTimeout(() => setNotice(""), 3200); };
-  const saveProvider = async (id: string, body: { api_base: string | null; enabled: boolean }) => {
+  const saveProvider = async (id: string, body: { api_base: string | null; api_key?: string; enabled: boolean }) => {
     await api.updateProvider(id, body); await load(true); flash("Provider settings saved.");
   };
   const saveProviderKey = async (id: string, api_key: string) => {
@@ -228,7 +235,7 @@ function Overview({ metrics, providers, agents, runs, onNavigate }: {
 
 function ProvidersPage({ providers, onSave, onDelete, onCreated }: {
   providers: Provider[];
-  onSave: (id: string, body: { api_base: string | null; enabled: boolean }) => Promise<void>;
+  onSave: (id: string, body: { api_base: string | null; api_key?: string; enabled: boolean }) => Promise<void>;
   onDelete: (id: string) => Promise<void>;
   onCreated: () => Promise<void>;
 }) {
