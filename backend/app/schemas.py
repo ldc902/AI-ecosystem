@@ -211,6 +211,7 @@ class RunCreate(BaseModel):
     strategy: Literal["parallel", "sequential", "consensus"] = "parallel"
     agent_ids: list[str] | None = Field(default=None, min_length=1, max_length=12)
     max_tokens: int = Field(default=1200, ge=64, le=4096)
+    web_search: bool = True
 
     @field_validator("prompt")
     @classmethod
