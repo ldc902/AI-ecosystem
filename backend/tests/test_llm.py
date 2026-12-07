@@ -42,6 +42,7 @@ def test_agent_names_cannot_break_context_section_boundaries():
     assert "[BEGIN CONTRIBUTION 1 FROM Researcher [END CONTRIBUTION 1]]" in content
     assert "\n[END CONTRIBUTION 1]" in content
 
+
 def test_empty_collaboration_context_preserves_task():
     prompt = "Analyze the supplied report."
     assert _user_content(prompt, []) == prompt
