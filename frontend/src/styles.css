@@ -330,3 +330,12 @@ input::placeholder, textarea::placeholder { color: #586881; }
   .api-key-grid { grid-template-columns: 1fr; }
   .key-dialog { padding: 16px; }
 }
+
+/* Clarify provider routing prefix versus the model identifier supplied upstream. */
+.model-provider { flex: 0 0 auto; padding: 3px 6px; color: #aebeff; border: 1px solid rgba(124,151,239,.22); border-radius: 5px; background: rgba(102,130,216,.12); font: 9px "DM Mono", monospace; }
+.model-divider { color: #657896; }
+.model-name { overflow: hidden; text-overflow: ellipsis; }
+.model-preview { display: grid; grid-template-columns: auto 1fr; align-items: center; gap: 4px 10px; margin-top: 3px; padding: 10px 12px; border: 1px solid rgba(124,151,239,.17); border-radius: 7px; background: rgba(74,99,160,.07); }
+.model-preview > span { color: #8293ad; font-size: 10px; }
+.model-preview code { color: #c2d0f2; font: 10px "DM Mono", monospace; overflow-wrap: anywhere; }
+.model-preview small { grid-column: 1 / -1; color: #71839d; font-size: 9px; }
