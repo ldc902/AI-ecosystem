@@ -56,6 +56,7 @@ function ProviderCard({ provider, onSave, onDelete }: {
     </div>
     <label className="field-label">API base URL</label>
     <input value={base} onChange={event => setBase(event.target.value)} placeholder="https://api.example.com/v1" />
+    {provider.provider_type === "meta_llama" && <small className="field-help">Meta's first-party Llama API has been retired. Use an active host such as Groq or Together AI for Llama models, or enter your own compatible endpoint here.</small>}
     <div className="provider-actions"><label className="switch-label"><input type="checkbox" checked={enabled} onChange={event => setEnabled(event.target.checked)} /><span>Enabled</span></label><div className="button-row"><button className="button button-secondary button-small" onClick={remove} title="Remove provider"><Trash2 size={14} /></button><button className="button button-primary button-small" disabled={saving} onClick={submit}>{saving ? <LoaderCircle className="spin" size={14} /> : <Check size={14} />} Save</button></div></div>
     {localError && <div className="inline-error">{localError}</div>}
   </div>;
