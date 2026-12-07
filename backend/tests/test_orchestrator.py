@@ -165,13 +165,13 @@ def test_each_agent_runs_a_role_focused_search_and_receives_its_sources():
             )
             assert run.status == "completed"
             assert len(searcher.queries) == 2
-            assert searcher.queries[0][1] == "Researcher"
-            assert searcher.queries[1][1] == "Reviewer"
+            assert searcher.queries[0][1] == "Researcher-agent-1"
+            assert searcher.queries[1][1] == "Reviewer-agent-2"
             assert "Specialist research focus: Research" in searcher.queries[0][0]
             assert "Specialist research focus: Review" in searcher.queries[1][0]
             assert [call["web_evidence"][0].source_id for call in llm.calls] == [
-                "researcher-S1",
-                "reviewer-S1",
+                "researcher-agent-1-S1",
+                "reviewer-agent-2-S1",
             ]
             researcher_step = next(step for step in run.steps if step.agent_name == "Researcher")
             assert "https://example.org/researcher" in researcher_step.input_summary
@@ -204,8 +204,8 @@ def test_consensus_synthesis_receives_sources_collected_by_agents():
             assert run.status == "completed"
             synthesis_call = next(call for call in llm.calls if call["is_synthesis"])
             assert {source.source_id for source in synthesis_call["web_evidence"]} == {
-                "researcher-S1",
-                "reviewer-S1",
+                "researcher-agent-1-S1",
+                "reviewer-agent-2-S1",
             }
             assert "no additional search was run" in synthesis_call["web_search_status"]
         await engine.dispose()
