@@ -44,6 +44,11 @@ export type Run = {
   steps: AgentExecution[];
 };
 
+export type Capabilities = {
+  web_search_configured: boolean;
+  web_search_provider: string;
+};
+
 export type Metrics = {
   providers: number;
   configured_providers: number;
@@ -92,6 +97,7 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
 
 export const api = {
   health: () => request<{ status: string; database: string; service: string; version: string }>("/health"),
+  capabilities: () => request<Capabilities>("/capabilities"),
   metrics: () => request<Metrics>("/metrics"),
   providers: () => request<Provider[]>("/providers"),
   providerApiKey: (id: string) => request<{ api_key: string }>("/providers/" + id + "/api-key"),
@@ -107,6 +113,6 @@ export const api = {
     request<Agent>("/agents/" + id, { method: "PUT", body: JSON.stringify(body) }),
   deleteAgent: (id: string) => request<void>("/agents/" + id, { method: "DELETE" }),
   runs: () => request<Run[]>("/runs?limit=40"),
-  run: (body: { prompt: string; strategy: string; agent_ids: string[]; max_tokens: number }) =>
+  run: (body: { prompt: string; strategy: string; agent_ids: string[]; max_tokens: number; web_search: boolean }) =>
     request<Run>("/runs", { method: "POST", body: JSON.stringify(body) })
 };
