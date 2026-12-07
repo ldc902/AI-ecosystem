@@ -187,11 +187,19 @@ async def create_provider(payload: ProviderCreate, session: AsyncSession = Depen
             detail="A provider with this model prefix already exists.",
         )
 
+    encrypted = None
+    if payload.api_key:
+        try:
+            encrypted = encrypt_secret(payload.api_key)
+        except RuntimeError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+
     provider = Provider(
         id=str(uuid4()),
         provider_type=payload.provider_type,
         name=payload.name,
         api_base=payload.api_base,
+        api_key_encrypted=encrypted,
         enabled=payload.enabled,
     )
     session.add(provider)
