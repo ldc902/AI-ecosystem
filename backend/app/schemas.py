@@ -48,7 +48,7 @@ def _validate_model_identifier(value: str) -> str:
     cleaned = value.strip()
     prefix, separator, model_name = cleaned.partition("/")
     if not separator or not PROVIDER_PREFIX_PATTERN.fullmatch(prefix) or not model_name.strip():
-        raise ValueError("Use the LiteLLM model format provider/model-name with a lowercase provider prefix.")
+        raise ValueError("Use provider-prefix/model-id with a lowercase provider prefix; the model ID may itself contain slashes.")
     return cleaned
 
 
