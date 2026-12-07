@@ -319,10 +319,10 @@ function AgentsPage({ agents, providers, onSaveKey, onCreated, onToggle, onDelet
   const [editingId, setEditingId] = useState<string | null>(null);
   const [name, setName] = useState("Research analyst");
   const [role, setRole] = useState("Research");
-  const [description, setDescription] = useState("Finds key facts, evaluates evidence, and identifies open questions.");
+  const [description, setDescription] = useState("");
   const [providerType, setProviderType] = useState("openai");
   const [modelId, setModelId] = useState("");
-  const [systemPrompt, setSystemPrompt] = useState("You are a careful research analyst. Separate verified facts from assumptions, state uncertainty, and provide a structured answer.");
+  const [systemPrompt, setSystemPrompt] = useState("");
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState("");
   const [keyDialogProvider, setKeyDialogProvider] = useState<Provider | null>(null);
@@ -345,10 +345,10 @@ function AgentsPage({ agents, providers, onSaveKey, onCreated, onToggle, onDelet
     setEditingId(null);
     setName("Research analyst");
     setRole("Research");
-    setDescription("Finds key facts, evaluates evidence, and identifies open questions.");
+    setDescription("");
     setProviderType(providers.find(provider => provider.provider_type === "openai")?.provider_type ?? providers[0]?.provider_type ?? "openai");
     setModelId("");
-    setSystemPrompt("You are a careful research analyst. Separate verified facts from assumptions, state uncertainty, and provide a structured answer.");
+    setSystemPrompt("");
     setError("");
     setOpen(true);
   };
