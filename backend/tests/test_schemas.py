@@ -1,0 +1,68 @@
+import pytest
+from pydantic import ValidationError
+
+from app.schemas import AgentCreate, AgentUpdate, ProviderCreate, ProviderUpdate, RunCreate
+
+
+def test_agent_requires_provider_prefixed_model():
+    with pytest.raises(ValidationError):
+        AgentCreate(name="Analyst", role="Research", model="gpt-4o", system_prompt="You are a careful analyst.")
+
+
+def test_agent_model_identifier_is_trimmed():
+    agent = AgentCreate(
+        name=" Analyst ",
+        role=" Research ",
+        model=" groq/llama-3.3-70b-versatile ",
+        system_prompt=" You are a careful analyst. ",
+    )
+    assert agent.name == "Analyst"
+    assert agent.role == "Research"
+    assert agent.model == "groq/llama-3.3-70b-versatile"
+
+
+def test_update_rejects_null_for_required_database_fields():
+    with pytest.raises(ValidationError):
+        AgentUpdate(name=None)
+    with pytest.raises(ValidationError):
+        ProviderUpdate(enabled=None)
+
+
+def test_provider_base_must_be_http_url_without_embedded_credentials():
+    with pytest.raises(ValidationError):
+        ProviderCreate(name="Custom API", provider_type="custom_api", api_base="file:///tmp/model")
+    with pytest.raises(ValidationError):
+        ProviderCreate(
+            name="Custom API",
+            provider_type="custom_api",
+            api_base="https://user:password@example.com/v1",
+        )
+    with pytest.raises(ValidationError):
+        ProviderCreate(
+            name="Custom API",
+            provider_type="custom_api",
+            api_base="https://example.com/v1?api_key=secret",
+        )
+
+
+def test_provider_api_key_can_be_cleared_but_not_updated_ambiguously():
+    assert ProviderUpdate(clear_api_key=True).clear_api_key is True
+    with pytest.raises(ValidationError):
+        ProviderUpdate(api_key="new-secret", clear_api_key=True)
+    with pytest.raises(ValidationError):
+        ProviderUpdate(api_key="   ")
+
+
+def test_run_defaults_to_parallel_strategy():
+    run = RunCreate(prompt="Compare two architecture options.")
+    assert run.strategy == "parallel"
+    assert run.max_tokens == 1200
+
+
+def test_blank_prompts_and_duplicate_agents_are_rejected():
+    with pytest.raises(ValidationError):
+        RunCreate(prompt="   ")
+    with pytest.raises(ValidationError):
+        RunCreate(prompt="Do work", agent_ids=["agent-1", "agent-1"])
+    with pytest.raises(ValidationError):
+        RunCreate(prompt="Do work", agent_ids=["agent-1", "   "])

@@ -1,0 +1,111 @@
+export type Provider = {
+  id: string;
+  provider_type: string;
+  name: string;
+  api_base: string | null;
+  enabled: boolean;
+  has_api_key: boolean;
+  created_at: string;
+};
+
+export type Agent = {
+  id: string;
+  name: string;
+  role: string;
+  description: string;
+  model: string;
+  system_prompt: string;
+  enabled: boolean;
+  created_at: string;
+};
+
+export type AgentExecution = {
+  id: string;
+  agent_id: string | null;
+  agent_name: string;
+  model: string;
+  phase: string;
+  status: string;
+  input_summary: string;
+  output: string | null;
+  error: string | null;
+  duration_ms: number;
+  created_at: string;
+};
+
+export type Run = {
+  id: string;
+  prompt: string;
+  strategy: string;
+  status: string;
+  result: string | null;
+  created_at: string;
+  completed_at: string | null;
+  steps: AgentExecution[];
+};
+
+export type Metrics = {
+  providers: number;
+  configured_providers: number;
+  agents: number;
+  runs: number;
+};
+
+const TOKEN_KEY = "ai-ecosystem-app-key";
+
+export function saveAppKey(value: string) {
+  if (value.trim()) sessionStorage.setItem(TOKEN_KEY, value.trim());
+  else sessionStorage.removeItem(TOKEN_KEY);
+}
+
+export function getAppKey() {
+  return sessionStorage.getItem(TOKEN_KEY) ?? "";
+}
+
+async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const headers = new Headers(init.headers);
+  if (init.body && !(init.body instanceof FormData)) headers.set("Content-Type", "application/json");
+  const token = getAppKey();
+  if (token) headers.set("Authorization", "Bearer " + token);
+
+  const response = await fetch("/api/v1" + path, { ...init, headers });
+  if (!response.ok) {
+    let message = "Request failed (" + response.status + ")";
+    try {
+      const body = await response.json();
+      const detail = body?.detail;
+      if (typeof detail === "string") message = detail;
+      else if (Array.isArray(detail)) {
+        message = detail.map((item) => {
+          const field = Array.isArray(item.loc) ? item.loc.filter((part: unknown) => part !== "body").join(".") : "";
+          return field ? field + ": " + item.msg : item.msg;
+        }).join(" ");
+      } else if (typeof body?.message === "string") message = body.message;
+    } catch {
+      // Keep the HTTP status as the diagnostic when the response is not JSON.
+    }
+    throw new Error(message);
+  }
+  if (response.status === 204) return undefined as T;
+  return response.json() as Promise<T>;
+}
+
+export const api = {
+  health: () => request<{ status: string; database: string; service: string; version: string }>("/health"),
+  metrics: () => request<Metrics>("/metrics"),
+  providers: () => request<Provider[]>("/providers"),
+  updateProvider: (id: string, body: { api_base?: string | null; api_key?: string; clear_api_key?: boolean; enabled?: boolean }) =>
+    request<Provider>("/providers/" + id, { method: "PUT", body: JSON.stringify(body) }),
+  createProvider: (body: { name: string; provider_type: string; api_base?: string | null; api_key?: string }) =>
+    request<Provider>("/providers", { method: "POST", body: JSON.stringify(body) }),
+  deleteProvider: (id: string) => request<void>("/providers/" + id, { method: "DELETE" }),
+  agents: () => request<Agent[]>("/agents"),
+  createAgent: (body: Omit<Agent, "id" | "created_at">) =>
+    request<Agent>("/agents", { method: "POST", body: JSON.stringify(body) }),
+  updateAgent: (id: string, body: Partial<Agent>) =>
+    request<Agent>("/agents/" + id, { method: "PUT", body: JSON.stringify(body) }),
+  deleteAgent: (id: string) => request<void>("/agents/" + id, { method: "DELETE" }),
+  runs: () => request<Run[]>("/runs?limit=40"),
+  run: (body: { prompt: string; strategy: string; agent_ids: string[]; max_tokens: number }) =>
+    request<Run>("/runs", { method: "POST", body: JSON.stringify(body) })
+};

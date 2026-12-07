@@ -1,0 +1,367 @@
+from contextlib import asynccontextmanager
+from datetime import datetime, timezone
+from uuid import uuid4
+
+from fastapi import Depends, FastAPI, HTTPException, Request, Response
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+from sqlalchemy import func, select, text
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
+
+from app.config import settings
+from app.database import SessionLocal, engine, get_session
+from app.models import Agent, Base, Provider, RunRecord
+from app.orchestrator import AgentOrchestrator
+from app.schemas import (
+    AgentCreate,
+    AgentOut,
+    AgentUpdate,
+    ProviderCreate,
+    ProviderOut,
+    ProviderUpdate,
+    RunCreate,
+    RunOut,
+)
+from app.security import constant_time_equal, encrypt_secret
+
+
+DEFAULT_PROVIDERS = [
+    ("openai", "OpenAI", "https://api.openai.com/v1"),
+    ("groq", "Groq", "https://api.groq.com/openai/v1"),
+    ("deepseek", "DeepSeek", "https://api.deepseek.com"),
+    ("ollama", "Ollama (local)", None),
+    ("meta", "Meta", None),
+    ("meta_llama", "Meta Llama", None),
+    ("together_ai", "Together AI", "https://api.together.xyz/v1"),
+    ("anthropic", "Anthropic", None),
+]
+
+orchestrator = AgentOrchestrator()
+
+
+async def seed_providers() -> None:
+    async with SessionLocal() as session:
+        existing = set((await session.scalars(select(Provider.provider_type))).all())
+        for provider_type, name, api_base in DEFAULT_PROVIDERS:
+            if provider_type in existing:
+                continue
+            session.add(
+                Provider(
+                    id=str(uuid4()),
+                    provider_type=provider_type,
+                    name=name,
+                    api_base=api_base or (
+                        settings.ollama_base_url if provider_type == "ollama" else None
+                    ),
+                    enabled=True,
+                )
+            )
+        await session.commit()
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    settings.validate_production()
+    if settings.app_env != "production":
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+    await seed_providers()
+    yield
+    await engine.dispose()
+
+
+app = FastAPI(
+    title="AI Ecosystem API",
+    description="A provider-neutral multi-agent orchestration platform.",
+    version="0.2.0",
+    lifespan=lifespan,
+)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=settings.allowed_origins,
+    allow_credentials=False,
+    allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type"],
+)
+
+
+@app.middleware("http")
+async def require_application_key(request: Request, call_next):
+    # CORS preflight requests must reach CORSMiddleware without an application token.
+    if request.method == "OPTIONS":
+        return await call_next(request)
+
+    protected = (
+        request.url.path.startswith("/api/v1/")
+        and request.url.path != "/api/v1/health"
+    )
+    if protected and settings.app_api_key:
+        supplied = request.headers.get("authorization", "")
+        token = supplied[7:].strip() if supplied.lower().startswith("bearer ") else ""
+        if not token or not constant_time_equal(token, settings.app_api_key):
+            return JSONResponse(
+                status_code=401,
+                content={"detail": "A valid application API key is required."},
+            )
+
+    response = await call_next(request)
+    if request.url.path.startswith("/api/"):
+        response.headers["Cache-Control"] = "no-store"
+        response.headers["Pragma"] = "no-cache"
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    response.headers["X-Frame-Options"] = "DENY"
+    return response
+
+
+def provider_output(provider: Provider) -> ProviderOut:
+    return ProviderOut(
+        id=provider.id,
+        provider_type=provider.provider_type,
+        name=provider.name,
+        api_base=provider.api_base,
+        enabled=provider.enabled,
+        has_api_key=bool(provider.api_key_encrypted),
+        created_at=provider.created_at,
+    )
+
+
+async def require_provider_for_model(model: str, session: AsyncSession) -> None:
+    provider_prefix = model.split("/", 1)[0]
+    provider_id = await session.scalar(
+        select(Provider.id).where(Provider.provider_type == provider_prefix)
+    )
+    if provider_id is None:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Provider prefix '{provider_prefix}' is not configured. Add the provider before saving this agent.",
+        )
+
+
+@app.get("/api/v1/health")
+async def health(session: AsyncSession = Depends(get_session)):
+    try:
+        await session.execute(text("SELECT 1"))
+    except SQLAlchemyError as exc:
+        raise HTTPException(status_code=503, detail="Database is unavailable.") from exc
+    return {
+        "status": "ok",
+        "database": "ok",
+        "service": "ai-ecosystem-api",
+        "version": "0.2.0",
+    }
+
+
+@app.get("/api/v1/providers", response_model=list[ProviderOut])
+async def list_providers(session: AsyncSession = Depends(get_session)):
+    providers = (
+        await session.scalars(select(Provider).order_by(Provider.name.asc()))
+    ).all()
+    return [provider_output(item) for item in providers]
+
+
+@app.post("/api/v1/providers", response_model=ProviderOut, status_code=201)
+async def create_provider(payload: ProviderCreate, session: AsyncSession = Depends(get_session)):
+    existing = await session.scalar(
+        select(Provider).where(Provider.provider_type == payload.provider_type)
+    )
+    if existing:
+        raise HTTPException(
+            status_code=409,
+            detail="A provider with this model prefix already exists.",
+        )
+
+    encrypted = None
+    if payload.api_key:
+        try:
+            encrypted = encrypt_secret(payload.api_key)
+        except RuntimeError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+    provider = Provider(
+        id=str(uuid4()),
+        provider_type=payload.provider_type,
+        name=payload.name,
+        api_base=payload.api_base,
+        api_key_encrypted=encrypted,
+        enabled=payload.enabled,
+    )
+    session.add(provider)
+    try:
+        await session.commit()
+    except IntegrityError as exc:
+        await session.rollback()
+        raise HTTPException(
+            status_code=409,
+            detail="A provider with this model prefix already exists.",
+        ) from exc
+    await session.refresh(provider)
+    return provider_output(provider)
+
+
+@app.put("/api/v1/providers/{provider_id}", response_model=ProviderOut)
+async def update_provider(
+    provider_id: str,
+    payload: ProviderUpdate,
+    session: AsyncSession = Depends(get_session),
+):
+    provider = await session.get(Provider, provider_id)
+    if not provider:
+        raise HTTPException(status_code=404, detail="Provider not found.")
+
+    changes = payload.model_dump(exclude_unset=True)
+    secret = changes.pop("api_key", None)
+    clear_api_key = changes.pop("clear_api_key", False)
+    if clear_api_key:
+        provider.api_key_encrypted = None
+    elif secret is not None:
+        try:
+            provider.api_key_encrypted = encrypt_secret(secret)
+        except RuntimeError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+    for field, value in changes.items():
+        setattr(provider, field, value)
+    provider.updated_at = datetime.now(timezone.utc)
+    await session.commit()
+    await session.refresh(provider)
+    return provider_output(provider)
+
+
+@app.delete("/api/v1/providers/{provider_id}", status_code=204)
+async def delete_provider(provider_id: str, session: AsyncSession = Depends(get_session)):
+    provider = await session.get(Provider, provider_id)
+    if not provider:
+        raise HTTPException(status_code=404, detail="Provider not found.")
+
+    agents = list((await session.scalars(select(Agent))).all())
+    using_provider = [
+        agent.name
+        for agent in agents
+        if agent.model.partition("/")[0] == provider.provider_type
+    ]
+    if using_provider:
+        sample = ", ".join(using_provider[:5])
+        suffix = "…" if len(using_provider) > 5 else ""
+        raise HTTPException(
+            status_code=409,
+            detail=f"Cannot delete this provider while agents use it: {sample}{suffix}. Reassign or delete those agents first.",
+        )
+
+    await session.delete(provider)
+    await session.commit()
+    return Response(status_code=204)
+
+
+@app.get("/api/v1/agents", response_model=list[AgentOut])
+async def list_agents(session: AsyncSession = Depends(get_session)):
+    return list(
+        (
+            await session.scalars(
+                select(Agent).order_by(Agent.created_at.asc(), Agent.name.asc())
+            )
+        ).all()
+    )
+
+
+@app.post("/api/v1/agents", response_model=AgentOut, status_code=201)
+async def create_agent(payload: AgentCreate, session: AsyncSession = Depends(get_session)):
+    await require_provider_for_model(payload.model, session)
+    agent = Agent(id=str(uuid4()), **payload.model_dump())
+    session.add(agent)
+    await session.commit()
+    await session.refresh(agent)
+    return agent
+
+
+@app.put("/api/v1/agents/{agent_id}", response_model=AgentOut)
+async def update_agent(
+    agent_id: str,
+    payload: AgentUpdate,
+    session: AsyncSession = Depends(get_session),
+):
+    agent = await session.get(Agent, agent_id)
+    if not agent:
+        raise HTTPException(status_code=404, detail="Agent not found.")
+
+    changes = payload.model_dump(exclude_unset=True)
+    if "model" in changes:
+        await require_provider_for_model(changes["model"], session)
+    for field, value in changes.items():
+        setattr(agent, field, value)
+    agent.updated_at = datetime.now(timezone.utc)
+    await session.commit()
+    await session.refresh(agent)
+    return agent
+
+
+@app.delete("/api/v1/agents/{agent_id}", status_code=204)
+async def delete_agent(agent_id: str, session: AsyncSession = Depends(get_session)):
+    agent = await session.get(Agent, agent_id)
+    if not agent:
+        raise HTTPException(status_code=404, detail="Agent not found.")
+    await session.delete(agent)
+    await session.commit()
+    return Response(status_code=204)
+
+
+@app.post("/api/v1/runs", response_model=RunOut, status_code=201)
+async def create_run(payload: RunCreate, session: AsyncSession = Depends(get_session)):
+    try:
+        return await orchestrator.execute(session, payload)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@app.get("/api/v1/runs", response_model=list[RunOut])
+async def list_runs(limit: int = 20, session: AsyncSession = Depends(get_session)):
+    safe_limit = max(1, min(limit, 100))
+    runs = list(
+        (
+            await session.scalars(
+                select(RunRecord)
+                .options(selectinload(RunRecord.steps))
+                .order_by(RunRecord.created_at.desc())
+                .limit(safe_limit)
+            )
+        ).all()
+    )
+    return runs
+
+
+@app.get("/api/v1/runs/{run_id}", response_model=RunOut)
+async def get_run(run_id: str, session: AsyncSession = Depends(get_session)):
+    run = await session.scalar(
+        select(RunRecord)
+        .options(selectinload(RunRecord.steps))
+        .where(RunRecord.id == run_id)
+    )
+    if not run:
+        raise HTTPException(status_code=404, detail="Run not found.")
+    return run
+
+
+@app.get("/api/v1/metrics")
+async def metrics(session: AsyncSession = Depends(get_session)):
+    providers = await session.scalar(select(func.count()).select_from(Provider))
+    configured = await session.scalar(
+        select(func.count())
+        .select_from(Provider)
+        .where(
+            Provider.enabled.is_(True),
+            (Provider.api_key_encrypted.is_not(None))
+            | (Provider.provider_type == "ollama"),
+        )
+    )
+    agents = await session.scalar(select(func.count()).select_from(Agent))
+    runs = await session.scalar(select(func.count()).select_from(RunRecord))
+    return {
+        "providers": providers or 0,
+        "configured_providers": configured or 0,
+        "agents": agents or 0,
+        "runs": runs or 0,
+    }
