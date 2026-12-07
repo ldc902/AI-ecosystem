@@ -32,10 +32,12 @@ DEFAULT_PROVIDERS = [
     ("groq", "Groq", "https://api.groq.com/openai/v1"),
     ("deepseek", "DeepSeek", "https://api.deepseek.com"),
     ("ollama", "Ollama (local)", None),
-    ("meta", "Meta", None),
+    ("meta", "Meta", "https://api.meta.ai/v1"),
+    # Meta's first-party Llama API has been retired. Use an active host such
+    # as Groq or Together AI for Llama models instead of a stale Meta URL.
     ("meta_llama", "Meta Llama", None),
     ("together_ai", "Together AI", "https://api.together.xyz/v1"),
-    ("anthropic", "Anthropic", None),
+    ("anthropic", "Anthropic", "https://api.anthropic.com"),
 ]
 
 orchestrator = AgentOrchestrator()
@@ -43,18 +45,27 @@ orchestrator = AgentOrchestrator()
 
 async def seed_providers() -> None:
     async with SessionLocal() as session:
-        existing = set((await session.scalars(select(Provider.provider_type))).all())
+        existing = {
+            provider.provider_type: provider
+            for provider in (await session.scalars(select(Provider))).all()
+        }
         for provider_type, name, api_base in DEFAULT_PROVIDERS:
-            if provider_type in existing:
+            effective_api_base = api_base or (
+                settings.ollama_base_url if provider_type == "ollama" else None
+            )
+            existing_provider = existing.get(provider_type)
+            if existing_provider:
+                # Backfill newly-added standard endpoints for installations
+                # that were seeded before these defaults were defined.
+                if not existing_provider.api_base and effective_api_base:
+                    existing_provider.api_base = effective_api_base
                 continue
             session.add(
                 Provider(
                     id=str(uuid4()),
                     provider_type=provider_type,
                     name=name,
-                    api_base=api_base or (
-                        settings.ollama_base_url if provider_type == "ollama" else None
-                    ),
+                    api_base=effective_api_base,
                     enabled=True,
                 )
             )
