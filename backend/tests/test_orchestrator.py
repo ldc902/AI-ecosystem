@@ -79,10 +79,37 @@ def test_sequential_passes_previous_outputs_as_context():
             assert run.result == "Answer from Reviewer"
             assert llm.calls[1]["context"] == [("Researcher", "Answer from Researcher")]
             assert len(run.steps) == 2
+            reviewer_step = next(step for step in run.steps if step.agent_name == "Reviewer")
+            assert "Prior context from: Researcher" in reviewer_step.input_summary
         await engine.dispose()
 
     asyncio.run(scenario())
 
+
+
+def test_parallel_agents_do_not_receive_each_others_outputs():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        llm = StubLLM()
+        async with sessions() as session:
+            session.add_all(_create_agents())
+            await session.commit()
+            run = await AgentOrchestrator(llm).execute(
+                session,
+                RunCreate(
+                    prompt="Compare the proposal",
+                    strategy="parallel",
+                    agent_ids=["agent-1", "agent-2"],
+                ),
+            )
+            assert run.status == "completed"
+            assert [call["context"] for call in llm.calls] == [[], []]
+        await engine.dispose()
+
+    asyncio.run(scenario())
 
 def test_requested_agent_order_is_preserved_for_sequential_runs():
     async def scenario():
@@ -126,6 +153,7 @@ def test_consensus_keeps_independent_answers_if_synthesis_fails():
             assert run.status == "partial"
             assert "Answer from Researcher" in run.result
             assert "Answer from Reviewer" in run.result
+            assert llm.calls[-1]["context"] == [("Researcher", "Answer from Researcher"), ("Reviewer", "Answer from Reviewer")]
             assert any(step.status == "failed" for step in run.steps)
         await engine.dispose()
 
