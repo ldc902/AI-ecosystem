@@ -232,15 +232,15 @@ function ProvidersPage({ providers, onSave, onDelete, onCreated }: {
   onCreated: () => Promise<void>;
 }) {
   const [name, setName] = useState("");
-  const [prefix, setPrefix] = useState("");
+  const [secret, setSecret] = useState("");
   const [base, setBase] = useState("");
   const [adding, setAdding] = useState(false);
   const [error, setError] = useState("");
   const submit = async (event: FormEvent) => {
     event.preventDefault(); setAdding(true); setError("");
     try {
-      await api.createProvider({ name, provider_type: prefix.toLowerCase().replace(/[^a-z0-9_]/g, "_"), api_base: base || null });
-      setName(""); setPrefix(""); setBase(""); await onCreated();
+      await api.createProvider({ name, api_key: secret.trim() || undefined, api_base: base || null });
+      setName(""); setSecret(""); setBase(""); await onCreated();
     } catch (issue) { setError(issue instanceof Error ? issue.message : "Could not add provider."); }
     finally { setAdding(false); }
   };
@@ -248,7 +248,7 @@ function ProvidersPage({ providers, onSave, onDelete, onCreated }: {
     <PageTitle eyebrow="MODEL CONNECTIVITY" title="Providers" description="Configure the services that host models. Select one provider separately from its upstream model ID in Agent settings." />
     <div className="section-intro"><div><strong>{providers.length} provider adapters</strong><span>Choose a provider in Agent settings; provider prefixes are added automatically.</span></div><div className="legend"><Status good>Configured</Status><Status good={false}>Needs setup</Status></div></div>
     {providers.length ? <div className="provider-grid">{providers.map(provider => <ProviderCard key={provider.id} provider={provider} onSave={onSave} onDelete={onDelete} />)}</div> : <Empty icon={<Boxes size={24} />} title="No providers yet" detail="Add a provider endpoint to give agents access to a model." />}
-    <form className="panel add-provider" onSubmit={submit}><div className="panel-heading"><div><div className="eyebrow">EXTEND THE NETWORK</div><h2>Add a custom provider</h2></div><Plus size={19} /></div><p className="panel-description">For LiteLLM-supported services or an OpenAI-compatible endpoint. The provider prefix must be unique. API credentials are managed separately in API keys.</p><div className="form-grid three"><div><label className="field-label">Display name</label><input required minLength={2} value={name} onChange={event => setName(event.target.value)} placeholder="My inference server" /></div><div><label className="field-label">Provider prefix (technical ID)</label><input required pattern="[a-z][a-z0-9_]+" value={prefix} onChange={event => setPrefix(event.target.value)} placeholder="my_provider" /></div><div><label className="field-label">API base URL</label><input value={base} onChange={event => setBase(event.target.value)} placeholder="https://host/v1" /></div></div>{error && <div className="inline-error">{error}</div>}<div className="form-footer"><span>Provider prefix is added automatically before the model ID.</span><button className="button button-primary button-small" disabled={adding}>{adding ? <LoaderCircle className="spin" size={14} /> : <Plus size={14} />} Add provider</button></div></form>
+    <form className="panel add-provider" onSubmit={submit}><div className="panel-heading"><div><div className="eyebrow">EXTEND THE NETWORK</div><h2>Add a custom provider</h2></div><Plus size={19} /></div><p className="panel-description">For LiteLLM-supported services or an OpenAI-compatible endpoint. The provider prefix is generated from the display name. You can manage saved credentials in API keys.</p><div className="form-grid three"><div><label className="field-label">Display name</label><input required minLength={2} value={name} onChange={event => setName(event.target.value)} placeholder="Groq" /></div><div><label className="field-label">API key</label><input type="password" autoComplete="new-password" value={secret} onChange={event => setSecret(event.target.value)} placeholder="Paste provider API key" /></div><div><label className="field-label">API base URL</label><input value={base} onChange={event => setBase(event.target.value)} placeholder="https://host/v1" /></div></div>{error && <div className="inline-error">{error}</div>}<div className="form-footer"><span>The technical provider prefix is generated automatically from the display name.</span><button className="button button-primary button-small" disabled={adding}>{adding ? <LoaderCircle className="spin" size={14} /> : <Plus size={14} />} Add provider</button></div></form>
   </>;
 }
 
