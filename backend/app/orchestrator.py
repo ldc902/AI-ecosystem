@@ -5,16 +5,25 @@ from datetime import datetime, timezone
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.config import settings
 from app.llm import LLMService, ProviderRuntime
 from app.models import Agent, AgentExecution, Provider, RunRecord
 from app.schemas import RunCreate
 from app.security import decrypt_secret
+from app.web_research import TavilyWebSearch, WebResearchResult, WebSource
 
 
 class AgentOrchestrator:
-    def __init__(self, llm: LLMService | None = None, max_concurrent_calls: int = 4):
+    def __init__(
+        self,
+        llm: LLMService | None = None,
+        max_concurrent_calls: int = 4,
+        web_searcher: TavilyWebSearch | None = None,
+    ):
         self.llm = llm or LLMService()
+        self.web_searcher = web_searcher or TavilyWebSearch(settings.tavily_api_key)
         self._llm_semaphore = asyncio.Semaphore(max(1, max_concurrent_calls))
+        self._web_semaphore = asyncio.Semaphore(max(1, min(max_concurrent_calls, 3)))
 
     async def execute(self, session: AsyncSession, request: RunCreate) -> RunRecord:
         query = select(Agent).where(Agent.enabled.is_(True)).order_by(Agent.created_at.asc())
@@ -65,19 +74,85 @@ class AgentOrchestrator:
         def provider_for(agent: Agent) -> ProviderRuntime | None:
             return providers.get(agent.model.split("/", 1)[0])
 
-        def summarize_input(actual_prompt: str, context: list[tuple[str, str]] | None) -> str:
-            if not context:
-                return actual_prompt[:2000]
-            contributor_names = ", ".join(
-                " ".join(str(name).split())[:48] or "Unnamed agent"
-                for name, _ in context
+        def summarize_input(
+            actual_prompt: str,
+            context: list[tuple[str, str]] | None,
+            web_evidence: list[WebSource] | None,
+            web_search_status: str | None,
+            web_query: str | None,
+        ) -> str:
+            parts: list[str] = []
+            if request.web_search:
+                parts.append(f"Web research status: {web_search_status or 'No search was performed.'}")
+                if web_query:
+                    parts.append(f"Search query: {web_query}")
+                if web_evidence:
+                    parts.append("Retrieved sources:")
+                    for source in web_evidence:
+                        parts.append(
+                            f"- [{source.source_id}] {source.title[:120]} — {source.url[:350]}"
+                        )
+            else:
+                parts.append("Web research: disabled for this run.")
+            if context:
+                contributor_names = ", ".join(
+                    " ".join(str(name).split())[:48] or "Unnamed agent"
+                    for name, _ in context
+                )
+                parts.append(f"Prior context from: {contributor_names}")
+            parts.append("Agent task: " + actual_prompt[:1200])
+            return "\\n".join(parts)[:4000]
+
+        all_web_sources: list[WebSource] = []
+
+        def make_search_query(agent: Agent, actual_prompt: str) -> str:
+            task_text = " ".join(str(actual_prompt).split())[:1250]
+            specialist_focus = " ".join(
+                part for part in (agent.role, agent.description or "") if part
             )
-            context_note = f"[Prior context from: {contributor_names}]\n"
-            return (context_note + actual_prompt)[:2000]
+            specialist_focus = " ".join(specialist_focus.split())[:350]
+            return f"{task_text}\\nSpecialist research focus: {specialist_focus}"[:1800]
 
         async def invoke(agent, phase, context=None, prompt=None, system_prompt=None):
             started = time.perf_counter()
             actual_prompt = prompt if prompt is not None else request.prompt
+            research_result: WebResearchResult | None = None
+            web_evidence: list[WebSource] = []
+            web_query: str | None = None
+            web_search_status: str | None = None
+
+            if request.web_search and phase == "work":
+                web_query = make_search_query(agent, actual_prompt)
+                try:
+                    async with self._web_semaphore:
+                        research_result = await self.web_searcher.search(
+                            web_query,
+                            source_prefix=agent.name,
+                        )
+                    web_evidence = research_result.sources
+                    all_web_sources.extend(web_evidence)
+                    if web_evidence:
+                        web_search_status = (
+                            f"Retrieved {len(web_evidence)} source(s) using Tavily"
+                            + (
+                                f"; {research_result.credits_used} search credit(s) reported."
+                                if research_result.credits_used is not None
+                                else "."
+                            )
+                        )
+                    else:
+                        web_search_status = research_result.error or "No usable sources were returned."
+                except Exception:
+                    web_search_status = "Web search failed unexpectedly; no external sources were supplied."
+            elif request.web_search and phase == "synthesis":
+                web_evidence = list(all_web_sources)
+                web_search_status = (
+                    f"Synthesis is using {len(web_evidence)} source(s) retrieved by the contributing agents; "
+                    "no additional search was run."
+                )
+            elif not request.web_search:
+                web_search_status = "Web search was disabled for this run."
+
             try:
                 async with self._llm_semaphore:
                     output = await self.llm.complete(
@@ -87,6 +162,8 @@ class AgentOrchestrator:
                         context=context,
                         max_tokens=request.max_tokens,
                         system_prompt_override=system_prompt,
+                        web_evidence=web_evidence or None,
+                        web_search_status=web_search_status,
                     )
                 step = AgentExecution(
                     run_id=run.id,
@@ -95,7 +172,9 @@ class AgentOrchestrator:
                     model=agent.model,
                     phase=phase,
                     status="completed",
-                    input_summary=summarize_input(actual_prompt, context),
+                    input_summary=summarize_input(
+                        actual_prompt, context, web_evidence, web_search_status, web_query
+                    ),
                     output=output,
                     duration_ms=int((time.perf_counter() - started) * 1000),
                 )
@@ -108,7 +187,9 @@ class AgentOrchestrator:
                     model=agent.model,
                     phase=phase,
                     status="failed",
-                    input_summary=summarize_input(actual_prompt, context),
+                    input_summary=summarize_input(
+                        actual_prompt, context, web_evidence, web_search_status, web_query
+                    ),
                     error=str(exc)[:500],
                     duration_ms=int((time.perf_counter() - started) * 1000),
                 )
