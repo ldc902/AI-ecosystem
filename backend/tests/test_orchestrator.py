@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from app.models import Agent, Base, RunRecord
 from app.orchestrator import AgentOrchestrator
 from app.schemas import RunCreate
+from app.web_research import WebResearchResult, WebSource
 
 
 class StubLLM:
@@ -22,12 +23,16 @@ class StubLLM:
         context=None,
         max_tokens=1200,
         system_prompt_override=None,
+        web_evidence=None,
+        web_search_status=None,
     ):
         self.calls.append(
             {
                 "agent": agent.name,
                 "context": context or [],
                 "is_synthesis": system_prompt_override is not None,
+                "web_evidence": web_evidence or [],
+                "web_search_status": web_search_status,
             }
         )
         if self.fail_synthesis and system_prompt_override is not None:
@@ -107,6 +112,130 @@ def test_parallel_agents_do_not_receive_each_others_outputs():
             )
             assert run.status == "completed"
             assert [call["context"] for call in llm.calls] == [[], []]
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+class StubWebSearch:
+    def __init__(self):
+        self.queries = []
+
+    async def search(self, query, source_prefix="Agent"):
+        self.queries.append((query, source_prefix))
+        source_id = "".join(
+            char.lower() if char.isalnum() else "-"
+            for char in source_prefix
+        ).strip("-") + "-S1"
+        return WebResearchResult(
+            query=query,
+            sources=[
+                WebSource(
+                    source_id=source_id,
+                    title=f"{source_prefix} evidence",
+                    url=f"https://example.org/{source_prefix.lower()}",
+                    content=f"Evidence retrieved for {source_prefix}.",
+                    published_date="2026-12-01",
+                    relevance_score=0.9,
+                )
+            ],
+            credits_used=1,
+        )
+
+
+def test_each_agent_runs_a_role_focused_search_and_receives_its_sources():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        llm = StubLLM()
+        searcher = StubWebSearch()
+        async with sessions() as session:
+            session.add_all(_create_agents())
+            await session.commit()
+            run = await AgentOrchestrator(llm, web_searcher=searcher).execute(
+                session,
+                RunCreate(
+                    prompt="Compare battery recycling technologies",
+                    strategy="parallel",
+                    agent_ids=["agent-1", "agent-2"],
+                    web_search=True,
+                ),
+            )
+            assert run.status == "completed"
+            assert len(searcher.queries) == 2
+            assert searcher.queries[0][1] == "Researcher"
+            assert searcher.queries[1][1] == "Reviewer"
+            assert "Specialist research focus: Research" in searcher.queries[0][0]
+            assert "Specialist research focus: Review" in searcher.queries[1][0]
+            assert [call["web_evidence"][0].source_id for call in llm.calls] == [
+                "researcher-S1",
+                "reviewer-S1",
+            ]
+            researcher_step = next(step for step in run.steps if step.agent_name == "Researcher")
+            assert "https://example.org/researcher" in researcher_step.input_summary
+            assert "Retrieved 1 source" in researcher_step.input_summary
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_consensus_synthesis_receives_sources_collected_by_agents():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        llm = StubLLM()
+        searcher = StubWebSearch()
+        async with sessions() as session:
+            session.add_all(_create_agents())
+            await session.commit()
+            run = await AgentOrchestrator(llm, web_searcher=searcher).execute(
+                session,
+                RunCreate(
+                    prompt="Compare battery recycling technologies",
+                    strategy="consensus",
+                    agent_ids=["agent-1", "agent-2"],
+                    web_search=True,
+                ),
+            )
+            assert run.status == "completed"
+            synthesis_call = next(call for call in llm.calls if call["is_synthesis"])
+            assert {source.source_id for source in synthesis_call["web_evidence"]} == {
+                "researcher-S1",
+                "reviewer-S1",
+            }
+            assert "no additional search was run" in synthesis_call["web_search_status"]
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_web_search_can_be_disabled_for_a_run():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        llm = StubLLM()
+        searcher = StubWebSearch()
+        async with sessions() as session:
+            session.add_all(_create_agents())
+            await session.commit()
+            run = await AgentOrchestrator(llm, web_searcher=searcher).execute(
+                session,
+                RunCreate(
+                    prompt="Compare battery recycling technologies",
+                    strategy="parallel",
+                    agent_ids=["agent-1", "agent-2"],
+                    web_search=False,
+                ),
+            )
+            assert run.status == "completed"
+            assert searcher.queries == []
+            assert all(not call["web_evidence"] for call in llm.calls)
         await engine.dispose()
 
     asyncio.run(scenario())
