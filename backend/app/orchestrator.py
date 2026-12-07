@@ -101,7 +101,7 @@ class AgentOrchestrator:
                 )
                 parts.append(f"Prior context from: {contributor_names}")
             parts.append("Agent task: " + actual_prompt[:1200])
-            return "\\n".join(parts)[:4000]
+            return "\n".join(parts)[:4000]
 
         all_web_sources: list[WebSource] = []
 
@@ -111,7 +111,7 @@ class AgentOrchestrator:
                 part for part in (agent.role, agent.description or "") if part
             )
             specialist_focus = " ".join(specialist_focus.split())[:350]
-            return f"{task_text}\\nSpecialist research focus: {specialist_focus}"[:1800]
+            return f"{task_text}\nSpecialist research focus: {specialist_focus}"[:1800]
 
         async def invoke(agent, phase, context=None, prompt=None, system_prompt=None):
             started = time.perf_counter()
