@@ -94,6 +94,7 @@ export const api = {
   health: () => request<{ status: string; database: string; service: string; version: string }>("/health"),
   metrics: () => request<Metrics>("/metrics"),
   providers: () => request<Provider[]>("/providers"),
+  providerApiKey: (id: string) => request<{ api_key: string }>("/providers/" + id + "/api-key"),
   updateProvider: (id: string, body: { api_base?: string | null; api_key?: string; clear_api_key?: boolean; enabled?: boolean }) =>
     request<Provider>("/providers/" + id, { method: "PUT", body: JSON.stringify(body) }),
   createProvider: (body: { name: string; provider_type: string; api_base?: string | null; api_key?: string }) =>
