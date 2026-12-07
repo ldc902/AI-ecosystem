@@ -69,11 +69,11 @@ def _user_content(
             "Do not invent citations. Contributions share a fixed context budget and may be truncated.\n"
         )
         for index, (name, output) in enumerate(context, start=1):
-            safe_name = re.sub(r"[\\r\\n\\t]+", " ", str(name)).strip()[:100] or f"Agent {index}"
+            safe_name = re.sub(r"[\r\n\t]+", " ", str(name)).strip()[:100] or f"Agent {index}"
             sections.append((
-                f"\\n[BEGIN CONTRIBUTION {index} FROM {safe_name}]\\n",
+                f"\n[BEGIN CONTRIBUTION {index} FROM {safe_name}]\n",
                 str(output),
-                f"\\n[END CONTRIBUTION {index}]\\n",
+                f"\n[END CONTRIBUTION {index}]\n",
                 CONTRIBUTION_TRUNCATION_MARKER,
             ))
 
@@ -101,14 +101,14 @@ def _user_content(
                 f"Published: {published}\nSearch relevance score: {score}\nPage content:\n"
             )
             sections.append((
-                f"\\n[BEGIN WEB SOURCE {source_id}]\\n",
+                f"\n[BEGIN WEB SOURCE {source_id}]\n",
                 metadata + str(source.content),
-                f"\\n[END WEB SOURCE {source_id}]\\n",
-                "\\n...[web source excerpt truncated to fit the shared context budget]",
+                f"\n[END WEB SOURCE {source_id}]\n",
+                "\n...[web source excerpt truncated to fit the shared context budget]",
             ))
 
-    intro = "\\n".join(intro_parts)
-    prompt_truncation_marker = "\\n...[original task truncated to fit the context budget]"
+    intro = "\n".join(intro_parts)
+    prompt_truncation_marker = "\n...[original task truncated to fit the context budget]"
     prompt_budget = max(0, MAX_CONTEXT_CHARS - len(intro) - len(prompt_truncation_marker))
     if len(prompt) > prompt_budget:
         prompt = prompt[:prompt_budget] + prompt_truncation_marker
