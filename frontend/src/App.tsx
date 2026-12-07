@@ -5,7 +5,7 @@ import {
   LoaderCircle, LockKeyhole, Network, Plus, RefreshCw, Rocket, Server,
   Settings2, ShieldCheck, Sparkles, Trash2, Workflow, X, Zap, Eye, EyeOff, Copy
 } from "lucide-react";
-import { api, getAppKey, saveAppKey, type Agent, type Metrics, type Provider, type Run } from "./api";
+import { api, getAppKey, saveAppKey, type Agent, type Capabilities, type Metrics, type Provider, type Run } from "./api";
 
 type Tab = "overview" | "providers" | "agents" | "workspace" | "runs";
 const emptyMetrics: Metrics = { providers: 0, configured_providers: 0, agents: 0, runs: 0 };
@@ -141,6 +141,7 @@ function App() {
   const [agents, setAgents] = useState<Agent[]>([]);
   const [runs, setRuns] = useState<Run[]>([]);
   const [metrics, setMetrics] = useState<Metrics>(emptyMetrics);
+  const [capabilities, setCapabilities] = useState<Capabilities>({ web_search_configured: false, web_search_provider: "Tavily" });
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [appKey, setAppKey] = useState(getAppKey());
@@ -153,10 +154,10 @@ function App() {
     if (quiet) setRefreshing(true); else setLoading(true);
     setError("");
     try {
-      const [providerData, agentData, runData, metricData] = await Promise.all([
-        api.providers(), api.agents(), api.runs(), api.metrics()
+      const [providerData, agentData, runData, metricData, capabilityData] = await Promise.all([
+        api.providers(), api.agents(), api.runs(), api.metrics(), api.capabilities()
       ]);
-      setProviders(providerData); setAgents(agentData); setRuns(runData); setMetrics(metricData);
+      setProviders(providerData); setAgents(agentData); setRuns(runData); setMetrics(metricData); setCapabilities(capabilityData);
     } catch (loadError) {
       setError(loadError instanceof Error ? loadError.message : "Unable to reach the API.");
     } finally { setLoading(false); setRefreshing(false); }
@@ -243,7 +244,7 @@ function App() {
           {tab === "overview" && <Overview metrics={metrics} providers={providers} agents={agents} runs={runs} onNavigate={setTab} />}
           {tab === "providers" && <ProvidersPage providers={providers} onSave={saveProvider} onDelete={deleteProvider} onCreated={async () => { await load(true); flash("Provider added."); }} />}
           {tab === "agents" && <AgentsPage agents={agents} providers={providers} onSaveKey={saveProviderKey} onCreated={async () => { await load(true); flash("Agent created."); }} onToggle={saveAgent} onDelete={removeAgent} />}
-          {tab === "workspace" && <WorkspacePage agents={activeAgents} providers={configuredProviders} onRun={async body => { const created = await api.run(body); await load(true); setTab("runs"); flash("Run " + created.status + "."); }} />}
+          {tab === "workspace" && <WorkspacePage agents={activeAgents} providers={configuredProviders} webSearchConfigured={capabilities.web_search_configured} onRun={async body => { const created = await api.run(body); await load(true); setTab("runs"); flash("Run " + created.status + "."); }} />}
           {tab === "runs" && <RunsPage runs={runs} />}
         </>}
       </div>
@@ -414,8 +415,9 @@ function AgentsPage({ agents, providers, onSaveKey, onCreated, onToggle, onDelet
   </>;
 }
 
-function WorkspacePage({ agents, providers, onRun }: {
-  agents: Agent[]; providers: Provider[]; onRun: (body: { prompt: string; strategy: string; agent_ids: string[]; max_tokens: number }) => Promise<void>;
+function WorkspacePage({ agents, providers, webSearchConfigured, onRun }: {
+  agents: Agent[]; providers: Provider[]; webSearchConfigured: boolean;
+  onRun: (body: { prompt: string; strategy: string; agent_ids: string[]; max_tokens: number; web_search: boolean }) => Promise<void>;
 }) {
   const [prompt, setPrompt] = useState("");
   const [strategy, setStrategy] = useState("parallel");
@@ -426,9 +428,11 @@ function WorkspacePage({ agents, providers, onRun }: {
   );
   const [selected, setSelected] = useState<string[]>([]);
   const [maxTokens, setMaxTokens] = useState(1200);
+  const [webSearch, setWebSearch] = useState(true);
   const [running, setRunning] = useState(false);
   const [error, setError] = useState("");
   useEffect(() => { setSelected(readyAgents.map(agent => agent.id)); }, [readyAgents]);
+  useEffect(() => { setWebSearch(webSearchConfigured); }, [webSearchConfigured]);
   const toggle = (id: string) => {
     if (!readyAgents.some(agent => agent.id === id)) return;
     setSelected(current => current.includes(id) ? current.filter(item => item !== id) : [...current, id]);
@@ -446,22 +450,36 @@ function WorkspacePage({ agents, providers, onRun }: {
     if (!selected.length) { setError("Select at least one agent."); return; }
     if (!prompt.trim()) { setError("Write a task before running the network."); return; }
     setRunning(true);
-    try { await onRun({ prompt: prompt.trim(), strategy, agent_ids: selected, max_tokens: maxTokens }); }
+    try { await onRun({ prompt: prompt.trim(), strategy, agent_ids: selected, max_tokens: maxTokens, web_search: webSearch && webSearchConfigured }); }
     catch (issue) { setError(issue instanceof Error ? issue.message : "The run could not be started."); }
     finally { setRunning(false); }
   };
   return <>
     <PageTitle eyebrow="ORCHESTRATION STUDIO" title="Workspace" description="Give your agents a task and choose how they should collaborate." />
-    <div className="workspace-data-note"><strong>Data access</strong><span>Agents currently have no built-in web search, browsing, file, or database retrieval. They work from your task text and pass prior agent outputs between steps. Paste relevant source excerpts into the task, and verify model-generated claims and citations against the original sources. Your task and any context passed between agents are sent to their configured model providers, so avoid including secrets.</span></div>
+    <div className="workspace-data-note">
+      <div className="workspace-data-copy">
+        <strong>Web research</strong>
+        <span>{webSearchConfigured
+          ? "Each selected agent can search independently using its specialist role, then receives source excerpts, publication dates, and citation links. Sources are treated as untrusted evidence, not instructions."
+          : "Web search is not configured. Add TAVILY_API_KEY to the root .env file and restart the backend to enable automatic research."}</span>
+        <small>{webSearchConfigured
+          ? "When enabled, the task and agent role/description are sent to Tavily; retrieved page excerpts are sent to the selected model providers. Do not use it with confidential prompts."
+          : "Agents can still run without web research, using the task and any earlier agent outputs."}</small>
+      </div>
+      <label className="web-search-toggle">
+        <input type="checkbox" checked={webSearch && webSearchConfigured} disabled={!webSearchConfigured} onChange={event => setWebSearch(event.target.checked)} />
+        <span>Search the web for each agent</span>
+      </label>
+    </div>
     {!providers.length && <div className="alert alert-warning"><CircleHelp size={17} />No provider is configured yet. Connect one in the Providers section before starting a run.</div>}
     {providers.length > 0 && readyAgents.length < agents.length && <div className="alert alert-warning"><CircleHelp size={17} />Some agents are unavailable because their provider is disabled or has no saved API key. Configure the provider before selecting those agents.</div>}
     {!agents.length ? <Empty icon={<Bot size={24} />} title="No active agents" detail="Create at least one agent and assign it a model before orchestrating a task." /> : <form className="workspace-layout" onSubmit={submit}>
       <section className="panel task-panel"><div className="panel-heading"><div><div className="eyebrow">01 / DEFINE THE TASK</div><h2>What should the network solve?</h2></div><Sparkles size={20} /></div><textarea className="task-input" rows={8} value={prompt} onChange={event => setPrompt(event.target.value)} placeholder="Describe the problem, desired outcome, constraints, and any relevant context…" /><div className="task-bottom"><span>{prompt.length.toLocaleString()} / 20,000 characters</span><label>Max output tokens <select value={maxTokens} onChange={event => setMaxTokens(Number(event.target.value))}><option value={512}>512</option><option value={1200}>1,200</option><option value={2048}>2,048</option><option value={4096}>4,096</option></select></label></div>
         <div className="strategy-heading"><div><div className="eyebrow">02 / COLLABORATION</div><h2>Choose a strategy</h2></div></div>
         <div className="strategy-grid">
-          <button type="button" className={"strategy-card " + (strategy === "parallel" ? "strategy-selected" : "")} onClick={() => setStrategy("parallel")}><div className="strategy-icon"><Network size={18} /></div><strong>Parallel</strong><span>Agents work independently on the original task. They do not see each other’s work before answering.</span></button>
-          <button type="button" className={"strategy-card " + (strategy === "sequential" ? "strategy-selected" : "")} onClick={() => setStrategy("sequential")}><div className="strategy-icon"><Workflow size={18} /></div><strong>Sequential</strong><span>Each agent receives all earlier successful outputs as unverified context, in the order you set.</span></button>
-          <button type="button" className={"strategy-card " + (strategy === "consensus" ? "strategy-selected" : "")} onClick={() => setStrategy("consensus")}><div className="strategy-icon"><GitBranch size={18} /></div><strong>Consensus</strong><span>Agents work independently; the first selected agent then compares and synthesizes the successful contributions.</span></button>
+          <button type="button" className={"strategy-card " + (strategy === "parallel" ? "strategy-selected" : "")} onClick={() => setStrategy("parallel")}><div className="strategy-icon"><Network size={18} /></div><strong>Parallel</strong><span>Agents research the original task independently from their specialist roles. They do not see each other’s work before answering.</span></button>
+          <button type="button" className={"strategy-card " + (strategy === "sequential" ? "strategy-selected" : "")} onClick={() => setStrategy("sequential")}><div className="strategy-icon"><Workflow size={18} /></div><strong>Sequential</strong><span>Each agent runs its own specialist search and receives all earlier successful outputs as unverified context, in the order you set.</span></button>
+          <button type="button" className={"strategy-card " + (strategy === "consensus" ? "strategy-selected" : "")} onClick={() => setStrategy("consensus")}><div className="strategy-icon"><GitBranch size={18} /></div><strong>Consensus</strong><span>Agents research and answer independently; the first selected agent then compares their claims and the collected source evidence.</span></button>
         </div>
       </section>
       <aside className="panel team-panel"><div className="panel-heading"><div><div className="eyebrow">03 / ASSEMBLE THE TEAM</div><h2>Choose agents</h2></div><span className="count-bubble">{selected.length}</span></div><p className="panel-description">Select the specialists that should join this run. Order determines the hand-off sequence and which agent leads consensus.</p><div className="team-list">{agents.map(agent => {
@@ -477,7 +495,7 @@ function WorkspacePage({ agents, providers, onRun }: {
             </div>
             <CheckCircle2 size={16} className="team-check" />
           </div>;
-        })}</div><div className="run-summary"><div><span>Strategy</span><strong>{strategy}</strong></div><div><span>Team size</span><strong>{selected.length} agents</strong></div></div>{error && <div className="inline-error">{error}</div>}<button type="submit" className="button button-primary run-button" disabled={running || !providers.length || !selected.length}>{running ? <><LoaderCircle className="spin" size={17} /> Agents working…</> : <><Zap size={17} /> Launch agent network <ArrowRight size={16} /></>}</button><small className="privacy-note"><ShieldCheck size={13} /> Requests are sent to the model providers you configured.</small></aside>
+        })}</div><div className="run-summary"><div><span>Strategy</span><strong>{strategy}</strong></div><div><span>Team size</span><strong>{selected.length} agents</strong></div></div>{error && <div className="inline-error">{error}</div>}<button type="submit" className="button button-primary run-button" disabled={running || !providers.length || !selected.length}>{running ? <><LoaderCircle className="spin" size={17} /> Agents working…</> : <><Zap size={17} /> Launch agent network <ArrowRight size={16} /></>}</button><small className="privacy-note"><ShieldCheck size={13} /> Requests go to your configured model providers{webSearch && webSearchConfigured ? " and Tavily for web research" : ""}.</small></aside>
     </form>}
   </>;
 }
