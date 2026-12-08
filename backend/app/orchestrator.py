@@ -14,7 +14,7 @@ from app.config import settings
 from app.llm import LLMService, ProviderRuntime
 from app.models import (
     Agent, AgentExecution, AgentIntegrationAccess, AgentToolAction,
-    IntegrationConnection, Provider, RunRecord, WorkspaceAsset, WorkspaceProduct,
+    IntegrationConnection, Provider, RunRecord, ServiceNotification, WorkspaceAsset, WorkspaceProduct,
 )
 from app.schemas import RunCreate
 from app.security import decrypt_secret
@@ -1384,6 +1384,21 @@ class AgentOrchestrator:
                     session.add(action)
                     await session.flush()
 
+                async def notify_service_auth_required(service: str, title: str, message: str, login_path: str) -> None:
+                    existing = await session.scalar(select(ServiceNotification).where(
+                        ServiceNotification.service == service, ServiceNotification.run_id == run.id,
+                        ServiceNotification.status == "active",
+                    ).limit(1))
+                    if existing is None:
+                        session.add(ServiceNotification(id=str(uuid4()), run_id=run.id, service=service,
+                            title=title[:180], message=message[:2000], status="active", login_path=login_path[:500]))
+                        await session.flush()
+
+                def github_authentication_failed(error: Exception | str) -> bool:
+                    diagnostic = str(error).lower()
+                    return any(marker in diagnostic for marker in ("http 401", "returned 401", "bad credentials",
+                        "requires authentication", "authentication required"))
+
                 # A combined "inspect and commit" request must still complete the
                 # permitted anonymous read when the workspace has no GitHub write key.
                 # Do this deterministically before the model turn so a credential refusal
@@ -1598,10 +1613,10 @@ class AgentOrchestrator:
                                                 "create_pull_request", "submit_review", "merge_pull_request",
                                             }
                                             if credential_required and not github_remote_write_enabled:
-                                                raise RuntimeError(
-                                                    "This GitHub operation requires an enabled saved GitHub credential. "
-                                                    "Explicitly named public repositories can still be inspected read-only."
-                                                )
+                                                await notify_service_auth_required("github", "Sign in to GitHub",
+                                                    "This task needs an authenticated GitHub account. Sign in with GitHub, then retry the task. Public repository inspection remains available without signing in.",
+                                                    "/api/v1/auth/github/start")
+                                                raise RuntimeError("GitHub sign-in is required. A service notification was created with a Sign in to GitHub action. Explicitly named public repositories can still be inspected read-only.")
                                             auto_read_authorized = github_workspace_auto_read_allowed(
                                                 product, operation, repository
                                             )
@@ -1968,9 +1983,16 @@ class AgentOrchestrator:
                                                         )
                                                 except Exception as github_error:
                                                     error_message = str(github_error)[:1000]
+                                                    auth_required = github_authentication_failed(github_error)
+                                                    if auth_required:
+                                                        await notify_service_auth_required("github", "Sign in to GitHub again",
+                                                            "GitHub rejected the saved sign-in. Reconnect your GitHub account, then retry the task.",
+                                                            "/api/v1/auth/github/start")
                                                     tool_result = {
                                                         "error": error_message,
-                                                        "message": "GitHub operation failed. No success is claimed; inspect permissions and the remote branch state before retrying.",
+                                                        "authentication_required": auth_required,
+                                                        "message": ("GitHub authentication is required. A service notification was created; sign in to GitHub and retry."
+                                                            if auth_required else "GitHub operation failed. No success is claimed; inspect permissions and the remote branch state before retrying."),
                                                     }
                                                     await record_product_action(
                                                         tool_name,
@@ -2245,8 +2267,13 @@ class AgentOrchestrator:
                                                     path="/git/refs",
                                                 )
                                             elif github_provider is None or not supports_github_publish(github_provider):
+                                                await notify_service_auth_required("github", "Sign in to GitHub",
+                                                    "Publishing this workspace product requires your GitHub account. Sign in with GitHub, then retry the publishing task.",
+                                                    "/api/v1/auth/github/start")
                                                 tool_result = {
-                                                    "error": "GitHub publishing is unavailable because the workspace has no eligible official GitHub credential."
+                                                    "error": "GitHub sign-in is required. A service notification was created; sign in with GitHub and retry.",
+                                                    "authentication_required": True,
+                                                    "message": "Sign in to GitHub using the service notification, then retry this task.",
                                                 }
                                             else:
                                                 product = await session.get(WorkspaceProduct, product_id)
@@ -2340,9 +2367,16 @@ class AgentOrchestrator:
                                                     )
                                                 except Exception as publish_error:
                                                     error_message = str(publish_error)[:1000]
+                                                    auth_required = github_authentication_failed(publish_error)
+                                                    if auth_required:
+                                                        await notify_service_auth_required("github", "Sign in to GitHub again",
+                                                            "GitHub rejected the saved sign-in. Reconnect your GitHub account, then retry publishing.",
+                                                            "/api/v1/auth/github/start")
                                                     tool_result = {
                                                         "error": error_message,
-                                                        "message": "GitHub publication failed; no successful publication is being claimed. Check the repository permission error and retry only after fixing the cause.",
+                                                        "authentication_required": auth_required,
+                                                        "message": ("GitHub authentication is required. A service notification was created; sign in to GitHub and retry publishing."
+                                                            if auth_required else "GitHub publication failed; no successful publication is being claimed. Check the repository permission error and retry only after fixing the cause."),
                                                     }
                                                     await record_product_action(
                                                         tool_name,
@@ -3368,6 +3402,11 @@ class AgentOrchestrator:
                                                             )[:48_000]
                                                             if action.status == "failed":
                                                                 action.error = f"External API returned HTTP {status_code}."
+                                                                if status_code == 401:
+                                                                    await notify_service_auth_required("integration:" + integration.id,
+                                                                        "Sign in to " + integration.name,
+                                                                        integration.name + " requires an authenticated session or refreshed credentials. Open Autonomous tools, reconnect this service, and retry the task.",
+                                                                        "/?tab=integrations")
                                                             tool_result = result
                                                             research_notes.append(
                                                                 f"Called {integration.name}.{operation['operation_id']} (HTTP {status_code}); saved {len(saved_assets)} media asset(s)."
@@ -3375,6 +3414,11 @@ class AgentOrchestrator:
                                                     except Exception as tool_error:
                                                         action.status = "failed"
                                                         action.error = str(tool_error)[:1000]
+                                                        if "401" in str(tool_error) or "unauthorized" in str(tool_error).lower():
+                                                            await notify_service_auth_required("integration:" + integration.id,
+                                                                "Sign in to " + integration.name,
+                                                                integration.name + " rejected its saved authentication. Open Autonomous tools, reconnect this service, and retry the task.",
+                                                                "/?tab=integrations")
                                                         tool_result = {"error": str(tool_error)[:1000]}
                                                         research_notes.append(
                                                             f"Tool {integration.name}.{operation.get('operation_id') or operation.get('name')} failed: {str(tool_error)[:250]}"

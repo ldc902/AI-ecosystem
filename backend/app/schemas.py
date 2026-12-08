@@ -547,6 +547,18 @@ class ToolActionDecision(BaseModel):
     note: str = Field(default="", max_length=1000)
 
 
+class ServiceNotificationOut(BaseModel):
+    id: str
+    service: str
+    run_id: str | None
+    title: str
+    message: str
+    status: str
+    login_path: str
+    created_at: datetime
+    resolved_at: datetime | None = None
+    model_config = ConfigDict(from_attributes=True)
+
 
 class WorkspaceProductSummaryOut(BaseModel):
     id: str

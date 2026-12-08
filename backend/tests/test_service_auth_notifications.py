@@ -1,0 +1,43 @@
+import asyncio
+from types import SimpleNamespace
+from urllib.parse import parse_qs, urlparse
+from unittest.mock import AsyncMock, Mock
+
+import pytest
+from fastapi import HTTPException
+
+from app import main
+
+def test_github_oauth_start_redirects_with_repo_scope_and_http_only_state_cookie(monkeypatch):
+    monkeypatch.setattr(main.settings, "github_oauth_client_id", "client-id")
+    monkeypatch.setattr(main.settings, "github_oauth_client_secret", "client-secret")
+    monkeypatch.setattr(main.settings, "github_oauth_redirect_uri", "http://localhost:8080/api/v1/auth/github/callback")
+    monkeypatch.setattr(main.settings, "app_env", "development")
+    response = asyncio.run(main.start_github_oauth())
+    assert response.status_code == 302
+    params = parse_qs(urlparse(response.headers["location"]).query)
+    assert params["client_id"] == ["client-id"]
+    assert params["scope"] == ["repo"]
+    assert params["redirect_uri"] == ["http://localhost:8080/api/v1/auth/github/callback"]
+    cookie = response.headers["set-cookie"].lower()
+    assert "httponly" in cookie and "samesite=lax" in cookie
+    assert main.GITHUB_OAUTH_STATE_COOKIE in cookie
+
+def test_github_oauth_start_reports_missing_server_configuration(monkeypatch):
+    monkeypatch.setattr(main.settings, "github_oauth_client_id", None)
+    monkeypatch.setattr(main.settings, "github_oauth_client_secret", None)
+    monkeypatch.setattr(main.settings, "github_oauth_redirect_uri", None)
+    with pytest.raises(HTTPException) as error:
+        asyncio.run(main.start_github_oauth())
+    assert error.value.status_code == 503
+    assert "GITHUB_OAUTH_CLIENT_ID" in error.value.detail
+
+def test_github_oauth_callback_rejects_state_mismatch_before_network_or_storage():
+    request = SimpleNamespace(cookies={main.GITHUB_OAUTH_STATE_COOKIE: "cookie-state"})
+    session = SimpleNamespace(scalar=AsyncMock(), add=Mock(), commit=AsyncMock(), rollback=AsyncMock())
+    response = asyncio.run(main.github_oauth_callback(request=request, code="code", state="wrong", error=None, session=session))
+    assert response.status_code == 303
+    assert "status=state_error" in response.headers["location"]
+    session.scalar.assert_not_awaited()
+    session.add.assert_not_called()
+    session.commit.assert_not_awaited()

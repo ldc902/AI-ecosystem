@@ -160,6 +160,25 @@ class AgentToolAction(Base):
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
+class ServiceNotification(Base):
+    """A durable prompt for the workspace owner to authenticate with an external service."""
+
+    __tablename__ = "service_notifications"
+    __table_args__ = (
+        Index("ix_service_notifications_status_created", "status", "created_at"),
+        Index("ix_service_notifications_service_status", "service", "status"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
+    service: Mapped[str] = mapped_column(String(120), nullable=False)
+    run_id: Mapped[str | None] = mapped_column(ForeignKey("runs.id", ondelete="SET NULL"), nullable=True)
+    title: Mapped[str] = mapped_column(String(180), nullable=False)
+    message: Mapped[str] = mapped_column(Text, nullable=False)
+    status: Mapped[str] = mapped_column(String(24), default="active", nullable=False)
+    login_path: Mapped[str] = mapped_column(String(500), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
 
 class WorkspaceProduct(Base):
     """A durable source bundle created and revised by workspace agents."""

@@ -10,6 +10,10 @@ class Settings(BaseSettings):
     app_api_key: str | None = None
     encryption_key: str | None = None
     tavily_api_key: str | None = None
+    github_oauth_client_id: str | None = None
+    github_oauth_client_secret: str | None = None
+    github_oauth_redirect_uri: str | None = None
+    public_app_url: str = "http://localhost:8080"
     database_url: str = "sqlite+aiosqlite:///./ecosystem.db"
     ollama_base_url: str = "http://localhost:11434"
     cors_origins: str = "http://localhost:5173,http://localhost:8080"
@@ -27,7 +31,7 @@ class Settings(BaseSettings):
             raise ValueError("APP_ENV must be either 'development' or 'production'.")
         return normalized
 
-    @field_validator("app_api_key", "encryption_key", "tavily_api_key")
+    @field_validator("app_api_key", "encryption_key", "tavily_api_key", "github_oauth_client_id", "github_oauth_client_secret", "github_oauth_redirect_uri")
     @classmethod
     def empty_secrets_are_unset(cls, value: str | None) -> str | None:
         if value is None or not value.strip():
@@ -52,6 +56,16 @@ class Settings(BaseSettings):
                 raise RuntimeError("Production requires APP_API_KEY with at least 32 characters.")
             if not self.encryption_key:
                 raise RuntimeError("Production requires ENCRYPTION_KEY. Generate one with Fernet.")
+            oauth_values = (self.github_oauth_client_id, self.github_oauth_client_secret, self.github_oauth_redirect_uri)
+            if any(oauth_values) and not all(oauth_values):
+                raise RuntimeError("Configure GITHUB_OAUTH_CLIENT_ID, GITHUB_OAUTH_CLIENT_SECRET, and GITHUB_OAUTH_REDIRECT_URI together.")
+            if all(oauth_values):
+                callback = urlsplit(self.github_oauth_redirect_uri or "")
+                app_url = urlsplit(self.public_app_url)
+                if callback.scheme != "https" or not callback.hostname or callback.query or callback.fragment:
+                    raise RuntimeError("The production GitHub OAuth callback must be an HTTPS URL without query strings or fragments.")
+                if app_url.scheme != "https" or not app_url.hostname or app_url.query or app_url.fragment:
+                    raise RuntimeError("PUBLIC_APP_URL must be an HTTPS origin in production.")
             if "*" in self.allowed_origins:
                 raise RuntimeError("Production CORS_ORIGINS must list explicit origins, not '*'.")
             for origin in self.allowed_origins:

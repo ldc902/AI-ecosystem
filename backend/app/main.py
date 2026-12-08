@@ -1,12 +1,17 @@
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from io import BytesIO
+import hmac
 import re
+import secrets
+from urllib.parse import urlencode
 from uuid import uuid4
+
+import httpx
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import JSONResponse, RedirectResponse, StreamingResponse
 from sqlalchemy import func, select, text
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -16,7 +21,7 @@ from app.config import settings
 from app.database import SessionLocal, engine, get_session
 from app.models import (
     Agent, AgentIntegrationAccess, AgentToolAction, Base, IntegrationConnection,
-    Provider, RunRecord, WorkflowDiagram, WorkspaceAsset, WorkspaceProduct,
+    Provider, RunRecord, ServiceNotification, WorkflowDiagram, WorkspaceAsset, WorkspaceProduct,
 )
 from app.orchestrator import AgentOrchestrator
 from app.schemas import (
@@ -29,6 +34,7 @@ from app.schemas import (
     IntegrationOut,
     ToolActionDecision,
     ToolActionOut,
+    ServiceNotificationOut,
     ProviderCreate,
     ProviderOut,
     ProviderUpdate,
@@ -141,9 +147,11 @@ async def require_application_key(request: Request, call_next):
     if request.method == "OPTIONS":
         return await call_next(request)
 
+    oauth_public_paths = {"/api/v1/auth/github/start", "/api/v1/auth/github/callback"}
     protected = (
         request.url.path.startswith("/api/v1/")
         and request.url.path != "/api/v1/health"
+        and request.url.path not in oauth_public_paths
     )
     if protected and settings.app_api_key:
         supplied = request.headers.get("authorization", "")
@@ -163,6 +171,119 @@ async def require_application_key(request: Request, call_next):
     response.headers["X-Frame-Options"] = "DENY"
     return response
 
+
+GITHUB_OAUTH_STATE_COOKIE = "ai_ecosystem_github_oauth_state"
+GITHUB_OAUTH_STATE_MAX_AGE = 600
+GITHUB_OAUTH_AUTHORIZE_URL = "https://github.com/login/oauth/authorize"
+GITHUB_OAUTH_TOKEN_URL = "https://github.com/login/oauth/access_token"
+GITHUB_API_URL = "https://api.github.com"
+
+
+def _github_oauth_is_configured() -> bool:
+    return bool(settings.github_oauth_client_id and settings.github_oauth_client_secret and settings.github_oauth_redirect_uri)
+
+
+def _github_oauth_return(status: str) -> RedirectResponse:
+    response = RedirectResponse(settings.public_app_url.rstrip("/") + "/?service_auth=github&status=" + status, status_code=303)
+    response.delete_cookie(GITHUB_OAUTH_STATE_COOKIE, path="/api/v1/auth/github", secure=settings.app_env == "production", httponly=True, samesite="lax")
+    return response
+
+
+@app.get("/api/v1/service-notifications", response_model=list[ServiceNotificationOut])
+async def list_service_notifications(session: AsyncSession = Depends(get_session)):
+    return list((await session.scalars(
+        select(ServiceNotification).where(ServiceNotification.status == "active")
+        .order_by(ServiceNotification.created_at.desc()).limit(25)
+    )).all())
+
+
+@app.post("/api/v1/service-notifications/{notification_id}/dismiss", response_model=ServiceNotificationOut)
+async def dismiss_service_notification(notification_id: str, session: AsyncSession = Depends(get_session)):
+    notification = await session.get(ServiceNotification, notification_id)
+    if notification is None:
+        raise HTTPException(status_code=404, detail="Service notification not found.")
+    if notification.status == "active":
+        notification.status = "dismissed"
+        notification.resolved_at = datetime.now(timezone.utc)
+        await session.commit()
+        await session.refresh(notification)
+    return notification
+
+
+@app.get("/api/v1/auth/github/start")
+async def start_github_oauth():
+    if not _github_oauth_is_configured():
+        raise HTTPException(status_code=503, detail="GitHub sign-in is not configured on this server. Set GITHUB_OAUTH_CLIENT_ID, GITHUB_OAUTH_CLIENT_SECRET, and GITHUB_OAUTH_REDIRECT_URI.")
+    redirect_uri = str(settings.github_oauth_redirect_uri or "").strip()
+    if settings.app_env == "production" and not redirect_uri.startswith("https://"):
+        raise HTTPException(status_code=503, detail="GitHub OAuth requires an HTTPS callback URL in production.")
+    state = secrets.token_urlsafe(32)
+    authorization_url = GITHUB_OAUTH_AUTHORIZE_URL + "?" + urlencode({
+        "client_id": settings.github_oauth_client_id, "redirect_uri": redirect_uri,
+        "scope": "repo", "state": state,
+    })
+    response = RedirectResponse(authorization_url, status_code=302)
+    response.set_cookie(GITHUB_OAUTH_STATE_COOKIE, state, max_age=GITHUB_OAUTH_STATE_MAX_AGE,
+                        httponly=True, secure=settings.app_env == "production",
+                        samesite="lax", path="/api/v1/auth/github")
+    return response
+
+
+@app.get("/api/v1/auth/github/callback")
+async def github_oauth_callback(request: Request, code: str | None = None, state: str | None = None,
+                               error: str | None = None, session: AsyncSession = Depends(get_session)):
+    cookie_state = request.cookies.get(GITHUB_OAUTH_STATE_COOKIE, "")
+    if not state or not cookie_state or not hmac.compare_digest(state, cookie_state):
+        return _github_oauth_return("state_error")
+    if error or not code:
+        return _github_oauth_return("denied")
+    if not _github_oauth_is_configured():
+        return _github_oauth_return("not_configured")
+    try:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(20.0, connect=8.0), follow_redirects=False) as client:
+            token_response = await client.post(GITHUB_OAUTH_TOKEN_URL, data={
+                "client_id": settings.github_oauth_client_id,
+                "client_secret": settings.github_oauth_client_secret,
+                "code": code, "redirect_uri": settings.github_oauth_redirect_uri,
+            }, headers={"Accept": "application/json", "User-Agent": "AI-Ecosystem"})
+            token_response.raise_for_status()
+            token_document = token_response.json()
+            if not isinstance(token_document, dict) or token_document.get("error"):
+                return _github_oauth_return("failed")
+            access_token = str(token_document.get("access_token") or "").strip()
+            if not access_token:
+                return _github_oauth_return("failed")
+            account_response = await client.get(GITHUB_API_URL + "/user", headers={
+                "Authorization": "Bearer " + access_token,
+                "Accept": "application/vnd.github+json", "User-Agent": "AI-Ecosystem",
+            })
+            account_response.raise_for_status()
+            account_document = account_response.json()
+            if not isinstance(account_document, dict) or not account_document.get("login"):
+                return _github_oauth_return("failed")
+        encrypted_token = encrypt_secret(access_token)
+        provider = await session.scalar(select(Provider).where(Provider.provider_type == "github"))
+        if provider is None:
+            session.add(Provider(id=str(uuid4()), provider_type="github", name="GitHub account",
+                                 api_base=GITHUB_API_URL, api_key_encrypted=encrypted_token, enabled=True))
+        else:
+            provider.name = "GitHub account"
+            provider.api_base = GITHUB_API_URL
+            provider.api_key_encrypted = encrypted_token
+            provider.enabled = True
+            provider.updated_at = datetime.now(timezone.utc)
+        active_notifications = list((await session.scalars(select(ServiceNotification).where(
+            ServiceNotification.service == "github", ServiceNotification.status == "active"
+        ))).all())
+        resolved_at = datetime.now(timezone.utc)
+        for notification in active_notifications:
+            notification.status = "resolved"
+            notification.resolved_at = resolved_at
+        await session.commit()
+        return _github_oauth_return("connected")
+    except (httpx.HTTPError, ValueError, RuntimeError, TypeError, AttributeError):
+        await session.rollback()
+        return _github_oauth_return("failed")
 
 def provider_output(provider: Provider) -> ProviderOut:
     return ProviderOut(
