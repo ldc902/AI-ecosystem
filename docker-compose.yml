@@ -11,13 +11,52 @@ services:
       timeout: 5s
       retries: 20
 
+  sandbox:
+    build:
+      context: ./sandbox
+    restart: unless-stopped
+    network_mode: none
+    init: true
+    read_only: true
+    user: "0:0"
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - DAC_OVERRIDE
+      - SETGID
+      - SETUID
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 768m
+    cpus: 1.0
+    pids_limit: 96
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=512m
+    volumes:
+      - sandbox_jobs:/jobs
+    healthcheck:
+      test: ["CMD", "python", "-c", "from pathlib import Path; import time; p=Path('/jobs/runner.heartbeat'); assert p.exists() and time.time()-p.stat().st_mtime < 12"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 10s
+
   backend:
     build:
       context: ./backend
     restart: unless-stopped
     env_file: .env
+    environment:
+      SANDBOX_ENABLED: "true"
+      SANDBOX_JOBS_PATH: /sandbox_jobs
+      SANDBOX_TIMEOUT_SECONDS: "35"
+    volumes:
+      - sandbox_jobs:/sandbox_jobs
     depends_on:
       db:
+        condition: service_healthy
+      sandbox:
         condition: service_healthy
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/v1/health', timeout=3)"]
@@ -47,3 +86,4 @@ services:
 volumes:
   postgres_data:
   ollama_data:
+  sandbox_jobs:
