@@ -201,7 +201,7 @@ def mcp_write_matches_task(query: str, operation: dict[str, Any]) -> bool:
         "send": {"send", "transmit", "deliver", "submit"},
         "modify": {"update", "edit", "modify", "change", "revise"},
         "delete": {"delete", "remove", "destroy", "revoke"},
-        "publish": {"publish", "deploy", "release", "launch", "post"},
+        "publish": {"publish", "deploy", "release", "launch", "post", "push", "commit"},
         "upload": {"upload", "attach", "import"},
         "purchase": {"purchase", "buy", "order", "pay", "checkout"},
         "schedule": {"schedule", "book", "reserve"},
