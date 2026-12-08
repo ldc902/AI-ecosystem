@@ -221,13 +221,13 @@ class AgentUpdate(BaseModel):
     @model_validator(mode="after")
     def validate_workflow_node_update(self):
         question = (self.user_question or "").strip()
-        node_type = self.node_type or "specialist"
-        if node_type == "question" and "node_type" in self.model_fields_set and len(question) < 2 and "user_question" not in self.model_fields_set:
-            raise ValueError("A question node must contain the user question.")
-        if node_type == "specialist" and question:
-            raise ValueError("Only a question node can contain a user question.")
-        if node_type == "specialist" and self.research_instructions:
-            raise ValueError("Research instructions are only available on question nodes.")
+        if "node_type" in self.model_fields_set:
+            if self.node_type == "question" and len(question) < 2:
+                raise ValueError("A question node must contain the user question.")
+            if self.node_type == "specialist" and question:
+                raise ValueError("Only a question node can contain a user question.")
+            if self.node_type == "specialist" and self.research_instructions:
+                raise ValueError("Research instructions are only available on question nodes.")
         if "user_question" in self.model_fields_set:
             self.user_question = question or None
         return self
