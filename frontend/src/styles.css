@@ -616,20 +616,6 @@ input::placeholder, textarea::placeholder { color: #586881; }
 }
 .workflow-drop-end > span { font-size: 27px; line-height: 1; }
 .workflow-drop-end small { color: #8194b9; font-size: 10px; }
-.workflow-missing-root {
-  width: 330px;
-  min-height: 230px;
-  display: grid;
-  align-content: center;
-  gap: 9px;
-  padding: 22px;
-  color: #e0c48c;
-  border: 1px solid rgba(213,172,102,.25);
-  border-radius: 12px;
-  background: rgba(128,89,35,.1);
-  font-size: 12px;
-}
-.workflow-missing-root span { color: #ad9b7a; font-size: 10px; line-height: 1.5; }
 .workflow-run-footer {
   display: flex;
   align-items: end;
