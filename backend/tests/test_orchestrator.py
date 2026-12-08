@@ -2199,7 +2199,7 @@ def test_explicit_github_commit_waits_for_oauth_before_calling_model(monkeypatch
             )
 
             assert run.status == "waiting_for_auth"
-            assert "paused this task before starting the agent" in run.result
+            assert "paused before its first model response" in run.result
             assert "No repository changes have been made." in run.result
             assert llm.calls == []
             notifications = list((await session.scalars(
