@@ -69,9 +69,7 @@ class AgentOrchestrator:
         ]
         prompt_parts = []
         for source_agent in source_agents:
-            source_query = " ".join(
-                str(getattr(source_agent, "query", "") or source_agent.user_question or "").split()
-            )
+            source_query = " ".join(str(source_agent.query or "").split())
             if source_query:
                 prompt_parts.append((source_agent.name, source_query))
         if not prompt_parts:
@@ -234,9 +232,7 @@ class AgentOrchestrator:
             context: list[tuple[str, str]] | None = None,
         ) -> tuple[AgentExecution, str | None, str | None]:
             started = time.perf_counter()
-            actual_prompt = " ".join(
-                str(getattr(agent, "query", "") or agent.user_question or prompt).split()
-            )
+            actual_prompt = " ".join(str(agent.query or prompt).split())
             web_evidence: list[WebSource] = []
             web_queries: list[str] = []
             research_notes: list[str] = []
