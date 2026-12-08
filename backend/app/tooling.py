@@ -180,17 +180,18 @@ def mcp_write_matches_task(query: str, operation: dict[str, Any]) -> bool:
     description = str(operation.get("description") or "").lower()
     capability = name + " " + description
     action_verbs = {
-        "create", "make", "build", "develop", "generate", "produce", "send",
-        "write", "upload", "publish", "deploy", "update", "edit", "delete",
-        "remove", "submit", "share", "schedule", "book", "purchase", "buy",
-        "pay", "transfer", "commit", "add", "set", "post", "run", "execute",
+        "create", "make", "build", "develop", "implement", "design", "prototype",
+        "generate", "produce", "draft", "compose", "render", "illustrate", "send",
+        "email", "write", "upload", "publish", "deploy", "update", "edit", "delete",
+        "remove", "submit", "share", "schedule", "book", "purchase", "buy", "pay",
+        "transfer", "commit", "add", "set", "post", "run", "execute",
     }
     if not any(re.search(r"\b" + re.escape(verb) + r"\b", task) for verb in action_verbs):
         return False
 
     action_groups = {
-        "create": {"create", "make", "build", "develop", "generate", "produce", "draft", "compose", "render", "write"},
-        "send": {"send", "transmit", "deliver", "submit"},
+        "create": {"create", "make", "build", "develop", "implement", "design", "prototype", "generate", "produce", "draft", "compose", "render", "illustrate", "write"},
+        "send": {"send", "email", "transmit", "deliver", "submit"},
         "modify": {"update", "edit", "modify", "change", "revise"},
         "delete": {"delete", "remove", "destroy", "revoke"},
         "publish": {"publish", "deploy", "release", "launch", "post"},
