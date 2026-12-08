@@ -38,6 +38,11 @@ export type AgentExecution = {
   created_at: string;
 };
 
+export type WorkflowConnection = {
+  source_id: string;
+  target_id: string;
+};
+
 export type Run = {
   id: string;
   prompt: string;
@@ -118,6 +123,6 @@ export const api = {
     request<Agent>("/agents/" + id, { method: "PUT", body: JSON.stringify(body) }),
   deleteAgent: (id: string) => request<void>("/agents/" + id, { method: "DELETE" }),
   runs: () => request<Run[]>("/runs?limit=40"),
-  run: (body: { agent_ids: string[]; max_tokens: number }) =>
+  run: (body: { agent_ids: string[]; connections: WorkflowConnection[]; max_tokens: number }) =>
     request<Run>("/runs", { method: "POST", body: JSON.stringify(body) })
 };
