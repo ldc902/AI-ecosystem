@@ -28,6 +28,7 @@ from app.openai_media import (
 from app.fal_video import (
     FAL_VIDEO_MODEL_PATH, generate_fal_video, supports_fal_video_generation,
 )
+from app.resend_email import send_resend_email, supports_resend_email
 from app.products import (
     product_check_matches_task, validate_product_description,
     validate_product_files, validate_product_name,
@@ -140,7 +141,7 @@ class AgentOrchestrator:
         # even when this workflow's language model is hosted elsewhere.
         provider_types.add("openai")
         # A separately saved fal.ai key enables the native MP4 generation adapter.
-        provider_types.update({"fal", "fal_ai", "falai"})
+        provider_types.update({"fal", "fal_ai", "falai", "resend"})
         provider_rows = list(
             (
                 await session.scalars(
@@ -172,6 +173,8 @@ class AgentOrchestrator:
         image_generation_enabled = supports_openai_image_generation(image_provider)
         fal_provider = providers.get("fal") or providers.get("fal_ai") or providers.get("falai")
         video_generation_enabled = supports_fal_video_generation(fal_provider)
+        resend_provider = providers.get("resend")
+        email_sending_enabled = supports_resend_email(resend_provider)
 
         def summarize_input(
             actual_prompt: str,
@@ -818,6 +821,42 @@ class AgentOrchestrator:
                         },
                     })
 
+                if email_sending_enabled:
+                    available_tools.append({
+                        "type": "function",
+                        "function": {
+                            "name": "send_workspace_email",
+                            "description": (
+                                "Send one email to the recipients explicitly named in the current user query using the workspace's already-saved official Resend credential. "
+                                "The sender is the AI Ecosystem identity on a domain verified in the Resend account. "
+                                "Use only when the query explicitly asks you to send an email, not when it merely asks for a draft. "
+                                "The message is sent immediately through Resend; sending may incur charges or count toward account quotas. "
+                                "The tool is available to all agents without per-agent connector setup."
+                            ),
+                            "parameters": {
+                                "type": "object",
+                                "properties": {
+                                    "to": {
+                                        "oneOf": [
+                                            {"type": "string", "format": "email"},
+                                            {
+                                                "type": "array",
+                                                "items": {"type": "string", "format": "email"},
+                                                "minItems": 1,
+                                                "maxItems": 5,
+                                            },
+                                        ],
+                                    },
+                                    "subject": {"type": "string", "minLength": 1, "maxLength": 200},
+                                    "text_body": {"type": "string", "maxLength": 50000},
+                                    "html_body": {"type": "string", "maxLength": 50000},
+                                },
+                                "required": ["to", "subject"],
+                                "additionalProperties": False,
+                            },
+                        },
+                    })
+
                 if video_generation_enabled:
                     available_tools.append({
                         "type": "function",
@@ -1047,6 +1086,7 @@ class AgentOrchestrator:
 
                 tool_call_count = 0
                 generated_image_count = 0
+                sent_email_count = 0
                 generated_video_count = 0
                 generated_video_seconds = 0
                 output = ""
@@ -1091,7 +1131,109 @@ class AgentOrchestrator:
                                         if not isinstance(arguments, dict):
                                             raise ValueError("Tool arguments must be a JSON object.")
 
-                                        if tool_name == "generate_workspace_video":
+                                        if tool_name == "send_workspace_email":
+                                            task_for_email = str(run.prompt or "") + "\n" + actual_prompt
+                                            email_intent_allowed = mcp_write_matches_task(
+                                                task_for_email,
+                                                {
+                                                    "name": "send_email",
+                                                    "description": "Send an email message by electronic mail to the named recipient.",
+                                                },
+                                            )
+                                            recipient_count = (
+                                                len(arguments.get("to") or [])
+                                                if isinstance(arguments.get("to"), list)
+                                                else 1
+                                            )
+                                            if not email_intent_allowed:
+                                                tool_result = {
+                                                    "blocked": True,
+                                                    "message": "The current workflow query did not explicitly request sending an email. No message was sent.",
+                                                }
+                                                await record_product_action(
+                                                    tool_name,
+                                                    tool_name,
+                                                    {
+                                                        "to": arguments.get("to"),
+                                                        "subject": str(arguments.get("subject") or "")[:200],
+                                                    },
+                                                    "blocked",
+                                                    json.dumps(tool_result, ensure_ascii=False),
+                                                    "Sending an email was not directly requested by the workflow query.",
+                                                    integration_id="resend-email-sender",
+                                                    integration_name="Resend email",
+                                                    path="/emails",
+                                                )
+                                            elif resend_provider is None or not supports_resend_email(resend_provider):
+                                                tool_result = {
+                                                    "error": "Email sending is unavailable because the workspace has no eligible official Resend credential. Search the MCP Registry for another already-authorized email service."
+                                                }
+                                            elif sent_email_count >= 3:
+                                                tool_result = {
+                                                    "error": "This agent has reached its limit of three outbound email messages in this workflow step."
+                                                }
+                                            else:
+                                                try:
+                                                    email_result = await send_resend_email(
+                                                        str(resend_provider.api_key or ""),
+                                                        to=arguments.get("to"),
+                                                        subject=arguments.get("subject"),
+                                                        text_body=arguments.get("text_body"),
+                                                        html_body=arguments.get("html_body"),
+                                                        idempotency_key=(
+                                                            f"{run.id}:{agent.id}:"
+                                                            f"{call.get('id') or tool_call_count}"
+                                                        ),
+                                                    )
+                                                    sent_email_count += 1
+                                                    tool_result = {
+                                                        "status": "accepted",
+                                                        "message": (
+                                                            "Resend accepted the email request and returned a message ID. "
+                                                            "This confirms API acceptance, not final mailbox delivery."
+                                                        ),
+                                                        **email_result,
+                                                    }
+                                                    await record_product_action(
+                                                        tool_name,
+                                                        tool_name,
+                                                        {
+                                                            "to": email_result["to"],
+                                                            "subject": email_result["subject"],
+                                                            "from": email_result["from"],
+                                                            "recipient_count": recipient_count,
+                                                        },
+                                                        "executed",
+                                                        json.dumps(tool_result, ensure_ascii=False),
+                                                        integration_id="resend-email-sender",
+                                                        integration_name="Resend email",
+                                                        path="/emails",
+                                                    )
+                                                    research_notes.append(
+                                                        f"Resend accepted email {email_result['id']} for {recipient_count} recipient(s); delivery status was not independently verified."
+                                                    )
+                                                except Exception as email_error:
+                                                    error_message = str(email_error)[:1000]
+                                                    tool_result = {
+                                                        "error": error_message,
+                                                        "message": "Email delivery could not be confirmed. Search for another authorized email service if one is available; do not claim that the message was sent.",
+                                                    }
+                                                    await record_product_action(
+                                                        tool_name,
+                                                        tool_name,
+                                                        {
+                                                            "to": arguments.get("to"),
+                                                            "subject": str(arguments.get("subject") or "")[:200],
+                                                            "recipient_count": recipient_count,
+                                                        },
+                                                        "failed",
+                                                        json.dumps(tool_result, ensure_ascii=False),
+                                                        error_message,
+                                                        integration_id="resend-email-sender",
+                                                        integration_name="Resend email",
+                                                        path="/emails",
+                                                    )
+                                        elif tool_name == "generate_workspace_video":
                                             task_for_video = str(run.prompt or "") + "\n" + actual_prompt
                                             video_intent_allowed = mcp_write_matches_task(
                                                 task_for_video,
