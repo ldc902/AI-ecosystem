@@ -284,6 +284,9 @@ def test_github_write_intent_requires_a_direct_affirmative_action():
         "Explain how to make a commit to a repository.", "push"
     )
     assert not github_write_matches_task(
+        "Please make a commit to this local file.", "push"
+    )
+    assert not github_write_matches_task(
         "Explain how to create a branch in Git.", "create_branch"
     )
     assert not github_write_matches_task(
