@@ -153,24 +153,27 @@ def test_workflow_executes_in_arrow_order_and_passes_answer_with_working_context
     asyncio.run(scenario())
 
 
-def test_workflow_requires_question_node_first():
+def test_question_source_can_appear_anywhere_in_request_order():
     async def scenario():
         engine, sessions = _database()
         async with engine.begin() as connection:
             await connection.run_sync(Base.metadata.create_all)
 
+        llm = StubLLM()
         async with sessions() as session:
             session.add_all(_create_agents())
             await session.commit()
-            try:
-                await AgentOrchestrator(StubLLM()).execute(
-                    session,
-                    RunCreate(agent_ids=["agent-1", "question-1"]),
-                )
-            except ValueError as exc:
-                assert "start with a question node" in str(exc)
-            else:
-                raise AssertionError("A specialist must not be allowed to start the workflow.")
+            run = await AgentOrchestrator(llm).execute(
+                session,
+                RunCreate(
+                    agent_ids=["agent-1", "question-1"],
+                    connections=[
+                        WorkflowConnection(source_id="question-1", target_id="agent-1")
+                    ],
+                ),
+            )
+            assert run.status == "completed"
+            assert [call["agent"] for call in llm.calls] == ["User question", "Researcher"]
         await engine.dispose()
 
     asyncio.run(scenario())
@@ -226,7 +229,7 @@ def test_question_node_cannot_be_selected_as_a_downstream_node():
                     RunCreate(agent_ids=["question-1", "question-2"]),
                 )
             except ValueError as exc:
-                assert "cannot be placed after an arrow" in str(exc)
+                assert "exactly one question/start node" in str(exc)
             else:
                 raise AssertionError("A question node must not receive an incoming arrow.")
         await engine.dispose()
