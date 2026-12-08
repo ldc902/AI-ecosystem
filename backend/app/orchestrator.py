@@ -211,7 +211,7 @@ class AgentOrchestrator:
                             async with self._web_semaphore:
                                 research_result = await self.web_searcher.search(
                                     query_text,
-                                    source_prefix=f"{agent.name[:8]}-{agent.id[:8]}-R{search_index + 1}",
+                                    source_prefix=f"{agent.name[:14]}-{agent.id[:8]}-R{search_index + 1}",
                                 )
                         except Exception:
                             web_search_status = (
