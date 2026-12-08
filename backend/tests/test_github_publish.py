@@ -70,7 +70,7 @@ def test_publish_product_creates_one_commit_on_a_new_branch(monkeypatch):
 
         def stream(self, method, url, headers=None, json=None):
             assert headers["Authorization"] == "Bearer github-secret-token"
-            assert headers["X-GitHub-Api-Version"] == "2022-11-28"
+            assert headers["X-GitHub-Api-Version"] == "2026-03-10"
             calls.append({"method": method, "url": url, "headers": headers, "json": json})
             if url.endswith("/repos/acme/widget"):
                 return FakeResponse(200, {
