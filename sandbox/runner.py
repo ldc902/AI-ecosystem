@@ -2,10 +2,10 @@ import asyncio
 import json
 import os
 import signal
-import stat
 import tempfile
 import time
 import uuid
+import sys
 from pathlib import Path, PurePosixPath
 
 JOBS = Path("/jobs")
@@ -84,11 +84,9 @@ def _write_product_files(workdir: Path, files: object, uid: int, gid: int) -> No
 
     for directory in sorted(directories, key=lambda item: len(item.parts)):
         directory.mkdir(parents=True, exist_ok=True)
-        os.chown(directory, uid, gid)
         directory.chmod(0o700)
     for target, content in checked:
         target.write_text(content, encoding="utf-8")
-        os.chown(target, uid, gid)
         target.chmod(0o600)
 
 
@@ -146,78 +144,161 @@ async def _read_limited(stream: asyncio.StreamReader) -> bytes:
             raise ValueError("Program output exceeded the 48 KB limit.")
 
 
-async def _run_process(command: list[str], cwd: Path, uid: int, gid: int, timeout: int):
+async def _execute_job_as_current_user(job: dict) -> dict:
+    """Run in a child already demoted to its per-job UID and GID."""
+    started = time.monotonic()
+    with tempfile.TemporaryDirectory(prefix="product-check-", dir="/tmp") as temporary:
+        workdir = Path(temporary)
+        workdir.chmod(0o700)
+        _write_product_files(workdir, job.get("files"), os.getuid(), os.getgid())
+        command = _command(job, workdir)
+        environment = {
+            "PATH": "/usr/local/bin:/usr/bin:/bin",
+            "HOME": str(workdir),
+            "TMPDIR": "/tmp",
+            "PYTHONDONTWRITEBYTECODE": "1",
+            "PIP_NO_INDEX": "1",
+            "PIP_CONFIG_FILE": "/dev/null",
+            "npm_config_cache": str(workdir / ".npm-cache"),
+            "npm_config_userconfig": "/dev/null",
+            "npm_config_offline": "true",
+            "npm_config_update_notifier": "false",
+            "NODE_OPTIONS": "--max-old-space-size=384",
+            "CI": "1",
+        }
+        process = await asyncio.create_subprocess_exec(
+            *command,
+            cwd=str(workdir),
+            env=environment,
+            stdin=asyncio.subprocess.DEVNULL,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            start_new_session=True,
+        )
+        stdout_task = asyncio.create_task(_read_limited(process.stdout))
+        stderr_task = asyncio.create_task(_read_limited(process.stderr))
+        try:
+            stdout, stderr, exit_code = await asyncio.wait_for(
+                asyncio.gather(stdout_task, stderr_task, process.wait()),
+                timeout=max(1, min(int(job.get("timeout_seconds") or DEFAULT_TIMEOUT), 45)),
+            )
+            return {
+                "exit_code": exit_code,
+                "status": "passed" if exit_code == 0 else "failed",
+                "stdout": stdout.decode("utf-8", errors="replace"),
+                "stderr": stderr.decode("utf-8", errors="replace"),
+                "duration_ms": int((time.monotonic() - started) * 1000),
+            }
+        except asyncio.TimeoutError:
+            status = "timed_out"
+            message = "Execution exceeded the sandbox time limit."
+        except ValueError as exc:
+            status = "output_limit"
+            message = str(exc)
+        finally:
+            if process.returncode is None:
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                await process.wait()
+            for task in (stdout_task, stderr_task):
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(stdout_task, stderr_task, return_exceptions=True)
+
+        return {
+            "exit_code": process.returncode,
+            "status": status,
+            "stdout": "",
+            "stderr": message,
+            "duration_ms": int((time.monotonic() - started) * 1000),
+        }
+
+
+async def _run_process(job: dict, uid: int, gid: int, timeout: int) -> dict:
+    """Launch a separate Python helper that creates its workspace after UID demotion."""
     started = time.monotonic()
     environment = {
         "PATH": "/usr/local/bin:/usr/bin:/bin",
-        "HOME": str(cwd),
+        "HOME": "/tmp",
         "TMPDIR": "/tmp",
         "PYTHONDONTWRITEBYTECODE": "1",
         "PIP_NO_INDEX": "1",
         "PIP_CONFIG_FILE": "/dev/null",
-        "npm_config_cache": str(cwd / ".npm-cache"),
         "npm_config_userconfig": "/dev/null",
         "npm_config_offline": "true",
         "npm_config_update_notifier": "false",
-        "NODE_OPTIONS": "--max-old-space-size=384",
         "CI": "1",
     }
     process = await asyncio.create_subprocess_exec(
-        *command,
-        cwd=str(cwd),
+        "/usr/local/bin/python",
+        "/runner.py",
+        "--execute-job",
+        cwd="/tmp",
         env=environment,
-        stdin=asyncio.subprocess.DEVNULL,
+        stdin=asyncio.subprocess.PIPE,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
         start_new_session=True,
         preexec_fn=_limits(uid, gid),
     )
-    stdout_task = asyncio.create_task(_read_limited(process.stdout))
-    stderr_task = asyncio.create_task(_read_limited(process.stderr))
+    request = json.dumps(job, ensure_ascii=False).encode("utf-8")
     try:
-        stdout, stderr, exit_code = await asyncio.wait_for(
-            asyncio.gather(stdout_task, stderr_task, process.wait()),
-            timeout=max(1, min(timeout, 45)),
+        stdout, stderr = await asyncio.wait_for(
+            process.communicate(request),
+            timeout=max(1, min(timeout, 45)) + 5,
         )
-        return {
-            "exit_code": exit_code,
-            "status": "passed" if exit_code == 0 else "failed",
-            "stdout": stdout.decode("utf-8", errors="replace"),
-            "stderr": stderr.decode("utf-8", errors="replace"),
-            "duration_ms": int((time.monotonic() - started) * 1000),
-        }
+        if len(stdout) > MAX_OUTPUT_BYTES + 2_000 or len(stderr) > 2_000:
+            return {
+                "exit_code": process.returncode,
+                "status": "output_limit",
+                "stdout": "",
+                "stderr": "Sandbox helper returned oversized output.",
+                "duration_ms": int((time.monotonic() - started) * 1000),
+            }
+        if process.returncode != 0:
+            return {
+                "exit_code": process.returncode,
+                "status": "failed",
+                "stdout": "",
+                "stderr": stderr.decode("utf-8", errors="replace")[:1_000]
+                or "Sandbox helper exited unexpectedly.",
+                "duration_ms": int((time.monotonic() - started) * 1000),
+            }
+        try:
+            result = json.loads(stdout.decode("utf-8"))
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            return {
+                "exit_code": process.returncode,
+                "status": "failed",
+                "stdout": "",
+                "stderr": "Sandbox helper returned an invalid result.",
+                "duration_ms": int((time.monotonic() - started) * 1000),
+            }
+        if not isinstance(result, dict):
+            raise ValueError("Sandbox helper result must be a JSON object.")
+        return result
     except asyncio.TimeoutError:
-        status = "timed_out"
-        message = "Execution exceeded the sandbox time limit."
-    except ValueError as exc:
-        status = "output_limit"
-        message = str(exc)
-    finally:
         if process.returncode is None:
             try:
                 os.killpg(process.pid, signal.SIGKILL)
             except ProcessLookupError:
                 pass
             await process.wait()
-        for task in (stdout_task, stderr_task):
-            if not task.done():
-                task.cancel()
-        await asyncio.gather(stdout_task, stderr_task, return_exceptions=True)
-
-    return {
-        "exit_code": process.returncode,
-        "status": status,
-        "stdout": "",
-        "stderr": message,
-        "duration_ms": int((time.monotonic() - started) * 1000),
-    }
+        return {
+            "exit_code": process.returncode,
+            "status": "timed_out",
+            "stdout": "",
+            "stderr": "Execution exceeded the sandbox time limit.",
+            "duration_ms": int((time.monotonic() - started) * 1000),
+        }
 
 
 def _write_result(job_id: str, result: dict) -> None:
     destination = OUTBOX / f"{job_id}.json"
     temporary = OUTBOX / f".{job_id}.{uuid.uuid4().hex}.tmp"
     temporary.write_text(json.dumps(result, ensure_ascii=False), encoding="utf-8")
-    os.chown(temporary, 0, 10001)
     temporary.chmod(0o660)
     temporary.replace(destination)
 
@@ -234,19 +315,12 @@ async def _handle_job(job_path: Path) -> None:
             raise ValueError("Unsupported sandbox action.")
         uid = 20_000 + (uuid.UUID(job_id).int % 40_000)
         gid = uid
-        with tempfile.TemporaryDirectory(prefix="product-check-", dir="/tmp") as temporary:
-            workdir = Path(temporary)
-            os.chown(workdir, uid, gid)
-            workdir.chmod(0o700)
-            _write_product_files(workdir, job.get("files"), uid, gid)
-            command = _command(job, workdir)
-            result = await _run_process(
-                command,
-                workdir,
-                uid,
-                gid,
-                int(job.get("timeout_seconds") or DEFAULT_TIMEOUT),
-            )
+        result = await _run_process(
+            job,
+            uid,
+            gid,
+            int(job.get("timeout_seconds") or DEFAULT_TIMEOUT),
+        )
         result.update({
             "job_id": job_id,
             "action": job["action"],
@@ -301,5 +375,28 @@ async def main() -> None:
         await asyncio.sleep(0.2)
 
 
+async def execute_job_cli() -> None:
+    try:
+        raw = sys.stdin.buffer.read(MAX_JOB_BYTES + 1)
+        if len(raw) > MAX_JOB_BYTES:
+            raise ValueError("Sandbox job exceeded the request size limit.")
+        job = json.loads(raw.decode("utf-8"))
+        if not isinstance(job, dict) or job.get("action") not in ACTIONS:
+            raise ValueError("Unsupported sandbox job.")
+        result = await _execute_job_as_current_user(job)
+    except Exception as exc:
+        result = {
+            "exit_code": None,
+            "status": "rejected",
+            "stdout": "",
+            "stderr": str(exc)[:1_000],
+            "duration_ms": 0,
+        }
+    sys.stdout.write(json.dumps(result, ensure_ascii=False))
+
+
 if __name__ == "__main__":
-    asyncio.run(main())
+    if sys.argv[1:] == ["--execute-job"]:
+        asyncio.run(execute_job_cli())
+    else:
+        asyncio.run(main())
