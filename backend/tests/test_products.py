@@ -1,0 +1,93 @@
+import io
+import zipfile
+
+import pytest
+
+from app.products import (
+    MAX_PRODUCT_FILE_BYTES,
+    MAX_PRODUCT_FILES,
+    MAX_PRODUCT_TOTAL_BYTES,
+    build_product_archive,
+    validate_product_description,
+    validate_product_files,
+    validate_product_name,
+)
+
+
+def test_product_file_tree_accepts_a_small_web_project():
+    files = {
+        "index.html": "<!doctype html><html><body>Hello</body></html>",
+        "src/app.js": "console.log('hello');",
+        "styles/main.css": "body { margin: 0; }",
+    }
+
+    result = validate_product_files(files)
+
+    assert result == files
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "../outside.txt",
+        "src/../../outside.txt",
+        "/absolute/path.txt",
+        "C:/Windows/win.ini",
+        "src\\windows-path.txt",
+        ".env",
+        "config/.env.production",
+        ".git/config",
+        "node_modules/package/index.js",
+        "__pycache__/module.pyc",
+        "keys/private.pem",
+        "credentials.json",
+        "settings.secret",
+    ],
+)
+def test_product_file_tree_rejects_unsafe_paths(path):
+    with pytest.raises(ValueError):
+        validate_product_files({path: "not safe"})
+
+
+def test_product_file_tree_enforces_count_and_per_file_size_limits():
+    with pytest.raises(ValueError, match="at most"):
+        validate_product_files({f"file-{index}.txt": "" for index in range(MAX_PRODUCT_FILES + 1)})
+
+    with pytest.raises(ValueError, match="exceeds"):
+        validate_product_files({"large.txt": "x" * (MAX_PRODUCT_FILE_BYTES + 1)})
+
+
+def test_product_file_tree_enforces_total_size_limit():
+    files = {
+        f"file-{index}.txt": "x" * (MAX_PRODUCT_FILE_BYTES - 1)
+        for index in range(MAX_PRODUCT_TOTAL_BYTES // (MAX_PRODUCT_FILE_BYTES - 1) + 1)
+    }
+    with pytest.raises(ValueError, match="cannot exceed"):
+        validate_product_files(files)
+
+
+def test_product_name_and_description_are_bounded_and_normalized():
+    assert validate_product_name("  Demo   Website  ") == "Demo Website"
+    assert validate_product_description("  A product.  ") == "A product."
+    with pytest.raises(ValueError):
+        validate_product_name("   ")
+    with pytest.raises(ValueError):
+        validate_product_description("x" * 2001)
+
+
+def test_product_archive_contains_validated_project_files():
+    files = {
+        "index.html": "<h1>Project</h1>",
+        "src/main.js": "export const answer = 42;",
+    }
+
+    archive_bytes = build_product_archive("Demo", files)
+    with zipfile.ZipFile(io.BytesIO(archive_bytes)) as archive:
+        assert set(archive.namelist()) == set(files)
+        assert archive.read("index.html").decode("utf-8") == files["index.html"]
+        assert archive.read("src/main.js").decode("utf-8") == files["src/main.js"]
+
+
+def test_product_archive_rejects_path_traversal_before_packaging():
+    with pytest.raises(ValueError, match="relative"):
+        build_product_archive("Demo", {"../secret.txt": "secret"})
