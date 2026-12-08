@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent, type ReactNode, type DragEvent } from "react";
 import {
-  Activity, ArrowDownRight, ArrowRight, Bot, Boxes, Check, CheckCircle2,
-  ChevronRight, CircleHelp, Cpu, GitBranch, KeyRound, LayoutDashboard,
+  Activity, ArrowDown, ArrowDownRight, ArrowRight, Bot, Boxes, Check, CheckCircle2,
+  ChevronRight, CircleHelp, GitBranch, KeyRound, LayoutDashboard,
   LoaderCircle, LockKeyhole, Network, Plus, RefreshCw, Rocket, Server,
   Settings2, ShieldCheck, Sparkles, Trash2, Workflow, X, Zap, Eye, EyeOff, Copy
 } from "lucide-react";
@@ -261,10 +261,10 @@ function Overview({ metrics, providers, agents, runs, onNavigate }: {
       </section>
       <section className="panel activity-panel">
         <div className="panel-heading"><div><div className="eyebrow">RECENT ACTIVITY</div><h2>Latest runs</h2></div><button className="text-button" onClick={() => onNavigate("runs")}>View all <ArrowRight size={14} /></button></div>
-        {runs.length ? <div className="activity-list">{runs.slice(0, 5).map(run => <div className="activity-item" key={run.id}><div className={"activity-icon " + (run.status === "completed" ? "success" : "muted")}><Activity size={16} /></div><div className="activity-copy"><strong>{run.prompt}</strong><span>{run.strategy} · {run.steps.length} agent steps</span></div><Status good={run.status === "completed"}>{run.status}</Status></div>)}</div> : <Empty icon={<Activity size={22} />} title="No runs yet" detail="Your first multi-agent task will appear here." action={<button className="text-button" onClick={() => onNavigate("workspace")}>Start a run <ArrowRight size={14} /></button>} />}
+        {runs.length ? <div className="activity-list">{runs.slice(0, 5).map(run => <div className="activity-item" key={run.id}><div className={"activity-icon " + (run.status === "completed" ? "success" : "muted")}><Activity size={16} /></div><div className="activity-copy"><strong>{run.prompt}</strong><span>{run.strategy} · {run.steps.length} agent steps</span></div><Status good={run.status === "completed"}>{run.status}</Status></div>)}</div> : <Empty icon={<Activity size={22} />} title="No runs yet" detail="Your first multi-agent task will appear here." action={<button className="text-button" onClick={() => onNavigate("workflow")}>Start a run <ArrowRight size={14} /></button>} />}
       </section>
     </div>
-    <section className="setup-strip"><div className="setup-icon"><Rocket size={20} /></div><div><strong>Build your first agent workflow</strong><p>Connect a provider, create specialist agents, then let them collaborate on a task.</p></div><div className="setup-actions"><button className="button button-secondary button-small" onClick={() => onNavigate("providers")}>Connect provider <ArrowDownRight size={14} /></button><button className="button button-primary button-small" onClick={() => onNavigate("agents")}>Create agent <Plus size={14} /></button></div></section>
+    <section className="setup-strip"><div className="setup-icon"><Rocket size={20} /></div><div><strong>Build your first agent workflow</strong><p>Connect a provider, create specialist agents, then let them collaborate on a task.</p></div><div className="setup-actions"><button className="button button-secondary button-small" onClick={() => onNavigate("providers")}>Connect provider <ArrowDownRight size={14} /></button><button className="button button-primary button-small" onClick={() => onNavigate("workflow")}>Create agent <Plus size={14} /></button></div></section>
   </>;
 }
 
@@ -437,15 +437,15 @@ function WorkflowPage({ agents, providers, onSaveKey, onChanged, onToggle, onDel
     });
   };
 
-  const handleDragStart = (event: DragEvent<HTMLDivElement>, agentId: string) => {
+  const handleDragStart = (event: DragEvent<HTMLElement>, agentId: string) => {
     event.dataTransfer.setData("text/plain", agentId);
     event.dataTransfer.effectAllowed = "move";
   };
-  const allowDrop = (event: DragEvent<HTMLDivElement>) => {
+  const allowDrop = (event: DragEvent<HTMLElement>) => {
     event.preventDefault();
     event.dataTransfer.dropEffect = "move";
   };
-  const handleDrop = (event: DragEvent<HTMLDivElement>, index: number) => {
+  const handleDrop = (event: DragEvent<HTMLElement>, index: number) => {
     event.preventDefault();
     event.stopPropagation();
     const agentId = event.dataTransfer.getData("text/plain");
@@ -627,7 +627,7 @@ function WorkflowPage({ agents, providers, onSaveKey, onChanged, onToggle, onDel
         <div className="workflow-library-list">
           {agents.length ? agents.map(agent => <div className={"workflow-library-item " + (!isReady(agent) ? "workflow-library-unready" : "")} key={agent.id} draggable onDragStart={event => handleDragStart(event, agent.id)}>
             <div className="workflow-library-main"><span className={agent.node_type === "question" ? "workflow-library-mark question" : "workflow-library-mark"}><Bot size={15} /></span><div><strong>{agent.name}</strong><small>{agent.node_type === "question" ? "Question / start box" : agent.role}</small></div></div>
-            <div className="workflow-library-actions"><button type="button" className="text-button" onClick={() => openEdit(agent)}>Edit</button><button type="button" className="text-button" onClick={() => addToWorkflow(agent.id)} disabled={!isReady(agent) || workflowIds.includes(agent.id)}>{workflowIds.includes(agent.id) ? "Added" : "Add"}</button><button type="button" className="icon-button danger" aria-label={"Delete " + agent.name} onClick={async () => { const deleted = await onDelete(agent.id); if (deleted) setWorkflowIds(current => current.filter(id => id !== agent.id)); }}><Trash2 size={14} /></button></div>
+            <div className="workflow-library-actions"><button type="button" className="text-button" onClick={() => openEdit(agent)}>Edit</button><button type="button" className="text-button" onClick={() => onToggle(agent)}>{agent.enabled ? "Pause" : "Enable"}</button><button type="button" className="text-button" onClick={() => addToWorkflow(agent.id)} disabled={!isReady(agent) || workflowIds.includes(agent.id)}>{workflowIds.includes(agent.id) ? "Added" : "Add"}</button><button type="button" className="icon-button danger" aria-label={"Delete " + agent.name} onClick={async () => { const deleted = await onDelete(agent.id); if (deleted) setWorkflowIds(current => current.filter(id => id !== agent.id)); }}><Trash2 size={14} /></button></div>
             {!isReady(agent) && <small className="workflow-library-warning">Paused or provider not configured</small>}
           </div>) : <Empty icon={<Bot size={22} />} title="No agents created" detail="Create a question box to start, then add specialist boxes to continue the workflow." />}
         </div>
