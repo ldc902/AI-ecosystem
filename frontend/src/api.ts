@@ -237,6 +237,15 @@ export const api = {
     credential_prefix?: string;
     allow_private_network?: boolean;
   }) => request<IntegrationConnection>("/integrations", { method: "POST", body: JSON.stringify(body) }),
+  reconnectIntegrationCredential: (id: string, body: {
+    auth_type: "bearer" | "api_key";
+    credential: string;
+    credential_header?: string;
+    credential_prefix?: string;
+  }) => request<IntegrationConnection>("/integrations/" + encodeURIComponent(id) + "/credential", {
+    method: "PUT",
+    body: JSON.stringify(body)
+  }),
   deleteIntegration: (id: string) => request<void>("/integrations/" + id, { method: "DELETE" }),
   setIntegrationAccess: (integrationId: string, agentId: string, body: {
     allowed_operations: string[];
