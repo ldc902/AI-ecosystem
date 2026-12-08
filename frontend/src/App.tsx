@@ -1828,6 +1828,33 @@ function WorkflowPage ({
   }
   const resetDiagramLayout = () => setNodePositions({})
 
+  const submitProviderKey = async (event: FormEvent) => {
+    event.preventDefault()
+    if (!keyDialogProvider) return
+
+    const key = providerKey.trim()
+    if (!key) {
+      setProviderKeyError('Enter an API key.')
+      return
+    }
+
+    setSavingProviderKey(true)
+    setProviderKeyError('')
+    try {
+      await onSaveKey(keyDialogProvider.id, key)
+      setKeyDialogProvider(null)
+      setProviderKey('')
+    } catch (issue) {
+      setProviderKeyError(
+        issue instanceof Error
+          ? issue.message
+          : 'Could not save the provider API key.'
+      )
+    } finally {
+      setSavingProviderKey(false)
+    }
+  }
+
   const submitAgent = async (event: FormEvent) => {
     event.preventDefault()
     if (!diagramLoaded) {
