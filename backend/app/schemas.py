@@ -221,7 +221,18 @@ class AgentUpdate(BaseModel):
     @model_validator(mode="after")
     def validate_workflow_node_update(self):
         question = (self.user_question or "").strip()
-        if "node_type" in self.model_fields_set:
+        has_question_data = "user_question" in self.model_fields_set and bool(question)
+        has_question_research = (
+            "research_instructions" in self.model_fields_set
+            and bool((self.research_instructions or "").strip())
+        )
+        node_type_is_explicit = "node_type" in self.model_fields_set
+
+        if (has_question_data or has_question_research) and not node_type_is_explicit:
+            raise ValueError(
+                "Specify node_type='question' when updating question-only fields."
+            )
+        if node_type_is_explicit:
             if self.node_type == "question" and len(question) < 2:
                 raise ValueError("A question node must contain the user question.")
             if self.node_type == "specialist" and question:
