@@ -3019,9 +3019,13 @@ function AssetCard ({ asset }: { asset: WorkspaceAssetSummary }) {
   const [error, setError] = useState('')
 
   useEffect(() => {
-    if (!expanded || !asset.has_binary) return
+    if (!expanded || !asset.has_binary) {
+      setContentUrl('')
+      return
+    }
     let active = true
     let objectUrl = ''
+    setContentUrl('')
     setLoading(true)
     setError('')
     api.assetContent(asset.id)
@@ -3040,7 +3044,6 @@ function AssetCard ({ asset }: { asset: WorkspaceAssetSummary }) {
     return () => {
       active = false
       if (objectUrl) URL.revokeObjectURL(objectUrl)
-      setContentUrl('')
     }
   }, [expanded, asset.id, asset.has_binary])
 
