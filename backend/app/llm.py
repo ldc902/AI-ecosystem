@@ -55,7 +55,7 @@ TPM_LIMIT_PATTERN = re.compile(
     re.IGNORECASE | re.DOTALL,
 )
 RATE_LIMIT_RETRY_PATTERN = re.compile(
-    r"try again in\s+(\d+(?:\.\d+)?)\s*s(?:econds?)?",
+    r"try again in\s+(\d+(?:\.\d+)?)\s*(ms|milliseconds?|s|seconds?)",
     re.IGNORECASE,
 )
 
@@ -79,7 +79,11 @@ def _retry_after_seconds_for_rate_limit(error: Exception) -> float | None:
     if "rate limit" not in lowered and "tokens per minute" not in lowered:
         return None
     match = RATE_LIMIT_RETRY_PATTERN.search(message)
-    return float(match.group(1)) if match else None
+    if not match:
+        return None
+    delay = float(match.group(1))
+    unit = match.group(2).lower()
+    return delay / 1000 if unit.startswith("ms") or unit.startswith("millisecond") else delay
 
 
 def _reduced_max_tokens_for_tpm(error: Exception, current_max_tokens: int) -> int | None:
@@ -261,7 +265,8 @@ class LLMService:
         response = None
         current_max_tokens = max_tokens
         current_user_content = user_content
-        for attempt in range(3):
+        cooldown_waited = False
+        for attempt in range(4):
             try:
                 completion_kwargs = {
                     "model": agent.model,
@@ -286,16 +291,37 @@ class LLMService:
                 response = await acompletion(**completion_kwargs)
                 break
             except Exception as exc:
-                if attempt < 2:
+                if attempt < 3:
                     retry_after_seconds = _retry_after_seconds_for_rate_limit(exc)
-                    if retry_after_seconds is not None and 0 < retry_after_seconds <= 120:
+                    if (
+                        not cooldown_waited
+                        and retry_after_seconds is not None
+                        and 0 < retry_after_seconds <= 120
+                    ):
                         wait_seconds = retry_after_seconds + 1.0
                         logger.info(
                             "Retrying %s after provider rate-limit cooldown (%s seconds)",
                             agent.model,
                             wait_seconds,
                         )
+                        cooldown_waited = True
                         await asyncio.sleep(wait_seconds)
+                        continue
+
+                    # After one provider-directed cooldown retry, reduce the prompt
+                    # if the same TPM rejection persists. This preserves the agent's
+                    # configured answer budget and retains its task plus source labels.
+                    reduced_context_budget = _reduced_context_budget_for_tpm(
+                        exc, len(current_user_content)
+                    )
+                    if user_content_builder is not None and reduced_context_budget is not None:
+                        current_user_content = user_content_builder(reduced_context_budget)
+                        messages[1]["content"] = current_user_content
+                        logger.info(
+                            "Retrying %s after a TPM limit response with a reduced input context (%s chars)",
+                            agent.model,
+                            len(current_user_content),
+                        )
                         continue
 
                     reduced_max_tokens = _reduced_max_tokens_for_tpm(
@@ -308,19 +334,6 @@ class LLMService:
                             reduced_max_tokens,
                         )
                         current_max_tokens = reduced_max_tokens
-                        continue
-
-                    reduced_context_budget = _reduced_context_budget_for_tpm(
-                        exc, len(current_user_content)
-                    )
-                    if user_content_builder is not None and reduced_context_budget is not None:
-                        current_user_content = user_content_builder(reduced_context_budget)
-                        messages[1]["content"] = current_user_content
-                        logger.info(
-                            "Retrying %s after a TPM limit response with a reduced input context (%s chars)",
-                            agent.model,
-                            len(current_user_content),
-                        )
                         continue
 
                 logger.warning(
