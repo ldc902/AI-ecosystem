@@ -76,8 +76,19 @@ async def run_product_sandbox(
                     result = json.loads(result_path.read_text(encoding="utf-8"))
                 except (OSError, json.JSONDecodeError) as exc:
                     raise RuntimeError("Sandbox worker returned an invalid result.") from exc
-                if not isinstance(result, dict) or result.get("job_id") != job_id:
+                if (
+                    not isinstance(result, dict)
+                    or result.get("job_id") != job_id
+                    or result.get("action") != action
+                ):
                     raise RuntimeError("Sandbox worker result did not match the submitted job.")
+                allowed_statuses = {"passed", "failed", "rejected", "timed_out", "output_limit"}
+                if result.get("status") not in allowed_statuses:
+                    raise RuntimeError("Sandbox worker returned an unsupported execution status.")
+                for field in ("stdout", "stderr"):
+                    value = result.get(field, "")
+                    if not isinstance(value, str) or len(value.encode("utf-8")) > 48_000:
+                        raise RuntimeError("Sandbox worker returned an invalid execution log.")
                 return result
             await asyncio.sleep(0.2)
         raise TimeoutError("The isolated sandbox worker did not return before the job deadline.")
