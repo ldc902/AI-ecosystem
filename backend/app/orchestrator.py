@@ -25,6 +25,9 @@ from app.openai_media import (
     DEFAULT_IMAGE_MODEL, IMAGE_MODELS, generate_openai_images,
     supports_openai_image_generation,
 )
+from app.fal_video import (
+    FAL_VIDEO_MODEL_PATH, generate_fal_video, supports_fal_video_generation,
+)
 from app.products import (
     product_check_matches_task, validate_product_description,
     validate_product_files, validate_product_name,
@@ -136,6 +139,8 @@ class AgentOrchestrator:
         # Image generation can use the workspace's existing OpenAI provider key,
         # even when this workflow's language model is hosted elsewhere.
         provider_types.add("openai")
+        # A separately saved fal.ai key enables the native MP4 generation adapter.
+        provider_types.update({"fal", "fal_ai", "falai"})
         provider_rows = list(
             (
                 await session.scalars(
@@ -165,6 +170,8 @@ class AgentOrchestrator:
 
         image_provider = providers.get("openai")
         image_generation_enabled = supports_openai_image_generation(image_provider)
+        fal_provider = providers.get("fal") or providers.get("fal_ai") or providers.get("falai")
+        video_generation_enabled = supports_fal_video_generation(fal_provider)
 
         def summarize_input(
             actual_prompt: str,
@@ -811,6 +818,50 @@ class AgentOrchestrator:
                         },
                     })
 
+                if video_generation_enabled:
+                    available_tools.append({
+                        "type": "function",
+                        "function": {
+                            "name": "generate_workspace_video",
+                            "description": (
+                                "Create an MP4 video from a text prompt using the workspace's already-saved official fal.ai API key and Kling 4.0. "
+                                "Use this for a task that explicitly asks to create, generate, or produce a video or clip. "
+                                "The completed MP4 is automatically downloaded and saved in the shared Assets collection for every agent. "
+                                "This tool is only enabled when an existing fal.ai credential is available; it never asks for or fabricates a key. "
+                                "A request is billable through the configured fal.ai account."
+                            ),
+                            "parameters": {
+                                "type": "object",
+                                "properties": {
+                                    "prompt": {
+                                        "type": "string",
+                                        "minLength": 1,
+                                        "maxLength": 16000,
+                                        "description": "Detailed visual and motion prompt for the MP4 video.",
+                                    },
+                                    "duration": {
+                                        "type": "integer",
+                                        "minimum": 3,
+                                        "maximum": 15,
+                                        "default": 5,
+                                    },
+                                    "resolution": {
+                                        "type": "string",
+                                        "enum": ["720p", "1080p"],
+                                        "default": "1080p",
+                                    },
+                                    "aspect_ratio": {
+                                        "type": "string",
+                                        "enum": ["16:9", "9:16", "1:1", "4:3", "3:4", "21:9"],
+                                        "default": "16:9",
+                                    },
+                                },
+                                "required": ["prompt"],
+                                "additionalProperties": False,
+                            },
+                        },
+                    })
+
                 async def connect_discovered_mcp(server_name: str) -> tuple[IntegrationConnection, AgentIntegrationAccess, list[dict]]:
                     discovered = discovery_cache.get(server_name)
                     if discovered is None:
@@ -996,6 +1047,8 @@ class AgentOrchestrator:
 
                 tool_call_count = 0
                 generated_image_count = 0
+                generated_video_count = 0
+                generated_video_seconds = 0
                 output = ""
                 if callable(getattr(self.llm, "complete_with_tools", None)):
                     tool_history: list[dict] = []
@@ -1038,7 +1091,139 @@ class AgentOrchestrator:
                                         if not isinstance(arguments, dict):
                                             raise ValueError("Tool arguments must be a JSON object.")
 
-                                        if tool_name in {"generate_workspace_image", "generate_workspace_animation"}:
+                                        if tool_name == "generate_workspace_video":
+                                            task_for_video = str(run.prompt or "") + "\n" + actual_prompt
+                                            video_intent_allowed = mcp_write_matches_task(
+                                                task_for_video,
+                                                {
+                                                    "name": "generate_video",
+                                                    "description": (
+                                                        "Generate create produce render a video MP4 movie clip film animated video output."
+                                                    ),
+                                                },
+                                            )
+                                            requested_duration = int(arguments.get("duration") or 5)
+                                            if not video_intent_allowed:
+                                                tool_result = {
+                                                    "blocked": True,
+                                                    "message": "The current workflow query does not explicitly request video creation. No video was generated.",
+                                                }
+                                                await record_product_action(
+                                                    tool_name,
+                                                    tool_name,
+                                                    {"prompt": str(arguments.get("prompt") or "")[:1000]},
+                                                    "blocked",
+                                                    json.dumps(tool_result, ensure_ascii=False),
+                                                    "Video generation was not directly requested by the workflow query.",
+                                                    integration_id="fal-video-generator",
+                                                    integration_name="fal.ai Kling 4.0",
+                                                    path="/kling/v4/text-to-video",
+                                                )
+                                            elif not video_generation_enabled or fal_provider is None:
+                                                tool_result = {
+                                                    "error": "Native MP4 generation is unavailable because the workspace has no eligible official fal.ai API credential. Search the MCP Registry or public OpenAPI catalogue for another suitable video service."
+                                                }
+                                            elif generated_video_count >= 2 or generated_video_seconds + requested_duration > 20:
+                                                tool_result = {
+                                                    "error": "This agent has reached the bounded video generation budget for this workflow step."
+                                                }
+                                            else:
+                                                try:
+                                                    video_result = await generate_fal_video(
+                                                        str(fal_provider.api_key or ""),
+                                                        str(arguments.get("prompt") or ""),
+                                                        duration=requested_duration,
+                                                        resolution=str(arguments.get("resolution") or "1080p"),
+                                                        aspect_ratio=str(arguments.get("aspect_ratio") or "16:9"),
+                                                    )
+                                                    video_import_result, video_assets = await download_mcp_media_assets({
+                                                        "video": {
+                                                            **video_result["video"],
+                                                            "filename": video_result["video"]["file_name"],
+                                                        }
+                                                    })
+                                                    mp4_assets = [
+                                                        item for item in video_assets
+                                                        if item.get("mime_type") == "video/mp4"
+                                                    ]
+                                                    if not mp4_assets:
+                                                        raise RuntimeError(
+                                                            "fal.ai generated an MP4, but the runtime could not safely download and import it into shared Assets."
+                                                        )
+                                                    saved_assets = []
+                                                    for media in mp4_assets:
+                                                        asset_id = str(uuid4())
+                                                        asset = WorkspaceAsset(
+                                                            id=asset_id,
+                                                            name=media["name"],
+                                                            mime_type=media["mime_type"],
+                                                            data=media["data"],
+                                                            size_bytes=media["size_bytes"],
+                                                            run_id=run.id,
+                                                            agent_id=agent.id,
+                                                            agent_name=agent.name,
+                                                            integration_name="fal.ai Kling 4.0",
+                                                        )
+                                                        session.add(asset)
+                                                        saved_assets.append({
+                                                            "id": asset_id,
+                                                            "name": media["name"],
+                                                            "mime_type": media["mime_type"],
+                                                            "size_bytes": media["size_bytes"],
+                                                            "content_endpoint": f"/api/v1/assets/{asset_id}/content",
+                                                        })
+                                                    await session.flush()
+                                                    generated_video_count += len(saved_assets)
+                                                    generated_video_seconds += requested_duration
+                                                    tool_result = {
+                                                        "status": "saved",
+                                                        "message": "The MP4 video was generated and saved to the shared workspace Assets collection.",
+                                                        "model": FAL_VIDEO_MODEL_PATH,
+                                                        "duration_seconds": requested_duration,
+                                                        "resolution": video_result["resolution"],
+                                                        "assets": saved_assets,
+                                                    }
+                                                    await record_product_action(
+                                                        tool_name,
+                                                        tool_name,
+                                                        {
+                                                            "model": FAL_VIDEO_MODEL_PATH,
+                                                            "duration": requested_duration,
+                                                            "resolution": video_result["resolution"],
+                                                            "aspect_ratio": str(arguments.get("aspect_ratio") or "16:9"),
+                                                            "prompt": str(arguments.get("prompt") or "")[:1200],
+                                                        },
+                                                        "executed",
+                                                        json.dumps(tool_result, ensure_ascii=False),
+                                                        integration_id="fal-video-generator",
+                                                        integration_name="fal.ai Kling 4.0",
+                                                        path="/kling/v4/text-to-video",
+                                                    )
+                                                    research_notes.append(
+                                                        f"Generated and saved an MP4 video using fal.ai Kling 4.0 ({requested_duration}s, {video_result['resolution']})."
+                                                    )
+                                                except Exception as video_error:
+                                                    error_message = str(video_error)[:1000]
+                                                    tool_result = {
+                                                        "error": error_message,
+                                                        "message": "MP4 generation or asset import failed. Try another suitable video provider from MCP or public API discovery; do not claim the video was saved.",
+                                                    }
+                                                    await record_product_action(
+                                                        tool_name,
+                                                        tool_name,
+                                                        {
+                                                            "model": FAL_VIDEO_MODEL_PATH,
+                                                            "duration": requested_duration,
+                                                            "prompt": str(arguments.get("prompt") or "")[:1200],
+                                                        },
+                                                        "failed",
+                                                        json.dumps(tool_result, ensure_ascii=False),
+                                                        error_message,
+                                                        integration_id="fal-video-generator",
+                                                        integration_name="fal.ai Kling 4.0",
+                                                        path="/kling/v4/text-to-video",
+                                                    )
+                                        elif tool_name in {"generate_workspace_image", "generate_workspace_animation"}:
                                             is_animation_tool = tool_name == "generate_workspace_animation"
                                             task_for_image = str(run.prompt or "") + "\n" + actual_prompt
                                             animation_requested = any(
