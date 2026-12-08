@@ -633,6 +633,7 @@ function WorkflowPage({ agents, providers, workflowIds, setWorkflowIds, onSaveKe
     event.preventDefault();
     event.stopPropagation();
     activeConnection.current = { sourceId, pointerId: event.pointerId };
+    boardRef.current.setPointerCapture(event.pointerId);
     const bounds = boardRef.current.getBoundingClientRect();
     setConnectionDraft({ sourceId, x: event.clientX - bounds.left, y: event.clientY - bounds.top });
     setCanvasError("");
@@ -652,7 +653,8 @@ function WorkflowPage({ agents, providers, workflowIds, setWorkflowIds, onSaveKe
   const finishConnection = (event: ReactPointerEvent<HTMLDivElement>) => {
     const active = activeConnection.current;
     if (!active || active.pointerId !== event.pointerId) return;
-    const target = (event.target as HTMLElement).closest("[data-connection-target]") as HTMLElement | null;
+    const hit = document.elementFromPoint(event.clientX, event.clientY);
+    const target = hit?.closest("[data-connection-target]") as HTMLElement | null;
     const targetId = target?.getAttribute("data-connection-target");
     if (targetId) connectNodes(active.sourceId, targetId);
     activeConnection.current = null;
