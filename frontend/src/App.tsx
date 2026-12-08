@@ -338,7 +338,7 @@ function WorkflowPage({ agents, providers, workflowIds, setWorkflowIds, onSaveKe
   const [savingProviderKey, setSavingProviderKey] = useState(false);
   const [providerKeyError, setProviderKeyError] = useState("");
 
-  const agentById = useMemo(() => new Map(agents.map(agent => [agent.id, agent])), [agents]);
+  const agentById = useMemo(() => new Map<string, Agent>(agents.map(agent => [agent.id, agent] as const)), [agents]);
   const providerFor = (agent: Agent) => providers.find(provider => provider.provider_type === agent.model.split("/", 1)[0]);
   const isReady = (agent: Agent) => {
     const provider = providerFor(agent);
@@ -401,22 +401,23 @@ function WorkflowPage({ agents, providers, workflowIds, setWorkflowIds, onSaveKe
       setCanvasError("This agent is paused or its provider needs configuration.");
       return;
     }
-    setWorkflowIds(current => {
-      if (current.includes(agentId)) return current;
-      if (current.length >= 12) {
-        setCanvasError("A workflow can contain at most 12 boxes, including its question/start box.");
-        return current;
+    if (workflowIds.includes(agentId)) return;
+    if (workflowIds.length >= 12) {
+      setCanvasError("A workflow can contain at most 12 boxes, including its question/start box.");
+      return;
+    }
+    if (agent.node_type === "question") {
+      const existingQuestion = workflowIds
+        .map(id => agentById.get(id))
+        .find(item => item?.node_type === "question");
+      if (existingQuestion) {
+        setCanvasError("A workflow can have only one question node.");
+        return;
       }
-      if (agent.node_type === "question") {
-        const existingQuestion = current.map(id => agentById.get(id)).find(item => item?.node_type === "question");
-        if (existingQuestion) {
-          setCanvasError("A workflow can have only one question node.");
-          return current;
-        }
-        return [agentId, ...current];
-      }
-      return [...current, agentId];
-    });
+      setWorkflowIds([agentId, ...workflowIds]);
+      return;
+    }
+    setWorkflowIds([...workflowIds, agentId]);
   };
 
   const insertAt = (agentId: string, requestedIndex: number) => {
@@ -427,32 +428,31 @@ function WorkflowPage({ agents, providers, workflowIds, setWorkflowIds, onSaveKe
       setCanvasError("This agent is paused or its provider needs configuration.");
       return;
     }
-    setWorkflowIds(current => {
-      if (!current.includes(agentId) && current.length >= 12) {
-        setCanvasError("A workflow can contain at most 12 boxes, including its question/start box.");
-        return current;
+    if (!workflowIds.includes(agentId) && workflowIds.length >= 12) {
+      setCanvasError("A workflow can contain at most 12 boxes, including its question/start box.");
+      return;
+    }
+    if (agent.node_type === "question") {
+      const otherQuestion = workflowIds
+        .filter(id => id !== agentId)
+        .map(id => agentById.get(id))
+        .some(item => item?.node_type === "question");
+      if (otherQuestion) {
+        setCanvasError("A workflow can have only one question node.");
+        return;
       }
-      if (agent.node_type === "question") {
-        const otherQuestion = current
-          .filter(id => id !== agentId)
-          .map(id => agentById.get(id))
-          .some(item => item?.node_type === "question");
-        if (otherQuestion) {
-          setCanvasError("A workflow can have only one question node.");
-          return current;
-        }
-        return [agentId, ...current.filter(id => id !== agentId)];
-      }
-      const oldIndex = current.indexOf(agentId);
-      const next = current.filter(id => id !== agentId);
-      const rootIndex = next.findIndex(id => agentById.get(id)?.node_type === "question");
-      const minimumIndex = rootIndex >= 0 ? rootIndex + 1 : 0;
-      let target = requestedIndex;
-      if (oldIndex >= 0 && oldIndex < requestedIndex) target -= 1;
-      target = Math.max(minimumIndex, Math.min(target, next.length));
-      next.splice(target, 0, agentId);
-      return next;
-    });
+      setWorkflowIds([agentId, ...workflowIds.filter(id => id !== agentId)]);
+      return;
+    }
+    const oldIndex = workflowIds.indexOf(agentId);
+    const next = workflowIds.filter(id => id !== agentId);
+    const rootIndex = next.findIndex(id => agentById.get(id)?.node_type === "question");
+    const minimumIndex = rootIndex >= 0 ? rootIndex + 1 : 0;
+    let target = requestedIndex;
+    if (oldIndex >= 0 && oldIndex < requestedIndex) target -= 1;
+    target = Math.max(minimumIndex, Math.min(target, next.length));
+    next.splice(target, 0, agentId);
+    setWorkflowIds(next);
   };
 
   const handleDragStart = (event: DragEvent<HTMLElement>, agentId: string) => {
