@@ -399,7 +399,8 @@ class RunOut(BaseModel):
 class IntegrationCreate(BaseModel):
     name: str = Field(min_length=2, max_length=120)
     base_url: str = Field(min_length=8, max_length=1000)
-    openapi_spec: dict[str, Any]
+    openapi_spec: dict[str, Any] | None = None
+    openapi_url: str | None = Field(default=None, max_length=2000)
     auth_type: Literal["none", "bearer", "api_key"] = "none"
     credential: str | None = Field(default=None, max_length=4096)
     credential_header: str = Field(default="Authorization", min_length=1, max_length=120)
@@ -427,6 +428,26 @@ class IntegrationCreate(BaseModel):
             raise ValueError("Integration base URL cannot contain credentials, query strings, or fragments.")
         return cleaned
 
+    @field_validator("openapi_url")
+    @classmethod
+    def validate_openapi_url(cls, value: str | None) -> str | None:
+        if value is None or not value.strip():
+            return None
+        cleaned = value.strip()
+        try:
+            parsed = urlsplit(cleaned)
+            _ = parsed.port
+        except ValueError as exc:
+            raise ValueError("OpenAPI URL must be a valid HTTP or HTTPS URL.") from exc
+        if parsed.scheme not in {"https", "http"} or not parsed.hostname:
+            raise ValueError("OpenAPI URL must be an absolute HTTP or HTTPS URL.")
+        if parsed.username or parsed.password or parsed.query and any(
+            part.lower().startswith(("api_key=", "token=", "access_token="))
+            for part in parsed.query.split("&")
+        ):
+            raise ValueError("Do not put credentials in the OpenAPI URL.")
+        return cleaned
+
     @field_validator("credential")
     @classmethod
     def credential_not_blank(cls, value: str | None) -> str | None:
@@ -446,10 +467,15 @@ class IntegrationCreate(BaseModel):
             raise ValueError("A credential is required for the selected authentication type.")
         if not self.allow_private_network and urlsplit(self.base_url).scheme != "https":
             raise ValueError("External integrations must use HTTPS. Enable private-network access only for a trusted internal service.")
-        if len(str(self.openapi_spec)) > 2_000_000:
+        if self.openapi_spec is None and self.openapi_url is None:
+            raise ValueError("Provide either an OpenAPI JSON document or an OpenAPI document URL.")
+        if self.openapi_spec is not None and self.openapi_url is not None:
+            raise ValueError("Provide the OpenAPI JSON document or its URL, not both.")
+        if self.openapi_spec is not None and len(str(self.openapi_spec)) > 2_000_000:
             raise ValueError("OpenAPI document must be no larger than 2 MB.")
+        if self.openapi_url and not self.allow_private_network and urlsplit(self.openapi_url).scheme != "https":
+            raise ValueError("External OpenAPI document URLs must use HTTPS.")
         return self
-
 
 class IntegrationOut(BaseModel):
     id: str
