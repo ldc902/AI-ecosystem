@@ -261,7 +261,7 @@ def test_each_specialist_runs_its_own_search_and_receives_its_own_sources():
             assert [len(call["web_evidence"]) for call in llm.calls] == [0, 1, 1]
             reviewer_handoff = llm.calls[2]["context"][0][1]
             assert "Answer from Researcher" in reviewer_handoff
-            assert "Researcher-agent-1-R1-S1" in reviewer_handoff
+            assert "researcher-agent-1-r1-S1" in reviewer_handoff
             assert "https://example.org/researcher-agent-1-r1" in reviewer_handoff
             assert "Evidence retrieved for Researcher-agent-1-R1." in reviewer_handoff
             assert "### Search queries" in reviewer_handoff
