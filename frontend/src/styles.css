@@ -900,7 +900,7 @@ input::placeholder, textarea::placeholder { color: #586881; }
   touch-action: none;
   user-select: none;
 }
-.workflow-port-input { left: -11px; border-color: rgba(104,207,170,.82); background: #15372f; }
+.workflow-port-input { left: -11px; }
 .workflow-port-output { right: -11px; }
 .workflow-connection-port span {
   width: 7px;
@@ -908,7 +908,6 @@ input::placeholder, textarea::placeholder { color: #586881; }
   border-radius: 50%;
   background: #c8d6ff;
 }
-.workflow-port-input span { background: #8be0be; }
 .workflow-connection-port:hover,
 .workflow-connection-port:focus-visible {
   outline: none;
