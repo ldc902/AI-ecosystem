@@ -8,6 +8,8 @@ import pytest
 from app.github_git import (
     supports_github_remote,
     inspect_github_repository,
+    list_github_commits,
+    inspect_github_commit,
     _request,
     _safe_snapshot,
     _three_way_merge,
@@ -558,3 +560,66 @@ def test_github_read_intent_matches_markdown_repository_links():
         "inspect_repository",
         "ldc902/ai-business-ecosystem",
     )
+    assert github_read_matches_task(
+        "Check the recent commits in ldc902/ai-business-ecosystem.",
+        "list_commits",
+        "ldc902/ai-business-ecosystem",
+    )
+    assert github_read_matches_task(
+        "Show the changed files for the latest commit in ldc902/ai-business-ecosystem.",
+        "inspect_commit",
+        "ldc902/ai-business-ecosystem",
+    )
+
+
+
+def test_public_github_commit_history_and_changed_files_are_read_only(monkeypatch):
+    async def fake_request(client, method, path, *, token, payload=None, accepted_statuses=None):
+        assert method == "GET"
+        assert token is None
+        if path == "/repos/acme/widget":
+            return {"default_branch": "main", "archived": False}
+        if path == "/repos/acme/widget/commits?sha=main&per_page=5":
+            return [{
+                "sha": BASE_SHA,
+                "commit": {
+                    "message": "Add widget feature\\n\\nDetails",
+                    "author": {"name": "Developer", "date": "2026-12-08T12:00:00Z"},
+                    "committer": {"name": "Developer", "date": "2026-12-08T12:00:00Z"},
+                },
+                "html_url": "https://github.com/acme/widget/commit/" + BASE_SHA,
+            }]
+        if path == "/repos/acme/widget/commits/" + BASE_SHA:
+            return {
+                "sha": BASE_SHA,
+                "commit": {
+                    "message": "Add widget feature",
+                    "author": {"name": "Developer", "date": "2026-12-08T12:00:00Z"},
+                    "committer": {"name": "Developer", "date": "2026-12-08T12:00:00Z"},
+                },
+                "parents": [{"sha": "b" * 40}],
+                "html_url": "https://github.com/acme/widget/commit/" + BASE_SHA,
+                "stats": {"total": 2, "additions": 2, "deletions": 0},
+                "files": [{
+                    "filename": "src/widget.py",
+                    "status": "added",
+                    "additions": 2,
+                    "deletions": 0,
+                    "changes": 2,
+                    "patch": "+def widget():\\n+    return True",
+                }],
+            }
+        raise AssertionError("Unexpected GitHub API path: " + path)
+
+    monkeypatch.setattr("app.github_git._request", fake_request)
+
+    history = asyncio.run(list_github_commits(None, "acme/widget", limit=5))
+    detail = asyncio.run(inspect_github_commit(None, "acme/widget", BASE_SHA))
+
+    assert history["default_branch"] == "main"
+    assert history["branch"] == "main"
+    assert history["commits"][0]["sha"] == BASE_SHA
+    assert history["commits"][0]["message"].startswith("Add widget feature")
+    assert detail["sha"] == BASE_SHA
+    assert detail["changed_files"][0]["filename"] == "src/widget.py"
+    assert detail["stats"]["additions"] == 2

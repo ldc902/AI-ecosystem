@@ -288,9 +288,13 @@ async def inspect_github_repository(token: str | None, repository: str) -> dict[
             key: bool(permissions.get(key))
             for key in ("pull", "triage", "push", "maintain", "admin")
             if key in permissions
-        },
+        } if token else {},
         "size_kb": info.get("size"),
-        "message": "Effective permissions are the permissions granted to the saved GitHub credential for this repository.",
+        "message": (
+            "Effective permissions are the permissions granted to the saved GitHub credential for this repository."
+            if token else
+            "Public repository metadata was inspected anonymously; credential-specific permission details are unavailable."
+        ),
     }
 
 
@@ -322,6 +326,108 @@ async def clone_github_repository(
 ) -> dict[str, Any]:
     async with _client() as client:
         return await _fetch_snapshot(client, token, repository, branch)
+
+
+
+async def list_github_commits(
+    token: str | None,
+    repository: str,
+    branch: str | None = None,
+    limit: int = 10,
+) -> dict[str, Any]:
+    """List recent commits from a named repository's selected/default branch."""
+    owner, repo = _validate_repository(repository)
+    safe_limit = max(1, min(int(limit), 50))
+    prefix = _repo_path(owner, repo)
+    async with _client() as client:
+        info = _require_repo_document(await _request(client, "GET", prefix, token=token))
+        default_branch = str(info.get("default_branch") or "").strip()
+        if not default_branch:
+            raise RuntimeError("GitHub did not return a default branch.")
+        selected_branch = _validate_branch_component(branch or default_branch)
+        response = await _request(
+            client,
+            "GET",
+            prefix + "/commits?sha=" + quote(selected_branch, safe="/")
+            + f"&per_page={safe_limit}",
+            token=token,
+        )
+    if not isinstance(response, list):
+        raise RuntimeError("GitHub returned an invalid commit history.")
+    return {
+        "repository": f"{owner}/{repo}",
+        "branch": selected_branch,
+        "default_branch": default_branch,
+        "commits": [
+            {
+                "sha": str(item.get("sha") or ""),
+                "message": str(((item.get("commit") or {}).get("message")) or "")[:2000],
+                "author": ((item.get("commit") or {}).get("author") or {}).get("name"),
+                "author_date": ((item.get("commit") or {}).get("author") or {}).get("date"),
+                "committer": ((item.get("commit") or {}).get("committer") or {}).get("name"),
+                "committer_date": ((item.get("commit") or {}).get("committer") or {}).get("date"),
+                "url": item.get("html_url"),
+            }
+            for item in response[:safe_limit]
+            if isinstance(item, dict)
+        ],
+    }
+
+
+async def inspect_github_commit(
+    token: str | None,
+    repository: str,
+    commit_sha: str,
+) -> dict[str, Any]:
+    """Inspect one commit and its changed-file metadata without writing to GitHub."""
+    owner, repo = _validate_repository(repository)
+    sha = str(commit_sha or "").strip()
+    if not re.fullmatch(r"[0-9a-fA-F]{40}", sha):
+        raise ValueError("Provide a valid 40-character commit SHA.")
+    async with _client() as client:
+        document = await _request(
+            client,
+            "GET",
+            _repo_path(owner, repo) + "/commits/" + quote(sha, safe=""),
+            token=token,
+        )
+    if not isinstance(document, dict) or not isinstance(document.get("commit"), dict):
+        raise RuntimeError("GitHub returned an invalid commit document.")
+    commit_document = document["commit"]
+    stats = document.get("stats") if isinstance(document.get("stats"), dict) else {}
+    raw_files = document.get("files") if isinstance(document.get("files"), list) else []
+    files = [
+        {
+            "filename": str(item.get("filename") or "")[:500],
+            "status": str(item.get("status") or "")[:80],
+            "additions": int(item.get("additions") or 0),
+            "deletions": int(item.get("deletions") or 0),
+            "changes": int(item.get("changes") or 0),
+            "patch": str(item.get("patch") or "")[:6000],
+        }
+        for item in raw_files[:100]
+        if isinstance(item, dict)
+    ]
+    return {
+        "repository": f"{owner}/{repo}",
+        "sha": str(document.get("sha") or sha),
+        "message": str(commit_document.get("message") or "")[:4000],
+        "author": commit_document.get("author") or {},
+        "committer": commit_document.get("committer") or {},
+        "parents": [
+            str(item.get("sha") or "")
+            for item in (document.get("parents") or [])[:20]
+            if isinstance(item, dict)
+        ],
+        "url": document.get("html_url"),
+        "stats": {
+            "total": int(stats.get("total") or 0),
+            "additions": int(stats.get("additions") or 0),
+            "deletions": int(stats.get("deletions") or 0),
+        },
+        "changed_files": files,
+        "changed_files_returned": len(files),
+    }
 
 
 def _three_way_merge(
@@ -868,6 +974,8 @@ def github_read_matches_task(query: str, operation: str, repository: str | None 
         "list_pull_requests": r"\b(?:list|show|view)\b.{0,80}\b(?:pull requests|prs)\b|\b(?:pull requests|prs)\b.{0,80}\b(?:list|show|view)\b",
         "inspect_pull_request": r"\b(?:inspect|show|view|read)\b.{0,80}\b(?:pull request|pr)\b|\b(?:pull request|pr)\b.{0,80}\b(?:inspect|show|view|read)\b",
         "check_ci": r"\b(?:check|inspect|show|view|read)\b.{0,80}\b(?:ci|checks|workflows|build status|actions)\b|\b(?:ci|checks|workflows|build status|actions)\b.{0,80}\b(?:check|inspect|show|view|read)\b",
+        "list_commits": r"\b(?:recent|latest|last)\b.{0,50}\bcommits\b|\b(?:list|show|view|inspect|check)\b.{0,50}\bcommits\b|\bcommit history\b",
+        "inspect_commit": r"\b(?:changed files|files changed|commit details|commit diff)\b|\b(?:inspect|show|view|read|check)\b.{0,70}\bcommit\b",
     }
     pattern = intent_patterns.get(operation)
     if pattern is None or not re.search(pattern, task):

@@ -46,6 +46,8 @@ from app.github_git import (
     github_write_matches_task,
     inspect_github_pull_request,
     inspect_github_repository,
+    inspect_github_commit,
+    list_github_commits,
     list_github_branches,
     list_github_pull_requests,
     list_github_repositories,
@@ -671,7 +673,7 @@ class AgentOrchestrator:
                         "type": "function",
                         "function": {
                             "name": "list_workspace_products",
-                            "description": "List products created by any agent in this ecosystem, including IDs, descriptions, and file paths. Use this to find an existing project before revising it.",
+                            "description": "List products created by any agent in this ecosystem, including IDs, descriptions, file paths, and tracked GitHub repository/branch information. Use tracked upstream details to identify which local product, if any, corresponds to an explicitly named remote repository.",
                             "parameters": {
                                 "type": "object",
                                 "properties": {"limit": {"type": "integer", "minimum": 1, "maximum": 20, "default": 10}},
@@ -766,6 +768,7 @@ class AgentOrchestrator:
                                         "type": "string",
                                         "enum": [
                                             "list_repositories", "inspect_repository", "list_branches",
+                                            "list_commits", "inspect_commit",
                                             "clone_repository", "pull", "create_branch", "push",
                                             "list_pull_requests", "inspect_pull_request",
                                             "create_pull_request", "submit_review",
@@ -838,6 +841,7 @@ class AgentOrchestrator:
                                     "commit_sha": {
                                         "type": "string",
                                         "maxLength": 40,
+                                        "description": "Required for inspect_commit; for check_ci, the commit SHA whose status checks should be retrieved.",
                                     },
                                     "limit": {
                                         "type": "integer",
@@ -1410,6 +1414,7 @@ class AgentOrchestrator:
                                             operation = str(arguments.get("operation") or "").strip().lower()
                                             supported_operations = {
                                                 "list_repositories", "inspect_repository", "list_branches",
+                                                "list_commits", "inspect_commit",
                                                 "clone_repository", "pull", "create_branch", "push",
                                                 "list_pull_requests", "inspect_pull_request",
                                                 "create_pull_request", "submit_review",
@@ -1438,8 +1443,9 @@ class AgentOrchestrator:
                                             tracked_branch = str(product.git_remote_branch or "") if product else ""
                                             tracked_sha = str(product.git_remote_sha or "") if product else ""
                                             if product and not repository and operation in {
-                                                "inspect_repository", "list_branches", "pull", "push",
-                                                "create_branch", "list_pull_requests", "inspect_pull_request",
+                                                "inspect_repository", "list_branches", "list_commits",
+                                                "inspect_commit", "pull", "push", "create_branch",
+                                                "list_pull_requests", "inspect_pull_request",
                                                 "create_pull_request", "check_ci",
                                             }:
                                                 repository = tracked_repository
@@ -1459,6 +1465,7 @@ class AgentOrchestrator:
                                             }
                                             read_repository_operation = operation in {
                                                 "list_repositories", "inspect_repository", "list_branches",
+                                                "list_commits", "inspect_commit",
                                                 "list_pull_requests", "inspect_pull_request", "check_ci",
                                             }
 
@@ -1551,6 +1558,20 @@ class AgentOrchestrator:
                                                     elif operation == "list_branches":
                                                         tool_result = await list_github_branches(
                                                             github_token, repository
+                                                        )
+                                                    elif operation == "list_commits":
+                                                        tool_result = await list_github_commits(
+                                                            github_token,
+                                                            repository,
+                                                            branch or None,
+                                                            int(arguments.get("limit") or 10),
+                                                        )
+                                                    elif operation == "inspect_commit":
+                                                        commit_sha = str(arguments.get("commit_sha") or "").strip()
+                                                        if not commit_sha:
+                                                            raise ValueError("Provide the commit SHA returned by list_commits.")
+                                                        tool_result = await inspect_github_commit(
+                                                            github_token, repository, commit_sha
                                                         )
                                                     elif operation == "clone_repository":
                                                         snapshot = await clone_github_repository(
@@ -2743,6 +2764,9 @@ class AgentOrchestrator:
                                                         "description": item.description,
                                                         "file_count": len(item.files or {}),
                                                         "file_paths": sorted((item.files or {}).keys()),
+                                                        "git_remote_repository": item.git_remote_repository,
+                                                        "git_remote_branch": item.git_remote_branch,
+                                                        "git_remote_sha": item.git_remote_sha,
                                                         "created_by_agent": item.created_by_agent_name,
                                                         "updated_at": item.updated_at.isoformat() if item.updated_at else None,
                                                     }
