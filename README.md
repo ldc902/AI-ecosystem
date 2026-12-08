@@ -47,6 +47,12 @@ Agents also have native `create_or_update_workspace_product`, `list_workspace_pr
 
 Product bundles are limited to 100 files, 300 KB per file, and 3 MB total. Paths are relative and traversal-safe; environment files, private keys, common credential files, dependency caches, and Git internals are blocked. Bundles are stored as source text and can be revised in later queries. They are not executed, built, tested, or deployed automatically in this release.
 
+### Isolated product build and test worker
+
+A dedicated `sandbox` service is built by Docker Compose for project checks. It has no network interface and shares only a queue volume with the API. Code runs under a per-job unprivileged UID, separate from the worker, in a temporary filesystem. The container drops all capabilities except the small set required by the trusted worker to create isolated UIDs and clean temporary files; it has no Docker socket, provider credentials, database connection, or host source mount. Container CPU, memory, process count, temporary storage, per-process CPU/address-space/file-size/file-descriptor limits, wall-clock time, and captured output are bounded.
+
+Agents can request only predefined checks: Python compile, pytest, an individual Python script, Node syntax check, an individual Node script, or an offline npm build. Arbitrary shell commands and package downloads are not exposed. The sandbox does not deploy or publish applications; it returns an execution result and bounded logs to the agent, which can revise the saved product and run another check.
+
 ### Shared media Assets
 
 Remote MCP tools can return binary image, video, or audio content, or signed HTTPS media URLs. The runtime extracts supported base64 media blocks and media-only download links from tool results, validates public DNS destinations, refuses redirects, does not forward service credentials to media hosts, applies per-call size and count limits, and saves the binary files in the shared workspace instead of placing large encoded blobs or temporary signed URLs into the model context. The Assets dashboard displays the media type, size, generating agent, and connected service, with image/video/audio previews and downloads. The API exposes `GET /api/v1/assets` and `GET /api/v1/assets/{id}/content`.
