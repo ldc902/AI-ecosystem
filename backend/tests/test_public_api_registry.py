@@ -307,3 +307,46 @@ def test_resolve_public_api_rejects_credentials_hidden_in_json_body_schema(monke
     with pytest.raises(ValueError, match="requires credentials"):
         asyncio.run(registry.resolve_public_api_spec(_candidate()))
 
+def test_resolve_public_api_rejects_nested_credentials_via_schema_reference(monkeypatch):
+    async def fake_fetch(url, allow_private_network=False):
+        spec = _weather_spec()
+        spec["components"]["schemas"] = {
+            "Query": {
+                "type": "object",
+                "properties": {
+                    "filters": {"$ref": "#/components/schemas/PrivateFilters"}
+                },
+            },
+            "PrivateFilters": {
+                "type": "object",
+                "properties": {"accessToken": {"type": "string"}},
+            },
+        }
+        spec["paths"] = {
+            "/search": {
+                "post": {
+                    "operationId": "search_weather",
+                    "summary": "Search weather",
+                    "security": [],
+                    "requestBody": {
+                        "required": True,
+                        "content": {
+                            "application/json": {
+                                "schema": {"$ref": "#/components/schemas/Query"}
+                            }
+                        },
+                    },
+                    "responses": {"200": {"description": "OK"}},
+                }
+            }
+        }
+        return spec
+
+    async def safe_destination(url, allow_private_network=False):
+        return None
+
+    monkeypatch.setattr(registry, "fetch_openapi_document", fake_fetch)
+    monkeypatch.setattr(registry, "_assert_safe_destination", safe_destination)
+    with pytest.raises(ValueError, match="requires credentials"):
+        asyncio.run(registry.resolve_public_api_spec(_candidate()))
+
