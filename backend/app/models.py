@@ -1,6 +1,6 @@
 from datetime import datetime, timezone
 from uuid import uuid4
-from sqlalchemy import JSON, Boolean, DateTime, ForeignKey, Index, Integer, String, Text
+from sqlalchemy import JSON, Boolean, DateTime, ForeignKey, Index, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
 def utcnow() -> datetime:
@@ -83,3 +83,70 @@ class WorkflowDiagram(Base):
     scales: Mapped[dict[str, float]] = mapped_column(JSON, default=dict, nullable=False)
     connections: Mapped[list[dict[str, str]]] = mapped_column(JSON, default=list, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+
+
+class IntegrationConnection(Base):
+    """A workspace-level OpenAPI connector with encrypted credentials."""
+
+    __tablename__ = "integration_connections"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
+    name: Mapped[str] = mapped_column(String(120))
+    base_url: Mapped[str] = mapped_column(String(1000))
+    openapi_spec: Mapped[dict] = mapped_column(JSON, nullable=False)
+    auth_type: Mapped[str] = mapped_column(String(20), default="none", nullable=False)
+    credential_encrypted: Mapped[str | None] = mapped_column(Text, nullable=True)
+    credential_header: Mapped[str] = mapped_column(String(120), default="Authorization", nullable=False)
+    credential_prefix: Mapped[str] = mapped_column(String(80), default="Bearer ", nullable=False)
+    allow_private_network: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+
+
+class AgentIntegrationAccess(Base):
+    """Explicit per-agent allowlist and write policy for an integration."""
+
+    __tablename__ = "agent_integration_access"
+    __table_args__ = (
+        UniqueConstraint("agent_id", "integration_id", name="uq_agent_integration_access"),
+        Index("ix_agent_integration_access_agent_id", "agent_id"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
+    agent_id: Mapped[str] = mapped_column(ForeignKey("agents.id", ondelete="CASCADE"), nullable=False)
+    integration_id: Mapped[str] = mapped_column(ForeignKey("integration_connections.id", ondelete="CASCADE"), nullable=False)
+    allowed_operations: Mapped[list] = mapped_column(JSON, default=list, nullable=False)
+    allow_write: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    require_approval: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+
+
+class AgentToolAction(Base):
+    """Auditable tool invocation, including writes awaiting human approval."""
+
+    __tablename__ = "agent_tool_actions"
+    __table_args__ = (
+        Index("ix_agent_tool_actions_status_created", "status", "created_at"),
+        Index("ix_agent_tool_actions_run_id", "run_id"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
+    run_id: Mapped[str | None] = mapped_column(ForeignKey("runs.id", ondelete="SET NULL"), nullable=True)
+    agent_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    agent_name: Mapped[str] = mapped_column(String(120))
+    integration_id: Mapped[str] = mapped_column(String(36))
+    integration_name: Mapped[str] = mapped_column(String(120))
+    tool_name: Mapped[str] = mapped_column(String(160))
+    operation_id: Mapped[str] = mapped_column(String(160))
+    http_method: Mapped[str] = mapped_column(String(12))
+    path: Mapped[str] = mapped_column(String(1000))
+    arguments: Mapped[dict] = mapped_column(JSON, default=dict, nullable=False)
+    status: Mapped[str] = mapped_column(String(30), default="started", nullable=False)
+    result: Mapped[str | None] = mapped_column(Text, nullable=True)
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    approval_note: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
