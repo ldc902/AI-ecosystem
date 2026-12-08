@@ -126,6 +126,12 @@ function App() {
   const [tab, setTab] = useState<Tab>("overview");
   const [providers, setProviders] = useState<Provider[]>([]);
   const [agents, setAgents] = useState<Agent[]>([]);
+  const [workflowIds, setWorkflowIds] = useState<string[]>(() => {
+    try {
+      const saved = JSON.parse(window.localStorage.getItem("ai-ecosystem-workflow") ?? "[]");
+      return Array.isArray(saved) ? saved.filter((value): value is string => typeof value === "string").slice(0, 12) : [];
+    } catch { return []; }
+  });
   const [runs, setRuns] = useState<Run[]>([]);
   const [metrics, setMetrics] = useState<Metrics>(emptyMetrics);
   const [loading, setLoading] = useState(true);
@@ -150,6 +156,9 @@ function App() {
   }, []);
 
   useEffect(() => { void load(); }, [load]);
+  useEffect(() => {
+    try { window.localStorage.setItem("ai-ecosystem-workflow", JSON.stringify(workflowIds)); } catch { /* Storage may be unavailable in private browsing. */ }
+  }, [workflowIds]);
   const configuredProviders = useMemo(() => providers.filter(provider => provider.enabled && (provider.has_api_key || provider.provider_type === "ollama")), [providers]);
 
   const saveKey = async (event: FormEvent) => {
@@ -227,7 +236,7 @@ function App() {
         {loading ? <div className="loading-state"><LoaderCircle className="spin" size={25} /><span>Connecting to your AI workspace…</span></div> : <>
           {tab === "overview" && <Overview metrics={metrics} providers={providers} agents={agents} runs={runs} onNavigate={setTab} />}
           {tab === "providers" && <ProvidersPage providers={providers} onSave={saveProvider} onDelete={deleteProvider} onCreated={async () => { await load(true); flash("Provider added."); }} />}
-          {tab === "workflow" && <WorkflowPage agents={agents} providers={providers} onSaveKey={saveProviderKey} onChanged={async () => { await load(true); flash("Agent saved."); }} onToggle={saveAgent} onDelete={removeAgent} onRun={async body => { const created = await api.run(body); await load(true); setTab("runs"); flash("Workflow " + created.status + "."); }} />}
+          {tab === "workflow" && <WorkflowPage agents={agents} providers={providers} workflowIds={workflowIds} setWorkflowIds={setWorkflowIds} onSaveKey={saveProviderKey} onChanged={async () => { await load(true); flash("Agent saved."); }} onToggle={saveAgent} onDelete={removeAgent} onRun={async body => { const created = await api.run(body); await load(true); setTab("runs"); flash("Workflow " + created.status + "."); }} />}
           {tab === "runs" && <RunsPage runs={runs} />}
         </>}
       </div>
@@ -295,16 +304,17 @@ function ProvidersPage({ providers, onSave, onDelete, onCreated }: {
   </>;
 }
 
-function WorkflowPage({ agents, providers, onSaveKey, onChanged, onToggle, onDelete, onRun }: {
+function WorkflowPage({ agents, providers, workflowIds, setWorkflowIds, onSaveKey, onChanged, onToggle, onDelete, onRun }: {
   agents: Agent[];
   providers: Provider[];
+  workflowIds: string[];
+  setWorkflowIds: (update: string[] | ((current: string[]) => string[])) => void;
   onSaveKey: (providerId: string, key: string) => Promise<void>;
   onChanged: () => Promise<void>;
   onToggle: (agent: Agent) => void;
   onDelete: (id: string) => Promise<boolean>;
   onRun: (body: { agent_ids: string[]; max_tokens: number }) => Promise<void>;
 }) {
-  const [workflowIds, setWorkflowIds] = useState<string[]>([]);
   const [formOpen, setFormOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [nodeType, setNodeType] = useState<"question" | "specialist">("question");
