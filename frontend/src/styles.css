@@ -1115,3 +1115,36 @@ input::placeholder, textarea::placeholder { color: #586881; }
   flex: 1;
   background: rgba(138,160,199,.2);
 }
+
+.integration-agent-operations {
+  grid-column: 1 / -1;
+  padding: 8px 10px;
+  border-radius: 7px;
+  border: 1px solid rgba(138,160,199,.14);
+  background: rgba(5,12,22,.25);
+}
+.integration-agent-operations summary {
+  color: #aebed7;
+  cursor: pointer;
+  font-size: 9px;
+}
+.integration-operation-checks {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr));
+  gap: 7px;
+  margin-top: 9px;
+}
+.integration-operation-checks label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  color: #9fb1cb;
+  font-size: 9px;
+}
+.integration-operation-checks input { accent-color: #91a8e8; flex: 0 0 auto; }
+.integration-operation-checks code {
+  overflow-wrap: anywhere;
+  color: #c2d4ef;
+  font: 9px "DM Mono", monospace;
+}
