@@ -365,3 +365,44 @@ input::placeholder, textarea::placeholder { color: #586881; }
   .workspace-data-note { align-items: flex-start; flex-direction: column; }
   .web-search-toggle { white-space: normal; }
 }
+
+
+/* Per-agent research profiles and autonomous research status. */
+.research-profile {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(190px, .65fr);
+  gap: 12px 16px;
+  padding: 13px;
+  border: 1px solid rgba(124,151,239,.16);
+  border-radius: 9px;
+  background: rgba(74,99,160,.055);
+}
+.research-profile-heading {
+  display: grid;
+  gap: 6px;
+  align-content: start;
+}
+.research-profile-heading .switch-label {
+  color: #c5d2ea;
+}
+.research-profile-heading small {
+  color: #7f90aa;
+  font-size: 9px;
+  line-height: 1.5;
+}
+.research-profile > div:last-child {
+  grid-column: 1 / -1;
+}
+.agent-research-meta {
+  margin-top: 8px;
+  color: #8fa5d9;
+  font-size: 9px;
+}
+@media (max-width: 760px) {
+  .research-profile {
+    grid-template-columns: 1fr;
+  }
+  .research-profile > div:last-child {
+    grid-column: auto;
+  }
+}
