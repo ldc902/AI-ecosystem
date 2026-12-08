@@ -1,0 +1,208 @@
+import base64
+import binascii
+import hashlib
+import json
+import re
+from typing import Any
+from urllib.parse import urlsplit
+
+import httpx
+
+
+OPENAI_IMAGE_ENDPOINT = "https://api.openai.com/v1/images/generations"
+DEFAULT_IMAGE_MODEL = "gpt-image-2.6-flare"
+IMAGE_MODELS = (
+    "gpt-image-2.6-flare",
+    "gpt-image-2.6-sunburst",
+    "gpt-image-2.5-flare",
+    "gpt-image-2.5-sunburst",
+    "gpt-image-2",
+    "gpt-image-1.5",
+)
+IMAGE_SIZES = {"auto", "1024x1024", "1536x1024", "1024x1536"}
+IMAGE_QUALITIES = {"low", "medium", "high", "xhigh", "max"}
+IMAGE_FORMATS = {"png", "webp", "jpeg"}
+MAX_IMAGE_PROMPT_LENGTH = 32_000
+MAX_IMAGE_RESPONSE_BYTES = 52_000_000
+MAX_GENERATED_IMAGE_BYTES = 24_000_000
+MAX_IMAGE_BATCH_BYTES = 48_000_000
+
+
+def supports_openai_image_generation(provider: Any | None) -> bool:
+    """Only use a configured OpenAI key against OpenAI's official Images API."""
+    if provider is None or not provider.enabled or not provider.api_key:
+        return False
+    if str(provider.provider_type).lower() != "openai":
+        return False
+    base = str(provider.api_base or "https://api.openai.com/v1").strip()
+    parsed = urlsplit(base)
+    return (
+        parsed.scheme == "https"
+        and parsed.hostname == "api.openai.com"
+        and parsed.port in (None, 443)
+        and parsed.username is None
+        and parsed.password is None
+        and parsed.path.rstrip("/") in {"", "/v1"}
+        and not parsed.query
+        and not parsed.fragment
+    )
+
+
+def _validate_png(data: bytes) -> bool:
+    return data.startswith(b"\x89PNG\r\n\x1a\n")
+
+
+def _validate_jpeg(data: bytes) -> bool:
+    return data.startswith(b"\xff\xd8\xff")
+
+
+def _validate_webp(data: bytes) -> bool:
+    return len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP"
+
+
+def _decode_image(value: Any, output_format: str) -> bytes:
+    if not isinstance(value, str):
+        raise ValueError("OpenAI returned an image without base64 image data.")
+    max_encoded = ((MAX_GENERATED_IMAGE_BYTES + 2) // 3) * 4 + 8
+    if not value or len(value) > max_encoded:
+        raise ValueError("Generated image exceeded the 24 MB per-image limit.")
+    try:
+        data = base64.b64decode(value, validate=True)
+    except (ValueError, binascii.Error) as exc:
+        raise ValueError("OpenAI returned invalid base64 image data.") from exc
+    if not data or len(data) > MAX_GENERATED_IMAGE_BYTES:
+        raise ValueError("Generated image exceeded the 24 MB per-image limit.")
+    signature_ok = {
+        "png": _validate_png,
+        "jpeg": _validate_jpeg,
+        "webp": _validate_webp,
+    }[output_format](data)
+    if not signature_ok:
+        raise ValueError("Generated image bytes did not match the requested output format.")
+    return data
+
+
+def _safe_error(value: Any) -> str:
+    message = str(value or "OpenAI image generation failed.")
+    message = re.sub(
+        r"(?i)(sk|rk|pk)-[A-Za-z0-9_-]{12,}|AIza[0-9A-Za-z_-]{20,}",
+        "[REDACTED]",
+        message,
+    )
+    message = re.sub(
+        r"(?i)(api[_-]?key|authorization|access[_-]?token|secret|password)(\s*[:=]\s*)[^\s,;]+",
+        r"\1\2[REDACTED]",
+        message,
+    )
+    return message[:600]
+
+
+async def generate_openai_images(
+    api_key: str,
+    prompt: str,
+    *,
+    model: str = DEFAULT_IMAGE_MODEL,
+    size: str = "auto",
+    quality: str = "high",
+    output_format: str = "png",
+    count: int = 1,
+    safety_identifier: str | None = None,
+) -> list[dict[str, Any]]:
+    """Generate images through the official OpenAI API and return validated binary assets."""
+    clean_prompt = str(prompt or "").strip()
+    if not clean_prompt:
+        raise ValueError("An image prompt is required.")
+    if len(clean_prompt) > MAX_IMAGE_PROMPT_LENGTH:
+        raise ValueError(f"Image prompts must be no longer than {MAX_IMAGE_PROMPT_LENGTH} characters.")
+    if not api_key:
+        raise ValueError("The OpenAI provider has no API key configured.")
+    if model not in IMAGE_MODELS:
+        raise ValueError("Choose a currently supported GPT Image model.")
+    if size not in IMAGE_SIZES:
+        raise ValueError("Choose auto, 1024x1024, 1536x1024, or 1024x1536 for the image size.")
+    if quality not in IMAGE_QUALITIES:
+        raise ValueError("Choose low, medium, high, xhigh, or max image quality.")
+    if output_format not in IMAGE_FORMATS:
+        raise ValueError("Choose PNG, WebP, or JPEG image output.")
+    if not isinstance(count, int) or isinstance(count, bool) or count < 1 or count > 2:
+        raise ValueError("Generate between one and two images per tool call.")
+
+    payload: dict[str, Any] = {
+        "model": model,
+        "prompt": clean_prompt,
+        "n": count,
+        "size": size,
+        "quality": quality,
+        "output_format": output_format,
+    }
+    if safety_identifier:
+        # Caller supplies a one-way hash, never an agent name or user identity.
+        payload["safety_identifier"] = safety_identifier[:128]
+
+    timeout = httpx.Timeout(180.0, connect=10.0)
+    try:
+        async with httpx.AsyncClient(timeout=timeout, follow_redirects=False) as client:
+            async with client.stream(
+                "POST",
+                OPENAI_IMAGE_ENDPOINT,
+                headers={
+                    "Authorization": "Bearer " + api_key,
+                    "Content-Type": "application/json",
+                    "Accept": "application/json",
+                },
+                json=payload,
+            ) as response:
+                content_type = response.headers.get("content-type", "").lower()
+                collected = bytearray()
+                async for chunk in response.aiter_bytes():
+                    collected.extend(chunk)
+                    if len(collected) > MAX_IMAGE_RESPONSE_BYTES:
+                        raise ValueError("OpenAI image response exceeded the 52 MB response limit.")
+                if response.status_code < 200 or response.status_code >= 300:
+                    try:
+                        error_payload = json.loads(bytes(collected).decode("utf-8"))
+                        detail = (error_payload.get("error") or {}).get("message") or error_payload.get("message")
+                    except (UnicodeDecodeError, json.JSONDecodeError, AttributeError):
+                        detail = None
+                    raise RuntimeError(_safe_error(detail or f"OpenAI returned HTTP {response.status_code}."))
+                if "json" not in content_type:
+                    raise RuntimeError("OpenAI image generation returned an unexpected response type.")
+    except httpx.TimeoutException as exc:
+        raise RuntimeError("OpenAI image generation timed out. Retry with a simpler prompt or a smaller image.") from exc
+    except httpx.HTTPError as exc:
+        raise RuntimeError("OpenAI image generation could not reach the official API.") from exc
+
+    try:
+        document = json.loads(bytes(collected).decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise RuntimeError("OpenAI image generation returned invalid JSON.") from exc
+
+    rows = document.get("data") if isinstance(document, dict) else None
+    if not isinstance(rows, list) or not rows:
+        raise RuntimeError("OpenAI returned no generated image data.")
+    if len(rows) > count:
+        raise RuntimeError("OpenAI returned more images than requested.")
+
+    mime_type = {"png": "image/png", "webp": "image/webp", "jpeg": "image/jpeg"}[output_format]
+    assets: list[dict[str, Any]] = []
+    total_bytes = 0
+    for index, row in enumerate(rows, start=1):
+        if not isinstance(row, dict):
+            continue
+        binary = _decode_image(row.get("b64_json"), output_format)
+        total_bytes += len(binary)
+        if total_bytes > MAX_IMAGE_BATCH_BYTES:
+            raise ValueError("Generated images exceeded the 48 MB per-call asset budget.")
+        digest = hashlib.sha256(binary).hexdigest()[:12]
+        extension = {"png": "png", "webp": "webp", "jpeg": "jpg"}[output_format]
+        assets.append({
+            "name": f"generated-image-{index}-{digest}.{extension}",
+            "mime_type": mime_type,
+            "data": binary,
+            "size_bytes": len(binary),
+            "revised_prompt": str(row.get("revised_prompt") or "")[:2000],
+            "model": model,
+        })
+    if not assets:
+        raise RuntimeError("OpenAI returned no valid image assets.")
+    return assets
