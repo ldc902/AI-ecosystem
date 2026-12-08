@@ -1011,7 +1011,7 @@ def github_write_matches_task(query: str, operation: str) -> bool:
     if pattern is None:
         return False
     repository_reference = re.search(
-        r"\b(?:to|into|on|for)\s+[a-z0-9][a-z0-9_.-]*/[a-z0-9][a-z0-9_-]*\b",
+        r"\b(?:to|into|on|for)\s+[a-z0-9][a-z0-9_.-]*/[a-z0-9][a-z0-9_-]*(?!\\.(?:py|js|ts|tsx|jsx|json|md|txt|ya?ml|toml|html|css|sh|ps1|go|rs|java|c|cpp|h|sql)\\b)\\b",
         task,
     )
     if operation == "push" and not re.search(
