@@ -1,6 +1,6 @@
 # AI Ecosystem
 
-A self-hosted multi-agent workspace for configuring model providers, specialist agents, and collaborative runs.
+A self-hosted multi-agent workspace for configuring model providers, agent panels, and collaborative runs.
 
 ## Run locally with Docker Compose
 
