@@ -139,3 +139,52 @@ def test_deleting_agent_removes_its_saved_box_and_arrows():
     ]
     session.delete.assert_awaited_once_with(agent)
     session.commit.assert_awaited_once()
+
+
+
+def test_get_workflow_diagram_returns_persisted_database_record():
+    diagram = WorkflowDiagram(
+        id="workspace",
+        node_ids=["question-1", "specialist-1"],
+        positions={"question-1": {"x": 15, "y": 25}},
+        scales={"specialist-1": 1.3},
+        connections=[{"source_id": "question-1", "target_id": "specialist-1"}],
+    )
+    session = SimpleNamespace(get=AsyncMock(return_value=diagram))
+
+    result = asyncio.run(main.get_workflow_diagram(session))
+
+    assert result.node_ids == ["question-1", "specialist-1"]
+    assert result.positions["question-1"].x == 15
+    assert result.scales["specialist-1"] == 1.3
+    assert result.connections[0].target_id == "specialist-1"
+
+
+def test_save_workflow_diagram_rejects_cycles():
+    agents = [
+        SimpleNamespace(id="question-1", node_type="question"),
+        SimpleNamespace(id="specialist-1", node_type="specialist"),
+        SimpleNamespace(id="specialist-2", node_type="specialist"),
+    ]
+    session = SimpleNamespace(
+        scalars=AsyncMock(return_value=SimpleNamespace(all=lambda: agents)),
+        get=AsyncMock(return_value=None),
+        add=Mock(),
+        commit=AsyncMock(),
+        refresh=AsyncMock(),
+    )
+    payload = WorkflowDiagramUpdate(
+        node_ids=["question-1", "specialist-1", "specialist-2"],
+        connections=[
+            WorkflowConnection(source_id="question-1", target_id="specialist-1"),
+            WorkflowConnection(source_id="specialist-1", target_id="specialist-2"),
+            WorkflowConnection(source_id="specialist-2", target_id="specialist-1"),
+        ],
+    )
+
+    with pytest.raises(HTTPException) as error:
+        asyncio.run(main.save_workflow_diagram(payload, session))
+
+    assert error.value.status_code == 400
+    assert "cannot contain a cycle" in error.value.detail
+    session.commit.assert_not_awaited()
