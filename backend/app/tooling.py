@@ -102,6 +102,38 @@ def validate_openapi_spec(spec: dict[str, Any]) -> list[dict[str, Any]]:
     return operations
 
 
+async def fetch_openapi_document(
+    spec_url: str,
+    allow_private_network: bool = False,
+) -> dict[str, Any]:
+    """Fetch a user-supplied public OpenAPI JSON document with strict bounds."""
+    await _assert_safe_destination(spec_url, allow_private_network)
+    timeout = httpx.Timeout(15.0, connect=8.0)
+    async with httpx.AsyncClient(timeout=timeout, follow_redirects=False) as client:
+        async with client.stream(
+            "GET",
+            spec_url,
+            headers={"Accept": "application/json"},
+        ) as response:
+            if response.status_code != 200:
+                raise ValueError(f"OpenAPI document fetch returned HTTP {response.status_code}.")
+            collected = bytearray()
+            async for chunk in response.aiter_bytes():
+                collected.extend(chunk)
+                if len(collected) > 2_000_000:
+                    raise ValueError("OpenAPI document must be no larger than 2 MB.")
+            content_type = response.headers.get("content-type", "").lower()
+            if "json" not in content_type and not content_type.startswith("text/"):
+                raise ValueError("OpenAPI document URL must return JSON or plain text.")
+    try:
+        document = json.loads(bytes(collected).decode("utf-8-sig"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ValueError("OpenAPI document URL did not return valid JSON.") from exc
+    if not isinstance(document, dict):
+        raise ValueError("OpenAPI document must be a JSON object.")
+    return document
+
+
 def _tool_name(integration_id: str, operation_id: str) -> str:
     suffix = re.sub(r"[^A-Za-z0-9_]", "_", operation_id)
     prefix = "api_" + integration_id.replace("-", "")[:8] + "_"
