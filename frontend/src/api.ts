@@ -175,7 +175,8 @@ export const api = {
   createIntegration: (body: {
     name: string;
     base_url: string;
-    openapi_spec: Record<string, unknown>;
+    openapi_spec?: Record<string, unknown>;
+    openapi_url?: string;
     auth_type: "none" | "bearer" | "api_key";
     credential?: string;
     credential_header?: string;
