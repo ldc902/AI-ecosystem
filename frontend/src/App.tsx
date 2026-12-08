@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent, type ReactNode, type DragEvent } from "react";
 import {
-  Activity, ArrowDown, ArrowDownRight, ArrowRight, Bot, Boxes, Check, CheckCircle2,
+  Activity, ArrowDownRight, ArrowRight, Bot, Boxes, Check, CheckCircle2,
   ChevronRight, CircleHelp, GitBranch, KeyRound, LayoutDashboard,
   LoaderCircle, LockKeyhole, Network, Plus, RefreshCw, Rocket, Server,
   Settings2, ShieldCheck, Sparkles, Trash2, Workflow, X, Zap, Eye, EyeOff, Copy
@@ -232,7 +232,7 @@ function App() {
       {error && <div className="alert alert-error"><CircleHelp size={17} /><span>{error}</span><button onClick={() => void load()}><RefreshCw size={14} /> Retry</button></div>}
       {notice && <div className="toast"><CheckCircle2 size={16} />{notice}</div>}
 
-      <div className="page-content">
+      <div className={"page-content " + (tab === "workflow" ? "page-content-workflow" : "")}>
         {loading ? <div className="loading-state"><LoaderCircle className="spin" size={25} /><span>Connecting to your AI workspace…</span></div> : <>
           {tab === "overview" && <Overview metrics={metrics} providers={providers} agents={agents} runs={runs} onNavigate={setTab} />}
           {tab === "providers" && <ProvidersPage providers={providers} onSave={saveProvider} onDelete={deleteProvider} onCreated={async () => { await load(true); flash("Provider added."); }} />}
@@ -610,14 +610,14 @@ function WorkflowPage({ agents, providers, workflowIds, setWorkflowIds, onSaveKe
 
     <div className="workflow-builder-layout">
       <section className="panel workflow-canvas-panel">
-        <div className="panel-heading"><div><div className="eyebrow">01 / WORKFLOW CANVAS</div><h2>Arrow sequence</h2></div><span className="count-bubble">{workflowIds.length}</span></div>
-        <p className="panel-description">The question box is the entry point. Each arrow passes the preceding box's answer and the working context it used—including inherited notes and retrieved research—to the next box. Drag specialist boxes to change their order.</p>
+        <div className="panel-heading"><div><div className="eyebrow">01 / WORKFLOW DIAGRAM</div><h2>Connected workflow</h2></div><span className="count-bubble">{workflowIds.length} / 12</span></div>
+        <p className="panel-description">Build the workflow as a visual chain. Each connector passes the previous box's answer and working context—including inherited notes and retrieved research—to the next box. Drag specialist cards or drop an agent into an insertion point.</p>
         {canvasError && <div className="alert alert-warning"><CircleHelp size={16} />{canvasError}</div>}
         <div className="workflow-canvas">
-          {!workflowAgents.length && <div className="workflow-empty" onDragOver={allowDrop} onDrop={event => handleDrop(event, 0)}><Bot size={25} /><strong>Drop a question box here to start</strong><span>Or create a new question / start box.</span></div>}
+          {!workflowAgents.length && <div className="workflow-empty" onDragOver={allowDrop} onDrop={event => handleDrop(event, 0)}><Bot size={30} /><strong>Your workflow diagram starts here</strong><span>Drop a question / start box onto this canvas, or create one below.</span></div>}
           {workflowAgents.map((agent, index) => <div className="workflow-stage" key={agent.id}>
-            {index > 0 && <div className="workflow-drop-slot" onDragOver={allowDrop} onDrop={event => handleDrop(event, index)}><span>Drop here to insert</span></div>}
-            {index > 0 && <div className="workflow-arrow"><ArrowDown size={19} /><span>Pass answer + working context forward</span></div>}
+            {index > 0 && <div className="workflow-drop-slot" onDragOver={allowDrop} onDrop={event => handleDrop(event, index)}><span>Drop to insert</span></div>}
+            {index > 0 && <div className="workflow-arrow"><ArrowRight size={27} /><span>Answer + context</span></div>}
             <article className={"workflow-node " + (agent.node_type === "question" ? "workflow-node-question" : "workflow-node-specialist") + (!isReady(agent) ? " workflow-node-unready" : "")}
               draggable={agent.node_type !== "question"}
               onDragStart={event => handleDragStart(event, agent.id)}
@@ -633,7 +633,7 @@ function WorkflowPage({ agents, providers, workflowIds, setWorkflowIds, onSaveKe
             </article>
           </div>)}
           {!!workflowAgents.length && workflowAgents.every(agent => agent.node_type !== "question") && <div className="workflow-missing-root"><strong>Starting question required</strong><span>Add a question / start box. It will be pinned before these specialists.</span></div>}
-          {!!workflowAgents.length && <div className="workflow-drop-slot workflow-drop-end" onDragOver={allowDrop} onDrop={event => handleDrop(event, workflowIds.length)}><span>Drop here to append</span></div>}
+          {!!workflowAgents.length && <div className="workflow-drop-slot workflow-drop-end" onDragOver={allowDrop} onDrop={event => handleDrop(event, workflowIds.length)}><span>＋</span><small>Drop to add next</small></div>}
         </div>
         <div className="workflow-run-footer">
           <div><label className="field-label">Maximum output tokens</label><select value={maxTokens} onChange={event => setMaxTokens(Number(event.target.value))}><option value={512}>512</option><option value={1200}>1,200</option><option value={2048}>2,048</option><option value={4096}>4,096</option></select></div>
@@ -644,9 +644,11 @@ function WorkflowPage({ agents, providers, workflowIds, setWorkflowIds, onSaveKe
 
       <aside className="panel workflow-library">
         <div className="panel-heading"><div><div className="eyebrow">02 / AGENT LIBRARY</div><h2>Available boxes</h2></div><span className="count-bubble">{agents.length}</span></div>
-        <p className="panel-description">Drag a box to the workflow, or use Add. Question boxes always snap to the beginning; specialist boxes can be inserted or moved anywhere after the start.</p>
-        <button type="button" className="button button-primary button-small workflow-create-button" onClick={() => openNew("question")}><Plus size={14} /> Create question / start box</button>
-        <button type="button" className="button button-secondary button-small workflow-create-button" onClick={() => openNew("specialist")}><Plus size={14} /> Create specialist box</button>
+        <p className="panel-description">Available agents. Drag a card into any insertion point above, or add it to the end of the diagram. The question box always stays first.</p>
+        <div className="workflow-library-create-actions">
+          <button type="button" className="button button-primary button-small workflow-create-button" onClick={() => openNew("question")}><Plus size={14} /> Create question / start box</button>
+          <button type="button" className="button button-secondary button-small workflow-create-button" onClick={() => openNew("specialist")}><Plus size={14} /> Create specialist box</button>
+        </div>
         <div className="workflow-library-list">
           {agents.length ? agents.map(agent => <div className={"workflow-library-item " + (!isReady(agent) ? "workflow-library-unready" : "")} key={agent.id} draggable onDragStart={event => handleDragStart(event, agent.id)}>
             <div className="workflow-library-main"><span className={agent.node_type === "question" ? "workflow-library-mark question" : "workflow-library-mark"}><Bot size={15} /></span><div><strong>{agent.name}</strong><small>{agent.node_type === "question" ? "Question / start box" : agent.role}</small></div></div>
