@@ -122,6 +122,7 @@ def _limits(uid: int, gid: int):
     def apply() -> None:
         import resource
 
+        os.setgroups([])
         os.setgid(gid)
         os.setuid(uid)
         resource.setrlimit(resource.RLIMIT_CPU, (25, 25))
@@ -149,10 +150,13 @@ async def _run_process(command: list[str], cwd: Path, uid: int, gid: int, timeou
     started = time.monotonic()
     environment = {
         "PATH": "/usr/local/bin:/usr/bin:/bin",
-        "HOME": "/tmp/home",
+        "HOME": str(cwd),
         "TMPDIR": "/tmp",
         "PYTHONDONTWRITEBYTECODE": "1",
         "PIP_NO_INDEX": "1",
+        "PIP_CONFIG_FILE": "/dev/null",
+        "npm_config_cache": str(cwd / ".npm-cache"),
+        "npm_config_userconfig": "/dev/null",
         "npm_config_offline": "true",
         "npm_config_update_notifier": "false",
         "NODE_OPTIONS": "--max-old-space-size=384",
@@ -273,15 +277,20 @@ async def main() -> None:
     for directory in (INBOX, PROCESSING, OUTBOX):
         directory.mkdir(parents=True, exist_ok=True)
     heartbeat = JOBS / "runner.heartbeat"
+    active_jobs: set[asyncio.Task] = set()
     while True:
         heartbeat.touch()
-        for job_path in sorted(INBOX.glob("*.json"))[:4]:
+        for job_path in sorted(INBOX.glob("*.json")):
+            if len(active_jobs) >= 2:
+                break
             try:
                 claimed = PROCESSING / job_path.name
                 job_path.replace(claimed)
             except FileNotFoundError:
                 continue
-            asyncio.create_task(_handle_job(job_path))
+            task = asyncio.create_task(_handle_job(job_path))
+            active_jobs.add(task)
+            task.add_done_callback(active_jobs.discard)
         await asyncio.sleep(0.2)
 
 
