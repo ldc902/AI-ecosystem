@@ -925,7 +925,7 @@ class AgentOrchestrator:
                                                 }
                                                 await record_product_action(
                                                     tool_name,
-                                                    "generate_workspace_image",
+                                                    tool_name,
                                                     {"prompt": str(arguments.get("prompt") or "")[:1000]},
                                                     "blocked",
                                                     json.dumps(tool_result, ensure_ascii=False),
@@ -1004,7 +1004,7 @@ class AgentOrchestrator:
                                                     }
                                                     await record_product_action(
                                                         tool_name,
-                                                        "generate_workspace_image",
+                                                        tool_name,
                                                         {
                                                             **image_arguments,
                                                             "prompt": str(arguments.get("prompt") or "")[:1200],
