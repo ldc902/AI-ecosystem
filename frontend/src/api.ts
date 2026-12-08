@@ -15,6 +15,8 @@ export type Agent = {
   description: string;
   model: string;
   system_prompt: string;
+  node_type: "question" | "specialist";
+  user_question: string | null;
   web_research_enabled: boolean;
   max_research_searches: number;
   research_instructions: string;
@@ -116,6 +118,6 @@ export const api = {
     request<Agent>("/agents/" + id, { method: "PUT", body: JSON.stringify(body) }),
   deleteAgent: (id: string) => request<void>("/agents/" + id, { method: "DELETE" }),
   runs: () => request<Run[]>("/runs?limit=40"),
-  run: (body: { prompt: string; strategy: string; agent_ids: string[]; max_tokens: number; web_search: boolean }) =>
+  run: (body: { agent_ids: string[]; max_tokens: number }) =>
     request<Run>("/runs", { method: "POST", body: JSON.stringify(body) })
 };
