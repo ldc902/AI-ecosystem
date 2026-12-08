@@ -38,6 +38,18 @@ export type IntegrationConnection = {
   last_connected_at: string | null;
 };
 
+export type ServiceNotification = {
+  id: string;
+  service: string;
+  run_id: string | null;
+  title: string;
+  message: string;
+  status: string;
+  login_path: string;
+  created_at: string;
+  resolved_at: string | null;
+};
+
 export type ToolAction = {
   id: string;
   run_id: string | null;
@@ -233,6 +245,9 @@ export const api = {
     enabled: boolean;
   }) => request<IntegrationAccess>("/integrations/" + integrationId + "/agents/" + agentId, { method: "PUT", body: JSON.stringify(body) }),
   pendingToolActions: () => request<ToolAction[]>("/tool-actions/pending"),
+  serviceNotifications: () => request<ServiceNotification[]>("/service-notifications"),
+  dismissServiceNotification: (id: string) =>
+    request<ServiceNotification>("/service-notifications/" + encodeURIComponent(id) + "/dismiss", { method: "POST" }),
   decideToolAction: (id: string, approved: boolean, note = "") =>
     request<ToolAction>("/tool-actions/" + id + "/decision", { method: "POST", body: JSON.stringify({ approved, note }) }),
   agents: () => request<Agent[]>("/agents"),

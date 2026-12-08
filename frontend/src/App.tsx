@@ -24,6 +24,7 @@ import {
   LayoutDashboard,
   LoaderCircle,
   LockKeyhole,
+  LogIn,
   Network,
   Plus,
   RefreshCw,
@@ -57,6 +58,7 @@ import {
   type WorkspaceAssetSummary,
   type Metrics,
   type Provider,
+  type ServiceNotification,
   type Run,
   type WorkflowConnection,
   type WorkflowDiagramUpdate
@@ -392,6 +394,7 @@ function App () {
   const [agents, setAgents] = useState<Agent[]>([])
   const [integrations, setIntegrations] = useState<IntegrationConnection[]>([])
   const [pendingToolActions, setPendingToolActions] = useState<ToolAction[]>([])
+  const [serviceNotifications, setServiceNotifications] = useState<ServiceNotification[]>([])
   const [products, setProducts] = useState<WorkspaceProductSummary[]>([])
   const [assets, setAssets] = useState<WorkspaceAssetSummary[]>([])
   const [workflowIds, setWorkflowIds] = useState<string[]>(() => {
@@ -423,11 +426,12 @@ function App () {
     else setLoading(true)
     setError('')
     try {
-      const [providerData, agentData, integrationData, pendingActions, productData, assetData, runData, metricData] = await Promise.all([
+      const [providerData, agentData, integrationData, pendingActions, notificationData, productData, assetData, runData, metricData] = await Promise.all([
         api.providers(),
         api.agents(),
         api.integrations(),
         api.pendingToolActions(),
+        api.serviceNotifications(),
         api.products(),
         api.assets(),
         api.runs(),
@@ -437,6 +441,7 @@ function App () {
       setAgents(agentData)
       setIntegrations(integrationData)
       setPendingToolActions(pendingActions)
+      setServiceNotifications(notificationData)
       setProducts(productData)
       setAssets(assetData)
       setRuns(runData)
@@ -456,6 +461,32 @@ function App () {
   useEffect(() => {
     void load()
   }, [load])
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search)
+    if (params.get("service_auth") !== "github") return
+    const status = params.get("status")
+    setNotice(
+      status === "connected"
+        ? "GitHub account connected. Retry the task that requested sign-in."
+        : status === "denied"
+          ? "GitHub sign-in was cancelled."
+          : "GitHub sign-in could not be completed. Check the OAuth app configuration and try again."
+    )
+    void load(true)
+    params.delete("service_auth")
+    params.delete("status")
+    const query = params.toString()
+    window.history.replaceState({}, "", window.location.pathname + (query ? "?" + query : "") + window.location.hash)
+  }, [load])
+
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      void api.serviceNotifications().then(setServiceNotifications).catch(() => {})
+    }, 12000)
+    return () => window.clearInterval(timer)
+  }, [])
+
   const configuredProviders = useMemo(
     () =>
       providers.filter(
@@ -705,6 +736,35 @@ function App () {
             {notice}
           </div>
         )}
+
+        {serviceNotifications.map(notification => (
+          <div className='alert alert-warning service-auth-alert' role='status' key={notification.id}>
+            <LockKeyhole size={17} />
+            <div className='service-auth-copy'>
+              <strong>{notification.title}</strong>
+              <span>{notification.message}</span>
+            </div>
+            {notification.service === "github" ? (
+              <button className='service-auth-action' onClick={() => window.location.assign(notification.login_path)}>
+                <LogIn size={14} /> Sign in to GitHub
+              </button>
+            ) : (
+              <button className='service-auth-action' onClick={() => setTab("integrations")}>
+                <LogIn size={14} /> Open service
+              </button>
+            )}
+            <button className='service-auth-dismiss' aria-label='Dismiss service notification' onClick={async () => {
+              try {
+                await api.dismissServiceNotification(notification.id)
+                setServiceNotifications(current => current.filter(item => item.id !== notification.id))
+              } catch (dismissError) {
+                setNotice(dismissError instanceof Error ? dismissError.message : "Could not dismiss notification.")
+              }
+            }}>
+              <X size={13} />
+            </button>
+          </div>
+        ))}
 
         <div
           className={
