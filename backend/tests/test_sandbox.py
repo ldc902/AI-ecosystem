@@ -149,3 +149,21 @@ def test_sandbox_is_disabled_outside_the_containerized_runtime(monkeypatch):
         asyncio.run(
             run_product_sandbox({"main.py": "print('hello')"}, "python_compile")
         )
+
+
+
+def test_compose_sandbox_is_networkless_and_drops_host_privileges():
+    compose = (ROOT / "docker-compose.yml").read_text(encoding="utf-8")
+    sandbox_section = compose.split("  sandbox:\n", 1)[1].split("\n  backend:\n", 1)[0]
+
+    assert "network_mode: none" in sandbox_section
+    assert "read_only: true" in sandbox_section
+    assert "no-new-privileges:true" in sandbox_section
+    assert "cap_drop:" in sandbox_section and "- ALL" in sandbox_section
+    assert "cap_add:" in sandbox_section
+    assert "DAC_OVERRIDE" in sandbox_section
+    assert "SETUID" in sandbox_section
+    assert "SETGID" in sandbox_section
+    assert "sandbox_jobs:/jobs" in sandbox_section
+    assert "mem_limit:" in sandbox_section
+    assert "pids_limit:" in sandbox_section
