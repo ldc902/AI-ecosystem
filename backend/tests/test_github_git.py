@@ -237,7 +237,7 @@ def test_product_scoped_github_automation_is_disabled_by_default_and_branch_name
     )
     assert autonomous_git_branch_name("My New App", "run-abcdef12345678") == "ai-ecosystem/my-new-app-12345678"
     with pytest.raises(ValueError):
-        autonomous_git_branch_name("My New App", "run-123")
+        autonomous_git_branch_name("My New App", "run-1")
 
 
 def test_github_write_intent_requires_a_direct_affirmative_action():
