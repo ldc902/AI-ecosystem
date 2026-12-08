@@ -268,8 +268,21 @@ class AgentOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
+class WorkflowConnection(BaseModel):
+    source_id: str
+    target_id: str
+
+    @field_validator("source_id", "target_id")
+    @classmethod
+    def connection_ids_are_nonblank(cls, value: str) -> str:
+        return _clean_text(value, "Connection agent ID")
+
+
 class RunCreate(BaseModel):
     agent_ids: list[str] = Field(min_length=1, max_length=12)
+    # None preserves compatibility with older clients that sent an ordered chain.
+    # New diagram clients always send the explicit list, including an empty list.
+    connections: list[WorkflowConnection] | None = Field(default=None, max_length=66)
     max_tokens: int = Field(default=1200, ge=64, le=4096)
 
     @field_validator("agent_ids")
@@ -280,6 +293,23 @@ class RunCreate(BaseModel):
         if len(set(value)) != len(value):
             raise ValueError("An agent can only appear once in a workflow.")
         return value
+
+    @model_validator(mode="after")
+    def validate_workflow_connections(self):
+        if self.connections is None:
+            return self
+        allowed = set(self.agent_ids)
+        seen: set[tuple[str, str]] = set()
+        for connection in self.connections:
+            pair = (connection.source_id, connection.target_id)
+            if connection.source_id not in allowed or connection.target_id not in allowed:
+                raise ValueError("Every arrow must connect boxes included in this workflow.")
+            if connection.source_id == connection.target_id:
+                raise ValueError("A box cannot connect to itself.")
+            if pair in seen:
+                raise ValueError("Duplicate arrows are not allowed.")
+            seen.add(pair)
+        return self
 
 
 class AgentExecutionOut(BaseModel):
