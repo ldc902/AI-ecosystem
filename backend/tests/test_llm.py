@@ -102,6 +102,9 @@ def test_llm_call_includes_agent_role_and_evidence_guardrails(monkeypatch):
     assert "generate_workspace_animation" in system_message
     assert "generate_workspace_video" in system_message
     assert "already-saved official fal.ai key" in system_message
+    assert "send_workspace_email is present" in system_message
+    assert "Do not send when the user only asks for a draft" in system_message
+    assert "never ask the user to paste credentials" in system_message
     assert "A GIF is not an MP4 substitute" in system_message
     assert "Do not ask the user to manually configure integrations" in system_message
     assert "interacts through task queries only" in system_message
