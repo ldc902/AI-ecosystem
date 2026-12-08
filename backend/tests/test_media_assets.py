@@ -311,6 +311,12 @@ def test_media_url_import_ignores_redirects_and_oversized_downloads(monkeypatch)
             calls.append(url)
             if "redirect" in url:
                 return FakeResponse(302, {"location": "https://cdn.example.com/real.png"}, [])
+            if "html" in url:
+                return FakeResponse(
+                    200,
+                    {"content-type": "text/html", "content-length": "20"},
+                    [b"<html>not media</html>"],
+                )
             return FakeResponse(
                 200,
                 {"content-type": "video/mp4", "content-length": "100"},
@@ -327,12 +333,15 @@ def test_media_url_import_ignores_redirects_and_oversized_downloads(monkeypatch)
     result, assets = asyncio.run(download_mcp_media_assets({
         "image_url": "https://cdn.example.com/redirect.png",
         "video_url": "https://cdn.example.com/too-large.mp4",
+        "image_url": "https://cdn.example.com/html-disguised.png",
     }))
 
     assert assets == []
     assert calls == [
         "https://cdn.example.com/redirect.png",
         "https://cdn.example.com/too-large.mp4",
+        "https://cdn.example.com/html-disguised.png",
     ]
     assert "https://cdn.example.com/redirect.png" not in result["image_url"]
+    assert "https://cdn.example.com/html-disguised.png" not in result["image_url"]
     assert "omitted after bounded import attempt" in result["image_url"]
