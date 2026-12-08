@@ -766,20 +766,28 @@ async def get_github_commit_checks(token: str, repository: str, commit_sha: str)
 
 
 def github_read_matches_task(query: str, operation: str, repository: str | None = None) -> bool:
-    """Require explicit user intent before reading linked-account or repository data."""
+    """Require explicit operation intent and exact target before reading remote data."""
     task = " ".join(str(query or "").lower().split())
     if not task:
         return False
+
     if operation == "list_repositories":
         return bool(re.search(
-            r"\b(?:list|show|enumerate|find|search|display)\b.{0,80}\b(?:repositories|repos)\b.{0,80}\b(?:github|my account|connected account|linked account|accessible|available)\b|\b(?:list|show|enumerate|find|search|display)\b.{0,60}\b(?:my|accessible|available|linked|connected|github)\b.{0,40}\b(?:repositories|repos)\b",
+            r"\b(?:list|show|enumerate|find|search|display)\b.{0,80}\b(?:my|accessible|available|linked|connected|github)\b.{0,60}\b(?:repositories|repos)\b|\b(?:my|accessible|available|linked|connected|github)\b.{0,60}\b(?:repositories|repos)\b.{0,50}\b(?:list|show|enumerate|find|search|display)\b",
             task,
         ))
-    if operation not in {
-        "inspect_repository", "list_branches", "list_pull_requests",
-        "inspect_pull_request", "check_ci",
-    }:
+
+    intent_patterns = {
+        "inspect_repository": r"\b(?:inspect|show|view|read|check)\b.{0,80}\b(?:repository|repo|default branch|permissions|settings)\b|\b(?:repository|repo)\b.{0,80}\b(?:inspect|show|view|read|check)\b",
+        "list_branches": r"\b(?:list|show|view|inspect)\b.{0,80}\bbranches\b|\bbranches\b.{0,80}\b(?:list|show|view|inspect)\b",
+        "list_pull_requests": r"\b(?:list|show|view)\b.{0,80}\b(?:pull requests|prs)\b|\b(?:pull requests|prs)\b.{0,80}\b(?:list|show|view)\b",
+        "inspect_pull_request": r"\b(?:inspect|show|view|read)\b.{0,80}\b(?:pull request|pr)\b|\b(?:pull request|pr)\b.{0,80}\b(?:inspect|show|view|read)\b",
+        "check_ci": r"\b(?:check|inspect|show|view|read)\b.{0,80}\b(?:ci|checks|workflows|build status|actions)\b|\b(?:ci|checks|workflows|build status|actions)\b.{0,80}\b(?:check|inspect|show|view|read)\b",
+    }
+    pattern = intent_patterns.get(operation)
+    if pattern is None or not re.search(pattern, task):
         return False
+
     target = str(repository or "").strip().lower()
     if not target:
         return False

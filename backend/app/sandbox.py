@@ -212,7 +212,7 @@ def git_operation_matches_task(query: str, operation: str) -> bool:
         ),
         "git_branch_switch": r"\b(?:don't|do not|never|avoid)\s+(?:switch|checkout)\b|\bstay\s+on\s+(?:the\s+)?current\s+branch\b",
         "git_add": r"\b(?:don't|do not|never|avoid)\s+(?:stage|git\s+add)\b|\bleave\s+(?:the\s+)?(?:files|changes)\s+unstaged\b",
-        "git_commit": r"\b(?:don't|do not|never|avoid)\s+(?:commit|create\s+a\s+commit)\b|\bleave\s+(?:the\s+)?(?:changes|work)\s+uncommitted\b|\bwithout\s+committing\b|\bno\s+commits?\b",
+        "git_commit": r"\b(?:don't|do not|never|avoid)\s+(?:commit|create\s+a\s+commit)\b|\bleave\s+(?:(?:the|all|these|those)\s+)?(?:changes|work)\s+uncommitted\b|\bwithout\s+committing\b|\bno\s+commits?\b",
     }
     denial = routine_denials.get(operation)
     return not (denial and re.search(denial, task))

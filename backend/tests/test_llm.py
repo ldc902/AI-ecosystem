@@ -74,7 +74,8 @@ def test_git_workflow_knowledge_is_injected_for_every_agent_role():
         assert "Respect instructions not to create or switch branches" in system_message
         assert "not an arbitrary shell." in system_message
         assert "When `git_workspace_operation` is present" in system_message
-        assert "The local `.git` repository persists across workflow runs" in system_message
+        assert "automatically permitted as part of an explicitly requested software coding/fix task" in system_message
+        assert "local Git CLI for the saved workspace product" in system_message
         assert "cannot itself clone, fetch, pull, or push" in system_message
         assert "does not push the local Git commit history" in system_message
         assert "A role-specific custom instruction." in system_message
