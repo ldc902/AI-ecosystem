@@ -50,20 +50,42 @@ def _safe_error(error: Exception) -> str:
 
 
 TPM_LIMIT_PATTERN = re.compile(
-    r"tokens per minute.*?\bLimit\s+(\d+),\s*Requested\s+(\d+)",
+    r"tokens per minute.*?\bLimit\s+(\d+),\s*(?:Used\s+(\d+),\s*)?Requested\s+(\d+)",
     re.IGNORECASE | re.DOTALL,
+)
+RATE_LIMIT_RETRY_PATTERN = re.compile(
+    r"try again in\s+(\d+(?:\.\d+)?)\s*s(?:econds?)?",
+    re.IGNORECASE,
 )
 
 
-def _reduced_max_tokens_for_tpm(error: Exception, current_max_tokens: int) -> int | None:
-    """Return a smaller output budget when a provider reports a TPM overage."""
+def _tpm_overage_for_error(error: Exception) -> int | None:
+    """Return the amount by which this request exceeds the remaining TPM allowance."""
     match = TPM_LIMIT_PATTERN.search(str(error))
     if not match:
         return None
 
-    limit, requested = (int(value) for value in match.groups())
-    overage = requested - limit
-    if overage <= 0:
+    limit = int(match.group(1))
+    used = int(match.group(2) or 0)
+    requested = int(match.group(3))
+    overage = used + requested - limit
+    return overage if overage > 0 else None
+
+
+def _retry_after_seconds_for_rate_limit(error: Exception) -> float | None:
+    """Read an explicit provider cooldown from a rate-limit error."""
+    message = str(error)
+    lowered = message.lower()
+    if "rate limit" not in lowered and "tokens per minute" not in lowered:
+        return None
+    match = RATE_LIMIT_RETRY_PATTERN.search(message)
+    return float(match.group(1)) if match else None
+
+
+def _reduced_max_tokens_for_tpm(error: Exception, current_max_tokens: int) -> int | None:
+    """Return a smaller output budget when a provider reports a TPM overage."""
+    overage = _tpm_overage_for_error(error)
+    if overage is None:
         return None
 
     # Leave a small buffer for token-estimation differences and provider-side
@@ -81,13 +103,8 @@ def _reduced_context_budget_for_tpm(
     current_content_chars: int,
 ) -> int | None:
     """Estimate a smaller input budget after a provider rejects a TPM-sized request."""
-    match = TPM_LIMIT_PATTERN.search(str(error))
-    if not match:
-        return None
-
-    limit, requested = (int(value) for value in match.groups())
-    overage = requested - limit
-    if overage <= 0:
+    overage = _tpm_overage_for_error(error)
+    if overage is None:
         return None
 
     # Trim input excerpts rather than overriding the agent's configured output cap.
@@ -258,6 +275,17 @@ class LLMService:
                 break
             except Exception as exc:
                 if attempt < 2:
+                    retry_after_seconds = _retry_after_seconds_for_rate_limit(exc)
+                    if retry_after_seconds is not None and 0 < retry_after_seconds <= 120:
+                        wait_seconds = retry_after_seconds + 1.0
+                        logger.info(
+                            "Retrying %s after provider rate-limit cooldown (%s seconds)",
+                            agent.model,
+                            wait_seconds,
+                        )
+                        await asyncio.sleep(wait_seconds)
+                        continue
+
                     reduced_max_tokens = _reduced_max_tokens_for_tpm(
                         exc, current_max_tokens
                     )
