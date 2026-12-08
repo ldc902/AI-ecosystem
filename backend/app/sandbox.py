@@ -119,36 +119,46 @@ async def run_product_sandbox(
 
 
 def git_operation_matches_task(query: str, operation: str) -> bool:
-    """Require clear user intent before a local Git state change."""
+    """Require a direct, explicit user request before any local Git state change."""
     task = " ".join(str(query or "").lower().split())
     if not task:
         return False
+
     patterns = {
-        "git_init": r"\b(?:git\s+init|initiali[sz]e\s+(?:a\s+)?git(?:\s+repository)?|start\s+(?:a\s+)?git\s+(?:repo|repository))\b",
-        "git_branch_create": r"\b(?:create|make|start)\b.{0,50}\bbranch\b",
-        "git_branch_switch": r"\b(?:switch|checkout)\b.{0,50}\bbranch\b|\bchange\s+branch\b",
-        "git_add": r"\b(?:git\s+add|stage\s+(?:the\s+)?(?:changed\s+)?(?:files|changes|paths)|add\s+(?:the\s+)?(?:files|changes)\s+to\s+(?:the\s+)?staging)\b",
-        "git_unstage": r"\b(?:unstage|git\s+restore\s+--staged)\b",
-        "git_commit": r"\b(?:git\s+commit|commit\s+(?:the\s+)?(?:staged\s+)?(?:changes|files|work|updates))\b",
-        "git_merge": r"\b(?:git\s+merge|merge\b.{0,50}\b(?:branch|branches|changes))",
-        "git_merge_abort": r"\b(?:git\s+merge\s+--abort|abort\s+(?:the\s+)?merge)\b",
+        "git_init": r"(?:git\s+init\b|initiali[sz]e\s+(?:a\s+)?git(?:\s+repository)?\b|start\s+(?:a\s+)?git\s+(?:repo|repository)\b)",
+        "git_branch_create": r"(?:create|make|start)\b.{0,50}\bbranch\b",
+        "git_branch_switch": r"(?:switch|checkout)\b.{0,50}\bbranch\b|change\s+branch\b",
+        "git_add": r"(?:git\s+add\b|stage\s+(?:the\s+)?(?:changed\s+)?(?:files|changes|paths)\b|add\s+(?:the\s+)?(?:files|changes)\s+to\s+(?:the\s+)?staging\b)",
+        "git_unstage": r"(?:git\s+restore\s+--staged\b|unstage\b)",
+        "git_commit": r"(?:git\s+commit\b|commit\s+(?:the\s+)?(?:staged\s+)?(?:changes|files|work|updates)\b)",
+        "git_merge": r"(?:git\s+merge\b|merge\b.{0,50}\b(?:branch|branches|changes)\b)",
+        "git_merge_abort": r"(?:git\s+merge\s+--abort\b|abort\s+(?:the\s+)?merge\b)",
     }
     pattern = patterns.get(operation)
     if pattern is None:
-        return operation in {
-            "git_status", "git_branches", "git_log", "git_diff"
-        }
-    match = re.search(pattern, task)
+        return operation in {"git_status", "git_branches", "git_log", "git_diff"}
+
+    direct_prefixes = (
+        r"^(?:please\s+)?",
+        r"^(?:(?:can|could|would|will)\s+you\s+(?:please\s+)?|(?:i want|i need)\s+(?:you to|to)\s+|(?:i would like|i'd like)\s+(?:you to|to)\s+|(?:help me|go ahead and)\s+)",
+        r"\b(?:and|then|also|next|after that)\s+(?:please\s+)?",
+        r"[.!?;]\s*(?:please\s+)?",
+    )
+    match = None
+    for prefix in direct_prefixes:
+        match = re.search(prefix + pattern, task)
+        if match:
+            break
     if not match:
         return False
-    before = task[max(0, match.start() - 90):match.start()]
+
+    before = task[max(0, match.start() - 100):match.start()]
     if re.search(r"\b(?:don't|do not|never|avoid|without|must not|should not)\b[^.!?;]{0,90}$", before):
         return False
     after = task[match.end():match.end() + 60]
     if operation == "git_merge" and re.match(r"\s*(?:--abort|abort)\b", after):
         return False
     return True
-
 
 async def _run_product_git_operation_unlocked(
     files: dict[str, str],
