@@ -8,6 +8,7 @@ from app.tooling import (
     _redact_payload,
     build_agent_tool_catalog,
     execute_openapi_operation,
+    fetch_openapi_document,
     validate_openapi_spec,
 )
 
@@ -189,3 +190,48 @@ def test_tool_response_redacts_secret_fields_and_inline_tokens():
     assert result["nested"]["access_token"] == "[REDACTED]"
     assert "abc.def.ghi" not in result["message"]
     assert result["nested"]["status"] == "ok"
+
+
+
+def test_fetch_openapi_document_loads_bounded_json(monkeypatch):
+    class FakeResponse:
+        status_code = 200
+        headers = {"content-type": "application/json"}
+        encoding = "utf-8"
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        async def aiter_bytes(self):
+            import json
+            yield json.dumps(OPENAPI).encode("utf-8")
+
+    class FakeClient:
+        def __init__(self, **kwargs):
+            self.kwargs = kwargs
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        def stream(self, method, url, headers=None):
+            assert method == "GET"
+            assert url == "https://api.example.com/openapi.json"
+            assert headers == {"Accept": "application/json"}
+            return FakeResponse()
+
+    async def allow_destination(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr("app.tooling.httpx.AsyncClient", FakeClient)
+    monkeypatch.setattr("app.tooling._assert_safe_destination", allow_destination)
+
+    result = asyncio.run(fetch_openapi_document("https://api.example.com/openapi.json"))
+
+    assert result["openapi"] == "3.0.3"
+    assert "paths" in result
