@@ -80,6 +80,7 @@ class AgentOrchestrator:
             web_evidence: list[WebSource] | None,
             web_search_status: str | None,
             web_queries: list[str],
+            research_notes: list[str],
         ) -> str:
             parts: list[str] = []
             if request.web_search:
@@ -88,6 +89,10 @@ class AgentOrchestrator:
                     parts.append("Agent-planned search queries:")
                     for index, query_text in enumerate(web_queries, start=1):
                         parts.append(f"{index}. {query_text[:500]}")
+                if research_notes:
+                    parts.append("Agent research decisions:")
+                    for note in research_notes:
+                        parts.append(f"- {note[:600]}")
                 if web_evidence:
                     parts.append("Sources retrieved for this agent:")
                     for source in web_evidence:
@@ -149,6 +154,7 @@ class AgentOrchestrator:
             actual_prompt = prompt if prompt is not None else request.prompt
             web_evidence: list[WebSource] = []
             web_queries: list[str] = []
+            research_notes: list[str] = []
             web_search_status: str | None = None
 
             if request.web_search and phase == "work":
@@ -183,13 +189,25 @@ class AgentOrchestrator:
                                         context=context,
                                         max_tokens=512,
                                     )
-                                if getattr(decision, "stop", False):
+                                decision_rationale = " ".join(
+                                    str(getattr(decision, "rationale", "") or "").split()
+                                )[:500]
+                                decision_stops = bool(getattr(decision, "stop", False))
+                                if decision_rationale:
+                                    research_notes.append(
+                                        ("Stop: " if decision_stops else "Continue: ")
+                                        + decision_rationale
+                                    )
+                                if decision_stops:
                                     break
                                 query_text = getattr(decision, "query", None)
                             except Exception:
                                 if not web_queries:
                                     # Keep the task useful if the model cannot create its first plan.
                                     query_text = make_search_query(agent, actual_prompt)
+                                    research_notes.append(
+                                        "Used one deterministic fallback query because the model planner failed."
+                                    )
                                     web_search_status = (
                                         "The agent's research planner failed; one bounded fallback search was used."
                                     )
@@ -204,6 +222,9 @@ class AgentOrchestrator:
                         if not query_text or query_text.casefold() in {
                             item.casefold() for item in web_queries
                         }:
+                            research_notes.append(
+                                "Stopped because the planner produced an empty or repeated query."
+                            )
                             break
 
                         web_queries.append(query_text)
@@ -274,7 +295,8 @@ class AgentOrchestrator:
                     phase=phase,
                     status="completed",
                     input_summary=summarize_input(
-                        actual_prompt, context, web_evidence, web_search_status, web_queries
+                        actual_prompt, context, web_evidence, web_search_status, web_queries,
+                        research_notes,
                     ),
                     output=output,
                     duration_ms=int((time.perf_counter() - started) * 1000),
