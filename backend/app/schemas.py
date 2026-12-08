@@ -152,10 +152,24 @@ class AgentCreate(BaseModel):
     def clean_description(cls, value: str) -> str:
         return value.strip()
 
+    @model_validator(mode="before")
+    @classmethod
+    def provide_legacy_query_when_omitted(cls, value):
+        # Older API clients did not send a per-box query. Give those records
+        # a useful role-based task while the UI requires an explicit query.
+        if isinstance(value, dict) and not str(value.get("query") or "").strip():
+            role = " ".join(str(value.get("role") or "specialist").split())
+            description = " ".join(str(value.get("description") or "").split())
+            task = f"Use your {role} role to perform the task described in the workflow context."
+            if description:
+                task += f" Focus: {description}"
+            value = {**value, "query": task}
+        return value
+
     @field_validator("query")
     @classmethod
     def query_is_not_blank(cls, value: str) -> str:
-        return value.strip()
+        return _clean_text(value, "Agent query", 2)
 
     @field_validator("model")
     @classmethod
@@ -177,7 +191,7 @@ class AgentUpdate(BaseModel):
     name: str | None = Field(default=None, min_length=2, max_length=120)
     role: str | None = Field(default=None, min_length=2, max_length=120)
     description: str | None = Field(default=None, max_length=500)
-    query: str | None = Field(default=None, max_length=20000)
+    query: str | None = Field(default=None, min_length=2, max_length=20000)
     model: str | None = Field(default=None, min_length=3, max_length=240)
     system_prompt: str | None = Field(default=None, min_length=8, max_length=12000)
     max_tokens: int | None = Field(default=None, ge=128, le=4096)
@@ -199,7 +213,7 @@ class AgentUpdate(BaseModel):
     @field_validator("query")
     @classmethod
     def query_is_not_blank(cls, value: str | None) -> str | None:
-        return value.strip() if value is not None else None
+        return _clean_text(value, "Agent query", 2) if value is not None else None
 
     @field_validator("model")
     @classmethod
