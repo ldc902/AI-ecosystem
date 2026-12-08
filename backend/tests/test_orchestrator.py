@@ -2453,9 +2453,8 @@ def test_paused_github_run_resumes_the_same_step_without_replaying_completed_age
         assert llm.calls[2]["tool_history"][0]["role"] == "assistant"
         assert llm.calls[2]["tool_history"][1]["role"] == "tool"
         assert commit_calls == ["expired-token", "fresh-token"]
-        # The credential was present at the initial preflight, so the retry must not
-        # introduce a second repository read or restart the workflow.
-        assert inspect_calls == []
+        # The original run performed one public pre-check; resumption must not repeat it.
+        assert inspect_calls == ["ldc902/ai-business-ecosystem"]
 
         await engine.dispose()
 

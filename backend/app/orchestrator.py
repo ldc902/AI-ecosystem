@@ -1762,7 +1762,8 @@ class AgentOrchestrator:
                         str(agent.user_question or ""),
                     ) if part
                 )
-                github_url_match = None if resume_state is not None else re.search(
+                # A resumed run must not repeat this public pre-check; its result is already in the saved checkpoint.
+                github_url_match = None if resume_run_id is not None else re.search(
                     r"https?://(?:www\.)?github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)(?:\.git)?(?=$|[/\s?#\]\)},.;:!?])",
                     original_user_text,
                     re.IGNORECASE,
