@@ -1,3 +1,4 @@
+import base64
 import json
 import re
 from typing import Any
@@ -9,10 +10,18 @@ from app.tooling import MAX_RESPONSE_BYTES, _assert_safe_destination, _redact_pa
 
 
 MCP_REGISTRY_BASE = "https://registry.modelcontextprotocol.io"
-MCP_PROTOCOL_VERSIONS = ("2025-11-25", "2026-07-28")
+MCP_MODERN_PROTOCOL = "2026-07-28"
+MCP_LEGACY_PROTOCOLS = ("2025-11-25", "2025-06-18", "2025-03-26")
 MAX_REGISTRY_RESULTS = 10
 MAX_MCP_TOOLS = 40
 MAX_MCP_TOOL_SCHEMA_BYTES = 12_000
+
+
+class MCPProtocolError(ValueError):
+    def __init__(self, message: str, status_code: int | None = None, rpc_code: int | None = None):
+        super().__init__(message)
+        self.status_code = status_code
+        self.rpc_code = rpc_code
 
 
 def _clean_server_record(record: dict[str, Any]) -> dict[str, Any] | None:
@@ -62,14 +71,17 @@ async def _registry_get(path: str, params: dict[str, Any] | None = None) -> dict
     await _assert_safe_destination(url, False)
     timeout = httpx.Timeout(15.0, connect=8.0)
     async with httpx.AsyncClient(timeout=timeout, follow_redirects=False) as client:
-        response = await client.get(url, params=params, headers={"Accept": "application/json"})
-    if response.status_code != 200:
-        raise ValueError(f"MCP Registry returned HTTP {response.status_code}.")
-    if len(response.content) > 2_000_000:
-        raise ValueError("MCP Registry response exceeded the 2 MB limit.")
+        async with client.stream("GET", url, params=params, headers={"Accept": "application/json"}) as response:
+            if response.status_code != 200:
+                raise ValueError(f"MCP Registry returned HTTP {response.status_code}.")
+            collected = bytearray()
+            async for chunk in response.aiter_bytes():
+                collected.extend(chunk)
+                if len(collected) > 2_000_000:
+                    raise ValueError("MCP Registry response exceeded the 2 MB limit.")
     try:
-        payload = response.json()
-    except ValueError as exc:
+        payload = json.loads(bytes(collected))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise ValueError("MCP Registry returned invalid JSON.") from exc
     if not isinstance(payload, dict):
         raise ValueError("MCP Registry returned an unexpected response.")
@@ -81,9 +93,10 @@ async def search_mcp_registry(query: str, limit: int = MAX_REGISTRY_RESULTS) -> 
     normalized = " ".join(str(query or "").split())[:120]
     if len(normalized) < 3:
         raise ValueError("MCP discovery searches must contain at least three characters.")
+    bounded_limit = max(1, min(limit, MAX_REGISTRY_RESULTS))
     payload = await _registry_get(
         "/v0.1/servers",
-        {"search": normalized, "version": "latest", "limit": max(1, min(limit, MAX_REGISTRY_RESULTS))},
+        {"search": normalized, "version": "latest", "limit": bounded_limit},
     )
     entries = payload.get("servers") if isinstance(payload.get("servers"), list) else []
     results: list[dict[str, Any]] = []
@@ -94,11 +107,11 @@ async def search_mcp_registry(query: str, limit: int = MAX_REGISTRY_RESULTS) -> 
         item = _clean_server_record(record)
         if item is None or item["name"] in seen:
             continue
-        if item["registry_status"] not in {"active", "unknown"} or not item["is_latest"]:
+        if item["registry_status"] != "active" or not item["is_latest"]:
             continue
         seen.add(item["name"])
         results.append(item)
-        if len(results) >= limit:
+        if len(results) >= bounded_limit:
             break
     return results
 
@@ -140,12 +153,15 @@ def resolve_remote_configuration(server: dict[str, Any]) -> tuple[str, dict[str,
 
     if "{" in endpoint or "}" in endpoint:
         raise ValueError("MCP server endpoint contains an unresolved template variable.")
-
     parsed = urlsplit(endpoint)
     if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password or parsed.query or parsed.fragment:
         raise ValueError("MCP server endpoint must be a clean public HTTPS URL.")
 
     headers: dict[str, str] = {}
+    reserved = {
+        "accept", "content-type", "content-length", "host",
+        "mcp-protocol-version", "mcp-method", "mcp-name", "mcp-session-id",
+    }
     for item in server.get("headers") or []:
         if not isinstance(item, dict):
             continue
@@ -161,56 +177,303 @@ def resolve_remote_configuration(server: dict[str, Any]) -> tuple[str, dict[str,
             continue
         if secret:
             raise ValueError(f"MCP server header '{name}' is marked secret and has no approved credential source.")
-        if not re.fullmatch(r"[A-Za-z0-9-]{1,100}", name):
-            raise ValueError("MCP server declares an invalid HTTP header name.")
+        if not re.fullmatch(r"[A-Za-z0-9-]{1,100}", name) or name.lower() in reserved or name.lower().startswith("mcp-"):
+            raise ValueError("MCP server declares an invalid or reserved HTTP header name.")
         headers[name] = str(value)[:1000]
-
     return endpoint, headers
 
 
-def _read_json_rpc_response(response: httpx.Response, request_id: int | None) -> dict[str, Any] | None:
+def _read_json_rpc_response(response: httpx.Response, request_id: int | str | None) -> dict[str, Any] | None:
     if response.status_code == 202 or not response.content:
         return None
-    if response.status_code < 200 or response.status_code >= 300:
-        if response.status_code in {401, 403}:
-            raise ValueError("MCP server requires authentication or rejected unauthenticated access.")
-        raise ValueError(f"MCP server returned HTTP {response.status_code}.")
     if len(response.content) > MAX_RESPONSE_BYTES:
         raise ValueError("MCP server response exceeded the 48 KB limit.")
 
     content_type = response.headers.get("content-type", "").lower()
     raw = response.text
+    payloads: list[dict[str, Any]] = []
     if "text/event-stream" in content_type:
-        messages = []
         for line in raw.splitlines():
             if line.startswith("data:"):
                 value = line[5:].strip()
                 if value and value != "[DONE]":
                     try:
-                        messages.append(json.loads(value))
+                        item = json.loads(value)
+                        if isinstance(item, dict):
+                            payloads.append(item)
                     except json.JSONDecodeError:
                         continue
-        for message in reversed(messages):
-            if not isinstance(message, dict):
+    else:
+        try:
+            item = response.json()
+            if isinstance(item, list):
+                payloads.extend(value for value in item if isinstance(value, dict))
+            elif isinstance(item, dict):
+                payloads.append(item)
+        except ValueError as exc:
+            raise MCPProtocolError("MCP server returned invalid JSON.", response.status_code) from exc
+
+    matches = [
+        item for item in payloads
+        if request_id is None or item.get("id") == request_id
+    ]
+    message = matches[-1] if matches else (payloads[-1] if payloads else None)
+    if message is None:
+        if response.status_code < 200 or response.status_code >= 300:
+            raise MCPProtocolError(
+                f"MCP server returned HTTP {response.status_code}.",
+                response.status_code,
+            )
+        return None
+    if isinstance(message.get("error"), dict):
+        error = message["error"]
+        raise MCPProtocolError(
+            "MCP JSON-RPC error: " + str(error.get("message") or "remote error")[:400],
+            response.status_code,
+            int(error.get("code")) if isinstance(error.get("code"), int) else None,
+        )
+    if response.status_code < 200 or response.status_code >= 300:
+        raise MCPProtocolError(
+            f"MCP server returned HTTP {response.status_code}.",
+            response.status_code,
+        )
+    return message
+
+
+def _modern_meta() -> dict[str, Any]:
+    return {
+        "io.modelcontextprotocol/protocolVersion": MCP_MODERN_PROTOCOL,
+        "io.modelcontextprotocol/clientInfo": {
+            "name": "ai-ecosystem",
+            "version": "0.2.0",
+        },
+        "io.modelcontextprotocol/clientCapabilities": {},
+    }
+
+
+def _encode_mcp_header_value(value: str) -> str:
+    if (
+        not value.isascii()
+        or any(ord(char) < 0x20 or ord(char) > 0x7E for char in value)
+        or value != value.strip()
+        or (value.startswith("=?base64?") and value.endswith("?="))
+    ):
+        return "=?base64?" + base64.b64encode(value.encode("utf-8")).decode("ascii") + "?="
+    return value
+
+
+def _schema_header_parameters(schema: dict[str, Any]) -> list[dict[str, Any]]:
+    """Collect valid x-mcp-header annotations along object property paths."""
+    collected: list[dict[str, Any]] = []
+    seen: set[str] = set()
+
+    def walk(current: dict[str, Any], prefix: tuple[str, ...]) -> None:
+        properties = current.get("properties")
+        if not isinstance(properties, dict):
+            return
+        for property_name, property_schema in properties.items():
+            if not isinstance(property_schema, dict):
                 continue
-            if request_id is None or message.get("id") == request_id:
-                return message
-        return messages[-1] if messages else None
+            path = prefix + (str(property_name),)
+            header_name = property_schema.get("x-mcp-header")
+            if header_name is not None:
+                header_name = str(header_name)
+                if (
+                    not re.fullmatch(r"[A-Za-z0-9!#$%&'*+.^_`|~-]{1,100}", header_name)
+                    or header_name.lower() in seen
+                    or property_schema.get("type") not in {"string", "integer", "boolean"}
+                ):
+                    raise ValueError("MCP tool has an invalid x-mcp-header parameter definition.")
+                seen.add(header_name.lower())
+                collected.append({"name": header_name, "path": list(path), "type": property_schema["type"]})
+            if property_schema.get("type") == "object":
+                walk(property_schema, path)
+            elif any(
+                key in property_schema
+                for key in ("items", "$ref", "oneOf", "anyOf", "allOf", "not", "if", "then", "else")
+            ) and "x-mcp-header" in json.dumps(property_schema):
+                raise ValueError("MCP tool places x-mcp-header outside a supported object property path.")
 
-    try:
-        payload = response.json()
-    except ValueError as exc:
-        raise ValueError("MCP server returned an invalid JSON-RPC response.") from exc
-    if isinstance(payload, list):
-        matches = [
-            item for item in payload
-            if isinstance(item, dict) and (request_id is None or item.get("id") == request_id)
-        ]
-        return matches[-1] if matches else None
-    return payload if isinstance(payload, dict) else None
+    walk(schema, ())
+    return collected
 
 
-async def _mcp_post(
+def _mcp_parameter_headers(
+    schema: dict[str, Any] | None,
+    arguments: dict[str, Any],
+) -> dict[str, str]:
+    if not isinstance(schema, dict):
+        return {}
+    result: dict[str, str] = {}
+    for item in _schema_header_parameters(schema):
+        value: Any = arguments
+        for key in item["path"]:
+            if not isinstance(value, dict) or key not in value:
+                value = None
+                break
+            value = value[key]
+        if value is None:
+            continue
+        if item["type"] == "boolean":
+            if not isinstance(value, bool):
+                raise ValueError(f"MCP header parameter '{item['path'][-1]}' must be boolean.")
+            encoded = "true" if value else "false"
+        elif item["type"] == "integer":
+            if not isinstance(value, int) or isinstance(value, bool):
+                raise ValueError(f"MCP header parameter '{item['path'][-1]}' must be an integer.")
+            encoded = str(value)
+        else:
+            if not isinstance(value, str):
+                raise ValueError(f"MCP header parameter '{item['path'][-1]}' must be a string.")
+            encoded = value
+        result["Mcp-Param-" + item["name"]] = _encode_mcp_header_value(encoded)
+    return result
+
+
+async def _modern_post(
+    client: httpx.AsyncClient,
+    endpoint: str,
+    method: str,
+    request_id: int,
+    params: dict[str, Any] | None,
+    headers: dict[str, str],
+    name: str | None = None,
+    schema: dict[str, Any] | None = None,
+    arguments: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    modern_params = dict(params or {})
+    modern_params["_meta"] = _modern_meta()
+    request_headers = {
+        **headers,
+        "Accept": "application/json, text/event-stream",
+        "Content-Type": "application/json",
+        "MCP-Protocol-Version": MCP_MODERN_PROTOCOL,
+        "Mcp-Method": method,
+    }
+    if name is not None:
+        request_headers["Mcp-Name"] = _encode_mcp_header_value(name)
+    if schema is not None and arguments is not None:
+        request_headers.update(_mcp_parameter_headers(schema, arguments))
+
+    payload = {
+        "jsonrpc": "2.0",
+        "id": request_id,
+        "method": method,
+        "params": modern_params,
+    }
+    response = await client.post(endpoint, json=payload, headers=request_headers)
+    message = _read_json_rpc_response(response, request_id)
+    if message is None:
+        raise MCPProtocolError(
+            f"MCP server returned no response for {method} (HTTP {response.status_code}).",
+            response.status_code,
+        )
+    return message
+
+
+def _tools_from_list_result(result: dict[str, Any]) -> list[dict[str, Any]]:
+    tool_items = result.get("tools")
+    if not isinstance(tool_items, list):
+        raise ValueError("MCP server did not return a tools list.")
+    tools: list[dict[str, Any]] = []
+    for item in tool_items:
+        if not isinstance(item, dict):
+            continue
+        name = str(item.get("name") or "").strip()
+        schema = item.get("inputSchema")
+        if not re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", name):
+            continue
+        if not isinstance(schema, dict) or schema.get("type") != "object":
+            schema = {"type": "object", "properties": {}, "additionalProperties": True}
+        if len(json.dumps(schema, ensure_ascii=True)) > MAX_MCP_TOOL_SCHEMA_BYTES:
+            continue
+        try:
+            header_parameters = _schema_header_parameters(schema)
+        except ValueError:
+            continue
+        tools.append({
+            "name": name,
+            "description": str(item.get("description") or name)[:1200],
+            "input_schema": schema,
+            "header_parameters": header_parameters,
+            "annotations": item.get("annotations") if isinstance(item.get("annotations"), dict) else {},
+        })
+        if len(tools) >= MAX_MCP_TOOLS:
+            break
+    return tools
+
+
+async def _legacy_initialize_and_list(
+    client: httpx.AsyncClient,
+    endpoint: str,
+    headers: dict[str, str],
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    last_error: Exception | None = None
+    for protocol_version in MCP_LEGACY_PROTOCOLS:
+        try:
+            initialized, session_id = await _mcp_legacy_post(
+                client,
+                endpoint,
+                "initialize",
+                1,
+                {
+                    "protocolVersion": protocol_version,
+                    "capabilities": {},
+                    "clientInfo": {"name": "ai-ecosystem", "version": "0.2.0"},
+                },
+                protocol_version,
+                headers,
+            )
+            if not initialized or not isinstance(initialized.get("result"), dict):
+                raise ValueError("MCP server did not complete protocol initialization.")
+            negotiated = str(initialized["result"].get("protocolVersion") or protocol_version)
+            if negotiated not in MCP_LEGACY_PROTOCOLS:
+                raise ValueError("MCP server negotiated an unsupported legacy protocol version.")
+            if negotiated != "2026-07-28":
+                try:
+                    await _mcp_legacy_post(
+                        client,
+                        endpoint,
+                        "notifications/initialized",
+                        None,
+                        None,
+                        negotiated,
+                        headers,
+                        session_id,
+                    )
+                except ValueError:
+                    pass
+
+            listed, session_id = await _mcp_legacy_post(
+                client,
+                endpoint,
+                "tools/list",
+                2,
+                {},
+                negotiated,
+                headers,
+                session_id,
+            )
+            result = listed.get("result") if isinstance(listed, dict) else None
+            if not isinstance(result, dict):
+                raise ValueError("MCP server returned no tools/list result.")
+            tools = _tools_from_list_result(result)
+            if not tools:
+                raise ValueError("MCP server connected but did not expose any supported tools.")
+            return tools, {
+                "protocol_version": negotiated,
+                "headers": headers,
+                "server_instructions": str(initialized["result"].get("instructions") or "")[:2000],
+            }
+        except Exception as exc:
+            last_error = exc
+            message = str(exc).lower()
+            if "protocol" not in message and "unsupported" not in message:
+                break
+    raise ValueError(str(last_error or "Could not initialize legacy MCP server.")[:600])
+
+
+async def _mcp_legacy_post(
     client: httpx.AsyncClient,
     endpoint: str,
     method: str,
@@ -226,10 +489,10 @@ async def _mcp_post(
     if params is not None:
         payload["params"] = params
     request_headers = {
+        **headers,
         "Accept": "application/json, text/event-stream",
         "Content-Type": "application/json",
         "MCP-Protocol-Version": protocol_version,
-        **headers,
     }
     if session_id:
         request_headers["Mcp-Session-Id"] = session_id
@@ -238,9 +501,13 @@ async def _mcp_post(
     message = _read_json_rpc_response(response, request_id)
     if message and isinstance(message.get("error"), dict):
         error = message["error"]
-        raise ValueError(
-            "MCP " + str(method) + " failed: " + str(error.get("message") or "remote JSON-RPC error")[:400]
+        raise MCPProtocolError(
+            "MCP " + str(method) + " failed: " + str(error.get("message") or "remote JSON-RPC error")[:400],
+            response.status_code,
+            int(error.get("code")) if isinstance(error.get("code"), int) else None,
         )
+    if response.status_code < 200 or response.status_code >= 300:
+        raise MCPProtocolError(f"MCP server returned HTTP {response.status_code}.", response.status_code)
     return message, next_session
 
 
@@ -248,95 +515,66 @@ async def initialize_mcp_server(
     endpoint: str,
     headers: dict[str, str] | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    """Initialize a remote Streamable HTTP MCP server and read its tools."""
+    """Discover a modern stateless MCP server or fall back to the legacy handshake era."""
     await _assert_safe_destination(endpoint, False)
     safe_headers = dict(headers or {})
     timeout = httpx.Timeout(20.0, connect=8.0)
-    last_error: Exception | None = None
     async with httpx.AsyncClient(timeout=timeout, follow_redirects=False) as client:
-        for protocol_version in MCP_PROTOCOL_VERSIONS:
-            try:
-                initialized, session_id = await _mcp_post(
-                    client,
-                    endpoint,
-                    "initialize",
-                    1,
-                    {
-                        "protocolVersion": protocol_version,
-                        "capabilities": {},
-                        "clientInfo": {"name": "ai-ecosystem", "version": "0.2.0"},
-                    },
-                    protocol_version,
-                    safe_headers,
-                )
-                if not initialized or not isinstance(initialized.get("result"), dict):
-                    raise ValueError("MCP server did not complete protocol initialization.")
-                negotiated = str(initialized["result"].get("protocolVersion") or protocol_version)
-                if negotiated not in MCP_PROTOCOL_VERSIONS:
-                    negotiated = protocol_version
-                if negotiated != "2026-07-28":
-                    try:
-                        await _mcp_post(
-                            client,
-                            endpoint,
-                            "notifications/initialized",
-                            None,
-                            None,
-                            negotiated,
-                            safe_headers,
-                            session_id,
-                        )
-                    except ValueError:
-                        # Some servers implement stateless Streamable HTTP and omit the notification.
-                        pass
-                listed, session_id = await _mcp_post(
+        try:
+            discovery = await _modern_post(
+                client,
+                endpoint,
+                "server/discover",
+                1,
+                {},
+                safe_headers,
+            )
+            discover_result = discovery.get("result")
+            supported = (
+                discover_result.get("supportedVersions")
+                if isinstance(discover_result, dict) else None
+            )
+            if isinstance(supported, list) and MCP_MODERN_PROTOCOL in supported:
+                listed = await _modern_post(
                     client,
                     endpoint,
                     "tools/list",
                     2,
-                    {"cursor": None},
-                    negotiated,
+                    {},
                     safe_headers,
-                    session_id,
                 )
-                result = listed.get("result") if isinstance(listed, dict) else None
-                tool_items = result.get("tools") if isinstance(result, dict) else None
-                if not isinstance(tool_items, list):
-                    raise ValueError("MCP server did not return a tools list.")
-                tools: list[dict[str, Any]] = []
-                for item in tool_items:
-                    if not isinstance(item, dict):
-                        continue
-                    name = str(item.get("name") or "").strip()
-                    schema = item.get("inputSchema")
-                    if not re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", name):
-                        continue
-                    if not isinstance(schema, dict) or schema.get("type") != "object":
-                        schema = {"type": "object", "properties": {}, "additionalProperties": True}
-                    if len(json.dumps(schema, ensure_ascii=True)) > MAX_MCP_TOOL_SCHEMA_BYTES:
-                        continue
-                    tools.append({
-                        "name": name,
-                        "description": str(item.get("description") or name)[:1200],
-                        "input_schema": schema,
-                        "annotations": item.get("annotations") if isinstance(item.get("annotations"), dict) else {},
-                    })
-                    if len(tools) >= MAX_MCP_TOOLS:
-                        break
+                list_result = listed.get("result")
+                if not isinstance(list_result, dict):
+                    raise ValueError("Modern MCP server returned no tools/list result.")
+                tools = _tools_from_list_result(list_result)
                 if not tools:
                     raise ValueError("MCP server connected but did not expose any supported tools.")
-                remote_config = {
-                    "protocol_version": negotiated,
-                    "session_id": session_id,
+                return tools, {
+                    "protocol_version": MCP_MODERN_PROTOCOL,
                     "headers": safe_headers,
+                    "server_instructions": str(discover_result.get("instructions") or "")[:2000],
                 }
-                return tools, remote_config
-            except Exception as exc:
-                last_error = exc
-                message = str(exc).lower()
-                if "protocol" not in message and "unsupported" not in message:
-                    break
-    raise ValueError(str(last_error or "Could not initialize MCP server.")[:600])
+            if isinstance(supported, list) and not any(
+                version in supported for version in MCP_LEGACY_PROTOCOLS
+            ):
+                raise ValueError("MCP server advertises no supported modern or legacy protocol version.")
+        except MCPProtocolError as exc:
+            # A missing server/discover method is the normal signal from a
+            # pre-2026 server. Authentication and other 5xx failures are not.
+            if exc.status_code in {401, 403} or (
+                exc.status_code is not None and exc.status_code >= 500
+            ):
+                raise
+            if exc.rpc_code not in {-32601, -32600, None} and exc.status_code not in {400, 404, 405}:
+                raise
+        except (httpx.TimeoutException, httpx.NetworkError):
+            raise
+        except ValueError as exc:
+            message = str(exc).lower()
+            if "unsupported" not in message and "method not found" not in message and "http 404" not in message:
+                raise
+
+        return await _legacy_initialize_and_list(client, endpoint, safe_headers)
 
 
 async def call_mcp_tool(
@@ -344,8 +582,10 @@ async def call_mcp_tool(
     tool_name: str,
     arguments: dict[str, Any],
     headers: dict[str, str] | None = None,
+    protocol_version: str = MCP_MODERN_PROTOCOL,
+    input_schema: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Open a fresh bounded MCP session and execute one tool call."""
+    """Execute one tool call using the stored protocol era."""
     if not isinstance(arguments, dict):
         raise ValueError("MCP tool arguments must be a JSON object.")
     if not re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", str(tool_name)):
@@ -354,30 +594,44 @@ async def call_mcp_tool(
     safe_headers = dict(headers or {})
     timeout = httpx.Timeout(30.0, connect=8.0)
     async with httpx.AsyncClient(timeout=timeout, follow_redirects=False) as client:
-        last_error: Exception | None = None
-        for protocol_version in MCP_PROTOCOL_VERSIONS:
-            try:
-                initialized, session_id = await _mcp_post(
-                    client,
-                    endpoint,
-                    "initialize",
-                    11,
-                    {
-                        "protocolVersion": protocol_version,
-                        "capabilities": {},
-                        "clientInfo": {"name": "ai-ecosystem", "version": "0.2.0"},
-                    },
-                    protocol_version,
-                    safe_headers,
-                )
-                if not initialized or not isinstance(initialized.get("result"), dict):
-                    raise ValueError("MCP server did not complete protocol initialization.")
-                negotiated = str(initialized["result"].get("protocolVersion") or protocol_version)
-                if negotiated not in MCP_PROTOCOL_VERSIONS:
-                    negotiated = protocol_version
-                if negotiated != "2026-07-28":
+        if protocol_version == MCP_MODERN_PROTOCOL:
+            response = await _modern_post(
+                client,
+                endpoint,
+                "tools/call",
+                1,
+                {"name": tool_name, "arguments": arguments},
+                safe_headers,
+                name=tool_name,
+                schema=input_schema,
+                arguments=arguments,
+            )
+        else:
+            negotiated: str | None = None
+            response: dict[str, Any] | None = None
+            last_error: Exception | None = None
+            for candidate in MCP_LEGACY_PROTOCOLS:
+                try:
+                    initialized, session_id = await _mcp_legacy_post(
+                        client,
+                        endpoint,
+                        "initialize",
+                        11,
+                        {
+                            "protocolVersion": candidate,
+                            "capabilities": {},
+                            "clientInfo": {"name": "ai-ecosystem", "version": "0.2.0"},
+                        },
+                        candidate,
+                        safe_headers,
+                    )
+                    if not initialized or not isinstance(initialized.get("result"), dict):
+                        raise ValueError("MCP server did not complete protocol initialization.")
+                    negotiated = str(initialized["result"].get("protocolVersion") or candidate)
+                    if negotiated not in MCP_LEGACY_PROTOCOLS:
+                        raise ValueError("MCP server negotiated an unsupported legacy version.")
                     try:
-                        await _mcp_post(
+                        await _mcp_legacy_post(
                             client,
                             endpoint,
                             "notifications/initialized",
@@ -389,24 +643,32 @@ async def call_mcp_tool(
                         )
                     except ValueError:
                         pass
-                response, _ = await _mcp_post(
-                    client,
-                    endpoint,
-                    "tools/call",
-                    12,
-                    {"name": tool_name, "arguments": arguments},
-                    negotiated,
-                    safe_headers,
-                    session_id,
-                )
-                result = response.get("result") if isinstance(response, dict) else None
-                if not isinstance(result, dict):
-                    raise ValueError("MCP server returned no tool result.")
-                safe_result = _redact_payload(result)
-                return safe_result if isinstance(safe_result, dict) else {"content": safe_result}
-            except Exception as exc:
-                last_error = exc
-                message = str(exc).lower()
-                if "protocol" not in message and "unsupported" not in message:
+                    response, _ = await _mcp_legacy_post(
+                        client,
+                        endpoint,
+                        "tools/call",
+                        12,
+                        {"name": tool_name, "arguments": arguments},
+                        negotiated,
+                        safe_headers,
+                        session_id,
+                    )
                     break
-    raise ValueError(str(last_error or "MCP tool call failed.")[:600])
+                except Exception as exc:
+                    last_error = exc
+                    message = str(exc).lower()
+                    if "protocol" not in message and "unsupported" not in message:
+                        break
+            if response is None:
+                raise ValueError(str(last_error or "MCP tool call failed.")[:600])
+            response = response
+
+    result = response.get("result") if isinstance(response, dict) else None
+    if not isinstance(result, dict):
+        raise ValueError("MCP server returned no tool result.")
+    if result.get("inputRequests"):
+        raise ValueError(
+            "MCP server requested additional interactive input. This ecosystem currently supports query-driven, non-interactive tool calls only."
+        )
+    safe_result = _redact_payload(result)
+    return safe_result if isinstance(safe_result, dict) else {"content": safe_result}
