@@ -1,6 +1,6 @@
 from datetime import datetime, timezone
 from uuid import uuid4
-from sqlalchemy import Boolean, DateTime, ForeignKey, Index, Integer, String, Text
+from sqlalchemy import JSON, Boolean, DateTime, ForeignKey, Index, Integer, String, Text
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
 def utcnow() -> datetime:
@@ -67,3 +67,17 @@ class AgentExecution(Base):
     duration_ms: Mapped[int] = mapped_column(Integer, default=0)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     run: Mapped[RunRecord] = relationship(back_populates="steps")
+
+
+class WorkflowDiagram(Base):
+    """The shared workspace's saved multi-agent diagram."""
+
+    __tablename__ = "workflow_diagrams"
+
+    # This self-hosted workspace currently has one shared diagram.
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default="workspace")
+    node_ids: Mapped[list[str]] = mapped_column(JSON, default=list, nullable=False)
+    positions: Mapped[dict[str, dict[str, float]]] = mapped_column(JSON, default=dict, nullable=False)
+    scales: Mapped[dict[str, float]] = mapped_column(JSON, default=dict, nullable=False)
+    connections: Mapped[list[dict[str, str]]] = mapped_column(JSON, default=list, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
