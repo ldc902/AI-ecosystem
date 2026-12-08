@@ -347,3 +347,76 @@ def test_mcp_tool_catalog_and_task_intent_gate():
     assert not mcp_tool_is_read_only(write_operation)
     assert mcp_write_matches_task("Send an email to alex@example.com with the report attached.", write_operation)
     assert not mcp_write_matches_task("Research email deliverability best practices.", write_operation)
+    image_operation = {
+        "name": "create_image",
+        "description": "Create an image from a prompt",
+        "annotations": {},
+    }
+    unrelated_operation = {
+        "name": "create_user_account",
+        "description": "Create a user account",
+        "annotations": {},
+    }
+    assert mcp_write_matches_task("Create an image of a red bicycle.", image_operation)
+    assert not mcp_write_matches_task("Create an image of a red bicycle.", unrelated_operation)
+
+
+
+def test_modern_mcp_tool_call_includes_required_headers_and_schema_parameters(monkeypatch):
+    calls = []
+
+    class FakeResponse:
+        status_code = 200
+        headers = {"content-type": "application/json"}
+        content = b'{"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"sent"}],"isError":false}}'
+        text = content.decode()
+
+        def json(self):
+            return json.loads(self.content)
+
+    class FakeClient:
+        def __init__(self, **kwargs):
+            self.kwargs = kwargs
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        async def post(self, url, json=None, headers=None):
+            calls.append((json, headers))
+            return FakeResponse()
+
+    async def allow_destination(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr(mcp_registry.httpx, "AsyncClient", FakeClient)
+    monkeypatch.setattr(mcp_registry, "_assert_safe_destination", allow_destination)
+
+    schema = {
+        "type": "object",
+        "properties": {
+            "to": {"type": "string"},
+            "region": {"type": "string", "x-mcp-header": "Region"},
+        },
+        "required": ["to", "region"],
+    }
+    result = asyncio.run(
+        mcp_registry.call_mcp_tool(
+            "https://mcp.example.com/mcp",
+            "send_email",
+            {"to": "alex@example.com", "region": "eu-west-1"},
+            protocol_version="2026-07-28",
+            input_schema=schema,
+        )
+    )
+
+    payload, headers = calls[0]
+    assert payload["method"] == "tools/call"
+    assert payload["params"]["_meta"]["io.modelcontextprotocol/protocolVersion"] == "2026-07-28"
+    assert headers["MCP-Protocol-Version"] == "2026-07-28"
+    assert headers["Mcp-Method"] == "tools/call"
+    assert headers["Mcp-Name"] == "send_email"
+    assert headers["Mcp-Param-Region"] == "eu-west-1"
+    assert result["content"][0]["text"] == "sent"
