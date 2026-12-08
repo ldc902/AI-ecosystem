@@ -64,6 +64,13 @@ import {
 
 type Tab = 'overview' | 'providers' | 'integrations' | 'products' | 'assets' | 'workflow' | 'runs'
 type DiagramPosition = { x: number; y: number }
+const SERVICE_ONLY_PROVIDER_TYPES = new Set([
+  'github',
+  'fal',
+  'fal_ai',
+  'falai',
+  'resend'
+])
 const DIAGRAM_NODE_WIDTH = 360
 const DIAGRAM_NODE_ANCHOR_Y = 170
 const DIAGRAM_START_X = 110
@@ -1028,7 +1035,7 @@ function ProvidersPage ({
       <PageTitle
         eyebrow='MODEL CONNECTIVITY'
         title='Providers'
-        description='Configure the services that host models. Select one provider separately from its upstream model ID when creating an agent box.'
+        description='Manage language-model providers and service credentials used by agents for GitHub publishing, email, and media generation. Service-only credentials are not offered as language models.'
       />
       <div className='section-intro'>
         <div>
@@ -2173,7 +2180,7 @@ function WorkflowPage ({
                 value={providerType}
                 onChange={event => setProviderType(event.target.value)}
               >
-                {providers.map(provider => (
+                {providers.filter(provider => !SERVICE_ONLY_PROVIDER_TYPES.has(provider.provider_type)).map(provider => (
                   <option key={provider.id} value={provider.provider_type}>
                     {provider.name} ({provider.provider_type})
                     {!provider.enabled ? ' — disabled' : ''}
