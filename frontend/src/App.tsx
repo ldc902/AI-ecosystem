@@ -1735,10 +1735,11 @@ function WorkflowPage ({
     const active = activeConnection.current
     if (!active || active.pointerId !== event.pointerId) return
     const hit = document.elementFromPoint(event.clientX, event.clientY)
+    // Connections can only land on a panel's left-side input port.
     const target = hit?.closest(
-      '[data-connection-target]'
+      '[data-connection-input]'
     ) as HTMLElement | null
-    const targetId = target?.getAttribute('data-connection-target')
+    const targetId = target?.getAttribute('data-connection-input')
     if (targetId) connectNodes(active.sourceId, targetId)
     activeConnection.current = null
     setConnectionDraft(null)
@@ -2153,8 +2154,8 @@ function WorkflowPage ({
                 placeholder='What should this agent investigate, decide, or produce?'
               />
               <small>
-                This box's own task. When it receives arrows, it also gets the
-                answers and working context from every connected source box.
+                This box’s own task. When it receives arrows, it also gets each
+                connected source’s question, answer, and inherited working context.
               </small>
             </div>
             <div>
@@ -2221,7 +2222,7 @@ function WorkflowPage ({
           {error && <div className='inline-error'>{error}</div>}
           <div className='form-footer'>
             <span>
-              Any box can receive arrows, send arrows, or do both.
+              Left port: incoming arrows only. Right port: outgoing arrows only. A panel can do both.
             </span>
             <div className='button-row'>
               <button
@@ -2266,10 +2267,10 @@ function WorkflowPage ({
             </div>
           </div>
           <p className='panel-description'>
-            Arrange the boxes freely. Drag from either connection dot on one box
-            to either dot on another. The box you start from is the source; the
-            box you drop onto is the target. Every box can send and receive
-            answer + context.
+            Arrange the boxes freely. Drag a panel’s right-side output dot to
+            another panel’s left-side input dot. A panel can send to several
+            panels and receive from several panels; each receiver gets the
+            source panel’s question, answer, and inherited context.
           </p>
           {canvasError && (
             <div className='alert alert-warning'>
@@ -2322,21 +2323,15 @@ function WorkflowPage ({
                     const to = positionFor(edge.target_id, toIndex)
                     const fromScale = scaleFor(edge.source_id)
                     const toScale = scaleFor(edge.target_id)
-                    const sourceIsLeftOfTarget =
-                      from.x + (DIAGRAM_NODE_WIDTH * fromScale) / 2 <=
-                      to.x + (DIAGRAM_NODE_WIDTH * toScale) / 2
                     const sourceName =
                       agentById.get(edge.source_id)?.name ?? 'Source'
                     const targetName =
                       agentById.get(edge.target_id)?.name ?? 'Target'
-                    const startX = sourceIsLeftOfTarget
-                      ? from.x + DIAGRAM_NODE_WIDTH * fromScale
-                      : from.x
-                    // Stop the connector before the target panel so its arrowhead
-                    // remains visible above the canvas layer instead of hiding under the card.
-                    const endX = sourceIsLeftOfTarget
-                      ? to.x - 16
-                      : to.x + DIAGRAM_NODE_WIDTH * toScale + 16
+                    // Always start at the source's right output port and end
+                    // just before the target's left input port, regardless of
+                    // the panels' positions on the canvas.
+                    const startX = from.x + DIAGRAM_NODE_WIDTH * fromScale
+                    const endX = to.x - 16
                     const startY = from.y + DIAGRAM_NODE_ANCHOR_Y * fromScale
                     const endY = to.y + DIAGRAM_NODE_ANCHOR_Y * toScale
                     const direction = endX >= startX ? 1 : -1
@@ -2408,12 +2403,8 @@ function WorkflowPage ({
                         sourceIndex
                       )
                       const sourceScale = scaleFor(connectionDraft.sourceId)
-                      const sourceCenterX =
-                        source.x + (DIAGRAM_NODE_WIDTH * sourceScale) / 2
                       const startX =
-                        connectionDraft.x >= sourceCenterX
-                          ? source.x + DIAGRAM_NODE_WIDTH * sourceScale
-                          : source.x
+                        source.x + DIAGRAM_NODE_WIDTH * sourceScale
                       const startY =
                         source.y + DIAGRAM_NODE_ANCHOR_Y * sourceScale
                       const endX = connectionDraft.x
@@ -2443,7 +2434,7 @@ function WorkflowPage ({
                   <Bot size={32} />
                   <strong>Your diagram starts here</strong>
                   <span>
-                    Add an agent box from the library, then connect boxes in any direction.
+                    Add an agent box from the library, then drag its right output port to another box’s left input port.
                   </span>
                 </div>
               )}
@@ -2473,19 +2464,18 @@ function WorkflowPage ({
                     <button
                       type='button'
                       className='workflow-connection-port workflow-port-input'
-                      data-connection-target={agent.id}
-                      aria-label={`Start an arrow from ${agent.name}, or receive an incoming arrow`}
-                      title='Drag from here to make this box the source, or drop an arrow here to make it the target'
-                      onPointerDown={event => startConnection(event, agent.id)}
+                      data-connection-input={agent.id}
+                      aria-label={`Incoming connection port for ${agent.name}`}
+                      title='Input only · receive incoming arrows here'
+                      tabIndex={-1}
                     >
                       <span />
                     </button>
                     <button
                       type='button'
                       className='workflow-connection-port workflow-port-output'
-                      data-connection-target={agent.id}
-                      aria-label={`Start an arrow from ${agent.name}, or receive an incoming arrow`}
-                      title='Drag from here to make this box the source, or drop an arrow here to make it the target'
+                      aria-label={`Start an outgoing arrow from ${agent.name}`}
+                      title='Output only · drag from here to a panel’s left input port'
                       onPointerDown={event => startConnection(event, agent.id)}
                     >
                       <span />
@@ -2629,7 +2619,7 @@ function WorkflowPage ({
                   workflowConnections.length +
                   ' manual arrow' +
                   (workflowConnections.length === 1 ? '' : 's') +
-                  ' · drag an output dot to any box input, or click an arrow to remove it'}
+                  ' · drag a right output dot to any left input, or click an arrow to remove it'}
           </small>
           <div className='workflow-run-footer'>
             <small>Each box uses its own saved maximum output-token setting.</small>
@@ -2651,9 +2641,10 @@ function WorkflowPage ({
             </button>
           </div>
           <small className='privacy-note'>
-            <ShieldCheck size={13} /> Draw each arrow manually. Every target
-            receives answers and inherited working context from its connected
-            sources. Boxes can both receive and send arrows. Click an arrow to remove it.
+            <ShieldCheck size={13} /> Left ports receive incoming arrows only; right ports send outgoing arrows
+            only. Panels can do both through their separate ports. Every target
+            receives each source’s question, answer, and accumulated context.
+            Click an arrow to remove it.
           </small>
         </section>
 
@@ -2666,9 +2657,9 @@ function WorkflowPage ({
             <span className='count-bubble'>{agents.length}</span>
           </div>
           <p className='panel-description'>
-            Drag a card onto the grid or add it here. Then draw arrows between
-            the circular ports to choose exactly which agents receive each
-            answer + context.
+            Drag a card onto the grid or add it here. Connect each panel’s right output
+            port to the left input port of every panel that should receive its
+            question, answer, and accumulated context.
           </p>
           <div className='workflow-library-create-actions'>
             <button
@@ -2749,7 +2740,7 @@ function WorkflowPage ({
               <Empty
                 icon={<Bot size={22} />}
                 title='No agents created'
-                detail='Create agent boxes, then connect any box as a source or target.'
+                detail='Create agent boxes, then connect right-side output ports to left-side input ports.'
               />
             )}
           </div>
