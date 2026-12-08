@@ -5,7 +5,7 @@ import {
   LoaderCircle, LockKeyhole, Network, Plus, RefreshCw, Rocket, Server,
   Settings2, ShieldCheck, Sparkles, Trash2, Workflow, X, Zap, Eye, EyeOff, Copy
 } from "lucide-react";
-import { api, getAppKey, saveAppKey, type Agent, type Metrics, type Provider, type Run } from "./api";
+import { api, getAppKey, saveAppKey, type Agent, type Metrics, type Provider, type Run, type WorkflowConnection } from "./api";
 
 type Tab = "overview" | "providers" | "workflow" | "runs";
 type DiagramPosition = { x: number; y: number };
@@ -366,9 +366,28 @@ function WorkflowPage({ agents, providers, workflowIds, setWorkflowIds, onSaveKe
       );
     } catch { return {}; }
   });
+  const [workflowConnections, setWorkflowConnections] = useState<WorkflowConnection[]>(() => {
+    try {
+      const saved = window.localStorage.getItem("ai-ecosystem-workflow-connections");
+      if (saved !== null) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) return parsed.filter((item): item is WorkflowConnection =>
+          !!item && typeof item.source_id === "string" && typeof item.target_id === "string"
+        );
+      }
+      const legacyIds = JSON.parse(window.localStorage.getItem("ai-ecosystem-workflow") ?? "[]");
+      return Array.isArray(legacyIds)
+        ? legacyIds.filter((id): id is string => typeof id === "string").slice(1, 12)
+            .map((id, index, rest) => ({ source_id: rest[index - 1] ?? "", target_id: id }))
+            .filter(edge => !!edge.source_id)
+        : [];
+    } catch { return []; }
+  });
+  const [connectionDraft, setConnectionDraft] = useState<{ sourceId: string; x: number; y: number } | null>(null);
   const boardRef = useRef<HTMLDivElement | null>(null);
   const activeNodeDrag = useRef<{ agentId: string; pointerId: number; offsetX: number; offsetY: number } | null>(null);
   const activeNodeResize = useRef<{ agentId: string; pointerId: number; startX: number; startY: number; startScale: number } | null>(null);
+  const activeConnection = useRef<{ sourceId: string; pointerId: number } | null>(null);
 
   const agentById = useMemo(() => new Map<string, Agent>(agents.map(agent => [agent.id, agent] as const)), [agents]);
   const providerFor = (agent: Agent) => providers.find(provider => provider.provider_type === agent.model.split("/", 1)[0]);
@@ -393,15 +412,62 @@ function WorkflowPage({ agents, providers, workflowIds, setWorkflowIds, onSaveKe
     width: workflowAgents.length ? Math.max(1500, maxDiagramX + 80) : "100%",
     height: Math.max(820, maxDiagramY + 80),
   };
-  const rootNode = workflowAgents[0];
-  const hasValidRoot = rootNode?.node_type === "question" && !!rootNode.user_question?.trim();
-  const workflowReady = hasValidRoot && workflowAgents.every(isReady);
+  const rootNodes = workflowAgents.filter(agent => agent.node_type === "question");
+  const rootNode = rootNodes[0];
+  const hasValidRoot = rootNodes.length === 1 && !!rootNode.user_question?.trim();
+  const graphError = (() => {
+    if (!workflowAgents.length) return "Add a question / start box, then connect specialist boxes with arrows.";
+    if (rootNodes.length !== 1) return "Add exactly one question / start box to the diagram.";
+    if (!rootNode.user_question?.trim()) return "The question / start box needs a user question.";
+    const selected = new Set(workflowAgents.map(agent => agent.id));
+    const outgoing = new Map(workflowAgents.map(agent => [agent.id, [] as string[]]));
+    const indegree = new Map(workflowAgents.map(agent => [agent.id, 0]));
+    const uniqueEdges = new Set<string>();
+    for (const edge of workflowConnections) {
+      if (!selected.has(edge.source_id) || !selected.has(edge.target_id)) return "An arrow points to a box that is no longer on the diagram.";
+      if (edge.source_id === edge.target_id) return "A box cannot connect to itself.";
+      if (agentById.get(edge.target_id)?.node_type === "question") return "The question / start box cannot receive an incoming arrow.";
+      const key = edge.source_id + "→" + edge.target_id;
+      if (uniqueEdges.has(key)) return "Duplicate arrows are not allowed.";
+      uniqueEdges.add(key);
+      outgoing.get(edge.source_id)?.push(edge.target_id);
+      indegree.set(edge.target_id, (indegree.get(edge.target_id) ?? 0) + 1);
+    }
+    const queue = workflowAgents.filter(agent => indegree.get(agent.id) === 0).map(agent => agent.id);
+    let visitedCount = 0;
+    while (queue.length) {
+      const current = queue.shift()!;
+      visitedCount += 1;
+      for (const target of outgoing.get(current) ?? []) {
+        const next = (indegree.get(target) ?? 0) - 1;
+        indegree.set(target, next);
+        if (next === 0) queue.push(target);
+      }
+    }
+    if (visitedCount !== workflowAgents.length) return "Arrows cannot form a loop. Remove an arrow to break the cycle.";
+    const reached = new Set<string>([rootNode.id]);
+    const pending = [rootNode.id];
+    while (pending.length) {
+      const current = pending.pop()!;
+      for (const target of outgoing.get(current) ?? []) {
+        if (!reached.has(target)) { reached.add(target); pending.push(target); }
+      }
+    }
+    if (reached.size !== workflowAgents.length) return "Connect every specialist to the question / start box. One source can connect to multiple specialists.";
+    return "";
+  })();
+  const workflowReady = hasValidRoot && !graphError && workflowAgents.every(isReady);
 
   useEffect(() => {
-    setWorkflowIds(current => current.filter(id => agentById.has(id)));
-    setNodePositions(current => Object.fromEntries(Object.entries(current).filter(([id]) => agentById.has(id))));
-    setNodeScales(current => Object.fromEntries(Object.entries(current).filter(([id]) => agentById.has(id))));
-  }, [agentById]);
+    const selectedIds = new Set(workflowIds.filter(id => agentById.has(id)));
+    setWorkflowIds(current => {
+      const next = current.filter(id => agentById.has(id));
+      return next.length === current.length ? current : next;
+    });
+    setNodePositions(current => Object.fromEntries(Object.entries(current).filter(([id]) => selectedIds.has(id))));
+    setNodeScales(current => Object.fromEntries(Object.entries(current).filter(([id]) => selectedIds.has(id))));
+    setWorkflowConnections(current => current.filter(edge => selectedIds.has(edge.source_id) && selectedIds.has(edge.target_id)));
+  }, [agentById, workflowIds]);
 
   useEffect(() => {
     try {
@@ -414,6 +480,12 @@ function WorkflowPage({ agents, providers, workflowIds, setWorkflowIds, onSaveKe
       window.localStorage.setItem("ai-ecosystem-workflow-scales", JSON.stringify(nodeScales));
     } catch { /* Storage may be unavailable in private browsing. */ }
   }, [nodeScales]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem("ai-ecosystem-workflow-connections", JSON.stringify(workflowConnections));
+    } catch { /* Storage may be unavailable in private browsing. */ }
+  }, [workflowConnections]);
 
   const startNodeResize = (event: ReactPointerEvent<HTMLDivElement>, agentId: string, scale: number) => {
     if (event.button !== 0) return;
