@@ -19,7 +19,10 @@ from app.tooling import (
     build_agent_tool_catalog, execute_openapi_operation,
     mcp_tool_is_read_only, mcp_write_matches_task, validate_openapi_spec,
 )
-from app.products import (\n    validate_product_description, validate_product_files, validate_product_name,\n)\nfrom app.mcp_registry import (
+from app.products import (
+    validate_product_description, validate_product_files, validate_product_name,
+)
+from app.mcp_registry import (
     call_mcp_tool, get_mcp_registry_server, initialize_mcp_server,
     resolve_remote_configuration, search_mcp_registry,
 )
@@ -657,6 +660,34 @@ class AgentOrchestrator:
                     await session.flush()
                     return integration, access, discovered_tools
 
+                async def record_product_action(
+                    tool_name: str,
+                    operation_id: str,
+                    arguments: dict,
+                    status: str,
+                    result_text: str,
+                    error_text: str | None = None,
+                ) -> None:
+                    action = AgentToolAction(
+                        id=str(uuid4()),
+                        run_id=run.id,
+                        agent_id=agent.id,
+                        agent_name=agent.name,
+                        integration_id="internal-products",
+                        integration_name="Internal product workspace",
+                        tool_name=tool_name,
+                        operation_id=operation_id,
+                        http_method="INTERNAL",
+                        path="/api/v1/products",
+                        arguments=arguments,
+                        status=status,
+                        result=result_text[:12_000],
+                        error=error_text[:1000] if error_text else None,
+                        completed_at=datetime.now(timezone.utc),
+                    )
+                    session.add(action)
+                    await session.flush()
+
                 tool_call_count = 0
                 output = ""
                 if callable(getattr(self.llm, "complete_with_tools", None)):
@@ -730,6 +761,174 @@ class AgentOrchestrator:
                                             research_notes.append(
                                                 f"Discovered {len(registry_results)} candidate MCP server(s) for '{str(arguments.get('query') or '')[:100]}'."
                                             )
+                                        elif tool_name == "list_workspace_products":
+                                            requested_limit = int(arguments.get("limit") or 10)
+                                            safe_limit = max(1, min(requested_limit, 20))
+                                            products = list((await session.scalars(
+                                                select(WorkspaceProduct)
+                                                .order_by(WorkspaceProduct.updated_at.desc())
+                                                .limit(safe_limit)
+                                            )).all())
+                                            tool_result = {
+                                                "products": [
+                                                    {
+                                                        "id": item.id,
+                                                        "name": item.name,
+                                                        "description": item.description,
+                                                        "file_count": len(item.files or {}),
+                                                        "file_paths": sorted((item.files or {}).keys()),
+                                                        "created_by_agent": item.created_by_agent_name,
+                                                        "updated_at": item.updated_at.isoformat() if item.updated_at else None,
+                                                    }
+                                                    for item in products
+                                                ],
+                                            }
+                                            await record_product_action(
+                                                tool_name,
+                                                "list_workspace_products",
+                                                {"limit": safe_limit},
+                                                "executed",
+                                                json.dumps(tool_result, ensure_ascii=False, default=str),
+                                            )
+                                            research_notes.append(
+                                                f"Listed {len(products)} internal product bundle(s)."
+                                            )
+                                        elif tool_name == "read_workspace_product_file":
+                                            product_id = str(arguments.get("product_id") or "")
+                                            file_path = str(arguments.get("path") or "")
+                                            product = await session.get(WorkspaceProduct, product_id)
+                                            if product is None:
+                                                raise ValueError("Workspace product was not found.")
+                                            product_files = validate_product_files(product.files or {})
+                                            if file_path not in product_files:
+                                                raise ValueError(f"Product file '{file_path}' was not found.")
+                                            file_content = product_files[file_path]
+                                            if len(file_content) > 20_000:
+                                                file_content = file_content[:20_000] + "\n...[file excerpt truncated]"
+                                            tool_result = {
+                                                "product_id": product.id,
+                                                "product_name": product.name,
+                                                "path": file_path,
+                                                "content": file_content,
+                                            }
+                                            await record_product_action(
+                                                tool_name,
+                                                "read_workspace_product_file",
+                                                {"product_id": product_id, "path": file_path},
+                                                "executed",
+                                                json.dumps(
+                                                    {"product_id": product.id, "path": file_path, "characters_read": len(file_content)},
+                                                    ensure_ascii=False,
+                                                ),
+                                            )
+                                        elif tool_name == "create_or_update_workspace_product":
+                                            task_for_write = str(run.prompt or "") + "\n" + actual_prompt
+                                            intent_allowed = mcp_write_matches_task(
+                                                task_for_write,
+                                                {
+                                                    "name": "create_or_update_product",
+                                                    "description": (
+                                                        "Create or modify a software product project, website, web application, "
+                                                        "app, source code, files, scripts or documentation."
+                                                    ),
+                                                },
+                                            )
+                                            if not intent_allowed:
+                                                tool_result = {
+                                                    "blocked": True,
+                                                    "message": "The current query does not explicitly request creating or modifying a product. No files were written.",
+                                                }
+                                                await record_product_action(
+                                                    tool_name,
+                                                    "create_or_update_workspace_product",
+                                                    {
+                                                        "product_id": arguments.get("product_id"),
+                                                        "name": str(arguments.get("name") or "")[:160],
+                                                        "paths": list((arguments.get("files") or {}).keys())[:100]
+                                                        if isinstance(arguments.get("files"), dict) else [],
+                                                    },
+                                                    "blocked",
+                                                    json.dumps(tool_result, ensure_ascii=False),
+                                                    "The current workflow query did not authorize product creation or modification.",
+                                                )
+                                            else:
+                                                product_id = str(arguments.get("product_id") or "").strip()
+                                                product_name = validate_product_name(str(arguments.get("name") or ""))
+                                                product_description = validate_product_description(arguments.get("description"))
+                                                incoming_files = arguments.get("files")
+                                                if not isinstance(incoming_files, dict):
+                                                    raise ValueError("The product files argument must be a path-to-content object.")
+                                                delete_paths = arguments.get("delete_paths") or []
+                                                if not isinstance(delete_paths, list) or len(delete_paths) > 100:
+                                                    raise ValueError("delete_paths must be a list of at most 100 paths.")
+                                                if any(not isinstance(item, str) for item in delete_paths):
+                                                    raise ValueError("Every delete_paths entry must be a string.")
+                                                replace_all = bool(arguments.get("replace_all", False))
+                                                product = None
+                                                if product_id:
+                                                    product = await session.get(WorkspaceProduct, product_id)
+                                                    if product is None:
+                                                        raise ValueError("The product_id to revise was not found.")
+                                                current_files = (
+                                                    {} if replace_all or product is None
+                                                    else validate_product_files(product.files or {})
+                                                )
+                                                for delete_path in delete_paths:
+                                                    validate_product_files({delete_path: ""})
+                                                    current_files.pop(delete_path, None)
+                                                merged_files = {**current_files, **incoming_files}
+                                                safe_files = validate_product_files(merged_files)
+                                                if product is None:
+                                                    product = WorkspaceProduct(
+                                                        id=str(uuid4()),
+                                                        name=product_name,
+                                                        description=product_description,
+                                                        files=safe_files,
+                                                        created_by_agent_id=agent.id,
+                                                        created_by_agent_name=agent.name,
+                                                        run_id=run.id,
+                                                    )
+                                                    session.add(product)
+                                                    operation_status = "created"
+                                                else:
+                                                    product.name = product_name
+                                                    product.description = product_description
+                                                    product.files = safe_files
+                                                    product.run_id = run.id
+                                                    product.updated_at = datetime.now(timezone.utc)
+                                                    operation_status = "updated"
+                                                await session.flush()
+                                                tool_result = {
+                                                    "success": True,
+                                                    "product_id": product.id,
+                                                    "name": product.name,
+                                                    "description": product.description,
+                                                    "file_count": len(safe_files),
+                                                    "file_paths": sorted(safe_files),
+                                                    "detail_endpoint": f"/api/v1/products/{product.id}",
+                                                    "download_endpoint": f"/api/v1/products/{product.id}/archive",
+                                                    "message": (
+                                                        "The product source bundle is saved in the internal workspace and can be revised in a later query. "
+                                                        "It has not been executed, built, tested or deployed by this storage operation."
+                                                    ),
+                                                }
+                                                await record_product_action(
+                                                    tool_name,
+                                                    "create_or_update_workspace_product",
+                                                    {
+                                                        "product_id": product.id,
+                                                        "name": product.name,
+                                                        "paths": sorted(safe_files),
+                                                        "file_count": len(safe_files),
+                                                        "replace_all": replace_all,
+                                                        "delete_paths": delete_paths,
+                                                    },
+                                                    "executed",
+                                                    json.dumps(tool_result, ensure_ascii=False, default=str),
+                                                )
+                                                research_notes.append(
+                                                    f"{operation_status.capitalize()} workspace product '{product.name}' with {len(safe_files)} file(s)."
+                                                )
                                         elif tool_name == "connect_mcp_server":
                                             server_name = str(arguments.get("server_name") or "")
                                             integration, access, discovered_tools = await connect_discovered_mcp(server_name)
