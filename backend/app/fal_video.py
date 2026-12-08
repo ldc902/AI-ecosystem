@@ -50,8 +50,8 @@ def _safe_error(value: Any, api_key: str) -> str:
         message,
     )
     message = re.sub(
-        r"(?i)(api[_-]?key|authorization|access[_-]?token|secret|password)(\\s*[:=]\\s*)(?:Key\\s+|Bearer\\s+)?[^\\s,;]+",
-        r"\\1\\2[REDACTED]",
+        r"(?i)(api[_-]?key|authorization|access[_-]?token|secret|password)(\s*[:=]\s*)(?:Key\s+|Bearer\s+)?[^\s,;]+",
+        r"\1\2[REDACTED]",
         message,
     )
     return message[:800]
@@ -112,10 +112,15 @@ def _validate_video_result(result: dict[str, Any]) -> dict[str, Any]:
     url = str(video.get("url") or "").strip()
     parsed = urlsplit(url)
     hostname = (parsed.hostname or "").lower()
+    try:
+        port = parsed.port
+    except ValueError as exc:
+        raise RuntimeError("fal.ai returned a video URL with an invalid port.") from exc
     if (
         parsed.scheme != "https"
         or not hostname
         or not (hostname == "fal.media" or hostname.endswith(".fal.media"))
+        or port not in (None, 443)
         or parsed.username
         or parsed.password
         or parsed.fragment
