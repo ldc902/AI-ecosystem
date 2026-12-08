@@ -476,7 +476,9 @@ def test_tpm_limit_during_research_planning_retries_with_less_context(monkeypatc
     )
     assert "What is an agent?" in calls[1]["messages"][1]["content"]
 
-\n\ndef test_groq_gpt_oss_uses_low_reasoning_effort_without_changing_agent_cap(monkeypatch):
+
+
+def test_groq_gpt_oss_uses_low_reasoning_effort_without_changing_agent_cap(monkeypatch):
     captured = {}
 
     async def fake_acompletion(**kwargs):
