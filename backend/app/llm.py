@@ -277,7 +277,8 @@ class LLMService:
             raise RuntimeError("The agent returned an invalid research plan.")
         query = " ".join(str(payload.get("query") or "").split())[:1800]
         rationale = " ".join(str(payload.get("rationale") or "").split())[:500]
-        stop = bool(payload.get("stop", False))
+        stop_value = payload.get("stop", False)
+        stop = stop_value if isinstance(stop_value, bool) else str(stop_value).strip().lower() in {"1", "true", "yes", "stop"}
         if not query and not stop:
             raise RuntimeError("The agent's research plan did not contain a query or stop decision.")
         return ResearchDecision(query=query or None, rationale=rationale, stop=stop)
