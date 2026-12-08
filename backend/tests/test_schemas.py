@@ -1,7 +1,7 @@
 import pytest
 from pydantic import ValidationError
 
-from app.schemas import AgentCreate, AgentUpdate, ProviderCreate, ProviderUpdate, RunCreate
+from app.schemas import AgentCreate, AgentUpdate, ProviderCreate, ProviderUpdate, RunCreate, WorkflowConnection
 
 
 def test_agent_requires_provider_prefixed_model():
@@ -187,3 +187,34 @@ def test_blank_prompts_and_duplicate_agents_are_rejected():
         RunCreate(agent_ids=["agent-1", "agent-1"])
     with pytest.raises(ValidationError):
         RunCreate(agent_ids=["agent-1", "   "])
+
+
+
+def test_run_accepts_explicit_fan_out_connections():
+    run = RunCreate(
+        agent_ids=["question-1", "specialist-1", "specialist-2"],
+        connections=[
+            WorkflowConnection(source_id="question-1", target_id="specialist-1"),
+            WorkflowConnection(source_id="question-1", target_id="specialist-2"),
+        ],
+    )
+    assert len(run.connections) == 2
+    assert run.connections[0].source_id == "question-1"
+
+
+def test_run_rejects_invalid_or_duplicate_connections():
+    with pytest.raises(ValidationError):
+        RunCreate(
+            agent_ids=["question-1", "specialist-1"],
+            connections=[WorkflowConnection(source_id="question-1", target_id="missing")],
+        )
+    with pytest.raises(ValidationError):
+        RunCreate(
+            agent_ids=["question-1", "specialist-1"],
+            connections=[
+                WorkflowConnection(source_id="question-1", target_id="specialist-1"),
+                WorkflowConnection(source_id="question-1", target_id="specialist-1"),
+            ],
+        )
+    with pytest.raises(ValidationError):
+        WorkflowConnection(source_id="  ", target_id="specialist-1")
