@@ -92,7 +92,6 @@ def _create_agents():
             id="agent-2",
             name="Reviewer",
             role="Critical review",
-            node_type="specialist",
             model="stub/review-model",
             system_prompt="You are a critical reviewer.",
             max_research_searches=1,
