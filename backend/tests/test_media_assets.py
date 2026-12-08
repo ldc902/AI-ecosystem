@@ -10,6 +10,7 @@ from app.media_assets import (
     MAX_MEDIA_ASSET_BYTES,
     MAX_MEDIA_ASSETS_PER_CALL,
     extract_mcp_media_assets,
+    download_mcp_media_assets,
 )
 from app.models import Base, WorkspaceAsset
 
@@ -179,3 +180,158 @@ def test_workspace_asset_api_lists_and_streams_persisted_media():
         await engine.dispose()
 
     asyncio.run(scenario())
+
+
+
+def test_downloads_signed_media_urls_without_forwarding_credentials(monkeypatch):
+    requested = []
+    guarded = []
+
+    class FakeResponse:
+        status_code = 200
+        headers = {
+            "content-type": "image/jpeg",
+            "content-length": "9",
+            "content-disposition": 'inline; filename="hero image.jpg"',
+        }
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        async def aiter_bytes(self):
+            yield b"image-"
+            yield b"bytes"
+
+    class FakeClient:
+        def __init__(self, **kwargs):
+            assert kwargs["follow_redirects"] is False
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        def stream(self, method, url, headers=None):
+            requested.append((method, url, headers))
+            return FakeResponse()
+
+    async def allow_public_url(url, allow_private, allow_query=False):
+        guarded.append((url, allow_private, allow_query))
+
+    monkeypatch.setattr("app.media_assets.httpx.AsyncClient", FakeClient)
+    monkeypatch.setattr("app.media_assets._assert_safe_destination", allow_public_url)
+
+    signed_url = "https://cdn.example.com/generated?signature=private-token"
+    original = {
+        "content": [{
+            "type": "text",
+            "text": "Image ready: " + signed_url,
+        }],
+        "image_url": signed_url,
+        "access_token": "must-not-be-forwarded",
+    }
+
+    sanitized, assets = asyncio.run(download_mcp_media_assets(original))
+
+    assert len(assets) == 1
+    assert assets[0]["name"] == "hero-image.jpg"
+    assert assets[0]["mime_type"] == "image/jpeg"
+    assert assets[0]["data"] == b"image-bytes"
+    assert assets[0]["size_bytes"] == 11
+    assert signed_url not in sanitized["content"][0]["text"]
+    assert signed_url not in sanitized["image_url"]
+    assert sanitized["access_token"] == "must-not-be-forwarded"
+    assert requested[0][0] == "GET"
+    assert requested[0][2] == {"Accept": "image/*, video/*, audio/*"}
+    assert guarded == [(signed_url, False, True)]
+
+
+def test_media_url_import_rejects_http_and_non_media_urls():
+    from app.media_assets import _extract_media_url_candidates
+
+    candidates = _extract_media_url_candidates({
+        "image_url": "http://cdn.example.com/image.png",
+        "url": "https://example.com/account",
+        "text": "Read this page https://example.com/article",
+    })
+
+    assert candidates == []
+
+
+def test_media_url_import_accepts_signed_urls_in_markdown_text():
+    from app.media_assets import _extract_media_url_candidates
+
+    url = "https://cdn.example.com/render.png?token=abc123"
+    candidates = _extract_media_url_candidates({
+        "content": [{
+            "type": "text",
+            "text": f"![Generated image]({url})",
+        }]
+    })
+
+    assert len(candidates) == 1
+    assert candidates[0]["url"] == url
+    assert candidates[0]["mime_type"] == "image/png"
+
+
+def test_media_url_import_ignores_redirects_and_oversized_downloads(monkeypatch):
+    calls = []
+
+    class FakeResponse:
+        def __init__(self, status_code, headers, chunks):
+            self.status_code = status_code
+            self.headers = headers
+            self.chunks = chunks
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        async def aiter_bytes(self):
+            for chunk in self.chunks:
+                yield chunk
+
+    class FakeClient:
+        def __init__(self, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        def stream(self, method, url, headers=None):
+            calls.append(url)
+            if "redirect" in url:
+                return FakeResponse(302, {"location": "https://cdn.example.com/real.png"}, [])
+            return FakeResponse(
+                200,
+                {"content-type": "video/mp4", "content-length": "100"},
+                [b"x" * 20],
+            )
+
+    async def allow_public_url(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr("app.media_assets.httpx.AsyncClient", FakeClient)
+    monkeypatch.setattr("app.media_assets._assert_safe_destination", allow_public_url)
+    monkeypatch.setattr("app.media_assets.MAX_MEDIA_ASSET_BYTES", 10)
+
+    result, assets = asyncio.run(download_mcp_media_assets({
+        "image_url": "https://cdn.example.com/redirect.png",
+        "video_url": "https://cdn.example.com/too-large.mp4",
+    }))
+
+    assert assets == []
+    assert calls == [
+        "https://cdn.example.com/redirect.png",
+        "https://cdn.example.com/too-large.mp4",
+    ]
+    assert result["image_url"].endswith("redirect.png")
