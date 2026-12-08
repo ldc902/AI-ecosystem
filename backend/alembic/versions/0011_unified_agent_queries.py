@@ -24,12 +24,24 @@ def upgrade() -> None:
         ),
     )
     # Preserve the query previously stored only on question/start nodes.
+    # Existing specialist records receive a role-based default so every box
+    # has a usable query after the schema transition.
     op.execute(
         """
         UPDATE agents
-        SET query = user_question
-        WHERE user_question IS NOT NULL
-          AND TRIM(user_question) <> ''
+        SET query = CASE
+            WHEN user_question IS NOT NULL AND TRIM(user_question) <> ''
+                THEN user_question
+            ELSE
+                'Use your ' || COALESCE(NULLIF(TRIM(role), ''), 'specialist')
+                || ' role to perform the task described in the workflow context.'
+                || CASE
+                    WHEN description IS NOT NULL AND TRIM(description) <> ''
+                    THEN ' Focus: ' || TRIM(description)
+                    ELSE ''
+                END
+        END
+        WHERE query IS NULL OR TRIM(query) = ''
         """
     )
 
