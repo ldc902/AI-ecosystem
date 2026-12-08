@@ -1,3 +1,4 @@
+import asyncio
 import json
 import logging
 import re
@@ -59,8 +60,8 @@ RATE_LIMIT_RETRY_PATTERN = re.compile(
 )
 
 
-def _tpm_overage_for_error(error: Exception) -> int | None:
-    """Return the amount by which this request exceeds the remaining TPM allowance."""
+def _tpm_usage_for_error(error: Exception) -> tuple[int, int] | None:
+    """Return the provider limit and the amount exceeding the remaining TPM allowance."""
     match = TPM_LIMIT_PATTERN.search(str(error))
     if not match:
         return None
@@ -69,8 +70,7 @@ def _tpm_overage_for_error(error: Exception) -> int | None:
     used = int(match.group(2) or 0)
     requested = int(match.group(3))
     overage = used + requested - limit
-    return overage if overage > 0 else None
-
+    return (limit, overage) if overage > 0 else None
 
 def _retry_after_seconds_for_rate_limit(error: Exception) -> float | None:
     """Read an explicit provider cooldown from a rate-limit error."""
@@ -84,9 +84,10 @@ def _retry_after_seconds_for_rate_limit(error: Exception) -> float | None:
 
 def _reduced_max_tokens_for_tpm(error: Exception, current_max_tokens: int) -> int | None:
     """Return a smaller output budget when a provider reports a TPM overage."""
-    overage = _tpm_overage_for_error(error)
-    if overage is None:
+    usage = _tpm_usage_for_error(error)
+    if usage is None:
         return None
+    limit, overage = usage
 
     # Leave a small buffer for token-estimation differences and provider-side
     # message overhead. A 2% margin is enough for small overages without
@@ -103,9 +104,10 @@ def _reduced_context_budget_for_tpm(
     current_content_chars: int,
 ) -> int | None:
     """Estimate a smaller input budget after a provider rejects a TPM-sized request."""
-    overage = _tpm_overage_for_error(error)
-    if overage is None:
+    usage = _tpm_usage_for_error(error)
+    if usage is None:
         return None
+    limit, overage = usage
 
     # Trim input excerpts rather than overriding the agent's configured output cap.
     # Six characters per excess token plus a 20%/256-token safety margin
