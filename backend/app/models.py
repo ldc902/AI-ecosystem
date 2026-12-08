@@ -158,3 +158,24 @@ class AgentToolAction(Base):
     approval_note: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+
+class WorkspaceProduct(Base):
+    """A durable source bundle created and revised by workspace agents."""
+
+    __tablename__ = "workspace_products"
+    __table_args__ = (
+        Index("ix_workspace_products_updated_at", "updated_at"),
+        Index("ix_workspace_products_run_id", "run_id"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
+    name: Mapped[str] = mapped_column(String(160), nullable=False)
+    description: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    files: Mapped[dict] = mapped_column(JSON, default=dict, nullable=False)
+    created_by_agent_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    created_by_agent_name: Mapped[str] = mapped_column(String(120), default="Agent", nullable=False)
+    run_id: Mapped[str | None] = mapped_column(ForeignKey("runs.id", ondelete="SET NULL"), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
