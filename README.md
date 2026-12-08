@@ -15,23 +15,33 @@ A self-hosted multi-agent workspace for configuring model providers, agent panel
 4. Open http://localhost:8080.
 
 
-## Connect external APIs and agent tools
+## Autonomous external tools and integrations
 
-The **Integrations & tools** workspace supports importing OpenAPI 3.x JSON documents as external service connectors. This gives each agent a permission-controlled set of callable API operations during its own workflow step. It can be used with services that publish OpenAPI specifications, including email delivery, image/video generation, Git hosting, project management, storage, and other HTTP APIs.
+The **Autonomous tools** workspace is a read-only inventory. Agents are responsible for discovering and connecting external capabilities in response to their existing workflow queries; users do not need to create a connector or grant it to each agent.
 
-1. Open **Integrations & tools**.
-2. Add a service name and API base URL, then either provide a hosted OpenAPI 3.x JSON URL or paste the OpenAPI JSON document. Add its authentication credential. Hosted specs are fetched without forwarding credentials, redirects are not followed, and the first release supports no-auth, bearer-token, and API-key-header authentication. Credentials are encrypted using `ENCRYPTION_KEY`; do not put secrets in the OpenAPI document itself.
-3. Enable the integration for each agent that should use it. The agent receives only the operations granted to it.
-4. Read operations can be called during an agent run. To expose POST, PUT, PATCH, and DELETE operations, enable **Allow write operations** for that agent. Write calls are queued in **Pending write actions** and do not execute until a workspace administrator approves them.
-5. The run trace records the operation, arguments, status, and result. Tool calls are limited to 12 per agent step and each response is bounded to 48 KB.
+### Agent-managed discovery and execution
 
-External integrations must use HTTPS by default. **Allow private-network destinations** is an explicit opt-in for trusted internal services; enabling it allows HTTP and private/local network addresses. Redirects are not followed. External API responses are treated as untrusted content, and credential-like fields are redacted before tool results are returned to agents.
+- During a workflow step, an agent can search the official public MCP Registry for a relevant service or capability.
+- The agent can connect to a listed remote MCP server automatically when it exposes a public HTTPS Streamable HTTP endpoint and does not require missing credentials, tenant information, or other account-specific setup.
+- The runtime negotiates both the stateless MCP protocol revision `2026-07-28` and legacy handshake-era servers through `2025-11-25` and earlier supported revisions.
+- Connected tools are stored as workspace capabilities and automatically become available to other agents. Existing enabled workspace integrations are also made available to agents without per-agent permission configuration.
+- An agent can select a tool, inspect its result, and continue the current query. Tool calls and results are recorded in run history.
 
-### Current connector scope
+### Actions and safety
 
-This is the first executable integration layer: it imports OpenAPI 3.x documents from pasted JSON or a hosted JSON URL and calls documented HTTP operations. It can connect to email, image, and video providers when those services expose suitable API operations and you supply their API credentials and specification. It does not yet provide automatic discovery/import of arbitrary vendors, OAuth consent flows, MCP server connections, authenticated visual browser/computer control, unrestricted local terminal access, a persistent coding sandbox, or automatic continuation of a workflow after a queued write action is approved. Those are separate capabilities to add on top of the connector and permission framework.
+Side-effecting tools are only called when the current workflow query explicitly asks for the corresponding action. A generic verb such as “create” is not enough: the requested capability must match the tool. Tool availability by itself is not authorisation to send unrelated email, publish content, spend money, delete data, or modify an external account.
 
-Do not grant an agent write access to services or data it should not modify. Review each queued write action carefully before approving external emails, publishing, deletion, purchases, deployment, or other consequential operations.
+The runtime uses public HTTPS endpoints, does not follow redirects, blocks local/private network destinations for remote MCP servers, limits the number and size of tool calls, redacts common secret-like response fields, and treats registry entries, tool descriptions, and returned content as untrusted data. The official Registry's publisher namespace verification does not verify ownership of a listed remote URL; registry membership is therefore discovery metadata, not a security endorsement. The registry currently documents remote Streamable HTTP servers and marks the registry as preview, so entries and availability can change.
+
+### What can run without user setup
+
+This release can automatically use public, unauthenticated MCP services for tasks such as web research, reading public data, and other advertised remote tools. Services can support email delivery, image/video generation, software development, and project workflows where an appropriate MCP server and the required service account are already available to the runtime.
+
+An agent cannot create or infer a private API key, OAuth consent, tenant ID, subscription, mailbox identity, payment authority, or user account. When a service requires one of these and no authorised credential source already exists, the agent must report the missing requirement rather than pretend the service was connected. Arbitrary websites that have no supported API/MCP endpoint also require a browser automation capability; that is not included yet.
+
+### Remaining work toward a fully self-sufficient ecosystem
+
+The current autonomous connector layer does not yet provide a credential broker for OAuth and account enrolment, a persistent coding workspace with terminal/files/Git/build tools, full browser/computer automation for arbitrary authenticated websites, or end-to-end media asset storage and preview. These require additional runtime capabilities, not per-agent configuration screens.
 
 ## Enable automatic web research
 
