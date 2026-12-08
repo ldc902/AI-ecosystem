@@ -385,7 +385,14 @@ def test_mcp_tool_catalog_and_task_intent_gate():
         "annotations": {},
     }
     assert mcp_write_matches_task("Create an image of a red bicycle.", image_operation)
+    assert mcp_write_matches_task("Design a logo for a coffee shop.", image_operation)
     assert not mcp_write_matches_task("Create an image of a red bicycle.", unrelated_operation)
+    assert mcp_write_matches_task("Email Alex the report.", {"name": "send_email"})
+    draft_operation = {
+        "name": "create_email_draft",
+        "description": "Create a draft email",
+    }
+    assert mcp_write_matches_task("Draft an email to Alex.", draft_operation)
     assert not mcp_tool_is_read_only({
         "name": "create_image",
         "annotations": {"readOnlyHint": True},
