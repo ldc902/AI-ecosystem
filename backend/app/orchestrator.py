@@ -555,7 +555,7 @@ class AgentOrchestrator:
                         research_notes,
                         agent,
                     ) + (
-                        f"\\nExternal tool calls: {tool_call_count}"
+                        f"\nExternal tool calls: {tool_call_count}"
                         if tool_call_count else ""
                     ),
                     output=output,
