@@ -27,6 +27,14 @@ The **Autonomous tools** workspace is a read-only inventory. Agents are responsi
 - Connected tools are stored as workspace capabilities and automatically become available to other agents. Existing enabled workspace integrations are also made available to agents without per-agent permission configuration.
 - An agent can select a tool, inspect its result, and continue the current query. Tool calls and results are recorded in run history.
 
+### Public REST API discovery
+
+When an agent needs a normal REST API that is not available through existing tools or the MCP Registry, it can search the public [APIs.guru directory](https://apis.guru/), which indexes OpenAPI specifications for publicly available APIs. The agent can request an automatic connection from the exact candidate returned by discovery. The runtime fetches the current OpenAPI JSON, requires OpenAPI 3.x and a public HTTPS server, screens the declared security requirements, credential-like header/query/cookie parameters, reusable parameter references, and JSON body schemas, then imports only operations that explicitly require no authentication. The directory metadata is untrusted; an API is not considered connected until its current specification passes these checks and the runtime stores the connection.
+
+Successful connections are stored in the workspace and made available to all agents without manual per-agent grants. This path does not ask agents to guess API keys, OAuth consent, tenant identifiers, or account details. It rejects private-network addresses, redirects, HTTP endpoints, unresolved tenant URL placeholders, and endpoints with declared authentication requirements. The existing OpenAPI executor continues to apply URL and response-size checks at call time, and side-effecting API operations must still match the current query's requested action.
+
+This catalogue is intended to broaden no-auth public REST access, not to make every SaaS product account-free. Private email accounts, CRMs, cloud storage, payment platforms, and personal websites typically require authenticated account linking or OAuth; these are not silently connected without an authorised credential source.
+
 ### Actions and safety
 
 Side-effecting tools are only called when the current workflow query explicitly asks for the corresponding action. A generic verb such as “create” is not enough: the requested capability must match the tool. Tool availability by itself is not authorisation to send unrelated email, publish content, spend money, delete data, or modify an external account.
@@ -67,9 +75,9 @@ Remote MCP tools can return binary image, video, or audio content, or signed HTT
 
 Media returned as binary MCP content, signed HTTPS media URLs, and direct image/video/audio HTTP responses from existing OpenAPI connectors can be saved this way. URL downloads are limited to public HTTPS hosts, do not follow redirects, and never receive the original service credentials. Signed URLs are removed from the model-facing result after the import attempt. The current asset store uses the application database and should be backed up with the database.
 
-### Remaining work toward a fully self-sufficient ecosystem
+### Remaining autonomy capabilities
 
-The current autonomous connector layer does not yet provide a credential broker for OAuth and account enrolment, an isolated code execution sandbox with terminal/build/test/debug/Git tools, full browser/computer automation for arbitrary authenticated websites, or end-to-end media generation asset storage and preview. These require additional runtime capabilities, not per-agent configuration screens.
+The shared integration layer, internal product workspace, isolated build/test worker, native OpenAI image/GIF generation, and shared media Assets are implemented. Remaining major capabilities are an authorised OAuth/account-link broker for private SaaS services, isolated browser/computer automation for websites that have no API/MCP interface, Git repository workflows and deployment infrastructure, and native full-length MP4 video generation/editing. These require dedicated service adapters and strict sandboxing; agents must not invent credentials or claim private-account access that the workspace does not have.
 
 ## Enable automatic web research
 
