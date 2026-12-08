@@ -341,13 +341,22 @@ def build_agent_tool_catalog(
     return tools, lookup
 
 
-async def _assert_safe_destination(base_url: str, allow_private_network: bool) -> None:
-    """Prevent accidental SSRF to local/private services unless explicitly opted in."""
+async def _assert_safe_destination(
+    base_url: str,
+    allow_private_network: bool,
+    allow_query: bool = False,
+) -> None:
+    """Prevent SSRF to local/private services unless an explicitly bounded case permits it."""
     parsed = urlsplit(base_url)
     if parsed.scheme not in {"https", "http"} or not parsed.hostname:
         raise ValueError("Integration URL must be an absolute HTTP or HTTPS URL.")
-    if parsed.username or parsed.password or parsed.query or parsed.fragment:
-        raise ValueError("Integration URL cannot contain credentials, query strings, or fragments.")
+    if (
+        parsed.username
+        or parsed.password
+        or (parsed.query and not allow_query)
+        or parsed.fragment
+    ):
+        raise ValueError("Integration URL contains credentials or unsupported query/fragment data.")
     if parsed.scheme != "https" and not allow_private_network:
         raise ValueError("External integrations must use HTTPS. Enable private-network access only for trusted internal services.")
 
