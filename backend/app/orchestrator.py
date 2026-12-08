@@ -755,7 +755,7 @@ class AgentOrchestrator:
                         "function": {
                             "name": "github_repository_operation",
                             "description": (
-                                "Inspect explicitly named public repositories with read-only GitHub API requests; these reads work without a saved GitHub credential. Private repositories and account-wide repository discovery require an enabled saved GitHub credential. "
+                                "Inspect explicitly named public repositories with read-only GitHub API requests; these reads work without a saved GitHub credential. Read tools include repository metadata, branches, recent commits, commit changed files, pull requests, and CI checks. Private repositories and account-wide repository discovery require an enabled saved GitHub credential. "
                                 "Remote writes—including creating branches, pushing, opening pull requests, submitting reviews, and merging—require an enabled saved GitHub credential and the task-specific authorization checks below. "
                                 "Any saved credential is sent only to https://api.github.com. Never ask the user to paste credentials. "
                                 "Remote writes normally require a direct explicit request. An existing workspace product may instead carry an explicit, product-scoped automation grant: it permits reads from that exact tracked repository, creates only ai-ecosystem/* review branches from its tracked branch, pushes only to its tracked ai-ecosystem/* branch, and may open a draft PR against the repository default branch when separately enabled. "

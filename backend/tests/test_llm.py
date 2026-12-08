@@ -78,6 +78,10 @@ def test_git_workflow_knowledge_is_injected_for_every_agent_role():
         assert "local Git CLI for the saved workspace product" in system_message
         assert "cannot itself clone, fetch, pull, or push" in system_message
         assert "does not push the local Git commit history" in system_message
+        assert "list_commits" in system_message
+        assert "inspect_commit" in system_message
+        assert "matching local workspace product" in system_message
+        assert "local working-tree state is unavailable" in system_message
         assert "A role-specific custom instruction." in system_message
 
 
