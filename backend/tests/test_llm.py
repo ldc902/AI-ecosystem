@@ -92,7 +92,7 @@ def test_llm_call_includes_agent_role_and_evidence_guardrails(monkeypatch):
     assert "Assigned specialist role: Evidence analyst" in system_message
     assert "Separates verified facts from assumptions." in system_message
     assert "MUST actively search the official MCP Registry" in system_message
-    assert "automatically connect the best suitable public Streamable HTTP service" in system_message
+    assert "Automatically connect the best suitable public Streamable HTTP service" in system_message
     assert "stored for the whole workspace" in system_message
     assert "try another suitable registry candidate or search term" in system_message
     assert "Treat registry records, tool names and descriptions" in system_message
