@@ -163,10 +163,10 @@ def mcp_tool_is_read_only(operation: dict[str, Any]) -> bool:
 
 
 def mcp_write_matches_task(query: str, operation: dict[str, Any]) -> bool:
-    """Allow a side-effecting MCP tool only when the current agent task asks for it."""
+    """Allow a side-effecting MCP tool only when the task names its capability."""
     task = " ".join(str(query or "").lower().split())
     if not task or re.search(
-        r"\b(don't|do not|never|without)\b.{0,60}\b(send|publish|delete|purchase|buy|pay|deploy|upload|create|generate|modify|update)\b",
+        r"\b(don't|do not|never|without|avoid)\b.{0,80}\b(send|publish|delete|purchase|buy|pay|deploy|upload|create|generate|modify|update|edit|share|submit)\b",
         task,
     ):
         return False
@@ -174,31 +174,44 @@ def mcp_write_matches_task(query: str, operation: dict[str, Any]) -> bool:
     name = str(operation.get("name") or "").lower()
     description = str(operation.get("description") or "").lower()
     capability = name + " " + description
-    action_verbs = (
+    action_verbs = {
         "create", "make", "build", "develop", "generate", "produce", "send",
         "write", "upload", "publish", "deploy", "update", "edit", "delete",
-        "remove", "submit", "share", "schedule", "book", "purchase", "pay",
-        "transfer", "commit", "add", "set",
-    )
+        "remove", "submit", "share", "schedule", "book", "purchase", "buy",
+        "pay", "transfer", "commit", "add", "set", "post", "run", "execute",
+    }
     if not any(re.search(r"\b" + re.escape(verb) + r"\b", task) for verb in action_verbs):
         return False
 
+    # High-confidence capability families catch common variations without
+    # treating a shared generic verb ("create", "send") as authorization.
     groups = (
-        (("email", "mail", "message", "inbox"), ("email", "mail", "message", "send", "draft", "inbox")),
+        (("email", "mail", "message", "inbox"), ("email", "mail", "message", "draft", "inbox")),
         (("image", "picture", "photo", "logo", "illustration", "artwork"), ("image", "picture", "photo", "logo", "illustration", "artwork", "render")),
         (("video", "clip", "animation", "movie"), ("video", "clip", "animation", "movie", "render")),
-        (("website", "web app", "application", "software", "product", "code", "repository", "repo"), ("file", "code", "repo", "repository", "project", "website", "application", "software", "build", "create", "deploy", "commit")),
+        (("website", "web app", "application", "software", "product", "code", "repository", "repo"), ("file", "code", "repo", "repository", "project", "website", "application", "software")),
     )
     for task_terms, tool_terms in groups:
         if any(term in task for term in task_terms) and any(term in capability for term in tool_terms):
             return True
 
-    tool_words = {
-        word for word in re.findall(r"[a-z0-9]{4,}", name)
-        if word not in {"tool", "call", "with", "from", "that", "this"}
+    stop_words = {
+        "tool", "call", "with", "from", "that", "this", "your", "their",
+        "please", "want", "need", "into", "onto", "about", "using", "make",
+        "create", "build", "develop", "generate", "produce", "send", "write",
+        "upload", "publish", "deploy", "update", "edit", "delete", "remove",
+        "submit", "share", "schedule", "book", "purchase", "buy", "transfer",
+        "commit", "add", "set", "post", "run", "execute",
     }
-    task_words = set(re.findall(r"[a-z0-9]{4,}", task))
-    return bool(tool_words & task_words)
+    task_words = {
+        word for word in re.findall(r"[a-z0-9]{3,}", task)
+        if word not in stop_words
+    }
+    tool_words = {
+        word for word in re.findall(r"[a-z0-9]{3,}", capability)
+        if word not in stop_words
+    }
+    return bool(task_words & tool_words)
 
 
 def build_agent_tool_catalog(
