@@ -342,6 +342,7 @@ class RunCreate(BaseModel):
     # None preserves compatibility with older clients that sent an ordered chain.
     # New diagram clients always send the explicit list, including an empty list.
     connections: list[WorkflowConnection] | None = Field(default=None, max_length=66)
+    # Accepted for older clients; current workflow execution uses each Agent.max_tokens.
     max_tokens: int = Field(default=1200, ge=64, le=4096)
 
     @field_validator("agent_ids")
