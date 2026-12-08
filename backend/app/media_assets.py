@@ -114,7 +114,7 @@ def extract_mcp_media_assets(
 
 MEDIA_URL_KEYS = {
     "url", "uri", "downloadurl", "asseturl", "mediaurl",
-    "imageurl", "videourl", "audiourl", "download_url",
+    "imageurl", "videourl", "audiourl",
 }
 MAX_MEDIA_URL_CANDIDATES = 12
 
@@ -155,7 +155,7 @@ def _extract_media_url_candidates(result: dict[str, Any]) -> list[dict[str, str]
             "name": filename[:180],
         })
 
-    url_pattern = re.compile(r"https://[^\\s<>\\\"']{8,8000}", re.IGNORECASE)
+    url_pattern = re.compile(r"https://[^\s<>\"']{8,8000}", re.IGNORECASE)
 
     def walk(value: Any, key_hint: str = "", inherited_mime: str = "", inherited_name: str = "") -> None:
         if isinstance(value, dict):
@@ -178,7 +178,15 @@ def _extract_media_url_candidates(result: dict[str, Any]) -> list[dict[str, str]
                     normalized_key in MEDIA_URL_KEYS
                     or normalized_key.endswith("url") and normalized_key in MEDIA_URL_KEYS
                 ):
-                    add(child, local_mime, local_name)
+                    media_hint = local_mime
+                    if not media_hint.startswith(ALLOWED_MEDIA_PREFIXES):
+                        if normalized_key.startswith("image"):
+                            media_hint = "image/png"
+                        elif normalized_key.startswith("video"):
+                            media_hint = "video/mp4"
+                        elif normalized_key.startswith("audio"):
+                            media_hint = "audio/mpeg"
+                    add(child, media_hint, local_name)
                 elif isinstance(child, str) and normalized_key in {"text", "description", "markdown"}:
                     for match in url_pattern.findall(child):
                         add(match, "", "")
@@ -266,7 +274,7 @@ async def download_mcp_media_assets(
 
                     disposition = response.headers.get("content-disposition", "")
                     match = re.search(
-                        r"""filename\\*?=(?:UTF-8''|")?([^";]+)""",
+                        r"""filename\*?=(?:UTF-8''|")?([^";]+)""",
                         disposition,
                         re.IGNORECASE,
                     )
