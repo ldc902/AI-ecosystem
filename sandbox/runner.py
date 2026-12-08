@@ -97,7 +97,18 @@ def _command(job: dict, root: Path) -> list[str]:
     if action == "python_tests":
         return ["/usr/local/bin/python", "-m", "pytest", "-q", "-p", "no:cacheprovider"]
     if action == "npm_build":
-        return ["/usr/bin/npm", "run", "build", "--if-present"]
+        package_file = root / "package.json"
+        if not package_file.is_file():
+            raise ValueError("npm_build requires a package.json file.")
+        try:
+            package = json.loads(package_file.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            raise ValueError("npm_build requires a valid package.json file.") from exc
+        if not isinstance(package, dict) or not isinstance(package.get("scripts"), dict):
+            raise ValueError("npm_build requires a package.json with a build script.")
+        if not isinstance(package["scripts"].get("build"), str):
+            raise ValueError("npm_build requires a package.json with a build script.")
+        return ["/usr/bin/npm", "run", "build", "--offline"]
     if action in {"python_run", "node_check", "node_run"}:
         raw_path = job.get("path")
         relative = _safe_relative_path(raw_path)
@@ -173,6 +184,7 @@ async def _execute_job_as_current_user(job: dict) -> dict:
             stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
+            start_new_session=True,
         )
         stdout_task = asyncio.create_task(_read_limited(process.stdout))
         stderr_task = asyncio.create_task(_read_limited(process.stderr))
