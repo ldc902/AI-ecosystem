@@ -32,7 +32,7 @@ The first web-research adapter uses Tavily Search. It searches the web and retur
    ```
 
 4. Open **Agent workflow** and create a **Question / start box**. Its user question becomes the task that starts the workflow.
-5. Create one or more **Specialist boxes**, then drag them from the agent library onto the grid canvas. Move each box freely to lay out the diagram; curved arrows connect the nodes in execution order. Use the **− / +** controls on an individual node to zoom that box from 70% to 150%; node scale and position are saved in the current browser. The question box is the source and cannot receive an incoming arrow.
+5. Create one or more **Specialist boxes**, then drag them from the agent library onto the grid canvas. Move each box freely to lay out the diagram; curved arrows connect the nodes in execution order. Drag the bottom-right corner of an individual node to zoom that box from 70% to 150%; node scale and position are saved in the current browser. The question box is the source and cannot receive an incoming arrow.
 
 Each agent box owns its research setting. Configure **Allow search**, **Maximum searches**, and (on the question/start box) optional **Research instructions** when creating or editing it. Each agent's assigned model plans its own searches, reviews its retrieved evidence, and decides whether to search again within its own limit. The shared Tavily adapter only executes the query and retrieves pages.
 
