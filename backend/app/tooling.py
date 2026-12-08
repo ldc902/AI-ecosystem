@@ -182,11 +182,17 @@ def mcp_write_matches_task(query: str, operation: dict[str, Any]) -> bool:
     action_verbs = {
         "create", "make", "build", "develop", "implement", "design", "prototype",
         "generate", "produce", "draft", "compose", "render", "illustrate", "send",
-        "email", "write", "upload", "publish", "deploy", "update", "edit", "delete",
+        "write", "upload", "publish", "deploy", "update", "edit", "delete",
         "remove", "submit", "share", "schedule", "book", "purchase", "buy", "pay",
         "transfer", "commit", "add", "set", "post", "run", "execute",
     }
-    if not any(re.search(r"\b" + re.escape(verb) + r"\b", task) for verb in action_verbs):
+    has_action_verb = any(
+        re.search(r"\\b" + re.escape(verb) + r"\\b", task)
+        for verb in action_verbs
+    )
+    # "Email Alex ..." is an imperative; "research email delivery ..." is not.
+    is_email_imperative = bool(re.match(r"^(?:please\\s+)?email\\b", task))
+    if not has_action_verb and not is_email_imperative:
         return False
 
     action_groups = {
