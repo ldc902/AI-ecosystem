@@ -2,6 +2,7 @@ import asyncio
 import json
 import time
 from datetime import datetime, timezone
+from uuid import uuid4
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -490,13 +491,16 @@ class AgentOrchestrator:
                                                     arguments,
                                                     credential,
                                                 )
-                                                action.status = "executed"
+                                                status_code = int(result.get("status_code", 0) or 0)
+                                                action.status = "executed" if 200 <= status_code < 400 else "failed"
                                                 action.result = json.dumps(
                                                     result, ensure_ascii=False, default=str
                                                 )[:48_000]
+                                                if action.status == "failed":
+                                                    action.error = f"External API returned HTTP {status_code}."
                                                 tool_result = result
                                                 research_notes.append(
-                                                    f"Executed {integration.name}.{operation['operation_id']} (HTTP {result.get('status_code', 'unknown')})."
+                                                    f"Called {integration.name}.{operation['operation_id']} (HTTP {status_code})."
                                                 )
                                             except Exception as tool_error:
                                                 action.status = "failed"
