@@ -7,6 +7,7 @@ from app.llm import (
     LLMService,
     ProviderRuntime,
     _safe_error,
+    _system_content,
     _user_content,
 )
 from app.models import Agent
@@ -48,6 +49,31 @@ def test_agent_names_cannot_break_context_section_boundaries():
 def test_empty_collaboration_context_preserves_task():
     prompt = "Analyze the supplied report."
     assert _user_content(prompt, []) == prompt
+
+
+def test_git_workflow_knowledge_is_injected_for_every_agent_role():
+    for index, role in enumerate(
+        ("Research analyst", "Software engineer", "Creative specialist")
+    ):
+        agent = Agent(
+            id=f"agent-git-{index}",
+            name=f"Agent {index}",
+            role=role,
+            model="stub/test-model",
+            system_prompt="A role-specific custom instruction.",
+        )
+        system_message = _system_content(agent)
+
+        assert "Git workflow for every agent" in system_message
+        assert "git status --short --branch" in system_message
+        assert "git switch -c feat/short-description" in system_message
+        assert "git diff --cached" in system_message
+        assert "git pull --ff-only" in system_message
+        assert "git merge --abort" in system_message
+        assert "Never infer permission to push" in system_message
+        assert "Respect instructions not to create or switch branches" in system_message
+        assert "not an arbitrary shell or Git CLI" in system_message
+        assert "A role-specific custom instruction." in system_message
 
 
 def test_llm_call_includes_agent_role_and_evidence_guardrails(monkeypatch):

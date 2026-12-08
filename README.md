@@ -69,6 +69,14 @@ The built-in path is enabled only when the saved provider is the official OpenAI
 
 Current GPT Image models and parameters are based on the [OpenAI Images API reference](https://developers.openai.com/api/reference/resources/images/methods/generate) and [image generation guide](https://developers.openai.com/api/docs/guides/image-generation). An OpenAI API key is not implicitly created by the ecosystem; this native capability is available only when the workspace already has an eligible key saved. Animated GIF output requires access to the image model's GIF preview.
 
+### Git knowledge for every agent
+
+Every agent receives a shared Git workflow guide in its system instructions, so newly created agents and existing agents use the same baseline practices regardless of specialist role. It covers repository inspection, clone/init, branches, diffs, staging, commits, fetch/pull, merge versus rebase, conflict resolution, tags, and authorised publishing. It also teaches agents to protect pre-existing work, avoid destructive history changes, and check staged content for secrets.
+
+This is Git knowledge, not an assertion that every runtime can execute Git commands. Agents must first verify that a real Git checkout, Git CLI, or suitable GitHub/MCP tools are available. The isolated product-check sandbox exposes only predefined checks and does not provide arbitrary shell commands or Git. Workspace product bundles are source collections rather than cloned repositories. The native product-publishing tool publishes an existing workspace product to a guarded GitHub branch; it is not a general-purpose clone, fetch, pull, or merge client.
+
+Agents must honour explicit workflow constraints such as “do not create a branch yet.” They must not push, open a pull request, merge, modify the default branch, or publish a release unless the current user explicitly authorises that action. When Git execution is unavailable, agents must say so accurately and use supported workspace/file operations without claiming Git commands ran.
+
 ### Native GitHub product publishing
 
 The workspace seeds a service-only `github` provider entry using the official `https://api.github.com` API host. When an enabled GitHub provider has a saved credential, every agent automatically receives `publish_workspace_product_to_github`. The agent can publish an existing workspace product to a repository only when the user explicitly names the exact `owner/repository` in the current request and asks to push, publish, or commit the product.
