@@ -41,7 +41,7 @@ An agent cannot create or infer a private API key, OAuth consent, tenant ID, sub
 
 ### Internal product workspace
 
-Agents also have native `create_or_update_workspace_product`, `list_workspace_products`, and `read_workspace_product_file` tools. When an existing query asks for a website, app, game, dashboard, script, or other software product, the agent can create or revise a persistent multi-file source bundle inside this workspace without a GitHub account or manually configured file service. Product files are available to every agent for later collaboration, and the Products dashboard provides source previews and ZIP downloads.
+Agents also have native `create_or_update_workspace_product`, `list_workspace_products`, and `read_workspace_product_file` tools. When an existing query asks for a website, app, game, dashboard, script, or other software product, the agent can create or revise a persistent multi-file source bundle inside this workspace without a GitHub account or manually configured file service. Product files are available to every agent for later collaboration. The Products dashboard previews local HTML, CSS and JavaScript inside a sandboxed, network-disabled iframe and provides source views and ZIP downloads.
 
 Product bundles are limited to 100 files, 300 KB per file, and 3 MB total. Paths are relative and traversal-safe; environment files, private keys, common credential files, dependency caches, and Git internals are blocked. Bundles are stored as source text and can be revised in later queries. They are not executed, built, tested, or deployed automatically in this release.
 
