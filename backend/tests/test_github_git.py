@@ -132,6 +132,10 @@ def test_github_reads_require_explicit_repository_or_account_discovery_intent():
         "list_repositories",
     )
     assert not github_read_matches_task(
+        "List all public repositories on GitHub.",
+        "list_repositories",
+    )
+    assert not github_read_matches_task(
         "List pull requests in ldc902/AI-ecosystem.",
         "list_pull_requests",
         "acme/other",

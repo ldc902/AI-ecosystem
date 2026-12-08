@@ -772,9 +772,10 @@ def github_read_matches_task(query: str, operation: str, repository: str | None 
         return False
 
     if operation == "list_repositories":
-        return bool(re.search(
-            r"\b(?:list|show|enumerate|find|search|display)\b.{0,80}\b(?:my|accessible|available|linked|connected|github)\b.{0,60}\b(?:repositories|repos)\b|\b(?:my|accessible|available|linked|connected|github)\b.{0,60}\b(?:repositories|repos)\b.{0,50}\b(?:list|show|enumerate|find|search|display)\b",
-            task,
+        return all((
+            re.search(r"\b(?:list|show|enumerate|find|search|display)\b", task),
+            re.search(r"\b(?:repositories|repos)\b", task),
+            re.search(r"\b(?:my|accessible|available|linked|connected|account)\b", task),
         ))
 
     intent_patterns = {
