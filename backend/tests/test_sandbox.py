@@ -1,0 +1,150 @@
+import asyncio
+import importlib.util
+import json
+import os
+from pathlib import Path
+
+import pytest
+
+from app.products import product_check_matches_task
+from app.sandbox import run_product_sandbox
+
+
+ROOT = Path(__file__).resolve().parents[2]
+RUNNER_PATH = ROOT / "sandbox" / "runner.py"
+SPEC = importlib.util.spec_from_file_location("ecosystem_sandbox_runner", RUNNER_PATH)
+assert SPEC is not None and SPEC.loader is not None
+runner = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(runner)
+
+
+def test_product_check_intent_requires_action_and_software_context():
+    assert product_check_matches_task("Create a website for a local bakery.")
+    assert product_check_matches_task("Build and test the mobile app.")
+    assert product_check_matches_task("Compile the Python project.")
+    assert product_check_matches_task("Run the JavaScript game.")
+    assert not product_check_matches_task("Research web design trends.")
+    assert not product_check_matches_task("Summarize this article.")
+    assert not product_check_matches_task("Do not run the project.")
+    assert not product_check_matches_task("Test this new coffee recipe.")
+
+
+def test_sandbox_runner_rejects_paths_that_could_escape_or_expose_secrets():
+    for raw_path in (
+        "../outside.py",
+        "src/../../outside.py",
+        "/etc/passwd",
+        "C:/Windows/win.ini",
+        "src\\main.py",
+        ".env",
+        "config/.env.production",
+        ".git/config",
+        "node_modules/pkg/index.js",
+        "secrets.json",
+        "credentials.json",
+    ):
+        with pytest.raises(ValueError):
+            runner._safe_relative_path(raw_path)
+
+
+def test_sandbox_runner_uses_only_fixed_commands(tmp_path):
+    (tmp_path / "main.py").write_text("print('hello')", encoding="utf-8")
+    (tmp_path / "main.js").write_text("console.log('hello')", encoding="utf-8")
+
+    assert runner._command({"action": "python_compile"}, tmp_path) == [
+        "/usr/local/bin/python", "-m", "compileall", "-q", "."
+    ]
+    assert runner._command({"action": "python_tests"}, tmp_path) == [
+        "/usr/local/bin/python", "-m", "pytest", "-q", "-p", "no:cacheprovider"
+    ]
+    assert runner._command({"action": "python_run", "path": "main.py"}, tmp_path) == [
+        "/usr/local/bin/python", str(tmp_path / "main.py")
+    ]
+    assert runner._command({"action": "node_check", "path": "main.js"}, tmp_path) == [
+        "/usr/bin/node", "--check", str(tmp_path / "main.js")
+    ]
+    assert runner._command({"action": "node_run", "path": "main.js"}, tmp_path) == [
+        "/usr/bin/node", str(tmp_path / "main.js")
+    ]
+    assert runner._command({"action": "npm_build"}, tmp_path) == [
+        "/usr/bin/npm", "run", "build", "--if-present"
+    ]
+
+    with pytest.raises(ValueError, match="Unsupported"):
+        runner._command({"action": "bash", "path": "main.py"}, tmp_path)
+    with pytest.raises(ValueError, match="requires a .py"):
+        runner._command({"action": "python_run", "path": "main.js"}, tmp_path)
+    with pytest.raises(ValueError, match="does not exist"):
+        runner._command({"action": "node_run", "path": "missing.js"}, tmp_path)
+
+
+def test_sandbox_runner_writes_product_files_with_restricted_permissions(tmp_path):
+    uid = os.getuid()
+    gid = os.getgid()
+    files = {
+        "main.py": "print('ok')",
+        "src/util.py": "VALUE = 42",
+    }
+
+    runner._write_product_files(tmp_path, files, uid, gid)
+
+    assert (tmp_path / "main.py").read_text(encoding="utf-8") == files["main.py"]
+    assert (tmp_path / "src" / "util.py").read_text(encoding="utf-8") == files["src/util.py"]
+    assert (tmp_path / "main.py").stat().st_mode & 0o777 == 0o600
+    assert (tmp_path / "src").stat().st_mode & 0o777 == 0o700
+
+
+def test_backend_submits_a_bounded_job_and_receives_its_result(tmp_path, monkeypatch):
+    async def scenario():
+        inbox = tmp_path / "inbox"
+        outbox = tmp_path / "outbox"
+        inbox.mkdir()
+        outbox.mkdir()
+
+        monkeypatch.setattr("app.sandbox.settings.sandbox_enabled", True)
+        monkeypatch.setattr("app.sandbox.settings.sandbox_jobs_path", str(tmp_path))
+        monkeypatch.setattr("app.sandbox.settings.sandbox_timeout_seconds", 1)
+
+        async def fake_worker():
+            for _ in range(100):
+                jobs = list(inbox.glob("*.json"))
+                if jobs:
+                    request = json.loads(jobs[0].read_text(encoding="utf-8"))
+                    (outbox / (request["id"] + ".json")).write_text(
+                        json.dumps({
+                            "job_id": request["id"],
+                            "action": request["action"],
+                            "status": "passed",
+                            "exit_code": 0,
+                            "stdout": "compiled",
+                            "stderr": "",
+                            "duration_ms": 12,
+                        }),
+                        encoding="utf-8",
+                    )
+                    return
+                await asyncio.sleep(0.02)
+            raise AssertionError("Backend did not enqueue a sandbox job.")
+
+        worker = asyncio.create_task(fake_worker())
+        result = await run_product_sandbox(
+            {"main.py": "print('hello')"},
+            "python_compile",
+        )
+        await worker
+        assert result["status"] == "passed"
+        assert result["stdout"] == "compiled"
+        assert result["action"] == "python_compile"
+        assert list(inbox.iterdir()) == []
+        assert list(outbox.iterdir()) == []
+
+    asyncio.run(scenario())
+
+
+def test_sandbox_is_disabled_outside_the_containerized_runtime(monkeypatch):
+    monkeypatch.setattr("app.sandbox.settings.sandbox_enabled", False)
+
+    with pytest.raises(RuntimeError, match="disabled"):
+        asyncio.run(
+            run_product_sandbox({"main.py": "print('hello')"}, "python_compile")
+        )
