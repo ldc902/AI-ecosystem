@@ -15,6 +15,7 @@ export type Agent = {
   description: string;
   model: string;
   system_prompt: string;
+  max_tokens: number;
   node_type: "question" | "specialist";
   user_question: string | null;
   web_research_enabled: boolean;
@@ -136,6 +137,6 @@ export const api = {
     request<Agent>("/agents/" + id, { method: "PUT", body: JSON.stringify(body) }),
   deleteAgent: (id: string) => request<void>("/agents/" + id, { method: "DELETE" }),
   runs: () => request<Run[]>("/runs?limit=40"),
-  run: (body: { agent_ids: string[]; connections: WorkflowConnection[]; max_tokens: number }) =>
+  run: (body: { agent_ids: string[]; connections: WorkflowConnection[] }) =>
     request<Run>("/runs", { method: "POST", body: JSON.stringify(body) })
 };
