@@ -12,12 +12,21 @@ from sqlalchemy.orm import selectinload
 
 from app.config import settings
 from app.database import SessionLocal, engine, get_session
-from app.models import Agent, Base, Provider, RunRecord, WorkflowDiagram
+from app.models import (
+    Agent, AgentIntegrationAccess, AgentToolAction, Base, IntegrationConnection,
+    Provider, RunRecord, WorkflowDiagram,
+)
 from app.orchestrator import AgentOrchestrator
 from app.schemas import (
     AgentCreate,
     AgentOut,
     AgentUpdate,
+    AgentIntegrationAccessOut,
+    AgentIntegrationAccessUpsert,
+    IntegrationCreate,
+    IntegrationOut,
+    ToolActionDecision,
+    ToolActionOut,
     ProviderCreate,
     ProviderOut,
     ProviderUpdate,
@@ -27,6 +36,7 @@ from app.schemas import (
     WorkflowDiagramUpdate,
 )
 from app.security import constant_time_equal, decrypt_secret, encrypt_secret
+from app.tooling import execute_openapi_operation, validate_openapi_spec
 
 
 DEFAULT_PROVIDERS = [
@@ -501,3 +511,267 @@ async def metrics(session: AsyncSession = Depends(get_session)):
         "agents": agents or 0,
         "runs": runs or 0,
     }
+
+
+
+def integration_output(
+    integration: IntegrationConnection,
+    accesses: list[AgentIntegrationAccess] | None = None,
+    agent_names: dict[str, str] | None = None,
+) -> IntegrationOut:
+    access_views = []
+    for access in accesses or []:
+        access_views.append({
+            "id": access.id,
+            "agent_id": access.agent_id,
+            "agent_name": (agent_names or {}).get(access.agent_id, "Unknown agent"),
+            "allowed_operations": access.allowed_operations or [],
+            "allow_write": access.allow_write,
+            "require_approval": access.require_approval,
+            "enabled": access.enabled,
+        })
+    return IntegrationOut(
+        id=integration.id,
+        name=integration.name,
+        base_url=integration.base_url,
+        auth_type=integration.auth_type,
+        allow_private_network=integration.allow_private_network,
+        enabled=integration.enabled,
+        has_credential=bool(integration.credential_encrypted),
+        operation_ids=[item["operation_id"] for item in validate_openapi_spec(integration.openapi_spec)],
+        accesses=access_views,
+        created_at=integration.created_at,
+    )
+
+
+@app.get("/api/v1/integrations", response_model=list[IntegrationOut])
+async def list_integrations(session: AsyncSession = Depends(get_session)):
+    integrations = list(
+        (await session.scalars(select(IntegrationConnection).order_by(IntegrationConnection.name.asc()))).all()
+    )
+    if not integrations:
+        return []
+    integration_ids = [item.id for item in integrations]
+    accesses = list(
+        (await session.scalars(
+            select(AgentIntegrationAccess).where(
+                AgentIntegrationAccess.integration_id.in_(integration_ids)
+            )
+        )).all()
+    )
+    agents = list((await session.scalars(select(Agent))).all())
+    names = {agent.id: agent.name for agent in agents}
+    by_integration: dict[str, list[AgentIntegrationAccess]] = {}
+    for access in accesses:
+        by_integration.setdefault(access.integration_id, []).append(access)
+    return [
+        integration_output(item, by_integration.get(item.id, []), names)
+        for item in integrations
+    ]
+
+
+@app.post("/api/v1/integrations", response_model=IntegrationOut, status_code=201)
+async def create_integration(
+    payload: IntegrationCreate,
+    session: AsyncSession = Depends(get_session),
+):
+    try:
+        validate_openapi_spec(payload.openapi_spec)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    encrypted = None
+    if payload.credential:
+        try:
+            encrypted = encrypt_secret(payload.credential)
+        except RuntimeError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+    integration = IntegrationConnection(
+        id=str(uuid4()),
+        name=payload.name,
+        base_url=payload.base_url,
+        openapi_spec=payload.openapi_spec,
+        auth_type=payload.auth_type,
+        credential_encrypted=encrypted,
+        credential_header=payload.credential_header,
+        credential_prefix=payload.credential_prefix,
+        allow_private_network=payload.allow_private_network,
+        enabled=payload.enabled,
+    )
+    session.add(integration)
+    await session.commit()
+    await session.refresh(integration)
+    return integration_output(integration)
+
+
+@app.delete("/api/v1/integrations/{integration_id}", status_code=204)
+async def delete_integration(
+    integration_id: str,
+    session: AsyncSession = Depends(get_session),
+):
+    integration = await session.get(IntegrationConnection, integration_id)
+    if integration is None:
+        raise HTTPException(status_code=404, detail="Integration not found.")
+    accesses = list((await session.scalars(
+        select(AgentIntegrationAccess).where(
+            AgentIntegrationAccess.integration_id == integration_id
+        )
+    )).all())
+    for access in accesses:
+        await session.delete(access)
+    await session.delete(integration)
+    await session.commit()
+    return Response(status_code=204)
+
+
+@app.put(
+    "/api/v1/integrations/{integration_id}/agents/{agent_id}",
+    response_model=AgentIntegrationAccessOut,
+)
+async def set_agent_integration_access(
+    integration_id: str,
+    agent_id: str,
+    payload: AgentIntegrationAccessUpsert,
+    session: AsyncSession = Depends(get_session),
+):
+    integration = await session.get(IntegrationConnection, integration_id)
+    if integration is None:
+        raise HTTPException(status_code=404, detail="Integration not found.")
+    agent = await session.get(Agent, agent_id)
+    if agent is None:
+        raise HTTPException(status_code=404, detail="Agent not found.")
+
+    valid_operations = {
+        item["operation_id"] for item in validate_openapi_spec(integration.openapi_spec)
+    }
+    if "*" not in payload.allowed_operations:
+        unknown = set(payload.allowed_operations) - valid_operations
+        if unknown:
+            raise HTTPException(
+                status_code=422,
+                detail="Unknown integration operation(s): " + ", ".join(sorted(unknown)[:10]),
+            )
+
+    access = await session.scalar(
+        select(AgentIntegrationAccess).where(
+            AgentIntegrationAccess.integration_id == integration_id,
+            AgentIntegrationAccess.agent_id == agent_id,
+        )
+    )
+    if access is None:
+        access = AgentIntegrationAccess(
+            id=str(uuid4()),
+            integration_id=integration_id,
+            agent_id=agent_id,
+            allowed_operations=payload.allowed_operations,
+            allow_write=payload.allow_write,
+            require_approval=payload.require_approval,
+            enabled=payload.enabled,
+        )
+        session.add(access)
+    else:
+        access.allowed_operations = payload.allowed_operations
+        access.allow_write = payload.allow_write
+        access.require_approval = payload.require_approval
+        access.enabled = payload.enabled
+        access.updated_at = datetime.now(timezone.utc)
+    await session.commit()
+    await session.refresh(access)
+    return access
+
+
+@app.get("/api/v1/tool-actions/pending", response_model=list[ToolActionOut])
+async def list_pending_tool_actions(
+    session: AsyncSession = Depends(get_session),
+):
+    actions = list((await session.scalars(
+        select(AgentToolAction)
+        .where(AgentToolAction.status == "pending_approval")
+        .order_by(AgentToolAction.created_at.asc())
+        .limit(100)
+    )).all())
+    return actions
+
+
+@app.get("/api/v1/runs/{run_id}/tool-actions", response_model=list[ToolActionOut])
+async def list_run_tool_actions(
+    run_id: str,
+    session: AsyncSession = Depends(get_session),
+):
+    actions = list((await session.scalars(
+        select(AgentToolAction)
+        .where(AgentToolAction.run_id == run_id)
+        .order_by(AgentToolAction.created_at.asc())
+    )).all())
+    return actions
+
+
+@app.post("/api/v1/tool-actions/{action_id}/decision", response_model=ToolActionOut)
+async def decide_tool_action(
+    action_id: str,
+    payload: ToolActionDecision,
+    session: AsyncSession = Depends(get_session),
+):
+    action = await session.get(AgentToolAction, action_id)
+    if action is None:
+        raise HTTPException(status_code=404, detail="Tool action not found.")
+    if action.status != "pending_approval":
+        raise HTTPException(status_code=409, detail="This tool action is no longer awaiting approval.")
+
+    action.approval_note = payload.note.strip() or None
+    if not payload.approved:
+        action.status = "denied"
+        action.completed_at = datetime.now(timezone.utc)
+        action.result = "The workspace administrator denied this action."
+        await session.commit()
+        await session.refresh(action)
+        return action
+
+    integration = await session.get(IntegrationConnection, action.integration_id)
+    access = await session.scalar(
+        select(AgentIntegrationAccess).where(
+            AgentIntegrationAccess.integration_id == action.integration_id,
+            AgentIntegrationAccess.agent_id == action.agent_id,
+        )
+    )
+    if integration is None or not integration.enabled:
+        raise HTTPException(status_code=409, detail="The integration is no longer enabled.")
+    if access is None or not access.enabled or not access.allow_write:
+        raise HTTPException(status_code=403, detail="The agent no longer has write access to this integration.")
+    if not access.require_approval:
+        raise HTTPException(status_code=409, detail="This action's approval policy has changed. Re-run the agent task.")
+
+    operation = next(
+        (
+            item for item in validate_openapi_spec(integration.openapi_spec)
+            if item["operation_id"] == action.operation_id
+            and item["method"] == action.http_method
+            and item["path"] == action.path
+        ),
+        None,
+    )
+    if operation is None:
+        raise HTTPException(status_code=409, detail="The API operation has changed since this action was requested.")
+    allowed = set(access.allowed_operations or [])
+    if "*" not in allowed and action.operation_id not in allowed:
+        raise HTTPException(status_code=403, detail="This operation is no longer authorized for the agent.")
+
+    try:
+        credential = decrypt_secret(integration.credential_encrypted)
+        result = await execute_openapi_operation(
+            integration,
+            operation,
+            action.arguments,
+            credential,
+        )
+        import json
+        action.result = json.dumps(result, ensure_ascii=False)[:48_000]
+        action.status = "executed"
+    except Exception as exc:
+        action.error = str(exc)[:1000]
+        action.status = "failed"
+    action.completed_at = datetime.now(timezone.utc)
+    await session.commit()
+    await session.refresh(action)
+    return action
