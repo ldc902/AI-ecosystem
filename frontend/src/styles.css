@@ -882,7 +882,7 @@ input::placeholder, textarea::placeholder { color: #586881; }
 }
 
 
-/* Manual graph connections: drag output dots onto specialist input dots. */
+/* Either side of every agent box can start or receive an arrow. */
 .workflow-connection-port {
   position: absolute;
   top: 159px;
