@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type FormEvent, type ReactNode, type DragEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode, type DragEvent, type PointerEvent as ReactPointerEvent } from "react";
 import {
   Activity, ArrowDownRight, ArrowRight, Bot, Boxes, Check, CheckCircle2,
   ChevronRight, CircleHelp, GitBranch, KeyRound, LayoutDashboard,
@@ -8,6 +8,12 @@ import {
 import { api, getAppKey, saveAppKey, type Agent, type Metrics, type Provider, type Run } from "./api";
 
 type Tab = "overview" | "providers" | "workflow" | "runs";
+type DiagramPosition = { x: number; y: number };
+const DIAGRAM_NODE_WIDTH = 360;
+const DIAGRAM_NODE_ANCHOR_Y = 170;
+const DIAGRAM_START_X = 110;
+const DIAGRAM_START_Y = 230;
+const DIAGRAM_STEP_X = 570;
 const emptyMetrics: Metrics = { providers: 0, configured_providers: 0, agents: 0, runs: 0 };
 
 function Status({ good, children }: { good: boolean; children: ReactNode }) {
@@ -337,6 +343,20 @@ function WorkflowPage({ agents, providers, workflowIds, setWorkflowIds, onSaveKe
   const [providerKey, setProviderKey] = useState("");
   const [savingProviderKey, setSavingProviderKey] = useState(false);
   const [providerKeyError, setProviderKeyError] = useState("");
+  const [nodePositions, setNodePositions] = useState<Record<string, DiagramPosition>>(() => {
+    try {
+      const stored = JSON.parse(window.localStorage.getItem("ai-ecosystem-workflow-positions") ?? "{}");
+      if (!stored || typeof stored !== "object" || Array.isArray(stored)) return {};
+      return Object.fromEntries(
+        Object.entries(stored).filter((entry): entry is [string, DiagramPosition] => {
+          const value = entry[1] as Partial<DiagramPosition> | undefined;
+          return !!value && Number.isFinite(value.x) && Number.isFinite(value.y);
+        })
+      );
+    } catch { return {}; }
+  });
+  const boardRef = useRef<HTMLDivElement | null>(null);
+  const activeNodeDrag = useRef<{ agentId: string; pointerId: number; offsetX: number; offsetY: number } | null>(null);
 
   const agentById = useMemo(() => new Map<string, Agent>(agents.map(agent => [agent.id, agent] as const)), [agents]);
   const providerFor = (agent: Agent) => providers.find(provider => provider.provider_type === agent.model.split("/", 1)[0]);
@@ -346,13 +366,28 @@ function WorkflowPage({ agents, providers, workflowIds, setWorkflowIds, onSaveKe
       && (provider.has_api_key || provider.provider_type === "ollama");
   };
   const workflowAgents = workflowIds.map(id => agentById.get(id)).filter((agent): agent is Agent => !!agent);
+  const positionFor = (agentId: string, index: number): DiagramPosition =>
+    nodePositions[agentId] ?? { x: DIAGRAM_START_X + index * DIAGRAM_STEP_X, y: DIAGRAM_START_Y };
+  const diagramSize = useMemo(() => {
+    const positions = workflowAgents.map((agent, index) => positionFor(agent.id, index));
+    const maxX = positions.reduce((value, point) => Math.max(value, point.x + DIAGRAM_NODE_WIDTH + 180), 0);
+    const maxY = positions.reduce((value, point) => Math.max(value, point.y + 540), 0);
+    return { width: Math.max(1500, maxX + 80), height: Math.max(820, maxY + 80) };
+  }, [workflowAgents, nodePositions]);
   const rootNode = workflowAgents[0];
   const hasValidRoot = rootNode?.node_type === "question" && !!rootNode.user_question?.trim();
   const workflowReady = hasValidRoot && workflowAgents.every(isReady);
 
   useEffect(() => {
     setWorkflowIds(current => current.filter(id => agentById.has(id)));
+    setNodePositions(current => Object.fromEntries(Object.entries(current).filter(([id]) => agentById.has(id))));
   }, [agentById]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem("ai-ecosystem-workflow-positions", JSON.stringify(nodePositions));
+    } catch { /* Storage may be unavailable in private browsing. */ }
+  }, [nodePositions]);
 
   const openNew = (type: "question" | "specialist" = "question") => {
     setEditingId(null);
@@ -420,55 +455,56 @@ function WorkflowPage({ agents, providers, workflowIds, setWorkflowIds, onSaveKe
     setWorkflowIds([...workflowIds, agentId]);
   };
 
-  const insertAt = (agentId: string, requestedIndex: number) => {
-    const agent = agentById.get(agentId);
-    if (!agent) return;
-    setCanvasError("");
-    if (!isReady(agent)) {
-      setCanvasError("This agent is paused or its provider needs configuration.");
-      return;
-    }
-    if (!workflowIds.includes(agentId) && workflowIds.length >= 12) {
-      setCanvasError("A workflow can contain at most 12 boxes, including its question/start box.");
-      return;
-    }
-    if (agent.node_type === "question") {
-      const otherQuestion = workflowIds
-        .filter(id => id !== agentId)
-        .map(id => agentById.get(id))
-        .some(item => item?.node_type === "question");
-      if (otherQuestion) {
-        setCanvasError("A workflow can have only one question node.");
-        return;
-      }
-      setWorkflowIds([agentId, ...workflowIds.filter(id => id !== agentId)]);
-      return;
-    }
-    const oldIndex = workflowIds.indexOf(agentId);
-    const next = workflowIds.filter(id => id !== agentId);
-    const rootIndex = next.findIndex(id => agentById.get(id)?.node_type === "question");
-    const minimumIndex = rootIndex >= 0 ? rootIndex + 1 : 0;
-    let target = requestedIndex;
-    if (oldIndex >= 0 && oldIndex < requestedIndex) target -= 1;
-    target = Math.max(minimumIndex, Math.min(target, next.length));
-    next.splice(target, 0, agentId);
-    setWorkflowIds(next);
-  };
-
   const handleDragStart = (event: DragEvent<HTMLElement>, agentId: string) => {
     event.dataTransfer.setData("text/plain", agentId);
-    event.dataTransfer.effectAllowed = "move";
+    event.dataTransfer.effectAllowed = "copy";
   };
   const allowDrop = (event: DragEvent<HTMLElement>) => {
     event.preventDefault();
-    event.dataTransfer.dropEffect = "move";
+    event.dataTransfer.dropEffect = "copy";
   };
-  const handleDrop = (event: DragEvent<HTMLElement>, index: number) => {
+  const handleCanvasDrop = (event: DragEvent<HTMLDivElement>) => {
     event.preventDefault();
-    event.stopPropagation();
     const agentId = event.dataTransfer.getData("text/plain");
-    if (agentId) insertAt(agentId, index);
+    if (!agentId || !boardRef.current) return;
+    const bounds = boardRef.current.getBoundingClientRect();
+    const position = {
+      x: Math.max(24, event.clientX - bounds.left - DIAGRAM_NODE_WIDTH / 2),
+      y: Math.max(24, event.clientY - bounds.top - 145),
+    };
+    setNodePositions(current => ({ ...current, [agentId]: position }));
+    if (!workflowIds.includes(agentId)) addToWorkflow(agentId);
   };
+  const startNodeMove = (event: ReactPointerEvent<HTMLElement>, agentId: string, index: number) => {
+    if (event.button !== 0 || (event.target as HTMLElement).closest("button")) return;
+    if (!boardRef.current) return;
+    const bounds = boardRef.current.getBoundingClientRect();
+    const position = positionFor(agentId, index);
+    activeNodeDrag.current = {
+      agentId,
+      pointerId: event.pointerId,
+      offsetX: event.clientX - bounds.left - position.x,
+      offsetY: event.clientY - bounds.top - position.y,
+    };
+    event.currentTarget.setPointerCapture(event.pointerId);
+    event.preventDefault();
+  };
+  const moveNode = (event: ReactPointerEvent<HTMLElement>) => {
+    const drag = activeNodeDrag.current;
+    if (!drag || drag.pointerId !== event.pointerId || !boardRef.current) return;
+    const bounds = boardRef.current.getBoundingClientRect();
+    setNodePositions(current => ({
+      ...current,
+      [drag.agentId]: {
+        x: Math.max(24, event.clientX - bounds.left - drag.offsetX),
+        y: Math.max(24, event.clientY - bounds.top - drag.offsetY),
+      },
+    }));
+  };
+  const stopNodeMove = (event: ReactPointerEvent<HTMLElement>) => {
+    if (activeNodeDrag.current?.pointerId === event.pointerId) activeNodeDrag.current = null;
+  };
+  const resetDiagramLayout = () => setNodePositions({});
 
   const submitAgent = async (event: FormEvent) => {
     event.preventDefault();
@@ -610,41 +646,64 @@ function WorkflowPage({ agents, providers, workflowIds, setWorkflowIds, onSaveKe
 
     <div className="workflow-builder-layout">
       <section className="panel workflow-canvas-panel">
-        <div className="panel-heading"><div><div className="eyebrow">01 / WORKFLOW DIAGRAM</div><h2>Connected workflow</h2></div><span className="count-bubble">{workflowIds.length} / 12</span></div>
-        <p className="panel-description">Build the workflow as a visual chain. Each connector passes the previous box's answer and working context—including inherited notes and retrieved research—to the next box. Drag specialist cards or drop an agent into an insertion point.</p>
+        <div className="panel-heading"><div><div className="eyebrow">01 / WORKFLOW DIAGRAM</div><h2>Connected workflow</h2></div><div className="workflow-board-actions"><span className="count-bubble">{workflowIds.length} / 12</span><button type="button" className="button button-secondary button-small" onClick={resetDiagramLayout}>Reset layout</button></div></div>
+        <p className="panel-description">Arrange your agents on the grid. Move any box to shape the diagram; arrows show execution order and carry each previous answer together with its working context.</p>
         {canvasError && <div className="alert alert-warning"><CircleHelp size={16} />{canvasError}</div>}
-        <div className="workflow-canvas">
-          {!workflowAgents.length && <div className="workflow-empty" onDragOver={allowDrop} onDrop={event => handleDrop(event, 0)}><Bot size={30} /><strong>Your workflow diagram starts here</strong><span>Drop a question / start box onto this canvas, or create one below.</span></div>}
-          {workflowAgents.map((agent, index) => <div className="workflow-stage" key={agent.id}>
-            {index > 0 && <div className="workflow-drop-slot" onDragOver={allowDrop} onDrop={event => handleDrop(event, index)}><span>Drop to insert</span></div>}
-            {index > 0 && <div className="workflow-arrow"><ArrowRight size={27} /><span>Answer + context</span></div>}
-            <article className={"workflow-node " + (agent.node_type === "question" ? "workflow-node-question" : "workflow-node-specialist") + (!isReady(agent) ? " workflow-node-unready" : "")}
-              draggable={agent.node_type !== "question"}
-              onDragStart={event => handleDragStart(event, agent.id)}
-              onDragOver={agent.node_type === "question" ? undefined : allowDrop}
-              onDrop={agent.node_type === "question" ? undefined : event => handleDrop(event, index)}
-            >
-              <div className="workflow-node-top"><span className="workflow-node-index">{String(index + 1).padStart(2, "0")}</span><span className="workflow-node-type">{agent.node_type === "question" ? "QUESTION / START" : "SPECIALIST"}</span><Status good={isReady(agent)}>{isReady(agent) ? "Ready" : "Needs setup"}</Status></div>
-              <div className="workflow-node-title"><Bot size={18} /><div><strong>{agent.name}</strong><span>{agent.role}</span></div><div className="workflow-node-actions"><button type="button" className="text-button" onClick={() => openEdit(agent)}>Edit</button><button type="button" className="icon-button danger" title="Remove from workflow" onClick={() => setWorkflowIds(current => current.filter(id => id !== agent.id))}><X size={15} /></button></div></div>
-              {agent.description && <p>{agent.description}</p>}
-              <div className="workflow-node-meta"><span>{providerFor(agent)?.name ?? agent.model.split("/", 1)[0]}</span><code>{agent.model.split("/").slice(1).join("/")}</code><span>{agent.web_research_enabled ? "Search · up to " + agent.max_research_searches + "x" : "Search disabled"}</span></div>
-              {agent.node_type === "question" && <div className="workflow-user-question"><small>USER QUESTION</small><p>{agent.user_question}</p><span>This is the workflow source; it cannot receive an incoming arrow.</span></div>}
-              {agent.node_type === "specialist" && <div className="workflow-node-foot"><span>Drag to reposition</span>{agent.web_research_enabled && <span>Independent research</span>}</div>}
-            </article>
-          </div>)}
-          {!!workflowAgents.length && workflowAgents.every(agent => agent.node_type !== "question") && <div className="workflow-missing-root"><strong>Starting question required</strong><span>Add a question / start box. It will be pinned before these specialists.</span></div>}
-          {!!workflowAgents.length && <div className="workflow-drop-slot workflow-drop-end" onDragOver={allowDrop} onDrop={event => handleDrop(event, workflowIds.length)}><span>＋</span><small>Drop to add next</small></div>}
+        <div className="workflow-canvas-viewport" onDragOver={allowDrop} onDrop={handleCanvasDrop}>
+          <div className="workflow-canvas-board" ref={boardRef} style={{ width: diagramSize.width, height: diagramSize.height }}>
+            {workflowAgents.length > 1 && <svg className="workflow-connectors" width={diagramSize.width} height={diagramSize.height} viewBox={`0 0 ${diagramSize.width} ${diagramSize.height}`} aria-hidden="true">
+              <defs><marker id="workflow-arrowhead" markerWidth="12" markerHeight="12" refX="9" refY="6" orient="auto" markerUnits="userSpaceOnUse"><path d="M 1 1 L 10 6 L 1 11 z" fill="#a7baff" /></marker></defs>
+              {workflowAgents.slice(0, -1).map((agent, index) => {
+                const from = positionFor(agent.id, index);
+                const to = positionFor(workflowAgents[index + 1].id, index + 1);
+                const forward = to.x >= from.x;
+                const startX = forward ? from.x + DIAGRAM_NODE_WIDTH : from.x;
+                const endX = forward ? to.x : to.x + DIAGRAM_NODE_WIDTH;
+                const startY = from.y + DIAGRAM_NODE_ANCHOR_Y;
+                const endY = to.y + DIAGRAM_NODE_ANCHOR_Y;
+                const distance = Math.max(72, Math.abs(endX - startX) * 0.42);
+                const direction = forward ? 1 : -1;
+                return <g key={agent.id}>
+                  <path d={`M ${startX} ${startY} C ${startX + distance * direction} ${startY}, ${endX - distance * direction} ${endY}, ${endX} ${endY}`} fill="none" stroke="#91a8e8" strokeWidth="2" strokeOpacity=".9" markerEnd="url(#workflow-arrowhead)" />
+                  <text x={(startX + endX) / 2} y={(startY + endY) / 2 - 13} textAnchor="middle" className="workflow-connector-label">ANSWER + CONTEXT</text>
+                </g>;
+              })}
+            </svg>}
+            {!workflowAgents.length && <div className="workflow-empty"><Bot size={32} /><strong>Your diagram starts here</strong><span>Drag a question / start box from the library onto this grid.</span></div>}
+            {workflowAgents.map((agent, index) => {
+              const position = positionFor(agent.id, index);
+              return <article key={agent.id}
+                className={"workflow-node workflow-diagram-node " + (agent.node_type === "question" ? "workflow-node-question" : "workflow-node-specialist") + (!isReady(agent) ? " workflow-node-unready" : "")}
+                style={{ left: position.x, top: position.y }}
+                onPointerDown={event => startNodeMove(event, agent.id, index)}
+                onPointerMove={moveNode}
+                onPointerUp={stopNodeMove}
+                onPointerCancel={stopNodeMove}>
+                <div className="workflow-node-top">
+                  <span className="workflow-node-index">{String(index + 1).padStart(2, "0")}</span>
+                  <span className="workflow-node-type">{agent.node_type === "question" ? "QUESTION / START · SOURCE" : "SPECIALIST"}</span>
+                  <Status good={isReady(agent)}>{isReady(agent) ? "Ready" : "Needs setup"}</Status>
+                </div>
+                <div className="workflow-node-title"><Bot size={19} /><div><strong>{agent.name}</strong><span>{agent.role}</span></div><div className="workflow-node-actions"><button type="button" className="text-button" onClick={() => openEdit(agent)}>Edit</button><button type="button" className="icon-button danger" title="Remove from workflow" onClick={() => setWorkflowIds(current => current.filter(id => id !== agent.id))}><X size={15} /></button></div></div>
+                {agent.description && <p>{agent.description}</p>}
+                <div className="workflow-node-meta"><span>{providerFor(agent)?.name ?? agent.model.split("/")[0]}</span><code>{agent.model.split("/").slice(1).join("/")}</code><span>{agent.web_research_enabled ? "Search · up to " + agent.max_research_searches + "x" : "Search disabled"}</span></div>
+                {agent.node_type === "question" && <div className="workflow-user-question"><small>USER QUESTION</small><p>{agent.user_question}</p><span>Source node · cannot receive an incoming arrow</span></div>}
+                <div className="workflow-node-foot"><span>Drag this box to move it</span>{agent.web_research_enabled && <span>Independent research</span>}</div>
+              </article>;
+            })}
+            {!!workflowAgents.length && workflowAgents.every(agent => agent.node_type !== "question") && <div className="workflow-missing-root"><strong>Starting question required</strong><span>Add a question / start box from the library. It becomes the workflow source.</span></div>}
+          </div>
         </div>
         <div className="workflow-run-footer">
           <div><label className="field-label">Maximum output tokens</label><select value={maxTokens} onChange={event => setMaxTokens(Number(event.target.value))}><option value={512}>512</option><option value={1200}>1,200</option><option value={2048}>2,048</option><option value={4096}>4,096</option></select></div>
           <button type="button" className="button button-primary run-button" disabled={running || !workflowReady} onClick={() => void launchWorkflow()}>{running ? <><LoaderCircle className="spin" size={17} /> Running workflow…</> : <><Zap size={17} /> Run workflow <ArrowRight size={16} /></>}</button>
         </div>
-        <small className="privacy-note"><ShieldCheck size={13} /> Each box has its own search budget. Retrieved sources travel with the answer-and-context handoff to downstream agents.</small>
+        <small className="privacy-note"><ShieldCheck size={13} /> Move boxes freely on the grid. Arrows preserve execution order and pass answers with working context to downstream agents.</small>
       </section>
 
       <aside className="panel workflow-library">
         <div className="panel-heading"><div><div className="eyebrow">02 / AGENT LIBRARY</div><h2>Available boxes</h2></div><span className="count-bubble">{agents.length}</span></div>
-        <p className="panel-description">Available agents. Drag a card into any insertion point above, or add it to the end of the diagram. The question box always stays first.</p>
+        <p className="panel-description">Drag an agent card onto the grid to place it, or use Add to append it to the workflow. Move the boxes freely; arrows preserve their execution order.</p>
         <div className="workflow-library-create-actions">
           <button type="button" className="button button-primary button-small workflow-create-button" onClick={() => openNew("question")}><Plus size={14} /> Create question / start box</button>
           <button type="button" className="button button-secondary button-small workflow-create-button" onClick={() => openNew("specialist")}><Plus size={14} /> Create specialist box</button>
