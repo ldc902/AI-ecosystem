@@ -32,6 +32,44 @@ def test_model_identifier_allows_slashes_inside_the_upstream_model_id():
     assert model_id == "openai/gpt-oss-120b"
 
 
+
+def test_agent_research_profile_has_independent_defaults_and_limits():
+    agent = AgentCreate(
+        name="Market analyst",
+        role="Market research",
+        model="openai/gpt-4.1-mini",
+        system_prompt="You are a careful market analyst.",
+    )
+    assert agent.web_research_enabled is True
+    assert agent.max_research_searches == 2
+    assert agent.research_instructions == ""
+
+    customized = AgentCreate(
+        name="Risk analyst",
+        role="Risk",
+        model="openai/gpt-4.1-mini",
+        system_prompt="You investigate operational and regulatory risks.",
+        web_research_enabled=False,
+        max_research_searches=4,
+        research_instructions="Prioritize regulators and primary legal materials.",
+    )
+    assert customized.web_research_enabled is False
+    assert customized.max_research_searches == 4
+    assert customized.research_instructions.startswith("Prioritize")
+
+
+def test_agent_research_search_budget_is_bounded():
+    with pytest.raises(ValidationError):
+        AgentCreate(
+            name="Analyst",
+            role="Research",
+            model="openai/gpt-4.1-mini",
+            system_prompt="You are a careful analyst.",
+            max_research_searches=5,
+        )
+    with pytest.raises(ValidationError):
+        AgentUpdate(max_research_searches=0)
+
 def test_update_rejects_null_for_required_database_fields():
     with pytest.raises(ValidationError):
         AgentUpdate(name=None)
