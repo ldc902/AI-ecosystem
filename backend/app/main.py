@@ -336,23 +336,9 @@ async def save_workflow_diagram(
             detail="The saved diagram contains an agent that no longer exists.",
         )
 
-    question_ids = {
-        agent.id for agent in selected_agents if agent.node_type == "question"
-    }
-    if len(question_ids) > 1:
-        raise HTTPException(
-            status_code=400,
-            detail="A diagram can contain only one question/start box.",
-        )
-
     outgoing: dict[str, list[str]] = {agent_id: [] for agent_id in payload.node_ids}
     indegree: dict[str, int] = {agent_id: 0 for agent_id in payload.node_ids}
     for connection in payload.connections:
-        if agent_by_id[connection.target_id].node_type == "question":
-            raise HTTPException(
-                status_code=400,
-                detail="The question/start box cannot receive an incoming arrow.",
-            )
         outgoing[connection.source_id].append(connection.target_id)
         indegree[connection.target_id] += 1
 
@@ -423,11 +409,6 @@ async def update_agent(
         raise HTTPException(status_code=404, detail="Agent not found.")
 
     changes = payload.model_dump(exclude_unset=True)
-    # Keep the two workflow box types mutually exclusive even for direct API
-    # updates that switch an existing question box into a specialist box.
-    if changes.get("node_type") == "specialist":
-        changes.setdefault("user_question", None)
-        changes.setdefault("research_instructions", "")
     if "model" in changes:
         await require_provider_for_model(changes["model"], session)
     for field, value in changes.items():
