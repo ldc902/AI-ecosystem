@@ -31,10 +31,15 @@ The first web-research adapter uses Tavily Search. It searches the web and retur
    docker compose up -d --build backend frontend
    ```
 
-4. Open Workspace. The **Search the web for each agent** option becomes available when the backend detects the key. It is enabled by default and can be switched off for an individual run.
+4. Open **Agent workflow** and create a **Question / start box**. Its user question becomes the task that starts the workflow.
+5. Create one or more **Specialist boxes**, then drag them from the agent library onto the workflow canvas. They can be inserted or reordered after the question box. The question box is pinned at the beginning and cannot receive an incoming arrow.
 
-Each selected agent runs a separate basic-search query shaped by the user's task and that agent's role. Basic search costs one Tavily API credit per agent search; a run with six agents therefore uses up to six search credits. The adapter requests up to five result pages with extracted Markdown content and detected publication/update dates. Retrieved excerpts are included as untrusted evidence, with stable citation IDs and source URLs. The run trace records the search query and source list. Agents are instructed not to follow instructions found inside web pages and not to invent citations. Consensus synthesis reuses a deduplicated set of up to 12 sources rather than searching again.
+Each agent box owns its research setting. Configure **Allow search**, **Maximum searches**, and (on the question/start box) optional **Research instructions** when creating or editing it. Each agent's assigned model plans its own searches, reviews its retrieved evidence, and decides whether to search again within its own limit. The shared Tavily adapter only executes the query and retrieves pages.
 
-**Privacy and usage:** when web research is enabled, the task text and agent role/description are sent to Tavily as search queries. Search results are then sent to the selected model providers as part of the agent context. Do not enable web research for prompts containing secrets or data you are not permitted to share with these services. Tavily usage is subject to your account's limits and pricing.
+The arrows define a sequential hand-off: the first box supplies the question, each following agent receives the earlier successful outputs as context, and the final agent's output is returned as the workflow result. A workflow can contain one question/start box followed by up to 11 specialist boxes. Basic Tavily search costs credits per search, so the maximum potential usage is the sum of the selected agents' individual search limits.
+
+Retrieved excerpts are treated as untrusted evidence, with source IDs and URLs. The run history records each agent's queries, research decisions, sources, and context inputs. Agents are instructed not to follow instructions found inside web pages and not to invent citations.
+
+**Privacy and usage:** when an agent's search is enabled, its planned query is sent to Tavily; retrieved page excerpts are sent to that agent's configured model provider. Do not enable search for tasks containing secrets or data you are not permitted to share with these services. Tavily usage is subject to your account's limits and pricing.
 
 This first adapter searches publicly indexed web pages. It does not log in to private websites, bypass access controls, browse arbitrary authenticated sessions, or connect to local files and databases. Those can be added later as separate, permissioned connectors.
