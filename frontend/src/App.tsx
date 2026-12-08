@@ -130,7 +130,7 @@ function AgentCard({ agent, providerName, onToggle, onDelete, onEdit }: {
   return <div className="agent-card">
     <div className="agent-card-top"><div className="agent-avatar"><Bot size={20} /></div><Status good={agent.enabled}>{agent.enabled ? "Active" : "Paused"}</Status></div>
     <h3>{agent.name}</h3><div className="agent-role">{agent.role}</div><p>{agent.description || "No description added yet."}</p>
-    <div className="model-chip"><Cpu size={13} /><span><small>PROVIDER</small><strong>{providerName ?? providerPrefix} ({providerPrefix})</strong></span><span><small>MODEL ID</small><strong>{modelId}</strong></span></div><div className="agent-research-meta">{agent.web_research_enabled ? ` + "`Independent research · up to ${agent.max_research_searches ?? 2} searches`" + ` : "Web research disabled for this agent"}</div>
+    <div className="model-chip"><Cpu size={13} /><span><small>PROVIDER</small><strong>{providerName ?? providerPrefix} ({providerPrefix})</strong></span><span><small>MODEL ID</small><strong>{modelId}</strong></span></div><div className="agent-research-meta">{agent.web_research_enabled ? "Independent research · up to " + (agent.max_research_searches ?? 2) + " searches" : "Web research disabled for this agent"}</div>
     <div className="agent-card-foot"><div className="agent-card-actions"><button className="text-button" onClick={() => onEdit(agent)}>Edit</button><button className="text-button" onClick={() => onToggle(agent)}>{agent.enabled ? "Pause agent" : "Enable agent"}</button></div><button className="icon-button danger" onClick={() => onDelete(agent.id)} aria-label="Delete agent"><Trash2 size={16} /></button></div>
   </div>;
 }
