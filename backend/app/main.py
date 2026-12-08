@@ -56,6 +56,11 @@ DEFAULT_PROVIDERS = [
     ("meta_llama", "Meta Llama", None),
     ("together_ai", "Together AI", "https://api.together.xyz/v1"),
     ("anthropic", "Anthropic", "https://api.anthropic.com"),
+    # Service-only credentials enable agent tools; these prefixes are filtered
+    # from the language-model selector in the workflow editor.
+    ("github", "GitHub repository publishing", "https://api.github.com"),
+    ("fal", "fal.ai video generation", "https://queue.fal.run"),
+    ("resend", "Resend email delivery", "https://api.resend.com"),
 ]
 
 orchestrator = AgentOrchestrator()
