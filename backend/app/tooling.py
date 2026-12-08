@@ -228,6 +228,14 @@ def mcp_write_matches_task(query: str, operation: dict[str, Any]) -> bool:
         group for group, verbs in action_groups.items()
         if any(is_direct_action_request(verb) for verb in verbs)
     }
+    # Treat the common imperative "make/create a commit" as publish intent too.
+    # The matcher otherwise classifies "make" as a local create action and can
+    # miss the remote publisher tool, whose leading action is "publish".
+    if (
+        re.search(r"\\b(?:make|create)\\s+(?:a\\s+)?commit\\b", task)
+        and (is_direct_action_request("make") or is_direct_action_request("create"))
+    ):
+        task_actions.update({"publish", "commit"})
     if is_email_imperative:
         task_actions.add("send")
     tool_name_tokens = re.findall(r"[a-z0-9]+", name)

@@ -10,6 +10,7 @@ from app.tooling import (
     build_agent_tool_catalog,
     execute_openapi_operation,
     fetch_openapi_document,
+    mcp_write_matches_task,
     validate_openapi_spec,
 )
 
@@ -357,3 +358,18 @@ def test_openapi_binary_media_response_respects_size_limit(monkeypatch):
     assert result["truncated"] is True
     assert "media_content" not in result
     assert "too large" in result["body"]
+
+def test_make_a_commit_on_named_github_repository_matches_publish_intent():
+    publisher = {
+        "name": "publish_workspace_product_to_github",
+        "description": "Publish a workspace product to GitHub.",
+    }
+    exact_request = (
+        "Inspect https://github.com/acme/widget. "
+        "Please make a commit on the repository."
+    )
+    explanatory_question = "Explain how to make a commit on a GitHub repository."
+
+    assert mcp_write_matches_task(exact_request, publisher) is True
+    assert mcp_write_matches_task(explanatory_question, publisher) is False
+
