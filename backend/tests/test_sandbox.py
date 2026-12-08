@@ -20,6 +20,7 @@ SPEC.loader.exec_module(runner)
 
 def test_product_check_intent_requires_action_and_software_context():
     assert product_check_matches_task("Create a website for a local bakery.")
+    assert product_check_matches_task("Make a simple website for a local bakery.")
     assert product_check_matches_task("Build and test the mobile app.")
     assert product_check_matches_task("Compile the Python project.")
     assert product_check_matches_task("Run the JavaScript game.")
