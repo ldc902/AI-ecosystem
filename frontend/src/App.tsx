@@ -472,7 +472,7 @@ function WorkspacePage({ agents, providers, webSearchConfigured, onRun }: {
           ? "Each selected agent uses its own model to plan searches, inspect the evidence, and decide whether to search again. Each agent follows its individual research profile and search limit."
           : "Web search is not configured. Add TAVILY_API_KEY to the root .env file and restart the backend to enable automatic research."}</span>
         <small>{webSearchConfigured
-          ? "The Tavily connector is shared plumbing only. Search decisions, query history, evidence review, and search budgets are per-agent. Every search uses provider credits; a six-agent run at the default two-search limit can make up to 12 searches. Do not use with confidential prompts."
+          ? "The Tavily connector is shared plumbing only. Search decisions, query history, evidence review, and search budgets are per-agent. Every search uses provider credits; a 12-agent run at the default two-search limit can make up to 24 searches. Do not use with confidential prompts."
           : "Agents can still run without web research, using the task and any earlier agent outputs."}</small>
       </div>
       <label className="web-search-toggle">
