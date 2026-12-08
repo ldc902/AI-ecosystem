@@ -37,7 +37,8 @@ from app.schemas import (
     WorkflowDiagramOut,
     WorkflowDiagramUpdate,
     WorkspaceProductDetailOut,
-    WorkspaceProductSummaryOut,\n    WorkspaceAssetSummaryOut,\n    WorkspaceAssetSummaryOut,
+    WorkspaceProductSummaryOut,
+    WorkspaceAssetSummaryOut,
 )
 from app.security import constant_time_equal, decrypt_secret, encrypt_secret
 from app.tooling import execute_openapi_operation, fetch_openapi_document, validate_openapi_spec
