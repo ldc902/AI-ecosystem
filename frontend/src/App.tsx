@@ -403,6 +403,10 @@ function WorkflowPage({ agents, providers, workflowIds, setWorkflowIds, onSaveKe
     }
     setWorkflowIds(current => {
       if (current.includes(agentId)) return current;
+      if (current.length >= 12) {
+        setCanvasError("A workflow can contain at most 12 boxes, including its question/start box.");
+        return current;
+      }
       if (agent.node_type === "question") {
         const existingQuestion = current.map(id => agentById.get(id)).find(item => item?.node_type === "question");
         if (existingQuestion) {
@@ -424,6 +428,10 @@ function WorkflowPage({ agents, providers, workflowIds, setWorkflowIds, onSaveKe
       return;
     }
     setWorkflowIds(current => {
+      if (!current.includes(agentId) && current.length >= 12) {
+        setCanvasError("A workflow can contain at most 12 boxes, including its question/start box.");
+        return current;
+      }
       if (agent.node_type === "question") {
         const otherQuestion = current
           .filter(id => id !== agentId)
@@ -475,6 +483,11 @@ function WorkflowPage({ agents, providers, workflowIds, setWorkflowIds, onSaveKe
       }
       if (nodeType === "question" && userQuestion.trim().length < 2) {
         throw new Error("Enter the user question for the starting node.");
+      }
+      const currentHasQuestion = workflowIds.some(id => agentById.get(id)?.node_type === "question");
+      const addingWillIncreaseWorkflow = nodeType === "specialist" || !currentHasQuestion;
+      if (!editingId && addingWillIncreaseWorkflow && workflowIds.length >= 12) {
+        throw new Error("A workflow can contain at most 12 boxes, including its question/start box.");
       }
       const model = providerType + "/" + normalizedModelId;
       const existingAgent = editingId ? agentById.get(editingId) : undefined;
