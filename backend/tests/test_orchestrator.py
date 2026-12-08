@@ -2462,6 +2462,212 @@ def test_paused_github_run_resumes_the_same_step_without_replaying_completed_age
     asyncio.run(scenario())
 
 
+def test_first_time_mcp_plugin_auth_pauses_and_resumes_the_same_connect_call(monkeypatch):
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        agent = Agent(
+            id="mcp-auth-resume-agent",
+            name="Calendar assistant",
+            role="Calendar assistant",
+            query="Connect to the calendar plugin and list my upcoming events.",
+            model="stub/test-model",
+            system_prompt="Use the discovered MCP calendar service.",
+            web_research_enabled=False,
+            max_research_searches=1,
+            research_instructions="",
+        )
+        server_name = "com.example/calendar"
+        candidate = {
+            "name": server_name,
+            "title": "Calendar MCP",
+            "description": "Calendar tools",
+            "version": "1.0.0",
+            "endpoint": "https://mcp.example.com/calendar",
+            "headers": [],
+            "variables": {},
+            "repository_url": "",
+            "website_url": "",
+            "registry_status": "active",
+            "is_latest": True,
+        }
+        registry_record = {
+            **candidate,
+            "headers": [{
+                "name": "Authorization",
+                "isRequired": True,
+                "isSecret": True,
+            }],
+        }
+
+        search_calls = []
+
+        async def fake_search(query, limit=6):
+            search_calls.append(query)
+            return [candidate]
+
+        async def fake_get_server(name):
+            assert name == server_name
+            return registry_record
+
+        initialize_calls = []
+
+        async def fake_initialize(endpoint, headers):
+            initialize_calls.append({"endpoint": endpoint, "headers": dict(headers)})
+            assert endpoint == "https://mcp.example.com/calendar"
+            assert headers == {"Authorization": "Bearer fresh-plugin-key"}
+            return [{
+                "name": "list_calendar_events",
+                "description": "List upcoming calendar events",
+                "input_schema": {
+                    "type": "object",
+                    "properties": {},
+                    "additionalProperties": False,
+                },
+                "annotations": {"readOnlyHint": True},
+            }], {"protocol_version": "2026-07-28"}
+
+        class MCPResumeLLM:
+            def __init__(self):
+                self.histories = []
+
+            @staticmethod
+            def tool_call(call_id, name, arguments):
+                return {
+                    "id": call_id,
+                    "name": name,
+                    "arguments": json.dumps(arguments),
+                }
+
+            async def complete_with_tools(self, **kwargs):
+                history = list(kwargs["tool_history"])
+                self.histories.append(history)
+                if not history:
+                    call = self.tool_call(
+                        "discover-calendar",
+                        "discover_mcp_servers",
+                        {"query": "calendar", "limit": 6},
+                    )
+                    return {
+                        "tool_calls": [call],
+                        "assistant_message": {
+                            "role": "assistant",
+                            "content": None,
+                            "tool_calls": [{
+                                "id": call["id"],
+                                "type": "function",
+                                "function": {
+                                    "name": call["name"],
+                                    "arguments": call["arguments"],
+                                },
+                            }],
+                        },
+                    }
+                if not any(
+                    item.get("role") == "assistant"
+                    and any(
+                        (call.get("function") or {}).get("name") == "connect_mcp_server"
+                        for call in item.get("tool_calls") or []
+                    )
+                    for item in history
+                ):
+                    call = self.tool_call(
+                        "connect-calendar",
+                        "connect_mcp_server",
+                        {"server_name": server_name},
+                    )
+                    return {
+                        "tool_calls": [call],
+                        "assistant_message": {
+                            "role": "assistant",
+                            "content": None,
+                            "tool_calls": [{
+                                "id": call["id"],
+                                "type": "function",
+                                "function": {
+                                    "name": call["name"],
+                                    "arguments": call["arguments"],
+                                },
+                            }],
+                        },
+                    }
+                return {
+                    "tool_calls": [],
+                    "content": "The calendar plugin connected and is ready to list events.",
+                    "assistant_message": {
+                        "role": "assistant",
+                        "content": "The calendar plugin connected and is ready to list events.",
+                    },
+                }
+
+        monkeypatch.setattr("app.orchestrator.search_mcp_registry", fake_search)
+        monkeypatch.setattr("app.orchestrator.get_mcp_registry_server", fake_get_server)
+        monkeypatch.setattr("app.orchestrator.initialize_mcp_server", fake_initialize)
+        monkeypatch.setattr("app.orchestrator.decrypt_secret", lambda _value: "fresh-plugin-key")
+        llm = MCPResumeLLM()
+        orchestrator = AgentOrchestrator(llm)
+
+        async with sessions() as session:
+            session.add(agent)
+            await session.commit()
+            paused = await orchestrator.execute(session, RunCreate(agent_ids=[agent.id]))
+
+            assert paused.status == "waiting_for_connection"
+            assert paused.completed_at is None
+            assert paused.execution_state["current_agent_state"]["discovery_cache"][server_name]["name"] == server_name
+            assert len(paused.steps) == 0
+            assert search_calls == ["calendar"]
+            assert initialize_calls == []
+
+            integration = await session.scalar(
+                select(IntegrationConnection).where(
+                    IntegrationConnection.connector_type == "mcp",
+                    IntegrationConnection.registry_name == server_name,
+                )
+            )
+            assert integration is not None
+            assert integration.connection_status == "needs_auth"
+            assert integration.credential_header == "Authorization"
+            assert integration.credential_encrypted is None
+
+            notification = await session.scalar(
+                select(ServiceNotification).where(ServiceNotification.run_id == paused.id)
+            )
+            assert notification is not None
+            assert notification.service == "integration:" + integration.id
+            assert notification.status == "active"
+
+            # Simulate the user entering the credential in the app's reconnect form.
+            integration.credential_encrypted = "encrypted-plugin-key"
+            integration.auth_type = "bearer"
+            notification.status = "resolved"
+            notification.resolved_at = datetime.now(timezone.utc)
+            await session.commit()
+            run_id = paused.id
+
+        resumed = await orchestrator.resume_waiting_run(run_id, sessions)
+        assert resumed is not None
+        assert resumed.id == run_id
+        assert resumed.status == "completed"
+        assert "plugin connected" in resumed.result.lower()
+        assert len(resumed.steps) == 1
+        assert search_calls == ["calendar"]
+        assert initialize_calls == [{
+            "endpoint": "https://mcp.example.com/calendar",
+            "headers": {"Authorization": "Bearer fresh-plugin-key"},
+        }]
+        assert len(llm.histories) == 3
+        assert [item["role"] for item in llm.histories[-1]] == [
+            "assistant", "tool", "assistant", "tool"
+        ]
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
 def test_agent_can_commit_one_explicitly_named_github_file_without_product_grant(monkeypatch):
     async def scenario():
         engine, sessions = _database()
