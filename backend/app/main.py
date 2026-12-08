@@ -840,7 +840,7 @@ async def decide_tool_action(
         import json
         action.result = json.dumps(result, ensure_ascii=False, default=str)[:48_000]
         status_code = int(result.get("status_code", 0) or 0)
-        action.status = "executed" if 200 <= status_code < 400 else "failed"
+        action.status = "executed" if 200 <= status_code < 300 else "failed"
         if action.status == "failed":
             action.error = f"External API returned HTTP {status_code}."
     except Exception as exc:
