@@ -149,6 +149,7 @@ class AgentOrchestrator:
         ) -> str:
             parts: list[str] = [
                 f"Workflow node type: {agent.node_type}",
+                f"Agent maximum output tokens: {agent.max_tokens}",
                 f"Agent research status: {web_search_status or 'No research status recorded.'}",
             ]
             if web_queries:
