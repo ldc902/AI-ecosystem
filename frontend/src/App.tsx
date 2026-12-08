@@ -831,7 +831,7 @@ function Overview ({
           <div className='panel-bottom-link'>
             <span>Agent network</span>
             <strong>
-              {agents.filter(agent => agent.enabled).length} active specialists
+              {agents.filter(agent => agent.enabled).length} active agents
             </strong>
             <button
               className='text-button'
@@ -902,7 +902,7 @@ function Overview ({
         <div>
           <strong>Build your first agent workflow</strong>
           <p>
-            Connect a provider, create specialist agents, then let them
+            Connect a provider, create agents, then let them
             collaborate on a task.
           </p>
         </div>
@@ -2335,7 +2335,7 @@ function WorkflowPage ({
                           aria-label={`Remove arrow from ${
                             agentById.get(edge.source_id)?.name ?? 'source'
                           } to ${
-                            agentById.get(edge.target_id)?.name ?? 'specialist'
+                            agentById.get(edge.target_id)?.name ?? 'agent'
                           }`}
                           onClick={() =>
                             removeConnection(edge.source_id, edge.target_id)
@@ -2557,7 +2557,7 @@ function WorkflowPage ({
                         Maximum searches · {agent.max_research_searches}
                       </span>
                     </div>
-                    <div className='workflow-user-question'>
+                    <div className='workflow-agent-query'>
                       <small>QUERY</small>
                       <p>{agent.query}</p>
                       {agent.research_instructions && (
@@ -2633,7 +2633,7 @@ function WorkflowPage ({
           </div>
           <p className='panel-description'>
             Drag a card onto the grid or add it here. Then draw arrows between
-            the circular ports to choose exactly which specialists receive each
+            the circular ports to choose exactly which agents receive each
             answer + context.
           </p>
           <div className='workflow-library-create-actions'>
