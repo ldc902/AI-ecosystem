@@ -1,10 +1,12 @@
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
+from io import BytesIO
+import re
 from uuid import uuid4
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from sqlalchemy import func, select, text
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -14,7 +16,7 @@ from app.config import settings
 from app.database import SessionLocal, engine, get_session
 from app.models import (
     Agent, AgentIntegrationAccess, AgentToolAction, Base, IntegrationConnection,
-    Provider, RunRecord, WorkflowDiagram,
+    Provider, RunRecord, WorkflowDiagram, WorkspaceProduct,
 )
 from app.orchestrator import AgentOrchestrator
 from app.schemas import (
@@ -33,10 +35,10 @@ from app.schemas import (
     RunCreate,
     RunOut,
     WorkflowDiagramOut,
-    WorkflowDiagramUpdate,
+    WorkflowDiagramUpdate,\n    WorkspaceProductDetailOut,\n    WorkspaceProductSummaryOut,
 )
 from app.security import constant_time_equal, decrypt_secret, encrypt_secret
-from app.tooling import execute_openapi_operation, fetch_openapi_document, validate_openapi_spec
+from app.tooling import execute_openapi_operation, fetch_openapi_document, validate_openapi_spec\nfrom app.products import build_product_archive, validate_product_files
 
 
 DEFAULT_PROVIDERS = [
@@ -529,6 +531,81 @@ async def metrics(session: AsyncSession = Depends(get_session)):
         "runs": runs or 0,
     }
 
+
+
+
+
+
+def workspace_product_output(
+    product: WorkspaceProduct,
+    include_files: bool = False,
+):
+    files = validate_product_files(product.files or {})
+    payload = {
+        "id": product.id,
+        "name": product.name,
+        "description": product.description or "",
+        "file_count": len(files),
+        "file_paths": sorted(files),
+        "created_by_agent_id": product.created_by_agent_id,
+        "created_by_agent_name": product.created_by_agent_name,
+        "run_id": product.run_id,
+        "created_at": product.created_at,
+        "updated_at": product.updated_at,
+    }
+    if include_files:
+        payload["files"] = files
+        return WorkspaceProductDetailOut(**payload)
+    return WorkspaceProductSummaryOut(**payload)
+
+
+@app.get("/api/v1/products", response_model=list[WorkspaceProductSummaryOut])
+async def list_workspace_products(
+    limit: int = 50,
+    session: AsyncSession = Depends(get_session),
+):
+    safe_limit = max(1, min(limit, 100))
+    products = list((await session.scalars(
+        select(WorkspaceProduct).order_by(
+            WorkspaceProduct.updated_at.desc()
+        ).limit(safe_limit)
+    )).all())
+    return [workspace_product_output(product) for product in products]
+
+
+@app.get("/api/v1/products/{product_id}", response_model=WorkspaceProductDetailOut)
+async def get_workspace_product(
+    product_id: str,
+    session: AsyncSession = Depends(get_session),
+):
+    product = await session.get(WorkspaceProduct, product_id)
+    if product is None:
+        raise HTTPException(status_code=404, detail="Product not found.")
+    try:
+        return workspace_product_output(product, include_files=True)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@app.get("/api/v1/products/{product_id}/archive")
+async def download_workspace_product(
+    product_id: str,
+    session: AsyncSession = Depends(get_session),
+):
+    product = await session.get(WorkspaceProduct, product_id)
+    if product is None:
+        raise HTTPException(status_code=404, detail="Product not found.")
+    try:
+        archive = build_product_archive(product.name, product.files or {})
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    filename = re.sub(r"[^A-Za-z0-9._-]+", "-", product.name.strip()).strip("-._") or "product"
+    filename = filename[:80] + ".zip"
+    return StreamingResponse(
+        BytesIO(archive),
+        media_type="application/zip",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
 
 
 def integration_output(
