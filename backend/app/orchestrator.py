@@ -1746,40 +1746,81 @@ class AgentOrchestrator:
                                 path=f"/repos/{public_repository}",
                             )
 
-                tool_call_count = 0
-                generated_image_count = 0
-                sent_email_count = 0
-                generated_video_count = 0
-                generated_video_seconds = 0
+                tool_call_count = int((resume_state or {}).get("tool_call_count", 0))
+                generated_image_count = int((resume_state or {}).get("generated_image_count", 0))
+                sent_email_count = int((resume_state or {}).get("sent_email_count", 0))
+                generated_video_count = int((resume_state or {}).get("generated_video_count", 0))
+                generated_video_seconds = int((resume_state or {}).get("generated_video_seconds", 0))
+                tool_turns_used = int((resume_state or {}).get("tool_turns_used", 0))
+                tool_history: list[dict] = list((resume_state or {}).get("tool_history") or [])
+                pending_tool_calls: list[dict] = list((resume_state or {}).get("pending_tool_calls") or [])
+                pending_tool_calls_counted = int((resume_state or {}).get("pending_tool_calls_counted", 0))
                 output = ""
                 tool_mode_started = False
                 tool_execution_failed = False
                 tool_execution_error = ""
+
+                def build_pause_state(pending_calls: list[dict]) -> dict:
+                    return {
+                        "actual_prompt": actual_prompt,
+                        "context": [[name, contribution] for name, contribution in context],
+                        "web_evidence": [
+                            {
+                                "source_id": source.source_id,
+                                "title": source.title,
+                                "url": source.url,
+                                "content": source.content,
+                                "published_date": source.published_date,
+                                "relevance_score": source.relevance_score,
+                            }
+                            for source in web_evidence
+                        ],
+                        "web_queries": list(web_queries),
+                        "research_notes": list(research_notes),
+                        "web_search_status": web_search_status,
+                        "tool_history": list(tool_history),
+                        "pending_tool_calls": list(pending_calls),
+                        "pending_tool_calls_counted": 1 if pending_calls else 0,
+                        "tool_call_count": tool_call_count,
+                        "tool_turns_used": tool_turns_used,
+                        "generated_image_count": generated_image_count,
+                        "sent_email_count": sent_email_count,
+                        "generated_video_count": generated_video_count,
+                        "generated_video_seconds": generated_video_seconds,
+                    }
                 if available_tools and callable(getattr(self.llm, "complete_with_tools", None)):
                     tool_mode_started = True
-                    tool_history: list[dict] = []
                     try:
-                        for _tool_turn in range(8):
-                            async with self._llm_semaphore:
-                                turn = await self.llm.complete_with_tools(
-                                    agent=agent,
-                                    provider=provider_for(agent),
-                                    prompt=actual_prompt,
-                                    context=context,
-                                    tools=available_tools,
-                                    tool_history=tool_history,
-                                    max_tokens=agent.max_tokens,
-                                    web_evidence=web_evidence or None,
-                                    web_search_status=web_search_status,
-                                )
-                            calls = turn.get("tool_calls") or []
-                            if not calls:
-                                output = str(turn.get("content") or "").strip()
-                                break
+                        while tool_turns_used < 8 or pending_tool_calls:
+                            if pending_tool_calls:
+                                calls = pending_tool_calls
+                                pending_tool_calls = []
+                                already_counted_calls = pending_tool_calls_counted
+                                pending_tool_calls_counted = 0
+                            else:
+                                async with self._llm_semaphore:
+                                    turn = await self.llm.complete_with_tools(
+                                        agent=agent,
+                                        provider=provider_for(agent),
+                                        prompt=actual_prompt,
+                                        context=context,
+                                        tools=available_tools,
+                                        tool_history=tool_history,
+                                        max_tokens=agent.max_tokens,
+                                        web_evidence=web_evidence or None,
+                                        web_search_status=web_search_status,
+                                    )
+                                tool_turns_used += 1
+                                calls = turn.get("tool_calls") or []
+                                already_counted_calls = 0
+                                if not calls:
+                                    output = str(turn.get("content") or "").strip()
+                                    break
+                                tool_history.append(turn["assistant_message"])
 
-                            tool_history.append(turn["assistant_message"])
-                            for call in calls:
-                                tool_call_count += 1
+                            for call_index, call in enumerate(calls):
+                                if call_index >= already_counted_calls:
+                                    tool_call_count += 1
                                 tool_name = str(call.get("name") or "")
                                 tool_result: dict[str, Any]
                                 if tool_call_count > 12:
