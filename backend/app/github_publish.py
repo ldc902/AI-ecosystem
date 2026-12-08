@@ -121,7 +121,7 @@ def _validate_repository(value: str) -> tuple[str, str]:
         raise ValueError("Use an explicit GitHub repository in owner/repository format.")
     owner, name = repository.split("/", 1)
     if owner in {".", ".."} or name in {".", ".."}:
-        raise ValueError("The GitHub owner and repository must be valid names.")
+        raise ValueError("Use an explicit GitHub repository in owner/repository format.")
     return owner, name
 
 
@@ -130,7 +130,7 @@ def _validate_branch_component(value: str) -> str:
     if (
         not branch
         or not BRANCH_PATTERN.fullmatch(branch)
-        or branch.startswith("/")
+        or branch.startswith(("/", "refs/", "heads/"))
         or branch.endswith("/")
         or ".." in branch
         or "@{" in branch
