@@ -49,6 +49,8 @@ def test_agent_research_profile_has_independent_defaults_and_limits():
         role="Risk",
         model="openai/gpt-4.1-mini",
         system_prompt="You investigate operational and regulatory risks.",
+        node_type="question",
+        user_question="Assess the risks facing the company.",
         web_research_enabled=False,
         max_research_searches=4,
         research_instructions="Prioritize regulators and primary legal materials.",
@@ -69,6 +71,50 @@ def test_agent_research_search_budget_is_bounded():
         )
     with pytest.raises(ValidationError):
         AgentUpdate(max_research_searches=0)
+
+
+def test_question_and_specialist_node_fields_are_separate():
+    question = AgentCreate(
+        name="Question source",
+        role="Task starter",
+        model="openai/gpt-4.1-mini",
+        system_prompt="You are a careful task starter.",
+        node_type="question",
+        user_question="Investigate the energy market.",
+        research_instructions="Prefer official statistics.",
+    )
+    assert question.node_type == "question"
+    assert question.user_question == "Investigate the energy market."
+
+    specialist = AgentCreate(
+        name="Market analyst",
+        role="Market research",
+        model="openai/gpt-4.1-mini",
+        system_prompt="You are a careful market analyst.",
+    )
+    assert specialist.node_type == "specialist"
+    assert specialist.user_question is None
+    assert specialist.research_instructions == ""
+
+
+def test_question_node_requires_a_user_question_and_specialist_cannot_have_one():
+    with pytest.raises(ValidationError):
+        AgentCreate(
+            name="Question source",
+            role="Task starter",
+            model="openai/gpt-4.1-mini",
+            system_prompt="You are a careful task starter.",
+            node_type="question",
+        )
+    with pytest.raises(ValidationError):
+        AgentCreate(
+            name="Specialist",
+            role="Research",
+            model="openai/gpt-4.1-mini",
+            system_prompt="You are a careful researcher.",
+            node_type="specialist",
+            user_question="This is not allowed here.",
+        )
 
 def test_update_rejects_null_for_required_database_fields():
     with pytest.raises(ValidationError):
@@ -113,16 +159,16 @@ def test_provider_api_key_can_be_cleared_but_not_updated_ambiguously():
         ProviderUpdate(api_key="   ")
 
 
-def test_run_defaults_to_parallel_strategy():
-    run = RunCreate(prompt="Compare two architecture options.")
-    assert run.strategy == "parallel"
+def test_run_requires_an_ordered_workflow_and_defaults_output_tokens():
+    run = RunCreate(agent_ids=["question-1", "specialist-1"])
+    assert run.agent_ids == ["question-1", "specialist-1"]
     assert run.max_tokens == 1200
 
 
 def test_blank_prompts_and_duplicate_agents_are_rejected():
     with pytest.raises(ValidationError):
-        RunCreate(prompt="   ")
+        RunCreate(agent_ids=[])
     with pytest.raises(ValidationError):
-        RunCreate(prompt="Do work", agent_ids=["agent-1", "agent-1"])
+        RunCreate(agent_ids=["agent-1", "agent-1"])
     with pytest.raises(ValidationError):
-        RunCreate(prompt="Do work", agent_ids=["agent-1", "   "])
+        RunCreate(agent_ids=["agent-1", "   "])
