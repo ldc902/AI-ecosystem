@@ -253,7 +253,7 @@ def _request_body_has_credential_property(
             schema = _resolve_local_reference(reference, spec)
             if schema is None:
                 return True
-        if _schema_has_credential_property(schema):
+        if _schema_has_credential_property(schema, spec):
             return True
     return False
 
