@@ -21,7 +21,7 @@ IMAGE_MODELS = (
 )
 IMAGE_SIZES = {"auto", "1024x1024", "1536x1024", "1024x1536"}
 IMAGE_QUALITIES = {"low", "medium", "high", "xhigh", "max"}
-IMAGE_FORMATS = {"png", "webp", "jpeg"}
+IMAGE_FORMATS = {"png", "webp", "jpeg", "gif"}
 MAX_IMAGE_PROMPT_LENGTH = 32_000
 MAX_IMAGE_RESPONSE_BYTES = 52_000_000
 MAX_GENERATED_IMAGE_BYTES = 24_000_000
@@ -60,6 +60,10 @@ def _validate_webp(data: bytes) -> bool:
     return len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP"
 
 
+def _validate_gif(data: bytes) -> bool:
+    return data.startswith((b"GIF87a", b"GIF89a"))
+
+
 def _decode_image(value: Any, output_format: str) -> bytes:
     if not isinstance(value, str):
         raise ValueError("OpenAI returned an image without base64 image data.")
@@ -76,6 +80,7 @@ def _decode_image(value: Any, output_format: str) -> bytes:
         "png": _validate_png,
         "jpeg": _validate_jpeg,
         "webp": _validate_webp,
+        "gif": _validate_gif,
     }[output_format](data)
     if not signature_ok:
         raise ValueError("Generated image bytes did not match the requested output format.")
@@ -107,6 +112,8 @@ async def generate_openai_images(
     output_format: str = "png",
     count: int = 1,
     safety_identifier: str | None = None,
+    frame_count: int | None = None,
+    frame_duration_ms: int | None = None,
 ) -> list[dict[str, Any]]:
     """Generate images through the official OpenAI API and return validated binary assets."""
     clean_prompt = str(prompt or "").strip()
@@ -123,9 +130,22 @@ async def generate_openai_images(
     if quality not in IMAGE_QUALITIES:
         raise ValueError("Choose low, medium, high, xhigh, or max image quality.")
     if output_format not in IMAGE_FORMATS:
-        raise ValueError("Choose PNG, WebP, or JPEG image output.")
+        raise ValueError("Choose PNG, WebP, JPEG, or GIF image output.")
     if not isinstance(count, int) or isinstance(count, bool) or count < 1 or count > 2:
         raise ValueError("Generate between one and two images per tool call.")
+    if output_format == "gif":
+        if model not in {"gpt-image-2.6-flare", "gpt-image-2.6-sunburst"}:
+            raise ValueError("Animated GIF output requires a GPT Image 2.6 model.")
+        if count != 1:
+            raise ValueError("Generate one animated GIF per tool call.")
+        frame_count = 9 if frame_count is None else frame_count
+        frame_duration_ms = 200 if frame_duration_ms is None else frame_duration_ms
+        if not isinstance(frame_count, int) or isinstance(frame_count, bool) or not 2 <= frame_count <= 16:
+            raise ValueError("Animated GIFs must contain between 2 and 16 frames.")
+        if not isinstance(frame_duration_ms, int) or isinstance(frame_duration_ms, bool) or not 20 <= frame_duration_ms <= 5000:
+            raise ValueError("GIF frame duration must be between 20 and 5000 milliseconds.")
+    elif frame_count is not None or frame_duration_ms is not None:
+        raise ValueError("Frame count and frame duration are only valid for GIF output.")
 
     payload: dict[str, Any] = {
         "model": model,
@@ -138,6 +158,9 @@ async def generate_openai_images(
     if safety_identifier:
         # Caller supplies a one-way hash, never an agent name or user identity.
         payload["safety_identifier"] = safety_identifier[:128]
+    if output_format == "gif":
+        payload["frame_count"] = frame_count
+        payload["frame_duration_ms"] = frame_duration_ms
 
     timeout = httpx.Timeout(180.0, connect=10.0)
     try:
@@ -183,7 +206,7 @@ async def generate_openai_images(
     if len(rows) > count:
         raise RuntimeError("OpenAI returned more images than requested.")
 
-    mime_type = {"png": "image/png", "webp": "image/webp", "jpeg": "image/jpeg"}[output_format]
+    mime_type = {"png": "image/png", "webp": "image/webp", "jpeg": "image/jpeg", "gif": "image/gif"}[output_format]
     assets: list[dict[str, Any]] = []
     total_bytes = 0
     for index, row in enumerate(rows, start=1):
@@ -194,7 +217,7 @@ async def generate_openai_images(
         if total_bytes > MAX_IMAGE_BATCH_BYTES:
             raise ValueError("Generated images exceeded the 48 MB per-call asset budget.")
         digest = hashlib.sha256(binary).hexdigest()[:12]
-        extension = {"png": "png", "webp": "webp", "jpeg": "jpg"}[output_format]
+        extension = {"png": "png", "webp": "webp", "jpeg": "jpg", "gif": "gif"}[output_format]
         assets.append({
             "name": f"generated-image-{index}-{digest}.{extension}",
             "mime_type": mime_type,
