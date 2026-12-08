@@ -27,7 +27,7 @@ class AgentOrchestrator:
 
     async def execute(self, session: AsyncSession, request: RunCreate) -> RunRecord:
         if not request.agent_ids:
-            raise ValueError("Add a question node and at least one agent to the workflow.")
+            raise ValueError("Add a question/start box to the workflow.")
 
         query = (
             select(Agent)
