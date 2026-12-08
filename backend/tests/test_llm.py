@@ -328,6 +328,17 @@ def test_tpm_limit_keeps_agent_output_cap_and_trims_evidence_context(monkeypatch
     assert calls[0]["num_retries"] == calls[1]["num_retries"] == 0
 
 
+def test_tpm_overage_counts_tokens_already_used_in_the_window():
+    from app.llm import _tpm_usage_for_error
+
+    error = RuntimeError(
+        "RateLimitError on tokens per minute (TPM): "
+        "Limit 8000, Used 7337, Requested 7221"
+    )
+
+    assert _tpm_usage_for_error(error) == (8000, 6558)
+
+
 def test_tpm_rate_limit_waits_for_provider_cooldown_without_trimming_context(monkeypatch):
     calls = []
     cooldowns = []
