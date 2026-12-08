@@ -1010,9 +1010,13 @@ def github_write_matches_task(query: str, operation: str) -> bool:
     pattern = patterns.get(operation)
     if pattern is None:
         return False
+    repository_reference = re.search(
+        r"\b(?:to|into|on|for)\s+[a-z0-9][a-z0-9_.-]*/[a-z0-9][a-z0-9_-]*\b",
+        task,
+    )
     if operation == "push" and not re.search(
         r"\b(?:github|remote|repository|repo|branch|origin)\b", task
-    ):
+    ) and not repository_reference:
         return False
     match = re.search(pattern, task)
     if not match:
