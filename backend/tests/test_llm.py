@@ -769,6 +769,127 @@ def test_tool_completion_retries_tpm_with_reduced_context_and_keeps_tools(monkey
     assert calls[0]["num_retries"] == calls[1]["num_retries"] == 0
 
 
+def test_tool_completion_compacts_system_tools_and_history_after_repeated_tpm_rejection(monkeypatch):
+    calls = []
+
+    async def fake_acompletion(**kwargs):
+        calls.append(copy.deepcopy(kwargs))
+        if len(calls) <= 2:
+            raise RuntimeError(
+                "GroqException on tokens per minute (TPM): "
+                "Limit 8000, Requested 12075"
+            )
+        return SimpleNamespace(
+            choices=[
+                SimpleNamespace(
+                    message=SimpleNamespace(
+                        content="Repository branches inspected.",
+                        tool_calls=[],
+                    )
+                )
+            ]
+        )
+
+    monkeypatch.setattr("app.llm.acompletion", fake_acompletion)
+    agent = Agent(
+        id="agent-tool-groq",
+        name="Git inspector",
+        role="Repository inspector",
+        model="groq/openai/gpt-oss-120b",
+        system_prompt="Detailed agent policy. " * 1_000,
+        description="Inspect repositories accurately.",
+    )
+    provider = ProviderRuntime(
+        provider_type="groq",
+        api_base="https://api.groq.com/openai/v1",
+        api_key="test-key",
+        enabled=True,
+    )
+    tools = [
+        {
+            "type": "function",
+            "function": {
+                "name": "github_repository_operation",
+                "description": "Inspect repository branches and commits. " * 500,
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "operation": {
+                            "type": "string",
+                            "description": "Select a read-only GitHub repository operation. " * 80,
+                        }
+                    },
+                    "required": ["operation"],
+                    "additionalProperties": False,
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "unrelated_media_operation",
+                "description": "Generate unrelated media assets. " * 500,
+                "parameters": {
+                    "type": "object",
+                    "properties": {},
+                    "additionalProperties": False,
+                },
+            },
+        },
+    ]
+    history = [
+        {
+            "role": "assistant",
+            "content": None,
+            "tool_calls": [
+                {
+                    "id": "call-branches",
+                    "type": "function",
+                    "function": {
+                        "name": "github_repository_operation",
+                        "arguments": '{"operation":"list_branches"}',
+                    },
+                }
+            ],
+        },
+        {
+            "role": "tool",
+            "tool_call_id": "call-branches",
+            "content": "Branch result payload. " * 2_000,
+        },
+    ]
+
+    result = asyncio.run(
+        LLMService().complete_with_tools(
+            agent=agent,
+            provider=provider,
+            prompt="Inspect repository branches and summarize their purpose. " + ("extra context " * 1_200),
+            context=None,
+            tools=tools,
+            tool_history=history,
+            max_tokens=2_048,
+        )
+    )
+
+    assert result["content"] == "Repository branches inspected."
+    assert len(calls) == 3
+    assert len(calls[1]["messages"][1]["content"]) < len(calls[0]["messages"][1]["content"])
+    assert len(calls[2]["messages"][0]["content"]) < len(calls[1]["messages"][0]["content"])
+    assert len(calls[2]["messages"][3]["content"]) < len(calls[1]["messages"][3]["content"])
+    assert len(json.dumps(calls[2]["tools"])) < len(json.dumps(calls[1]["tools"]))
+    retained = {item["function"]["name"] for item in calls[2]["tools"]}
+    assert "github_repository_operation" in retained
+    github_schema = next(
+        item["function"]["parameters"]
+        for item in calls[2]["tools"]
+        if item["function"]["name"] == "github_repository_operation"
+    )
+    assert "operation" in github_schema["properties"]
+    assert github_schema["required"] == ["operation"]
+    assert calls[2]["max_tokens"] == 768
+    assert len(history[1]["content"]) > len(calls[2]["messages"][3]["content"])
+
+
 def test_tool_completion_omits_tool_choice_when_no_tools_are_available(monkeypatch):
     captured = {}
 

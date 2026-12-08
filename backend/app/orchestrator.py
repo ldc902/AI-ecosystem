@@ -3277,12 +3277,18 @@ class AgentOrchestrator:
                                     except Exception as tool_error:
                                         tool_result = {"error": str(tool_error)[:1000]}
 
+                                tool_result_content = json.dumps(
+                                    tool_result, ensure_ascii=False, default=str
+                                )
+                                if len(tool_result_content) > 6_000:
+                                    tool_result_content = (
+                                        tool_result_content[:5_900]
+                                        + "\\n...[tool result truncated for model context]"
+                                    )
                                 tool_history.append({
                                     "role": "tool",
                                     "tool_call_id": str(call.get("id") or ""),
-                                    "content": json.dumps(
-                                        tool_result, ensure_ascii=False, default=str
-                                    )[:12_000],
+                                    "content": tool_result_content,
                                 })
                             if tool_call_count >= 12:
                                 output = (
