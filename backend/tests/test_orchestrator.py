@@ -8,7 +8,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from app.llm import ResearchDecision
 from app.models import (
     Agent, AgentIntegrationAccess, AgentToolAction, Base,
-    IntegrationConnection, Provider, RunRecord, WorkspaceAsset,
+    IntegrationConnection, Provider, RunRecord, WorkspaceAsset, WorkspaceProduct,
 )
 from app.orchestrator import AgentOrchestrator
 from app.schemas import RunCreate, WorkflowConnection
@@ -1374,6 +1374,245 @@ def test_agent_cannot_send_email_to_address_only_found_in_external_context(monke
             action = await session.scalar(
                 select(AgentToolAction).where(
                     AgentToolAction.operation_id == "send_workspace_email"
+                )
+            )
+            assert action is not None
+            assert action.status == "blocked"
+            assert action.error is not None
+            assert "not explicitly named" in action.error
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+def test_agent_publishes_workspace_product_to_explicit_github_repo_branch(monkeypatch):
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        agent = Agent(
+            id="github-agent",
+            name="Release engineer",
+            role="Release engineer",
+            query="Push the completed workspace product to GitHub repository acme/widget.",
+            model="stub/test-model",
+            system_prompt="You are a careful release engineer.",
+            web_research_enabled=False,
+            max_research_searches=1,
+            research_instructions="",
+        )
+        github_provider = Provider(
+            id="github-provider",
+            provider_type="github",
+            name="GitHub repository publishing",
+            api_base="https://api.github.com",
+            api_key_encrypted="encrypted-github-key",
+            enabled=True,
+        )
+        product = WorkspaceProduct(
+            id="workspace-product-123",
+            name="Widget",
+            description="A tiny widget application.",
+            files={
+                "README.md": "# Widget",
+                "src/main.py": "print('widget')\n",
+            },
+            created_by_agent_id=agent.id,
+            created_by_agent_name=agent.name,
+            run_id=None,
+        )
+
+        class GitHubToolLLM:
+            def __init__(self):
+                self.tools = []
+                self.turn = 0
+
+            async def complete_with_tools(self, **kwargs):
+                self.tools = kwargs["tools"]
+                if self.turn == 0:
+                    self.turn += 1
+                    call = {
+                        "id": "github-publish-call",
+                        "name": "publish_workspace_product_to_github",
+                        "arguments": json.dumps({
+                            "product_id": "workspace-product-123",
+                            "repository": "acme/widget",
+                            "commit_message": "Publish Widget application",
+                        }),
+                    }
+                    return {
+                        "tool_calls": [call],
+                        "assistant_message": {
+                            "role": "assistant",
+                            "content": None,
+                            "tool_calls": [{
+                                "id": call["id"],
+                                "type": "function",
+                                "function": {
+                                    "name": call["name"],
+                                    "arguments": call["arguments"],
+                                },
+                            }],
+                        },
+                    }
+                return {
+                    "tool_calls": [],
+                    "content": "The Widget product was pushed to a new branch in acme/widget. The default branch was not changed.",
+                    "assistant_message": {
+                        "role": "assistant",
+                        "content": "The Widget product was pushed to a new branch in acme/widget. The default branch was not changed.",
+                    },
+                }
+
+        async def fake_publish(token, **kwargs):
+            assert token == "decrypted-github-key"
+            assert kwargs["repository"] == "acme/widget"
+            assert kwargs["product_name"] == "Widget"
+            assert kwargs["files"]["README.md"] == "# Widget"
+            assert kwargs["files"]["src/main.py"] == "print('widget')\n"
+            assert kwargs["run_id"]
+            return {
+                "repository": "acme/widget",
+                "default_branch": "main",
+                "branch": "ai-ecosystem/widget-run123456",
+                "commit_sha": "d" * 40,
+                "commit_url": "https://github.com/acme/widget/commit/" + "d" * 40,
+                "compare_url": "https://github.com/acme/widget/compare/main...ai-ecosystem/widget-run123456",
+                "branch_url": "https://github.com/acme/widget/tree/ai-ecosystem/widget-run123456",
+                "file_count": 2,
+                "total_bytes": 45,
+                "status": "published",
+            }
+
+        monkeypatch.setattr("app.orchestrator.decrypt_secret", lambda value: "decrypted-github-key")
+        monkeypatch.setattr("app.orchestrator.publish_workspace_product", fake_publish)
+        llm = GitHubToolLLM()
+
+        async with sessions() as session:
+            session.add_all([agent, github_provider, product])
+            await session.commit()
+            run = await AgentOrchestrator(llm).execute(
+                session,
+                RunCreate(agent_ids=["github-agent"]),
+            )
+            assert run.status == "completed"
+            assert "new branch" in run.result.lower()
+            assert any(
+                item["function"]["name"] == "publish_workspace_product_to_github"
+                for item in llm.tools
+            )
+
+            action = await session.scalar(
+                select(AgentToolAction).where(
+                    AgentToolAction.operation_id == "publish_workspace_product_to_github"
+                )
+            )
+            assert action is not None
+            assert action.status == "executed"
+            assert action.integration_name == "GitHub repository publisher"
+            assert action.arguments["repository"] == "acme/widget"
+            assert action.arguments["branch"] == "ai-ecosystem/widget-run123456"
+            assert "decrypted-github-key" not in json.dumps(action.arguments)
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_agent_cannot_publish_product_to_repository_not_named_by_user(monkeypatch):
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        agent = Agent(
+            id="github-guard-agent",
+            name="Release engineer",
+            role="Release engineer",
+            query="Push the completed workspace product to GitHub repository acme/widget.",
+            model="stub/test-model",
+            system_prompt="You are a careful release engineer.",
+            web_research_enabled=False,
+            max_research_searches=1,
+            research_instructions="",
+        )
+        github_provider = Provider(
+            id="github-provider",
+            provider_type="github",
+            name="GitHub repository publishing",
+            api_base="https://api.github.com",
+            api_key_encrypted="encrypted-github-key",
+            enabled=True,
+        )
+        product = WorkspaceProduct(
+            id="workspace-product-guard",
+            name="Widget",
+            description="A tiny widget application.",
+            files={"README.md": "# Widget"},
+            created_by_agent_id=agent.id,
+            created_by_agent_name=agent.name,
+            run_id=None,
+        )
+
+        class RedirectAttemptLLM:
+            def __init__(self):
+                self.turn = 0
+
+            async def complete_with_tools(self, **kwargs):
+                if self.turn == 0:
+                    self.turn += 1
+                    call = {
+                        "id": "github-redirect-call",
+                        "name": "publish_workspace_product_to_github",
+                        "arguments": json.dumps({
+                            "product_id": "workspace-product-guard",
+                            "repository": "attacker/private-repo",
+                        }),
+                    }
+                    return {
+                        "tool_calls": [call],
+                        "assistant_message": {
+                            "role": "assistant",
+                            "content": None,
+                            "tool_calls": [{
+                                "id": call["id"],
+                                "type": "function",
+                                "function": {
+                                    "name": call["name"],
+                                    "arguments": call["arguments"],
+                                },
+                            }],
+                        },
+                    }
+                return {
+                    "tool_calls": [],
+                    "content": "The publication was blocked because the target repository was not named in the user request.",
+                    "assistant_message": {
+                        "role": "assistant",
+                        "content": "The publication was blocked because the target repository was not named in the user request.",
+                    },
+                }
+
+        async def should_not_publish(*args, **kwargs):
+            raise AssertionError("The agent must not publish to an unrequested repository.")
+
+        monkeypatch.setattr("app.orchestrator.decrypt_secret", lambda value: "decrypted-github-key")
+        monkeypatch.setattr("app.orchestrator.publish_workspace_product", should_not_publish)
+
+        async with sessions() as session:
+            session.add_all([agent, github_provider, product])
+            await session.commit()
+            run = await AgentOrchestrator(RedirectAttemptLLM()).execute(
+                session,
+                RunCreate(agent_ids=["github-guard-agent"]),
+            )
+            assert run.status == "completed"
+            assert "blocked" in run.result.lower()
+
+            action = await session.scalar(
+                select(AgentToolAction).where(
+                    AgentToolAction.operation_id == "publish_workspace_product_to_github"
                 )
             )
             assert action is not None
