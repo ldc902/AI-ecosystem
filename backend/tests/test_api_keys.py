@@ -163,7 +163,7 @@ def test_get_workflow_diagram_returns_persisted_database_record():
     assert result.node_ids == ["question-1", "specialist-1"]
     assert result.positions["question-1"]["x"] == 15
     assert result.scales["specialist-1"] == 1.3
-    assert result.connections[0].target_id == "specialist-1"
+    assert result.connections[0]["target_id"] == "specialist-1"
 
 
 def test_save_workflow_diagram_rejects_cycles():
