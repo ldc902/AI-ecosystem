@@ -232,7 +232,7 @@ def mcp_write_matches_task(query: str, operation: dict[str, Any]) -> bool:
     # The matcher otherwise classifies "make" as a local create action and can
     # miss the remote publisher tool, whose leading action is "publish".
     if (
-        re.search(r"\\b(?:make|create)\\s+(?:a\\s+)?commit\\b", task)
+        re.search(r"\b(?:make|create)\s+(?:a\s+)?commit\b", task)
         and (is_direct_action_request("make") or is_direct_action_request("create"))
     ):
         task_actions.update({"publish", "commit"})
