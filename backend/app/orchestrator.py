@@ -1514,7 +1514,7 @@ class AgentOrchestrator:
                         service = "integration:" + integration.id
                         title = "Connect " + integration.name
                         message = (
-                            f"{integration.name} requires an authenticated connection. "
+                            f"{integration.name} requires an authenticated connection. {reason} "
                             "Open Autonomous tools, enter its credential under Reconnect credentials, "
                             "and save it. This workflow will then continue automatically."
                         )
@@ -3806,11 +3806,13 @@ class AgentOrchestrator:
                                                             is_error = bool(result.get("isError"))
                                                             if is_error and any(
                                                                 marker in json.dumps(result, ensure_ascii=False).lower()
-                                                                for marker in ("401", "unauthorized", "authentication required")
+                                                                for marker in ("401", "403", "unauthorized", "forbidden", "authentication required")
                                                             ):
                                                                 action.status = "waiting_for_auth"
                                                                 action.error = "The connected MCP service requires authentication."
                                                                 action.completed_at = None
+                                                                integration.connection_status = "needs_auth"
+                                                                integration.updated_at = datetime.now(timezone.utc)
                                                                 await notify_service_auth_required("integration:" + integration.id,
                                                                     "Reconnect " + integration.name,
                                                                     integration.name + " needs updated credentials. Reconnect it from Autonomous tools; this workflow will continue automatically.",
@@ -3881,10 +3883,12 @@ class AgentOrchestrator:
                                                             action.result = json.dumps(
                                                                 result, ensure_ascii=False, default=str
                                                             )[:48_000]
-                                                            if status_code == 401:
+                                                            if status_code in {401, 403}:
                                                                 action.status = "waiting_for_auth"
                                                                 action.error = "The connected service requires authentication."
                                                                 action.completed_at = None
+                                                                integration.connection_status = "needs_auth"
+                                                                integration.updated_at = datetime.now(timezone.utc)
                                                                 await notify_service_auth_required("integration:" + integration.id,
                                                                     "Reconnect " + integration.name,
                                                                     integration.name + " needs updated credentials. Reconnect it from Autonomous tools; this workflow will continue automatically.",
@@ -3905,10 +3909,15 @@ class AgentOrchestrator:
                                                     except ServiceAuthPause:
                                                         raise
                                                     except Exception as tool_error:
-                                                        if "401" in str(tool_error) or "unauthorized" in str(tool_error).lower() or "authentication required" in str(tool_error).lower():
+                                                        if any(
+                                                            marker in str(tool_error).lower()
+                                                            for marker in ("401", "403", "unauthorized", "forbidden", "authentication required")
+                                                        ):
                                                             action.status = "waiting_for_auth"
                                                             action.error = "The connected service requires authentication."
                                                             action.completed_at = None
+                                                            integration.connection_status = "needs_auth"
+                                                            integration.updated_at = datetime.now(timezone.utc)
                                                             await notify_service_auth_required("integration:" + integration.id,
                                                                 "Reconnect " + integration.name,
                                                                 integration.name + " rejected its saved authentication. Reconnect it from Autonomous tools; this workflow will continue automatically.",
