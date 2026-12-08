@@ -249,11 +249,14 @@ async def download_mcp_media_assets(
                     if response.status_code != 200:
                         continue
                     content_type = response.headers.get("content-type", "").split(";", 1)[0].strip().lower()
-                    mime_type = (
-                        content_type
-                        if content_type.startswith(ALLOWED_MEDIA_PREFIXES)
-                        else candidate["mime_type"]
-                    )
+                    if content_type.startswith(ALLOWED_MEDIA_PREFIXES):
+                        mime_type = content_type
+                    elif content_type in {"", "application/octet-stream", "binary/octet-stream"}:
+                        mime_type = candidate["mime_type"]
+                    else:
+                        # Never relabel an HTML or JSON response as media just
+                        # because the provider used a .png/.mp4-looking URL.
+                        continue
                     if not mime_type.startswith(ALLOWED_MEDIA_PREFIXES):
                         continue
                     declared_length = response.headers.get("content-length")
