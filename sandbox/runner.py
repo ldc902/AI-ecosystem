@@ -213,6 +213,7 @@ def _write_result(job_id: str, result: dict) -> None:
     destination = OUTBOX / f"{job_id}.json"
     temporary = OUTBOX / f".{job_id}.{uuid.uuid4().hex}.tmp"
     temporary.write_text(json.dumps(result, ensure_ascii=False), encoding="utf-8")
+    os.chown(temporary, 0, 10001)
     temporary.chmod(0o660)
     temporary.replace(destination)
 
@@ -271,7 +272,9 @@ async def _handle_job(job_path: Path) -> None:
 async def main() -> None:
     for directory in (INBOX, PROCESSING, OUTBOX):
         directory.mkdir(parents=True, exist_ok=True)
+    heartbeat = JOBS / "runner.heartbeat"
     while True:
+        heartbeat.touch()
         for job_path in sorted(INBOX.glob("*.json"))[:4]:
             try:
                 claimed = PROCESSING / job_path.name
