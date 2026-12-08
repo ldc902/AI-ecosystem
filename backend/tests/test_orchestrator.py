@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
+from app.llm import ResearchDecision
 from app.models import Agent, Base, RunRecord
 from app.orchestrator import AgentOrchestrator
 from app.schemas import RunCreate
@@ -48,6 +49,8 @@ def _create_agents():
             role="Research",
             model="stub/research-model",
             system_prompt="You are a careful researcher.",
+            max_research_searches=2,
+            research_instructions="Prioritize official technical sources.",
             created_at=datetime(2025, 1, 1, tzinfo=timezone.utc),
         ),
         Agent(
@@ -56,6 +59,8 @@ def _create_agents():
             role="Review",
             model="stub/review-model",
             system_prompt="You are a critical reviewer.",
+            max_research_searches=2,
+            research_instructions="Look for independent corroboration.",
             created_at=datetime(2025, 1, 2, tzinfo=timezone.utc),
         ),
     ]
@@ -166,21 +171,132 @@ def test_each_agent_runs_a_role_focused_search_and_receives_its_sources():
             )
             assert run.status == "completed"
             assert len(searcher.queries) == 2
-            assert searcher.queries[0][1] == "Researcher-agent-1"
-            assert searcher.queries[1][1] == "Reviewer-agent-2"
+            assert searcher.queries[0][1] == "Researcher-agent-1-R1"
+            assert searcher.queries[1][1] == "Reviewer-agent-2-R1"
             assert "Specialist research focus: Research" in searcher.queries[0][0]
             assert "Specialist research focus: Review" in searcher.queries[1][0]
             assert [call["web_evidence"][0].source_id for call in llm.calls] == [
-                "researcher-agent-1-S1",
-                "reviewer-agent-2-S1",
+                "researcher-agent-1-r1-S1",
+                "reviewer-agent-2-r1-S1",
             ]
             researcher_step = next(step for step in run.steps if step.agent_name == "Researcher")
             assert "https://example.org/researcher" in researcher_step.input_summary
-            assert "Retrieved 1 source" in researcher_step.input_summary
+            assert "retrieving 1 distinct source" in researcher_step.input_summary
         await engine.dispose()
 
     asyncio.run(scenario())
 
+
+
+def test_each_agent_runs_its_own_bounded_research_loop():
+    class SelfDirectedLLM(StubLLM):
+        def __init__(self):
+            super().__init__()
+            self.plans = []
+
+        async def plan_research(
+            self,
+            agent,
+            provider,
+            prompt,
+            previous_queries=None,
+            web_evidence=None,
+            context=None,
+            max_tokens=512,
+        ):
+            history = list(previous_queries or [])
+            self.plans.append(
+                {
+                    "agent": agent.name,
+                    "history": history,
+                    "instructions": agent.research_instructions,
+                    "evidence_count": len(web_evidence or []),
+                }
+            )
+            if history:
+                return ResearchDecision(
+                    query=f"{agent.role} independent corroborating evidence",
+                    rationale="Add independent corroboration.",
+                    stop=False,
+                )
+            return ResearchDecision(
+                query=f"{agent.role} official battery recycling evidence",
+                rationale="Establish specialist baseline evidence.",
+                stop=False,
+            )
+
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        llm = SelfDirectedLLM()
+        searcher = StubWebSearch()
+        async with sessions() as session:
+            agents = _create_agents()
+            agents[1].max_research_searches = 1
+            session.add_all(agents)
+            await session.commit()
+            run = await AgentOrchestrator(llm, web_searcher=searcher).execute(
+                session,
+                RunCreate(
+                    prompt="Compare battery recycling technologies",
+                    strategy="parallel",
+                    agent_ids=["agent-1", "agent-2"],
+                    web_search=True,
+                ),
+            )
+            assert run.status == "completed"
+            assert len(searcher.queries) == 3
+            assert len(llm.plans) == 3
+            assert [plan["agent"] for plan in llm.plans] == [
+                "Researcher",
+                "Researcher",
+                "Reviewer",
+            ]
+            assert llm.plans[1]["history"] == [
+                "Research official battery recycling evidence"
+            ]
+            assert llm.plans[1]["evidence_count"] == 1
+            assert "official technical sources" in llm.plans[0]["instructions"]
+            researcher_call = next(call for call in llm.calls if call["agent"] == "Researcher")
+            reviewer_call = next(call for call in llm.calls if call["agent"] == "Reviewer")
+            assert len(researcher_call["web_evidence"]) == 2
+            assert len(reviewer_call["web_evidence"]) == 1
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_agent_can_disable_its_own_web_research_profile():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        llm = StubLLM()
+        searcher = StubWebSearch()
+        async with sessions() as session:
+            agents = _create_agents()
+            agents[0].web_research_enabled = False
+            session.add_all(agents)
+            await session.commit()
+            run = await AgentOrchestrator(llm, web_searcher=searcher).execute(
+                session,
+                RunCreate(
+                    prompt="Compare battery recycling technologies",
+                    strategy="parallel",
+                    agent_ids=["agent-1", "agent-2"],
+                    web_search=True,
+                ),
+            )
+            assert run.status == "completed"
+            assert len(searcher.queries) == 1
+            researcher_step = next(step for step in run.steps if step.agent_name == "Researcher")
+            assert "disabled in this agent's individual profile" in researcher_step.input_summary
+        await engine.dispose()
+
+    asyncio.run(scenario())
 
 def test_consensus_synthesis_receives_sources_collected_by_agents():
     async def scenario():
