@@ -273,7 +273,7 @@ async def publish_workspace_product(
             raise RuntimeError("GitHub did not return a valid product commit SHA.")
 
         prefix = re.sub(r"[^a-z0-9]+", "-", product_name.lower()).strip("-")[:36] or "product"
-        run_suffix = re.sub(r"[^a-zA-Z0-9]", "", run_id)[:8].lower() or "workflow"
+        run_suffix = re.sub(r"[^a-zA-Z0-9]", "", run_id)[-8:].lower() or "workflow"
         requested = _validate_branch_component(branch_name) if branch_name else f"ai-ecosystem/{prefix}-{run_suffix}"
         branch = _validate_branch_component(requested)
         created_ref = await _request_json(
