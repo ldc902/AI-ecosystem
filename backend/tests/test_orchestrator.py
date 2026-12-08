@@ -8,7 +8,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from app.llm import ResearchDecision
 from app.models import (
     Agent, AgentIntegrationAccess, AgentToolAction, Base,
-    IntegrationConnection, Provider, RunRecord, WorkspaceAsset, WorkspaceProduct,
+    IntegrationConnection, Provider, RunRecord, ServiceNotification, WorkspaceAsset, WorkspaceProduct,
 )
 from app.orchestrator import AgentOrchestrator
 from app.schemas import RunCreate, WorkflowConnection
@@ -2170,6 +2170,48 @@ def test_github_page_limit_accepts_100_from_provider_but_clamps_execution_to_50(
             limit_schema = github_tool["function"]["parameters"]["properties"]["limit"]
             assert limit_schema["maximum"] == 100
             assert received_limits == [50]
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_explicit_github_commit_waits_for_oauth_before_calling_model():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        agent = _create_agents()[0]
+        agent.query = (
+            "Inspect this public GitHub repository: "
+            "https://github.com/ldc902/ai-business-ecosystem "
+            "Please make a commit on the repository."
+        )
+        llm = StubLLM()
+        async with sessions() as session:
+            session.add(agent)
+            await session.commit()
+
+            run = await AgentOrchestrator(llm).execute(
+                session,
+                RunCreate(agent_ids=[agent.id]),
+            )
+
+            assert run.status == "waiting_for_auth"
+            assert "paused this task before starting the agent" in run.result
+            assert "No repository changes have been made." in run.result
+            assert llm.calls == []
+            notifications = list((await session.scalars(
+                select(ServiceNotification).where(
+                    ServiceNotification.run_id == run.id,
+                    ServiceNotification.service == "github",
+                )
+            )).all())
+            assert len(notifications) == 1
+            assert notifications[0].status == "active"
+            assert notifications[0].login_path == "/api/v1/auth/github/start"
+            assert run.steps == []
 
         await engine.dispose()
 
