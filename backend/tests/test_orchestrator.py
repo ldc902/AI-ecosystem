@@ -69,10 +69,9 @@ def _create_agents():
     return [
         Agent(
             id="question-1",
-            name="User question",
+            name="Market brief",
             role="Task starter",
-            node_type="question",
-            user_question="Assess the battery recycling market.",
+            query="Assess the battery recycling market.",
             model="stub/question-model",
             system_prompt="You are a careful research lead.",
             web_research_enabled=False,
@@ -82,7 +81,6 @@ def _create_agents():
             id="agent-1",
             name="Researcher",
             role="Technical research",
-            node_type="specialist",
             model="stub/research-model",
             system_prompt="You are a careful researcher.",
             max_research_searches=2,
@@ -129,7 +127,7 @@ def test_workflow_executes_in_arrow_order_and_passes_answer_with_working_context
             assert run.strategy == "workflow"
             assert run.result == "Answer from Researcher"
             assert [call["agent"] for call in llm.calls] == [
-                "User question",
+                "Market brief",
                 "Reviewer",
                 "Researcher",
             ]
@@ -227,7 +225,7 @@ def test_each_agent_uses_its_saved_output_token_budget():
     asyncio.run(scenario())
 
 
-def test_question_source_can_appear_anywhere_in_request_order():
+def test_source_box_can_appear_anywhere_in_request_order():
     async def scenario():
         engine, sessions = _database()
         async with engine.begin() as connection:
@@ -568,7 +566,6 @@ def test_specialist_can_merge_context_from_multiple_incoming_arrows():
                 id="agent-3",
                 name="Synthesis",
                 role="Synthesis",
-                node_type="specialist",
                 model="stub/synthesis-model",
                 system_prompt="Synthesize the incoming work.",
                 web_research_enabled=False,
