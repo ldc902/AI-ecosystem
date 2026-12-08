@@ -476,3 +476,88 @@ def test_tpm_limit_during_research_planning_retries_with_less_context(monkeypatc
     )
     assert "What is an agent?" in calls[1]["messages"][1]["content"]
 
+\n\ndef test_groq_gpt_oss_uses_low_reasoning_effort_without_changing_agent_cap(monkeypatch):
+    captured = {}
+
+    async def fake_acompletion(**kwargs):
+        captured.update(kwargs)
+        return SimpleNamespace(
+            choices=[
+                SimpleNamespace(
+                    message=SimpleNamespace(content="Specialist answer"),
+                    finish_reason="stop",
+                )
+            ]
+        )
+
+    monkeypatch.setattr("app.llm.acompletion", fake_acompletion)
+    agent = Agent(
+        id="agent-groq",
+        name="Specialist",
+        role="Analyst",
+        model="openai/gpt-oss-120b",
+        system_prompt="You are a concise analyst.",
+    )
+    provider = ProviderRuntime(
+        provider_type="groq",
+        api_base="https://api.groq.com/openai/v1",
+        api_key="test-key",
+        enabled=True,
+    )
+
+    result = asyncio.run(
+        LLMService().complete(
+            agent=agent,
+            provider=provider,
+            prompt="Explain the result.",
+            max_tokens=191,
+        )
+    )
+
+    assert result == "Specialist answer"
+    assert captured["reasoning_effort"] == "low"
+    assert captured["max_tokens"] == 191
+
+
+def test_length_limited_empty_groq_response_explains_how_to_fix_it(monkeypatch):
+    async def fake_acompletion(**kwargs):
+        return SimpleNamespace(
+            choices=[
+                SimpleNamespace(
+                    message=SimpleNamespace(content=""),
+                    finish_reason="length",
+                )
+            ]
+        )
+
+    monkeypatch.setattr("app.llm.acompletion", fake_acompletion)
+    agent = Agent(
+        id="agent-groq",
+        name="Specialist",
+        role="Analyst",
+        model="openai/gpt-oss-120b",
+        system_prompt="You are a concise analyst.",
+    )
+    provider = ProviderRuntime(
+        provider_type="groq",
+        api_base="https://api.groq.com/openai/v1",
+        api_key="test-key",
+        enabled=True,
+    )
+
+    try:
+        asyncio.run(
+            LLMService().complete(
+                agent=agent,
+                provider=provider,
+                prompt="Explain the result.",
+                max_tokens=191,
+            )
+        )
+    except RuntimeError as exc:
+        assert "output-token limit while reasoning" in str(exc)
+        assert "try 800-1200" in str(exc)
+    else:
+        raise AssertionError("Expected a clear error for an empty length-limited response")
+
+
