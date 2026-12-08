@@ -151,6 +151,9 @@ async def publish_workspace_product(
     run_id: str,
     branch_name: str | None = None,
     commit_message: str | None = None,
+    create_pull_request: bool = False,
+    pull_request_title: str | None = None,
+    pull_request_body: str | None = None,
 ) -> dict[str, Any]:
     """Publish a product as a single commit on a new, isolated GitHub branch."""
     if not token:
@@ -188,6 +191,14 @@ async def publish_workspace_product(
         raise ValueError("A product name is required.")
     if not isinstance(run_id, str) or not run_id.strip():
         raise ValueError("A workflow run ID is required for the publication branch.")
+    if not isinstance(create_pull_request, bool):
+        raise ValueError("create_pull_request must be a boolean.")
+    clean_pr_title = (pull_request_title or f"Publish {product_name.strip()}").strip()
+    clean_pr_body = str(pull_request_body or "").strip()
+    if not clean_pr_title or len(clean_pr_title) > 500:
+        raise ValueError("Pull request titles must be 1–500 characters.")
+    if len(clean_pr_body) > 50_000:
+        raise ValueError("Pull request descriptions must be no longer than 50,000 characters.")
 
     timeout = httpx.Timeout(25.0, connect=8.0)
     owner_path = quote(owner, safe="")
@@ -288,6 +299,48 @@ async def publish_workspace_product(
             accepted_statuses={201},
         )
 
+        pull_request: dict[str, Any] | None = None
+        if create_pull_request:
+            try:
+                pull_request_document = await _request_json(
+                    client,
+                    "POST",
+                    f"/repos/{owner_path}/{repo_path}/pulls",
+                    token=token,
+                    payload={
+                        "title": clean_pr_title,
+                        "head": branch,
+                        "base": default_branch,
+                        "body": clean_pr_body,
+                        "draft": False,
+                    },
+                    accepted_statuses={201},
+                )
+                pull_request_number = pull_request_document.get("number")
+                pull_request_url = str(
+                    pull_request_document.get("html_url") or ""
+                ).strip()
+                if not pull_request_number or not pull_request_url.startswith("https://github.com/"):
+                    raise RuntimeError("GitHub created the pull request without returning a valid URL.")
+                pull_request = {
+                    "status": "created",
+                    "number": int(pull_request_number),
+                    "url": pull_request_url,
+                    "title": clean_pr_title,
+                    "base": default_branch,
+                    "head": branch,
+                }
+            except Exception as pull_request_error:
+                # The branch and commit already exist. Report partial success
+                # without pretending the PR was opened or losing the commit link.
+                pull_request = {
+                    "status": "failed",
+                    "error": _safe_error(pull_request_error, token),
+                    "title": clean_pr_title,
+                    "base": default_branch,
+                    "head": branch,
+                }
+
     created_branch = str(created_ref.get("ref") or f"refs/heads/{branch}")
     if created_branch != f"refs/heads/{branch}":
         raise RuntimeError("GitHub returned a different branch reference than the one requested.")
@@ -299,6 +352,7 @@ async def publish_workspace_product(
         "commit_url": f"https://github.com/{owner}/{repo}/commit/{commit_sha}",
         "compare_url": f"https://github.com/{owner}/{repo}/compare/{default_branch}...{branch}",
         "branch_url": f"https://github.com/{owner}/{repo}/tree/{quote(branch, safe='/')}",
+        "pull_request": pull_request,
         "file_count": len(safe_files),
         "total_bytes": total_bytes,
         "status": "published",
