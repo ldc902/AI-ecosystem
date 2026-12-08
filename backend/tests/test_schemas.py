@@ -49,8 +49,6 @@ def test_agent_research_profile_has_independent_defaults_and_limits():
         role="Risk",
         model="openai/gpt-4.1-mini",
         system_prompt="You investigate operational and regulatory risks.",
-        node_type="question",
-        user_question="Assess the risks facing the company.",
         web_research_enabled=False,
         max_research_searches=4,
         research_instructions="Prioritize regulators and primary legal materials.",
@@ -58,6 +56,7 @@ def test_agent_research_profile_has_independent_defaults_and_limits():
     assert customized.web_research_enabled is False
     assert customized.max_research_searches == 4
     assert customized.research_instructions.startswith("Prioritize")
+    assert customized.query.startswith("Use your Risk role")
 
 
 def test_agent_output_token_budget_has_a_default_and_can_be_customized():
