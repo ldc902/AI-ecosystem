@@ -696,3 +696,117 @@ def test_tpm_retries_after_millisecond_cooldown_then_trims_context(monkeypatch):
     assert "Analyze the prior answer." in retried_user_message
     assert calls[0]["max_tokens"] == calls[1]["max_tokens"] == calls[2]["max_tokens"] == 376
 
+
+
+
+def test_tool_completion_retries_tpm_with_reduced_context_and_keeps_tools(monkeypatch):
+    calls = []
+
+    async def fake_acompletion(**kwargs):
+        calls.append(copy.deepcopy(kwargs))
+        if len(calls) == 1:
+            raise RuntimeError(
+                "GroqException on tokens per minute (TPM): "
+                "Limit 8000, Requested 8828"
+            )
+        return SimpleNamespace(
+            choices=[
+                SimpleNamespace(
+                    message=SimpleNamespace(
+                        content="Repository inspected successfully",
+                        tool_calls=[],
+                    )
+                )
+            ]
+        )
+
+    monkeypatch.setattr("app.llm.acompletion", fake_acompletion)
+    agent = Agent(
+        id="agent-tool-groq",
+        name="Git inspector",
+        role="Repository inspector",
+        model="groq/openai/gpt-oss-120b",
+        system_prompt="Inspect repositories carefully.",
+    )
+    provider = ProviderRuntime(
+        provider_type="groq",
+        api_base="https://api.groq.com/openai/v1",
+        api_key="test-key",
+        enabled=True,
+    )
+    tools = [{
+        "type": "function",
+        "function": {
+            "name": "github_repository_operation",
+            "description": "Inspect a named GitHub repository.",
+            "parameters": {"type": "object", "properties": {}, "additionalProperties": False},
+        },
+    }]
+
+    result = asyncio.run(
+        LLMService().complete_with_tools(
+            agent=agent,
+            provider=provider,
+            prompt="Inspect the repository and report its state. " + ("Keep this context. " * 1200),
+            context=None,
+            tools=tools,
+            max_tokens=512,
+        )
+    )
+
+    assert result["content"] == "Repository inspected successfully"
+    assert len(calls) == 2
+    assert len(calls[1]["messages"][1]["content"]) < len(calls[0]["messages"][1]["content"])
+    assert "Inspect the repository and report its state." in calls[1]["messages"][1]["content"]
+    assert calls[0]["tools"] == calls[1]["tools"] == tools
+    assert calls[0]["tool_choice"] == calls[1]["tool_choice"] == "auto"
+    assert calls[0]["parallel_tool_calls"] is calls[1]["parallel_tool_calls"] is False
+    assert calls[0]["max_tokens"] == calls[1]["max_tokens"] == 512
+    assert calls[0]["num_retries"] == calls[1]["num_retries"] == 0
+
+
+def test_tool_completion_omits_tool_choice_when_no_tools_are_available(monkeypatch):
+    captured = {}
+
+    async def fake_acompletion(**kwargs):
+        captured.update(kwargs)
+        return SimpleNamespace(
+            choices=[
+                SimpleNamespace(
+                    message=SimpleNamespace(
+                        content="No tools are available.",
+                        tool_calls=[],
+                    )
+                )
+            ]
+        )
+
+    monkeypatch.setattr("app.llm.acompletion", fake_acompletion)
+    agent = Agent(
+        id="agent-no-tools",
+        name="Writer",
+        role="Writer",
+        model="stub/test-model",
+        system_prompt="Write a concise answer.",
+    )
+    provider = ProviderRuntime(
+        provider_type="stub",
+        api_base=None,
+        api_key="test-key",
+        enabled=True,
+    )
+
+    result = asyncio.run(
+        LLMService().complete_with_tools(
+            agent=agent,
+            provider=provider,
+            prompt="Answer without using tools.",
+            context=None,
+            tools=[],
+        )
+    )
+
+    assert result["content"] == "No tools are available."
+    assert "tools" not in captured
+    assert "tool_choice" not in captured
+    assert "parallel_tool_calls" not in captured

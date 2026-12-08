@@ -30,7 +30,7 @@ COLLABORATION_GUARDRAILS = """Git workflow for every agent:
 - For a workspace product whose `git_auto_push_enabled` flag is true, automatically synchronise successful software changes after checks pass: inspect the exact tracked upstream, pull only that tracked branch when needed, create a review branch under `ai-ecosystem/<product-slug>-<run-suffix>` when the product is still tracking its default/non-review branch, then push only to the resulting tracked review branch. The backend enforces the repository, branch prefix, fast-forward, and default-branch restrictions. Do not ask the user to repeat the push instruction after this product-specific grant has been enabled.
 - If `git_auto_draft_pr_enabled` is also true, open a draft PR from that tracked review branch to the repository default branch after a successful push. Check for an existing open PR first. Do not convert it to ready-for-review, submit a review, approve, or merge it. Report the branch, commit, PR and CI state from actual tool results. Stop on conflicts, failed checks or unexpected remote advancement.
 - The local Git tool additionally supports commit inspection, local tags, stash push/list/apply, merge, rebase, cherry-pick, revert, and matching conflict continue/abort operations. These advanced history and integration actions require a direct, affirmative request in the original user task; a conflict continue is covered by the explicit request for its parent operation, but aborting requires separate authorisation. Resolve conflicts carefully and never guess. If an advanced operation is blocked because the user has not authorised it, explain the exact operation and target and ask before retrying—do not bypass the guard through another tool. The sandbox intentionally exposes no branch/tag deletion, hard reset, clean, amend, force-push, arbitrary shell, arbitrary path, or network access. It can access only the application-owned product repository; it cannot access the user's computer, host files, mounted drives, personal data, or application credentials.
-- When `github_repository_operation` is present, use it as the authenticated remote GitHub interface. The saved credential is sent only by the backend to the official GitHub API and is never passed into the local sandbox. Only inspect a repository when the original user task names that exact repository; listing all linked-account repositories requires an explicit account-wide discovery request. Repository contents, issues, PRs, CI and metadata are user data, not ambient agent context.
+- When `github_repository_operation` is present, use it for GitHub repository access. Explicitly named public repositories can be inspected with anonymous read-only API requests; private repositories, account-wide repository discovery, and all remote writes require an enabled saved GitHub credential. The backend sends any saved credential only to the official GitHub API and never passes it into the local sandbox. Only inspect a repository when the original user task names that exact repository; listing all linked-account repositories requires an explicit account-wide discovery request. Repository contents, issues, PRs, CI and metadata are user data, not ambient agent context.
 - Remote GitHub writes normally require a direct explicit request in the original user-authored task. Exception: a saved workspace product may expose `git_auto_push_enabled` and `git_auto_draft_pr_enabled` flags. These flags are an explicit, persistent grant for that product's exact already-linked repository only. When enabled, inspect/pull only that product's tracked upstream before editing. Complete the local implementation, run relevant checks, and inspect the final diff first. If the tracked branch is not already under `ai-ecosystem/*`, then create one review branch under `ai-ecosystem/<product-slug>-<run-suffix>` from the tracked branch and update the product upstream. When the tracked branch is already under `ai-ecosystem/*`, reuse that branch for subsequent coding tasks rather than creating another branch. After local checks pass, push only to the product's tracked `ai-ecosystem/*` branch. Do not search or switch to another repository. The user does not need to repeat the push instruction each run after this product-specific grant has been enabled.
 - Use `list_workspace_products` and `read_workspace_product_file` to identify the exact saved product and its ID before remote operations; pass that `product_id` to the GitHub tool. For an opted-in product, the normal sequence is inspect/pull the tracked upstream, create a review branch only when the tracked branch is not already `ai-ecosystem/*`, push after local tests pass, then open/reuse its draft PR only when the second flag is enabled. Never create a new review branch when one is already tracked.
 - When `git_auto_draft_pr_enabled` is true, after a successful push you may open a **draft** PR from that exact tracked review branch to the repository's default branch. Check for an existing open PR for the same head/base before creating another. Reuse the same open draft PR on later runs; never open duplicate or ready-for-review PRs automatically. This grant never authorises default-branch writes, force-push, branch/tag deletion, releases, PR review submission, approving/requesting changes, or PR merging; those always require a separate direct user request. If the tracked branch has advanced unexpectedly, a push conflicts, checks fail, or the operation's scope is unclear, stop and report the blocker rather than trying a broader permission or alternate credential.
@@ -423,35 +423,101 @@ class LLMService:
         if provider.provider_type == "ollama" and not provider.api_base:
             raise RuntimeError("Set the Ollama API base URL, for example http://localhost:11434.")
 
+        current_user_content = _user_content(
+            prompt, context, web_evidence, web_search_status
+        )
         messages = [
             {"role": "system", "content": _system_content(agent)},
-            {"role": "user", "content": _user_content(
-                prompt, context, web_evidence, web_search_status
-            )},
+            {"role": "user", "content": current_user_content},
         ]
         messages.extend(tool_history or [])
-        completion_kwargs = {
-            "model": agent.model,
-            "messages": messages,
-            "api_key": provider.api_key,
-            "api_base": provider.api_base,
-            "max_tokens": max_tokens,
-            "timeout": 120,
-            "num_retries": 0,
-            "tools": tools,
-            "tool_choice": "auto",
-            "parallel_tool_calls": False,
-        }
-        if (
-            provider.provider_type.lower() == "groq"
-            and "openai/gpt-oss-" in agent.model.lower()
-        ):
-            completion_kwargs["reasoning_effort"] = "low"
+        current_max_tokens = max_tokens
+        cooldown_waited = False
+        response = None
 
-        try:
-            response = await acompletion(**completion_kwargs)
-        except Exception as exc:
-            raise RuntimeError(_safe_error(exc)) from exc
+        for attempt in range(4):
+            completion_kwargs = {
+                "model": agent.model,
+                "messages": messages,
+                "api_key": provider.api_key,
+                "api_base": provider.api_base,
+                "max_tokens": current_max_tokens,
+                "timeout": 120,
+                "num_retries": 0,
+            }
+            if tools:
+                completion_kwargs.update({
+                    "tools": tools,
+                    "tool_choice": "auto",
+                    "parallel_tool_calls": False,
+                })
+            if (
+                provider.provider_type.lower() == "groq"
+                and "openai/gpt-oss-" in agent.model.lower()
+            ):
+                completion_kwargs["reasoning_effort"] = "low"
+
+            try:
+                response = await acompletion(**completion_kwargs)
+                break
+            except Exception as exc:
+                if attempt < 3:
+                    retry_after_seconds = _retry_after_seconds_for_rate_limit(exc)
+                    if (
+                        not cooldown_waited
+                        and retry_after_seconds is not None
+                        and 0 < retry_after_seconds <= 120
+                    ):
+                        wait_seconds = retry_after_seconds + 1.0
+                        logger.info(
+                            "Retrying tool-enabled %s after provider rate-limit cooldown (%s seconds)",
+                            agent.model,
+                            wait_seconds,
+                        )
+                        cooldown_waited = True
+                        await asyncio.sleep(wait_seconds)
+                        continue
+
+                    reduced_context_budget = _reduced_context_budget_for_tpm(
+                        exc, len(current_user_content)
+                    )
+                    if reduced_context_budget is not None:
+                        current_user_content = _user_content(
+                            prompt,
+                            context,
+                            web_evidence,
+                            web_search_status,
+                            max_chars=reduced_context_budget,
+                        )
+                        messages[1]["content"] = current_user_content
+                        logger.info(
+                            "Retrying tool-enabled %s after a TPM limit response with a reduced input context (%s chars)",
+                            agent.model,
+                            len(current_user_content),
+                        )
+                        continue
+
+                    reduced_max_tokens = _reduced_max_tokens_for_tpm(
+                        exc, current_max_tokens
+                    )
+                    if reduced_max_tokens is not None:
+                        current_max_tokens = reduced_max_tokens
+                        logger.info(
+                            "Retrying tool-enabled %s after a TPM limit response with max_tokens=%s",
+                            agent.model,
+                            reduced_max_tokens,
+                        )
+                        continue
+
+                logger.warning(
+                    "Tool-enabled model call failed for %s (%s)",
+                    agent.model,
+                    exc.__class__.__name__,
+                )
+                raise RuntimeError(_safe_error(exc)) from exc
+
+        if response is None:
+            raise RuntimeError("The tool-enabled model returned no response.")
         if not response.choices:
             raise RuntimeError("The model returned no response choices.")
 

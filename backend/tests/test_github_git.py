@@ -7,6 +7,8 @@ import pytest
 
 from app.github_git import (
     supports_github_remote,
+    inspect_github_repository,
+    _request,
     _safe_snapshot,
     _three_way_merge,
     autonomous_git_branch_name,
@@ -503,3 +505,41 @@ def test_push_github_product_refuses_default_branch_before_writing(monkeypatch):
             commit_message="Update",
         ))
     assert not any(item["method"] in {"POST", "PATCH", "PUT"} for item in calls)
+
+
+
+def test_public_repository_inspection_allows_anonymous_read_only_access(monkeypatch):
+    calls = []
+
+    async def fake_request(client, method, path, *, token, payload=None, accepted_statuses=None):
+        calls.append((method, path, token))
+        return {
+            "full_name": "acme/widget",
+            "private": False,
+            "archived": False,
+            "default_branch": "main",
+            "html_url": "https://github.com/acme/widget",
+            "description": "Public example repository",
+            "permissions": {},
+            "size": 42,
+        }
+
+    monkeypatch.setattr("app.github_git._request", fake_request)
+
+    result = asyncio.run(inspect_github_repository(None, "acme/widget"))
+
+    assert result["repository"] == "acme/widget"
+    assert result["default_branch"] == "main"
+    assert result["private"] is False
+    assert calls == [("GET", "/repos/acme/widget", None)]
+
+
+def test_anonymous_github_request_rejects_mutations_before_network_access():
+    with pytest.raises(ValueError, match="require an enabled saved GitHub credential"):
+        asyncio.run(_request(
+            None,
+            "POST",
+            "/repos/acme/widget/git/refs",
+            token=None,
+            payload={"ref": "refs/heads/test", "sha": BASE_SHA},
+        ))

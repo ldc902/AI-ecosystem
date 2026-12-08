@@ -48,23 +48,27 @@ async def _request(
     method: str,
     path: str,
     *,
-    token: str,
+    token: str | None,
     payload: dict[str, Any] | None = None,
     accepted_statuses: set[int] | None = None,
 ) -> Any:
-    if not token or len(token) > 4096:
-        raise ValueError("The saved GitHub credential is missing or invalid.")
+    if token is not None and (not token or len(token) > 4096):
+        raise ValueError("The saved GitHub credential is invalid.")
+    if not token and method.upper() != "GET":
+        raise ValueError("GitHub write operations require an enabled saved GitHub credential.")
+    headers = {
+        "Accept": "application/vnd.github+json",
+        "X-GitHub-Api-Version": GITHUB_API_VERSION,
+        "Content-Type": "application/json",
+        "User-Agent": "AI-Ecosystem",
+    }
+    if token:
+        headers["Authorization"] = "Bearer " + token
     try:
         async with client.stream(
             method,
             GITHUB_API_BASE_URL + path,
-            headers={
-                "Authorization": "Bearer " + token,
-                "Accept": "application/vnd.github+json",
-                "X-GitHub-Api-Version": GITHUB_API_VERSION,
-                "Content-Type": "application/json",
-                "User-Agent": "AI-Ecosystem",
-            },
+            headers=headers,
             json=payload,
         ) as response:
             body = bytearray()
@@ -81,7 +85,7 @@ async def _request(
                     detail = None
                 raise RuntimeError(_safe_error(
                     detail or f"GitHub returned HTTP {response.status_code}.",
-                    token,
+                    token or "",
                 ))
             if response.status_code == 204 or not body:
                 return {}
@@ -135,7 +139,7 @@ def _safe_snapshot(files: Any) -> dict[str, str]:
 
 async def _repository_and_branch(
     client: httpx.AsyncClient,
-    token: str,
+    token: str | None,
     repository: str,
     branch: str | None = None,
 ) -> tuple[dict[str, Any], str, str, str]:
@@ -160,7 +164,7 @@ async def _repository_and_branch(
 
 async def _fetch_snapshot(
     client: httpx.AsyncClient,
-    token: str,
+    token: str | None,
     repository: str,
     branch: str | None = None,
 ) -> dict[str, Any]:
@@ -266,7 +270,7 @@ async def list_github_repositories(token: str, limit: int = 30) -> dict[str, Any
     }
 
 
-async def inspect_github_repository(token: str, repository: str) -> dict[str, Any]:
+async def inspect_github_repository(token: str | None, repository: str) -> dict[str, Any]:
     owner, repo = _validate_repository(repository)
     async with _client() as client:
         info = _require_repo_document(await _request(
@@ -290,7 +294,7 @@ async def inspect_github_repository(token: str, repository: str) -> dict[str, An
     }
 
 
-async def list_github_branches(token: str, repository: str) -> dict[str, Any]:
+async def list_github_branches(token: str | None, repository: str) -> dict[str, Any]:
     owner, repo = _validate_repository(repository)
     async with _client() as client:
         response = await _request(
@@ -314,7 +318,7 @@ async def list_github_branches(token: str, repository: str) -> dict[str, Any]:
 
 
 async def clone_github_repository(
-    token: str, repository: str, branch: str | None = None
+    token: str | None, repository: str, branch: str | None = None
 ) -> dict[str, Any]:
     async with _client() as client:
         return await _fetch_snapshot(client, token, repository, branch)
@@ -348,7 +352,7 @@ def _three_way_merge(
 
 
 async def pull_github_repository(
-    token: str,
+    token: str | None,
     *,
     repository: str,
     branch: str,
@@ -533,7 +537,7 @@ async def push_github_product(
 
 
 async def list_github_pull_requests(
-    token: str, repository: str, state: str = "open", limit: int = 20
+    token: str | None, repository: str, state: str = "open", limit: int = 20
 ) -> dict[str, Any]:
     owner, repo = _validate_repository(repository)
     safe_state = state if state in {"open", "closed", "all"} else "open"
@@ -566,7 +570,7 @@ async def list_github_pull_requests(
     }
 
 
-async def inspect_github_pull_request(token: str, repository: str, number: int) -> dict[str, Any]:
+async def inspect_github_pull_request(token: str | None, repository: str, number: int) -> dict[str, Any]:
     owner, repo = _validate_repository(repository)
     if not 1 <= int(number) <= 2_147_483_647:
         raise ValueError("Provide a valid pull request number.")
@@ -730,7 +734,7 @@ async def submit_github_pull_request_review(
     }
 
 
-async def get_github_commit_checks(token: str, repository: str, commit_sha: str) -> dict[str, Any]:
+async def get_github_commit_checks(token: str | None, repository: str, commit_sha: str) -> dict[str, Any]:
     owner, repo = _validate_repository(repository)
     if not re.fullmatch(r"[0-9a-fA-F]{40}", str(commit_sha or "")):
         raise ValueError("Provide a valid 40-character commit SHA.")

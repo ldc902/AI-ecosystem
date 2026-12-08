@@ -1890,3 +1890,181 @@ def test_agent_can_clone_github_repository_into_tracked_workspace_product(monkey
         await engine.dispose()
 
     asyncio.run(scenario())
+
+
+
+def test_agent_can_inspect_named_public_github_repository_without_saved_credential(monkeypatch):
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        agent = Agent(
+            id="public-github-agent",
+            name="Repository inspector",
+            role="Git repository inspector",
+            query="Inspect the public GitHub repository acme/widget and report its default branch.",
+            model="stub/test-model",
+            system_prompt="Inspect repository metadata without making changes.",
+            web_research_enabled=False,
+            max_research_searches=1,
+            research_instructions="",
+        )
+
+        class PublicGitHubLLM:
+            def __init__(self):
+                self.tools = []
+                self.turn = 0
+
+            async def complete_with_tools(self, **kwargs):
+                self.tools = kwargs["tools"]
+                if self.turn == 0:
+                    self.turn += 1
+                    call = {
+                        "id": "public-repo-inspection",
+                        "name": "github_repository_operation",
+                        "arguments": json.dumps({
+                            "operation": "inspect_repository",
+                            "repository": "acme/widget",
+                        }),
+                    }
+                    return {
+                        "tool_calls": [call],
+                        "assistant_message": {
+                            "role": "assistant",
+                            "content": None,
+                            "tool_calls": [{
+                                "id": call["id"],
+                                "type": "function",
+                                "function": {
+                                    "name": call["name"],
+                                    "arguments": call["arguments"],
+                                },
+                            }],
+                        },
+                    }
+                return {
+                    "tool_calls": [],
+                    "content": "acme/widget is public and its default branch is main.",
+                    "assistant_message": {
+                        "role": "assistant",
+                        "content": "acme/widget is public and its default branch is main.",
+                    },
+                }
+
+        received_tokens = []
+
+        async def fake_inspect(token, repository):
+            received_tokens.append(token)
+            assert repository == "acme/widget"
+            return {
+                "repository": repository,
+                "private": False,
+                "archived": False,
+                "default_branch": "main",
+                "html_url": "https://github.com/acme/widget",
+                "description": "Public example repository",
+                "permissions": {},
+                "size_kb": 42,
+            }
+
+        monkeypatch.setattr("app.orchestrator.inspect_github_repository", fake_inspect)
+        llm = PublicGitHubLLM()
+
+        async with sessions() as session:
+            session.add(agent)
+            await session.commit()
+            run = await AgentOrchestrator(llm).execute(
+                session,
+                RunCreate(agent_ids=["public-github-agent"]),
+            )
+            assert run.status == "completed"
+            assert "default branch is main" in run.result
+            assert received_tokens == [None]
+            assert any(
+                item["function"]["name"] == "github_repository_operation"
+                for item in llm.tools
+            )
+            action = await session.scalar(
+                select(AgentToolAction).where(
+                    AgentToolAction.operation_id == "inspect_repository"
+                )
+            )
+            assert action is not None
+            assert action.status == "executed"
+            assert action.arguments["repository"] == "acme/widget"
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_tool_execution_failure_does_not_fall_back_to_text_only_model_call():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        agent = Agent(
+            id="tool-failure-agent",
+            name="Workspace inspector",
+            role="Repository inspector",
+            query="List the existing workspace products.",
+            model="stub/test-model",
+            system_prompt="Use available tools to inspect the workspace.",
+            web_research_enabled=False,
+            max_research_searches=1,
+            research_instructions="",
+        )
+
+        class FailingToolLLM:
+            def __init__(self):
+                self.turns = 0
+                self.text_fallback_calls = 0
+
+            async def complete_with_tools(self, **kwargs):
+                self.turns += 1
+                if self.turns == 1:
+                    call = {
+                        "id": "list-products",
+                        "name": "list_workspace_products",
+                        "arguments": json.dumps({"limit": 5}),
+                    }
+                    return {
+                        "tool_calls": [call],
+                        "assistant_message": {
+                            "role": "assistant",
+                            "content": None,
+                            "tool_calls": [{
+                                "id": call["id"],
+                                "type": "function",
+                                "function": {
+                                    "name": call["name"],
+                                    "arguments": call["arguments"],
+                                },
+                            }],
+                        },
+                    }
+                raise RuntimeError("provider rate limit after tool execution began")
+
+            async def complete(self, **kwargs):
+                self.text_fallback_calls += 1
+                raise AssertionError("A text-only fallback must not run after tool execution fails.")
+
+        llm = FailingToolLLM()
+        async with sessions() as session:
+            session.add(agent)
+            await session.commit()
+            run = await AgentOrchestrator(llm).execute(
+                session,
+                RunCreate(agent_ids=["tool-failure-agent"]),
+            )
+            assert run.status == "completed"
+            assert "tool-enabled model execution failed" in run.result
+            assert "provider rate limit" in run.result
+            assert llm.turns == 2
+            assert llm.text_fallback_calls == 0
+
+        await engine.dispose()
+
+    asyncio.run(scenario())

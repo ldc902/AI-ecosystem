@@ -206,8 +206,13 @@ class AgentOrchestrator:
         email_sending_enabled = supports_resend_email(resend_provider)
         github_provider = providers.get("github")
         github_publishing_enabled = supports_github_publish(github_provider)
-        github_remote_enabled = supports_github_remote(github_provider)
-        github_remote_enabled = supports_github_remote(github_provider)
+        github_remote_write_enabled = supports_github_remote(github_provider)
+        github_remote_enabled = True  # Exact public-repository GET operations need no saved credential.
+        github_token = (
+            github_token
+            if github_remote_write_enabled and github_provider is not None
+            else None
+        )
 
         def summarize_input(
             actual_prompt: str,
@@ -748,10 +753,9 @@ class AgentOrchestrator:
                         "function": {
                             "name": "github_repository_operation",
                             "description": (
-                                "Use the workspace's saved GitHub credential to work with repositories the credential can access. "
-                                "Read operations include listing repositories and branches, inspecting repository permissions, reviewing pull requests, and checking CI. "
-                                "Remote operations include cloning a repository into a new workspace product, pulling tracked branch changes with a conflict-safe three-way merge, creating remote branches, pushing workspace changes to a named non-default branch, opening pull requests, submitting PR reviews, and merging a PR. "
-                                "The credential is sent only to https://api.github.com. Never ask the user to paste credentials. "
+                                "Inspect explicitly named public repositories with read-only GitHub API requests; these reads work without a saved GitHub credential. Private repositories and account-wide repository discovery require an enabled saved GitHub credential. "
+                                "Remote writes—including creating branches, pushing, opening pull requests, submitting reviews, and merging—require an enabled saved GitHub credential and the task-specific authorization checks below. "
+                                "Any saved credential is sent only to https://api.github.com. Never ask the user to paste credentials. "
                                 "Remote writes normally require a direct explicit request. An existing workspace product may instead carry an explicit, product-scoped automation grant: it permits reads from that exact tracked repository, creates only ai-ecosystem/* review branches from its tracked branch, pushes only to its tracked ai-ecosystem/* branch, and may open a draft PR against the repository default branch when separately enabled. "
                                 "The automation grant never applies to other repositories or arbitrary branches. Direct pushes to a default branch, force pushes, branch deletion, release publishing, PR reviews/approvals, and PR merges always require separate explicit authorisation. Pushes use fast-forward-only updates."
                             ),
@@ -1357,7 +1361,11 @@ class AgentOrchestrator:
                 generated_video_count = 0
                 generated_video_seconds = 0
                 output = ""
-                if callable(getattr(self.llm, "complete_with_tools", None)):
+                tool_mode_started = False
+                tool_execution_failed = False
+                tool_execution_error = ""
+                if available_tools and callable(getattr(self.llm, "complete_with_tools", None)):
+                    tool_mode_started = True
                     tool_history: list[dict] = []
                     try:
                         for _tool_turn in range(8):
@@ -1409,9 +1417,6 @@ class AgentOrchestrator:
                                             }
                                             if operation not in supported_operations:
                                                 raise ValueError("Unsupported GitHub repository operation.")
-                                            if github_provider is None or not supports_github_remote(github_provider):
-                                                raise RuntimeError("No eligible saved GitHub credential is available for the official GitHub API.")
-
                                             explicit_text = "\n".join(
                                                 part for part in (
                                                     str(run.prompt or ""),
@@ -1456,6 +1461,16 @@ class AgentOrchestrator:
                                                 "list_repositories", "inspect_repository", "list_branches",
                                                 "list_pull_requests", "inspect_pull_request", "check_ci",
                                             }
+
+                                            credential_required = operation in {
+                                                "list_repositories", "create_branch", "push",
+                                                "create_pull_request", "submit_review", "merge_pull_request",
+                                            }
+                                            if credential_required and not github_remote_write_enabled:
+                                                raise RuntimeError(
+                                                    "This GitHub operation requires an enabled saved GitHub credential. "
+                                                    "Explicitly named public repositories can still be inspected read-only."
+                                                )
                                             auto_read_authorized = github_workspace_auto_read_allowed(
                                                 product, operation, repository
                                             )
@@ -1526,20 +1541,20 @@ class AgentOrchestrator:
                                                 try:
                                                     if operation == "list_repositories":
                                                         tool_result = await list_github_repositories(
-                                                            str(github_provider.api_key or ""),
+                                                            github_token,
                                                             int(arguments.get("limit") or 20),
                                                         )
                                                     elif operation == "inspect_repository":
                                                         tool_result = await inspect_github_repository(
-                                                            str(github_provider.api_key or ""), repository
+                                                            github_token, repository
                                                         )
                                                     elif operation == "list_branches":
                                                         tool_result = await list_github_branches(
-                                                            str(github_provider.api_key or ""), repository
+                                                            github_token, repository
                                                         )
                                                     elif operation == "clone_repository":
                                                         snapshot = await clone_github_repository(
-                                                            str(github_provider.api_key or ""),
+                                                            github_token,
                                                             repository,
                                                             branch or None,
                                                         )
@@ -1582,7 +1597,7 @@ class AgentOrchestrator:
                                                         if product is None:
                                                             raise ValueError("Pull requires a workspace product_id.")
                                                         pull_result = await pull_github_repository(
-                                                            str(github_provider.api_key or ""),
+                                                            github_token,
                                                             repository=repository,
                                                             branch=branch,
                                                             current_files=validate_product_files(product.files or {}),
@@ -1624,12 +1639,12 @@ class AgentOrchestrator:
                                                         product_source_snapshot = None
                                                         if product is not None:
                                                             product_source_snapshot = await clone_github_repository(
-                                                                str(github_provider.api_key or ""),
+                                                                github_token,
                                                                 repository,
                                                                 source_branch,
                                                             )
                                                         branch_result = await create_github_branch(
-                                                            str(github_provider.api_key or ""),
+                                                            github_token,
                                                             repository=repository,
                                                             branch=branch,
                                                             source_branch=source_branch,
@@ -1647,7 +1662,7 @@ class AgentOrchestrator:
                                                         if product is None:
                                                             raise ValueError("Push requires a workspace product_id.")
                                                         if branch == str((await inspect_github_repository(
-                                                            str(github_provider.api_key or ""), repository
+                                                            github_token, repository
                                                         )).get("default_branch") or ""):
                                                             raise ValueError("Direct pushes to the repository's default branch are disabled. Create and push to a review branch instead.")
                                                         if branch not in explicit_text and not auto_write_authorized:
@@ -1655,7 +1670,7 @@ class AgentOrchestrator:
                                                         if not product.git_remote_sha or product.git_remote_base_files is None:
                                                             raise ValueError("This product has no fetched upstream baseline. Clone the repository or create a remote branch for the product first.")
                                                         push_result = await push_github_product(
-                                                            str(github_provider.api_key or ""),
+                                                            github_token,
                                                             repository=repository,
                                                             branch=branch,
                                                             files=validate_product_files(product.files or {}),
@@ -1675,7 +1690,7 @@ class AgentOrchestrator:
                                                         tool_result["product_id"] = product.id
                                                     elif operation == "list_pull_requests":
                                                         tool_result = await list_github_pull_requests(
-                                                            str(github_provider.api_key or ""),
+                                                            github_token,
                                                             repository,
                                                             str(arguments.get("state") or "open"),
                                                             int(arguments.get("limit") or 20),
@@ -1683,7 +1698,7 @@ class AgentOrchestrator:
                                                     elif operation == "inspect_pull_request":
                                                         number = int(arguments.get("pull_request_number") or 0)
                                                         tool_result = await inspect_github_pull_request(
-                                                            str(github_provider.api_key or ""), repository, number
+                                                            github_token, repository, number
                                                         )
                                                     elif operation == "create_pull_request":
                                                         head_branch = branch or tracked_branch
@@ -1692,7 +1707,7 @@ class AgentOrchestrator:
                                                         if head_branch not in explicit_text and not auto_write_authorized:
                                                             raise ValueError("The source branch for the pull request must be named in the original user task or covered by the product's automatic draft-PR grant.")
                                                         repository_info = await inspect_github_repository(
-                                                            str(github_provider.api_key or ""), repository
+                                                            github_token, repository
                                                         )
                                                         base_branch = str(arguments.get("base_branch") or repository_info.get("default_branch") or "")
                                                         if (
@@ -1711,7 +1726,7 @@ class AgentOrchestrator:
                                                         pull_result = None
                                                         if auto_write_authorized:
                                                             existing_prs = await list_github_pull_requests(
-                                                                str(github_provider.api_key or ""),
+                                                                github_token,
                                                                 repository,
                                                                 "open",
                                                                 50,
@@ -1730,7 +1745,7 @@ class AgentOrchestrator:
                                                                 }
                                                         if pull_result is None:
                                                             pull_result = await create_github_pull_request(
-                                                                str(github_provider.api_key or ""),
+                                                                github_token,
                                                                 repository=repository,
                                                                 head=head_branch,
                                                                 base=base_branch,
@@ -1751,7 +1766,7 @@ class AgentOrchestrator:
                                                         if event == "COMMENT" and not re.search(r"\b(?:review|comment|feedback)\b", explicit_lower):
                                                             raise ValueError("A review comment must be explicitly requested.")
                                                         tool_result = await submit_github_pull_request_review(
-                                                            str(github_provider.api_key or ""),
+                                                            github_token,
                                                             repository=repository,
                                                             number=number,
                                                             event=event,
@@ -1763,7 +1778,7 @@ class AgentOrchestrator:
                                                         if not number_match or int(number_match.group(1)) != number:
                                                             raise ValueError("The pull request number must be explicitly named in the original user task.")
                                                         tool_result = await merge_github_pull_request(
-                                                            str(github_provider.api_key or ""),
+                                                            github_token,
                                                             repository=repository,
                                                             number=number,
                                                             merge_method=str(arguments.get("merge_method") or "squash"),
@@ -1776,7 +1791,7 @@ class AgentOrchestrator:
                                                         if not sha:
                                                             raise ValueError("Provide a commit SHA or workspace product with a tracked remote commit.")
                                                         tool_result = await get_github_commit_checks(
-                                                            str(github_provider.api_key or ""), repository, sha
+                                                            github_token, repository, sha
                                                         )
 
                                                     action_status = (
@@ -2095,7 +2110,7 @@ class AgentOrchestrator:
                                                 product_files = validate_product_files(product.files or {})
                                                 try:
                                                     publish_result = await publish_workspace_product(
-                                                        str(github_provider.api_key or ""),
+                                                        github_token,
                                                         repository=target_repository,
                                                         product_name=product.name,
                                                         files=product_files,
@@ -3238,13 +3253,35 @@ class AgentOrchestrator:
                                     "Review the recorded actions and continue with a follow-up task if needed."
                                 )
                                 break
+                        else:
+                            if not output:
+                                output = (
+                                    "The agent reached the maximum of 8 tool-enabled model turns without "
+                                    "producing a final answer. No text-only fallback was attempted."
+                                )
                     except Exception as tool_error:
+                        tool_execution_failed = True
+                        tool_execution_error = str(tool_error)[:300]
                         research_notes.append(
                             "Autonomous tool execution became unavailable for this model turn: "
-                            + str(tool_error)[:300]
+                            + tool_execution_error
                         )
 
-                if not output:
+                if not output and tool_mode_started:
+                    if tool_execution_failed:
+                        output = (
+                            "I could not complete this step because tool-enabled model execution failed: "
+                            + tool_execution_error
+                            + ". I did not retry with tools disabled, because that can cause the model "
+                            "to return tool calls that the runtime cannot safely execute. No additional "
+                            "tool action was attempted after the failure."
+                        )
+                    else:
+                        output = (
+                            "The tool-enabled execution ended without a final answer. "
+                            "No text-only fallback was attempted."
+                        )
+                elif not output:
                     async with self._llm_semaphore:
                         output = await self.llm.complete(
                             agent=agent,
