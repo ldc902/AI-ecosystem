@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import asyncio
+import json
 import re
+import time
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -12,9 +15,13 @@ from app.tooling import _assert_safe_destination, fetch_openapi_document, valida
 APIS_GURU_INDEX_URL = "https://api.apis.guru/v2/list.json"
 MAX_DIRECTORY_BYTES = 28_000_000
 MAX_DIRECTORY_CANDIDATES = 8
+DIRECTORY_CACHE_SECONDS = 3600
+_DIRECTORY_CACHE: dict[str, Any] | None = None
+_DIRECTORY_CACHE_AT = 0.0
+_DIRECTORY_CACHE_LOCK = asyncio.Lock()
 SUPPORTED_METHODS = {"get", "post", "put", "patch", "delete"}
 SENSITIVE_PARAMETER_NAMES = re.compile(
-    r"(?:^|[_-])(api[_-]?key|authorization|auth[_-]?token|access[_-]?token|client[_-]?secret|password|secret)(?:$|[_-])",
+    r"(?:^|[_-])(api[_-]?key|key|auth|authorization|token|auth[_-]?token|access[_-]?token|client[_-]?secret|password|secret)(?:$|[_-])",
     re.IGNORECASE,
 )
 QUERY_STOP_WORDS = {
@@ -32,12 +39,7 @@ def _query_terms(query: str) -> list[str]:
     return terms[:12]
 
 
-async def search_public_apis(query: str, limit: int = 6) -> list[dict[str, Any]]:
-    """Search the open APIs.guru OpenAPI directory without requiring an API key."""
-    terms = _query_terms(query)
-    if not terms:
-        raise ValueError("Provide a specific API capability or service name to search for.")
-    safe_limit = max(1, min(int(limit), MAX_DIRECTORY_CANDIDATES))
+async def _download_api_directory() -> dict[str, Any]:
     timeout = httpx.Timeout(25.0, connect=8.0)
     try:
         async with httpx.AsyncClient(timeout=timeout, follow_redirects=False) as client:
@@ -61,14 +63,37 @@ async def search_public_apis(query: str, limit: int = 6) -> list[dict[str, Any]]
     except httpx.HTTPError as exc:
         raise RuntimeError("Public API catalogue could not be reached.") from exc
 
-    import json
-
     try:
         directory = json.loads(bytes(collected).decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise RuntimeError("Public API catalogue returned invalid JSON.") from exc
     if not isinstance(directory, dict):
         raise RuntimeError("Public API catalogue returned an unexpected document.")
+    return directory
+
+
+async def _load_api_directory() -> dict[str, Any]:
+    global _DIRECTORY_CACHE, _DIRECTORY_CACHE_AT
+    now = time.monotonic()
+    if _DIRECTORY_CACHE is not None and now - _DIRECTORY_CACHE_AT < DIRECTORY_CACHE_SECONDS:
+        return _DIRECTORY_CACHE
+    async with _DIRECTORY_CACHE_LOCK:
+        now = time.monotonic()
+        if _DIRECTORY_CACHE is not None and now - _DIRECTORY_CACHE_AT < DIRECTORY_CACHE_SECONDS:
+            return _DIRECTORY_CACHE
+        directory = await _download_api_directory()
+        _DIRECTORY_CACHE = directory
+        _DIRECTORY_CACHE_AT = time.monotonic()
+        return directory
+
+
+async def search_public_apis(query: str, limit: int = 6) -> list[dict[str, Any]]:
+    """Search the open APIs.guru OpenAPI directory without requiring an API key."""
+    terms = _query_terms(query)
+    if not terms:
+        raise ValueError("Provide a specific API capability or service name to search for.")
+    safe_limit = max(1, min(int(limit), MAX_DIRECTORY_CANDIDATES))
+    directory = await _load_api_directory()
 
     candidates: list[tuple[int, dict[str, Any]]] = []
     for provider, services in directory.items():
