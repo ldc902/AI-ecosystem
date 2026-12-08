@@ -563,3 +563,18 @@ class WorkspaceProductSummaryOut(BaseModel):
 
 class WorkspaceProductDetailOut(WorkspaceProductSummaryOut):
     files: dict[str, str]
+
+
+
+class WorkspaceAssetSummaryOut(BaseModel):
+    id: str
+    name: str
+    mime_type: str
+    size_bytes: int
+    run_id: str | None
+    agent_id: str | None
+    agent_name: str
+    integration_name: str
+    created_at: datetime
+    has_binary: bool
+    source_url: str | None
