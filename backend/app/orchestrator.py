@@ -29,7 +29,9 @@ from app.openai_media import (
 from app.fal_video import (
     FAL_VIDEO_MODEL_PATH, generate_fal_video, supports_fal_video_generation,
 )
-from app.resend_email import send_resend_email, supports_resend_email
+from app.resend_email import (
+    is_recipient_explicitly_authorized, send_resend_email, supports_resend_email,
+)
 from app.products import (
     product_check_matches_task, validate_product_description,
     validate_product_files, validate_product_name,
@@ -1133,9 +1135,17 @@ class AgentOrchestrator:
                                             raise ValueError("Tool arguments must be a JSON object.")
 
                                         if tool_name == "send_workspace_email":
-                                            task_for_email = str(run.prompt or "") + "\n" + actual_prompt
+                                            # Authorise external email side effects only from original
+                                            # user-authored text, never from fetched pages or upstream agents.
+                                            explicit_user_email_text = "\n".join(
+                                                part for part in (
+                                                    str(run.prompt or ""),
+                                                    str(agent.query or ""),
+                                                    str(agent.user_question or ""),
+                                                ) if part
+                                            )
                                             email_intent_allowed = mcp_write_matches_task(
-                                                task_for_email,
+                                                explicit_user_email_text,
                                                 {
                                                     "name": "send_email",
                                                     "description": "Send an email message by electronic mail to the named recipient.",
@@ -1150,10 +1160,9 @@ class AgentOrchestrator:
                                                 parseaddr(str(value or ""))[1].strip().lower()
                                                 for value in recipient_values
                                             ]
-                                            task_text_lower = task_for_email.lower()
-                                            recipient_is_explicit = bool(requested_recipients) and all(
-                                                address and address in task_text_lower
-                                                for address in requested_recipients
+                                            recipient_is_explicit = is_recipient_explicitly_authorized(
+                                                requested_recipients,
+                                                explicit_user_email_text,
                                             )
                                             recipient_count = len(requested_recipients)
                                             if not email_intent_allowed:
