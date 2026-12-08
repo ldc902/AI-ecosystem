@@ -1401,9 +1401,10 @@ class AgentOrchestrator:
                     re.IGNORECASE,
                 )
                 if github_url_match:
-                    public_repository = (
-                        github_url_match.group(1) + "/" + github_url_match.group(2).removesuffix(".git")
+                    repository_name = (
+                        github_url_match.group(2).removesuffix(".git").rstrip(".,;:!?)]}")
                     )
+                    public_repository = github_url_match.group(1) + "/" + repository_name
                     if github_read_matches_task(
                         original_user_text, "inspect_repository", public_repository
                     ):
