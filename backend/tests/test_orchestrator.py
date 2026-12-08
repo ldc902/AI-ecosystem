@@ -154,6 +154,43 @@ def test_workflow_executes_in_arrow_order_and_passes_answer_with_working_context
     asyncio.run(scenario())
 
 
+def test_each_box_runs_its_own_query_and_receives_parent_context():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        agents = _create_agents()
+        agents[0].query = "Research the battery recycling market."
+        agents[1].query = "Compare the recycling methods and their costs."
+        agents[2].query = "Review the comparison for unsupported claims."
+        llm = StubLLM()
+        async with sessions() as session:
+            session.add_all(agents)
+            await session.commit()
+            run = await AgentOrchestrator(llm).execute(
+                session,
+                RunCreate(
+                    agent_ids=["question-1", "agent-1", "agent-2"],
+                    connections=[
+                        WorkflowConnection(source_id="question-1", target_id="agent-1"),
+                        WorkflowConnection(source_id="agent-1", target_id="agent-2"),
+                    ],
+                ),
+            )
+            assert run.status == "completed"
+            assert [call["prompt"] for call in llm.calls] == [
+                "Research the battery recycling market.",
+                "Compare the recycling methods and their costs.",
+                "Review the comparison for unsupported claims.",
+            ]
+            assert "Answer from User question" in llm.calls[1]["context"][0][1]
+            assert "Answer from Researcher" in llm.calls[2]["context"][0][1]
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
 def test_each_agent_uses_its_saved_output_token_budget():
     async def scenario():
         engine, sessions = _database()
@@ -239,40 +276,37 @@ def test_workflow_rejects_duplicate_agent_ids():
     asyncio.run(scenario())
 
 
-def test_question_node_cannot_be_selected_as_a_downstream_node():
+def test_multiple_boxes_can_be_independent_sources():
     async def scenario():
         engine, sessions = _database()
         async with engine.begin() as connection:
             await connection.run_sync(Base.metadata.create_all)
 
+        agents = _create_agents()
+        agents[0].query = "Assess the battery recycling market."
+        agents[2].query = "Assess recent battery recycling policy."
+        llm = StubLLM()
         async with sessions() as session:
-            agents = _create_agents()
-            agents.append(
-                Agent(
-                    id="question-2",
-                    name="Second question",
-                    role="Task starter",
-                    node_type="question",
-                    user_question="A second question",
-                    model="stub/question-model",
-                    system_prompt="You are a careful research lead.",
-                )
-            )
             session.add_all(agents)
             await session.commit()
-            try:
-                await AgentOrchestrator(StubLLM()).execute(
-                    session,
-                    RunCreate(agent_ids=["question-1", "question-2"]),
-                )
-            except ValueError as exc:
-                assert "exactly one question/start node" in str(exc)
-            else:
-                raise AssertionError("A question node must not receive an incoming arrow.")
+            run = await AgentOrchestrator(llm).execute(
+                session,
+                RunCreate(
+                    agent_ids=["question-1", "agent-2"],
+                    connections=[],
+                ),
+            )
+            assert run.status == "completed"
+            assert [call["agent"] for call in llm.calls] == [
+                "User question",
+                "Reviewer",
+            ]
+            assert llm.calls[0]["prompt"] == "Assess the battery recycling market."
+            assert llm.calls[1]["prompt"] == "Assess recent battery recycling policy."
+            assert all(not call["context"] for call in llm.calls)
         await engine.dispose()
 
     asyncio.run(scenario())
-
 
 def test_each_specialist_runs_its_own_search_and_receives_its_own_sources():
     async def scenario():
@@ -410,12 +444,12 @@ def test_each_agent_runs_its_own_bounded_research_loop():
     asyncio.run(scenario())
 
 
-def test_starting_question_failure_stops_downstream_agents():
-    class FailingQuestionLLM(StubLLM):
+def test_source_box_failure_stops_downstream_agents():
+    class FailingSourceLLM(StubLLM):
         async def complete(self, agent, **kwargs):
             self.calls.append({"agent": agent.name})
-            if agent.node_type == "question":
-                raise RuntimeError("Starter failed.")
+            if agent.id == "question-1":
+                raise RuntimeError("Source failed.")
             return "Unexpected downstream output"
 
     async def scenario():
@@ -423,13 +457,18 @@ def test_starting_question_failure_stops_downstream_agents():
         async with engine.begin() as connection:
             await connection.run_sync(Base.metadata.create_all)
 
-        llm = FailingQuestionLLM()
+        llm = FailingSourceLLM()
         async with sessions() as session:
             session.add_all(_create_agents())
             await session.commit()
             run = await AgentOrchestrator(llm).execute(
                 session,
-                RunCreate(agent_ids=["question-1", "agent-1"]),
+                RunCreate(
+                    agent_ids=["question-1", "agent-1"],
+                    connections=[
+                        WorkflowConnection(source_id="question-1", target_id="agent-1")
+                    ],
+                ),
             )
             assert run.status == "failed"
             assert run.result is None
@@ -437,7 +476,6 @@ def test_starting_question_failure_stops_downstream_agents():
         await engine.dispose()
 
     asyncio.run(scenario())
-
 
 def test_cancelled_workflow_is_marked_terminal_instead_of_stuck_running():
     async def scenario():
@@ -597,55 +635,62 @@ def test_workflow_rejects_cycles_in_manual_arrows():
 
 
 
-def test_explicitly_empty_arrows_do_not_fall_back_to_the_old_chain():
+def test_explicitly_empty_arrows_run_each_box_as_an_independent_source():
     async def scenario():
         engine, sessions = _database()
         async with engine.begin() as connection:
             await connection.run_sync(Base.metadata.create_all)
 
+        llm = StubLLM()
         async with sessions() as session:
             session.add_all(_create_agents())
             await session.commit()
-            try:
-                await AgentOrchestrator(StubLLM()).execute(
-                    session,
-                    RunCreate(
-                        agent_ids=["question-1", "agent-1"],
-                        connections=[],
-                    ),
-                )
-            except ValueError as exc:
-                assert "Every specialist must be connected" in str(exc)
-            else:
-                raise AssertionError("Explicitly unconnected boxes must not be auto-linked.")
+            run = await AgentOrchestrator(llm).execute(
+                session,
+                RunCreate(
+                    agent_ids=["question-1", "agent-1"],
+                    connections=[],
+                ),
+            )
+            assert run.status == "completed"
+            assert len(llm.calls) == 2
+            assert llm.calls[0]["context"] == []
+            assert llm.calls[1]["context"] == []
+            assert "Answer from User question" in run.result
+            assert "Answer from Researcher" in run.result
         await engine.dispose()
 
     asyncio.run(scenario())
 
-
-def test_specialist_arrow_cannot_target_the_question_source():
+def test_any_agent_box_can_receive_an_incoming_arrow():
     async def scenario():
         engine, sessions = _database()
         async with engine.begin() as connection:
             await connection.run_sync(Base.metadata.create_all)
 
+        agents = _create_agents()
+        agents[1].query = "Review the source material."
+        llm = StubLLM()
         async with sessions() as session:
-            session.add_all(_create_agents())
+            session.add_all(agents)
             await session.commit()
-            try:
-                await AgentOrchestrator(StubLLM()).execute(
-                    session,
-                    RunCreate(
-                        agent_ids=["question-1", "agent-1"],
-                        connections=[
-                            WorkflowConnection(source_id="agent-1", target_id="question-1")
-                        ],
-                    ),
-                )
-            except ValueError as exc:
-                assert "cannot receive an incoming arrow" in str(exc)
-            else:
-                raise AssertionError("The question source must not be an arrow target.")
+            run = await AgentOrchestrator(llm).execute(
+                session,
+                RunCreate(
+                    agent_ids=["question-1", "agent-1"],
+                    connections=[
+                        WorkflowConnection(source_id="agent-1", target_id="question-1")
+                    ],
+                ),
+            )
+            assert run.status == "completed"
+            assert [call["agent"] for call in llm.calls] == [
+                "Researcher",
+                "User question",
+            ]
+            assert len(llm.calls[1]["context"]) == 1
+            assert "Answer from Researcher" in llm.calls[1]["context"][0][1]
         await engine.dispose()
 
     asyncio.run(scenario())
+
