@@ -1395,7 +1395,7 @@ def test_agent_publishes_workspace_product_to_explicit_github_repo_branch(monkey
             id="github-agent",
             name="Release engineer",
             role="Release engineer",
-            query="Push the completed workspace product to GitHub repository acme/widget.",
+            query="Push the completed workspace product to GitHub repository acme/widget, but do not open a pull request.",
             model="stub/test-model",
             system_prompt="You are a careful release engineer.",
             web_research_enabled=False,
