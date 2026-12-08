@@ -35,10 +35,13 @@ from app.schemas import (
     RunCreate,
     RunOut,
     WorkflowDiagramOut,
-    WorkflowDiagramUpdate,\n    WorkspaceProductDetailOut,\n    WorkspaceProductSummaryOut,
+    WorkflowDiagramUpdate,
+    WorkspaceProductDetailOut,
+    WorkspaceProductSummaryOut,
 )
 from app.security import constant_time_equal, decrypt_secret, encrypt_secret
-from app.tooling import execute_openapi_operation, fetch_openapi_document, validate_openapi_spec\nfrom app.products import build_product_archive, validate_product_files
+from app.tooling import execute_openapi_operation, fetch_openapi_document, validate_openapi_spec
+from app.products import build_product_archive, validate_product_files
 
 
 DEFAULT_PROVIDERS = [
