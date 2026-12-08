@@ -1,4 +1,5 @@
 import asyncio
+import json
 import time
 from datetime import datetime, timezone
 
@@ -7,9 +8,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
 from app.llm import LLMService, ProviderRuntime
-from app.models import Agent, AgentExecution, Provider, RunRecord
+from app.models import (\n    Agent, AgentExecution, AgentIntegrationAccess, AgentToolAction,\n    IntegrationConnection, Provider, RunRecord,\n)
 from app.schemas import RunCreate
-from app.security import decrypt_secret
+from app.security import decrypt_secret\nfrom app.tooling import build_agent_tool_catalog, execute_openapi_operation
 from app.web_research import TavilyWebSearch, WebSource
 
 
@@ -363,16 +364,177 @@ class AgentOrchestrator:
                     web_search_status = "The agent decided that no web search was needed."
 
             try:
-                async with self._llm_semaphore:
-                    output = await self.llm.complete(
-                        agent=agent,
-                        provider=provider_for(agent),
-                        prompt=actual_prompt,
-                        context=context,
-                        max_tokens=agent.max_tokens,
-                        web_evidence=web_evidence or None,
-                        web_search_status=web_search_status,
+                integration_accesses = list((await session.scalars(
+                    select(AgentIntegrationAccess).where(
+                        AgentIntegrationAccess.agent_id == agent.id,
+                        AgentIntegrationAccess.enabled.is_(True),
                     )
+                )).all())
+                integrations_by_id: dict[str, IntegrationConnection] = {}
+                if integration_accesses:
+                    integration_ids = [item.integration_id for item in integration_accesses]
+                    integration_rows = list((await session.scalars(
+                        select(IntegrationConnection).where(
+                            IntegrationConnection.id.in_(integration_ids),
+                            IntegrationConnection.enabled.is_(True),
+                        )
+                    )).all())
+                    integrations_by_id = {item.id: item for item in integration_rows}
+
+                available_tools: list[dict] = []
+                tool_lookup: dict[str, dict] = {}
+                for access in integration_accesses:
+                    integration = integrations_by_id.get(access.integration_id)
+                    if integration is None:
+                        continue
+                    try:
+                        definitions, lookup = build_agent_tool_catalog(integration, access)
+                        available_tools.extend(definitions)
+                        tool_lookup.update(lookup)
+                    except ValueError as exc:
+                        research_notes.append(
+                            f"Integration {integration.name} was skipped: {str(exc)[:250]}"
+                        )
+
+                tool_call_count = 0
+                if available_tools and callable(getattr(self.llm, "complete_with_tools", None)):
+                    tool_history: list[dict] = []
+                    output = ""
+                    for _tool_turn in range(8):
+                        async with self._llm_semaphore:
+                            turn = await self.llm.complete_with_tools(
+                                agent=agent,
+                                provider=provider_for(agent),
+                                prompt=actual_prompt,
+                                context=context,
+                                tools=available_tools,
+                                tool_history=tool_history,
+                                max_tokens=agent.max_tokens,
+                                web_evidence=web_evidence or None,
+                                web_search_status=web_search_status,
+                            )
+                        calls = turn.get("tool_calls") or []
+                        if not calls:
+                            output = str(turn.get("content") or "").strip()
+                            break
+
+                        tool_history.append(turn["assistant_message"])
+                        for call in calls:
+                            tool_call_count += 1
+                            if tool_call_count > 12:
+                                tool_result = {
+                                    "error": "The agent reached its limit of 12 external tool calls for this run step."
+                                }
+                            else:
+                                metadata = tool_lookup.get(str(call.get("name") or ""))
+                                if metadata is None:
+                                    tool_result = {
+                                        "error": "This tool is not available to this agent. Check its integration grants."
+                                    }
+                                else:
+                                    integration = metadata["integration"]
+                                    access = metadata["access"]
+                                    operation = metadata["operation"]
+                                    try:
+                                        raw_arguments = call.get("arguments") or "{}"
+                                        arguments = (
+                                            json.loads(raw_arguments)
+                                            if isinstance(raw_arguments, str)
+                                            else raw_arguments
+                                        )
+                                        if not isinstance(arguments, dict):
+                                            raise ValueError("Tool arguments must be a JSON object.")
+
+                                        is_write = operation["method"].lower() not in {"get", "head", "options"}
+                                        action = AgentToolAction(
+                                            id=str(uuid4()),
+                                            run_id=run.id,
+                                            agent_id=agent.id,
+                                            agent_name=agent.name,
+                                            integration_id=integration.id,
+                                            integration_name=integration.name,
+                                            tool_name=str(call.get("name") or "")[:160],
+                                            operation_id=operation["operation_id"],
+                                            http_method=operation["method"],
+                                            path=operation["path"],
+                                            arguments=arguments,
+                                            status="started",
+                                        )
+                                        session.add(action)
+                                        await session.flush()
+
+                                        if is_write and access.require_approval:
+                                            action.status = "pending_approval"
+                                            action.result = "Waiting for workspace administrator approval."
+                                            tool_result = {
+                                                "status": "pending_approval",
+                                                "action_id": action.id,
+                                                "message": (
+                                                    "This write action has been queued for human approval. "
+                                                    "Do not claim it has been executed."
+                                                ),
+                                            }
+                                            research_notes.append(
+                                                f"Tool action {integration.name}.{operation['operation_id']} is awaiting human approval."
+                                            )
+                                        else:
+                                            try:
+                                                credential = decrypt_secret(integration.credential_encrypted)
+                                                result = await execute_openapi_operation(
+                                                    integration,
+                                                    operation,
+                                                    arguments,
+                                                    credential,
+                                                )
+                                                action.status = "executed"
+                                                action.result = json.dumps(
+                                                    result, ensure_ascii=False, default=str
+                                                )[:48_000]
+                                                tool_result = result
+                                                research_notes.append(
+                                                    f"Executed {integration.name}.{operation['operation_id']} (HTTP {result.get('status_code', 'unknown')})."
+                                                )
+                                            except Exception as tool_error:
+                                                action.status = "failed"
+                                                action.error = str(tool_error)[:1000]
+                                                tool_result = {"error": str(tool_error)[:1000]}
+                                                research_notes.append(
+                                                    f"Tool {integration.name}.{operation['operation_id']} failed: {str(tool_error)[:250]}"
+                                                )
+                                        action.completed_at = datetime.now(timezone.utc) if action.status != "pending_approval" else None
+                                        await session.flush()
+                                    except Exception as tool_error:
+                                        tool_result = {"error": str(tool_error)[:1000]}
+
+                            tool_history.append({
+                                "role": "tool",
+                                "tool_call_id": str(call.get("id") or ""),
+                                "content": json.dumps(
+                                    tool_result, ensure_ascii=False, default=str
+                                )[:12_000],
+                            })
+                        if tool_call_count >= 12:
+                            output = (
+                                "I reached the limit of 12 external tool calls for this agent step. "
+                                "Review the recorded actions and continue with a follow-up task if needed."
+                            )
+                            break
+                    if not output:
+                        output = (
+                            "The agent completed its available tool calls but did not return a final written summary."
+                        )
+                else:
+                    async with self._llm_semaphore:
+                        output = await self.llm.complete(
+                            agent=agent,
+                            provider=provider_for(agent),
+                            prompt=actual_prompt,
+                            context=context,
+                            max_tokens=agent.max_tokens,
+                            web_evidence=web_evidence or None,
+                            web_search_status=web_search_status,
+                        )
+
                 step = AgentExecution(
                     run_id=run.id,
                     agent_id=agent.id,
@@ -388,6 +550,9 @@ class AgentOrchestrator:
                         web_queries,
                         research_notes,
                         agent,
+                    ) + (
+                        f"\\nExternal tool calls: {tool_call_count}"
+                        if tool_call_count else ""
                     ),
                     output=output,
                     duration_ms=int((time.perf_counter() - started) * 1000),
