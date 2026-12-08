@@ -1907,7 +1907,7 @@ def test_agent_can_inspect_named_public_github_repository_without_saved_credenti
             id="public-github-agent",
             name="Repository inspector",
             role="Git repository inspector",
-            query="Inspect the public GitHub repository acme/widget and report its default branch.",
+            query="Inspect this public GitHub repository: https://github.com/acme/widget. Please make a commit on the repository.",
             model="stub/test-model",
             system_prompt="Inspect repository metadata without making changes.",
             web_research_enabled=False,
@@ -1918,42 +1918,22 @@ def test_agent_can_inspect_named_public_github_repository_without_saved_credenti
         class PublicGitHubLLM:
             def __init__(self):
                 self.tools = []
-                self.turn = 0
+                self.received_context = []
 
             async def complete_with_tools(self, **kwargs):
                 self.tools = kwargs["tools"]
-                if self.turn == 0:
-                    self.turn += 1
-                    call = {
-                        "id": "public-repo-inspection",
-                        "name": "github_repository_operation",
-                        "arguments": json.dumps({
-                            "operation": "inspect_repository",
-                            "repository": "acme/widget",
-                            "product_id": None,
-                        }),
-                    }
-                    return {
-                        "tool_calls": [call],
-                        "assistant_message": {
-                            "role": "assistant",
-                            "content": None,
-                            "tool_calls": [{
-                                "id": call["id"],
-                                "type": "function",
-                                "function": {
-                                    "name": call["name"],
-                                    "arguments": call["arguments"],
-                                },
-                            }],
-                        },
-                    }
+                self.received_context = list(kwargs.get("context") or [])
+                answer = (
+                    "The repository is public and its default branch is main. "
+                    "A commit could not be published because this run has no saved "
+                    "GitHub write credential."
+                )
                 return {
                     "tool_calls": [],
-                    "content": "acme/widget is public and its default branch is main.",
+                    "content": answer,
                     "assistant_message": {
                         "role": "assistant",
-                        "content": "acme/widget is public and its default branch is main.",
+                        "content": answer,
                     },
                 }
 
@@ -1985,7 +1965,15 @@ def test_agent_can_inspect_named_public_github_repository_without_saved_credenti
             )
             assert run.status == "completed"
             assert "default branch is main" in run.result
+            assert "no saved GitHub write credential" in run.result
             assert received_tokens == [None]
+            preflight_context = "\n".join(
+                contribution for _, contribution in llm.received_context
+            )
+            assert '"default_branch": "main"' in preflight_context
+            assert '"public": true' in preflight_context
+            assert '"matching_workspace_products": []' in preflight_context
+            assert '"write_credential_available": false' in preflight_context
             github_tool = next(
                 item for item in llm.tools
                 if item["function"]["name"] == "github_repository_operation"
@@ -2005,6 +1993,7 @@ def test_agent_can_inspect_named_public_github_repository_without_saved_credenti
             assert action.status == "executed"
             assert action.arguments["repository"] == "acme/widget"
             assert action.arguments["product_id"] is None
+            assert action.path == "/repos/acme/widget"
 
         await engine.dispose()
 

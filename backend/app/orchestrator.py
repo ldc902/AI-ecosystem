@@ -331,6 +331,7 @@ class AgentOrchestrator:
         ) -> tuple[AgentExecution, str | None, str | None]:
             started = time.perf_counter()
             actual_prompt = " ".join(str(agent.query or prompt).split())
+            context = list(context or [])
             web_evidence: list[WebSource] = []
             web_queries: list[str] = []
             research_notes: list[str] = []
@@ -1382,6 +1383,104 @@ class AgentOrchestrator:
                     )
                     session.add(action)
                     await session.flush()
+
+                # A combined "inspect and commit" request must still complete the
+                # permitted anonymous read when the workspace has no GitHub write key.
+                # Do this deterministically before the model turn so a credential refusal
+                # cannot suppress the independently authorised public-repository read.
+                original_user_text = "\n".join(
+                    part for part in (
+                        str(run.prompt or ""),
+                        str(agent.query or ""),
+                        str(agent.user_question or ""),
+                    ) if part
+                )
+                github_url_match = re.search(
+                    r"https?://(?:www\.)?github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)(?:\.git)?(?:[/\s?#]|$)",
+                    original_user_text,
+                    re.IGNORECASE,
+                )
+                if github_url_match:
+                    public_repository = (
+                        github_url_match.group(1) + "/" + github_url_match.group(2).removesuffix(".git")
+                    )
+                    if github_read_matches_task(
+                        original_user_text, "inspect_repository", public_repository
+                    ):
+                        try:
+                            public_repository_info = await inspect_github_repository(
+                                None, public_repository
+                            )
+                            matching_products = list((await session.scalars(
+                                select(WorkspaceProduct).where(
+                                    WorkspaceProduct.git_remote_repository == public_repository
+                                )
+                            )).all())
+                            preflight_summary = {
+                                "repository": public_repository_info.get("repository") or public_repository,
+                                "url": public_repository_info.get("html_url"),
+                                "public": not bool(public_repository_info.get("private")),
+                                "archived": bool(public_repository_info.get("archived")),
+                                "default_branch": public_repository_info.get("default_branch"),
+                                "description": public_repository_info.get("description"),
+                                "size_kb": public_repository_info.get("size_kb"),
+                                "matching_workspace_products": [
+                                    {
+                                        "product_id": item.id,
+                                        "name": item.name,
+                                        "tracked_branch": item.git_remote_branch,
+                                        "auto_push_enabled": bool(item.git_auto_push_enabled),
+                                    }
+                                    for item in matching_products[:10]
+                                ],
+                                "write_credential_available": github_remote_write_enabled,
+                            }
+                            context.append((
+                                "Verified public GitHub repository inspection",
+                                json.dumps(preflight_summary, ensure_ascii=False, default=str),
+                            ))
+                            if not github_remote_write_enabled:
+                                context.append((
+                                    "GitHub write capability",
+                                    "No eligible saved workspace GitHub write credential is enabled for this run. "
+                                    "The public read above succeeded anonymously. Do not claim the repository "
+                                    "inspection failed; do not attempt a remote write or ask for a PAT.",
+                                ))
+                            await record_product_action(
+                                "github_repository_operation",
+                                "inspect_repository",
+                                {
+                                    "operation": "inspect_repository",
+                                    "repository": public_repository,
+                                    "product_id": None,
+                                },
+                                "executed",
+                                json.dumps(preflight_summary, ensure_ascii=False, default=str),
+                                integration_id="github-native-git",
+                                integration_name="GitHub remote repository operations",
+                                path=f"/repos/{public_repository}",
+                            )
+                        except Exception as preflight_error:
+                            preflight_message = str(preflight_error)[:500]
+                            context.append((
+                                "GitHub public repository inspection result",
+                                f"The anonymous read-only inspection of {public_repository} could not be completed: {preflight_message}",
+                            ))
+                            await record_product_action(
+                                "github_repository_operation",
+                                "inspect_repository",
+                                {
+                                    "operation": "inspect_repository",
+                                    "repository": public_repository,
+                                    "product_id": None,
+                                },
+                                "failed",
+                                json.dumps({"error": preflight_message}, ensure_ascii=False),
+                                preflight_message,
+                                integration_id="github-native-git",
+                                integration_name="GitHub remote repository operations",
+                                path=f"/repos/{public_repository}",
+                            )
 
                 tool_call_count = 0
                 generated_image_count = 0
