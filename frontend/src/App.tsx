@@ -5,7 +5,7 @@ import {
   LoaderCircle, LockKeyhole, Network, Plus, RefreshCw, Rocket, Server,
   Settings2, ShieldCheck, Sparkles, Trash2, Workflow, X, Zap, Eye, EyeOff, Copy
 } from "lucide-react";
-import { api, getAppKey, saveAppKey, type Agent, type Metrics, type Provider, type Run, type WorkflowConnection } from "./api";
+import { api, getAppKey, saveAppKey, type Agent, type Metrics, type Provider, type Run, type WorkflowConnection, type WorkflowDiagramUpdate } from "./api";
 
 type Tab = "overview" | "providers" | "workflow" | "runs";
 type DiagramPosition = { x: number; y: number };
@@ -162,9 +162,6 @@ function App() {
   }, []);
 
   useEffect(() => { void load(); }, [load]);
-  useEffect(() => {
-    try { window.localStorage.setItem("ai-ecosystem-workflow", JSON.stringify(workflowIds)); } catch { /* Storage may be unavailable in private browsing. */ }
-  }, [workflowIds]);
   const configuredProviders = useMemo(() => providers.filter(provider => provider.enabled && (provider.has_api_key || provider.provider_type === "ollama")), [providers]);
 
   const saveKey = async (event: FormEvent) => {
@@ -343,6 +340,9 @@ function WorkflowPage({ agents, providers, workflowIds, setWorkflowIds, onSaveKe
   const [providerKey, setProviderKey] = useState("");
   const [savingProviderKey, setSavingProviderKey] = useState(false);
   const [providerKeyError, setProviderKeyError] = useState("");
+  const [diagramLoaded, setDiagramLoaded] = useState(false);
+  const [diagramSyncState, setDiagramSyncState] = useState<"loading" | "saved" | "saving" | "error">("loading");
+  const diagramSaveQueue = useRef<Promise<void>>(Promise.resolve());
   const [nodeScales, setNodeScales] = useState<Record<string, number>>(() => {
     try {
       const stored = JSON.parse(window.localStorage.getItem("ai-ecosystem-workflow-scales") ?? "{}");
@@ -457,7 +457,7 @@ function WorkflowPage({ agents, providers, workflowIds, setWorkflowIds, onSaveKe
     if (reached.size !== workflowAgents.length) return "Connect every specialist to the question / start box. One source can connect to multiple specialists.";
     return "";
   })();
-  const workflowReady = hasValidRoot && !graphError && workflowAgents.every(isReady);
+  const workflowReady = diagramLoaded && diagramSyncState === "saved" && hasValidRoot && !graphError && workflowAgents.every(isReady);
 
   useEffect(() => {
     const selectedIds = new Set(workflowIds.filter(id => agentById.has(id)));
@@ -470,23 +470,131 @@ function WorkflowPage({ agents, providers, workflowIds, setWorkflowIds, onSaveKe
     setWorkflowConnections(current => current.filter(edge => selectedIds.has(edge.source_id) && selectedIds.has(edge.target_id)));
   }, [agentById, workflowIds]);
 
+  // Load the shared diagram from the database. Existing browser-saved diagrams
+  // are migrated once if the database has never stored a diagram.
   useEffect(() => {
-    try {
-      window.localStorage.setItem("ai-ecosystem-workflow-positions", JSON.stringify(nodePositions));
-    } catch { /* Storage may be unavailable in private browsing. */ }
-  }, [nodePositions]);
+    let cancelled = false;
+    const clearLegacyBrowserCopies = () => {
+      for (const key of [
+        "ai-ecosystem-workflow",
+        "ai-ecosystem-workflow-positions",
+        "ai-ecosystem-workflow-scales",
+        "ai-ecosystem-workflow-connections",
+      ]) {
+        try { window.localStorage.removeItem(key); } catch { /* Storage may be unavailable. */ }
+      }
+    };
+    const applyDiagram = (diagram: {
+      node_ids: string[];
+      positions: Record<string, DiagramPosition>;
+      scales: Record<string, number>;
+      connections: WorkflowConnection[];
+    }) => {
+      setWorkflowIds(diagram.node_ids);
+      setNodePositions(diagram.positions);
+      setNodeScales(diagram.scales);
+      setWorkflowConnections(diagram.connections);
+    };
 
-  useEffect(() => {
-    try {
-      window.localStorage.setItem("ai-ecosystem-workflow-scales", JSON.stringify(nodeScales));
-    } catch { /* Storage may be unavailable in private browsing. */ }
-  }, [nodeScales]);
+    const loadSavedDiagram = async () => {
+      try {
+        const saved = await api.workflowDiagram();
+        if (cancelled) return;
 
+        if (saved.updated_at) {
+          const validIds = saved.node_ids.filter(id => agentById.has(id));
+          const validSet = new Set(validIds);
+          const validQuestionIds = validIds.filter(id => agentById.get(id)?.node_type === "question");
+          const retainedIds = validQuestionIds.length > 1
+            ? validIds.filter(id => agentById.get(id)?.node_type !== "question").concat(validQuestionIds.slice(0, 1))
+            : validIds;
+          const retainedSet = new Set(retainedIds);
+          applyDiagram({
+            node_ids: retainedIds,
+            positions: Object.fromEntries(Object.entries(saved.positions).filter(([id]) => retainedSet.has(id))),
+            scales: Object.fromEntries(Object.entries(saved.scales).filter(([id]) => retainedSet.has(id))),
+            connections: saved.connections.filter(edge =>
+              retainedSet.has(edge.source_id) &&
+              retainedSet.has(edge.target_id) &&
+              agentById.get(edge.target_id)?.node_type !== "question"
+            ),
+          });
+        } else {
+          const legacyIds = workflowIds.filter(id => agentById.has(id)).slice(0, 12);
+          const questionIds = legacyIds.filter(id => agentById.get(id)?.node_type === "question");
+          const retainedIds = questionIds.length > 1
+            ? legacyIds.filter(id => agentById.get(id)?.node_type !== "question").concat(questionIds.slice(0, 1))
+            : legacyIds;
+          const retainedSet = new Set(retainedIds);
+          const legacyDiagram: WorkflowDiagramUpdate = {
+            node_ids: retainedIds,
+            positions: Object.fromEntries(Object.entries(nodePositions).filter(([id]) => retainedSet.has(id))),
+            scales: Object.fromEntries(Object.entries(nodeScales).filter(([id]) => retainedSet.has(id))),
+            connections: workflowConnections.filter(edge =>
+              retainedSet.has(edge.source_id) &&
+              retainedSet.has(edge.target_id) &&
+              agentById.get(edge.target_id)?.node_type !== "question"
+            ),
+          };
+          if (legacyDiagram.node_ids.length || Object.keys(legacyDiagram.positions).length ||
+              Object.keys(legacyDiagram.scales).length || legacyDiagram.connections.length) {
+            const migrated = await api.saveWorkflowDiagram(legacyDiagram);
+            if (cancelled) return;
+            applyDiagram(migrated);
+          } else {
+            applyDiagram({
+              node_ids: [],
+              positions: {},
+              scales: {},
+              connections: [],
+            });
+          }
+        }
+        clearLegacyBrowserCopies();
+        setDiagramLoaded(true);
+        setDiagramSyncState("saved");
+      } catch (issue) {
+        if (cancelled) return;
+        setDiagramSyncState("error");
+        setCanvasError(issue instanceof Error
+          ? "Could not load the database-saved diagram: " + issue.message
+          : "Could not load the database-saved diagram.");
+      }
+    };
+    void loadSavedDiagram();
+    return () => { cancelled = true; };
+  }, []);
+
+  // Debounce rapid drag/resize pointer updates, but serialize writes so an
+  // older request can never overwrite a newer diagram snapshot.
   useEffect(() => {
-    try {
-      window.localStorage.setItem("ai-ecosystem-workflow-connections", JSON.stringify(workflowConnections));
-    } catch { /* Storage may be unavailable in private browsing. */ }
-  }, [workflowConnections]);
+    if (!diagramLoaded) return;
+    const payload: WorkflowDiagramUpdate = {
+      node_ids: workflowIds,
+      positions: nodePositions,
+      scales: nodeScales,
+      connections: workflowConnections,
+    };
+    setDiagramSyncState("saving");
+    const timer = window.setTimeout(() => {
+      diagramSaveQueue.current = diagramSaveQueue.current
+        .catch(() => undefined)
+        .then(async () => {
+          await api.saveWorkflowDiagram(payload);
+        })
+        .then(() => {
+          setDiagramSyncState("saved");
+          setCanvasError(current => current.startsWith("Diagram save failed:") ? "" : current);
+        })
+        .catch(issue => {
+          setDiagramSyncState("error");
+          setCanvasError(issue instanceof Error
+            ? "Diagram save failed: " + issue.message
+            : "Diagram save failed. Check the database connection.");
+        });
+    }, 450);
+    return () => window.clearTimeout(timer);
+  }, [diagramLoaded, workflowIds, nodePositions, nodeScales, workflowConnections]);
 
   const startNodeResize = (event: ReactPointerEvent<HTMLDivElement>, agentId: string, scale: number) => {
     if (event.button !== 0) return;
@@ -555,6 +663,10 @@ function WorkflowPage({ agents, providers, workflowIds, setWorkflowIds, onSaveKe
   };
 
   const addToWorkflow = (agentId: string) => {
+    if (!diagramLoaded) {
+      setCanvasError("The saved diagram is still loading. Please wait before editing it.");
+      return;
+    }
     const agent = agentById.get(agentId);
     if (!agent) return;
     setCanvasError("");
@@ -808,6 +920,10 @@ function WorkflowPage({ agents, providers, workflowIds, setWorkflowIds, onSaveKe
 
   const launchWorkflow = async () => {
     setCanvasError("");
+    if (!diagramLoaded || diagramSyncState !== "saved") {
+      setCanvasError("Wait until the diagram has finished saving to the database before running it.");
+      return;
+    }
     if (!hasValidRoot) {
       setCanvasError("Add one valid question / start box to the diagram.");
       return;
@@ -1005,8 +1121,11 @@ function WorkflowPage({ agents, providers, workflowIds, setWorkflowIds, onSaveKe
             })}
           </div>
         </div>
-        <small className={graphError ? "workflow-graph-status workflow-graph-warning" : "workflow-graph-status"}>
-          {graphError || (workflowConnections.length + " manual arrow" + (workflowConnections.length === 1 ? "" : "s") + " · drag an output dot to another specialist, or click an arrow to remove it")}
+        <small className={diagramSyncState === "error" || graphError ? "workflow-graph-status workflow-graph-warning" : "workflow-graph-status"}>
+          {diagramSyncState === "loading" ? "Loading your saved diagram from the database…"
+            : diagramSyncState === "saving" ? "Saving diagram to database…"
+            : diagramSyncState === "error" ? "Diagram is not saved. Check the connection and edit again after it loads."
+            : graphError || ("Saved in database · " + workflowConnections.length + " manual arrow" + (workflowConnections.length === 1 ? "" : "s") + " · drag an output dot to another specialist, or click an arrow to remove it")}
         </small>
         <div className="workflow-run-footer">
           <div><label className="field-label">Maximum output tokens</label><select value={maxTokens} onChange={event => setMaxTokens(Number(event.target.value))}><option value={512}>512</option><option value={1200}>1,200</option><option value={2048}>2,048</option><option value={4096}>4,096</option></select></div>
