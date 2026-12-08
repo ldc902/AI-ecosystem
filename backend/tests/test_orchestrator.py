@@ -85,6 +85,7 @@ def _create_agents():
             model="stub/research-model",
             system_prompt="You are a careful researcher.",
             max_research_searches=2,
+            web_research_enabled=False,
             research_instructions="",
             created_at=datetime(2025, 1, 2, tzinfo=timezone.utc),
         ),
@@ -96,6 +97,7 @@ def _create_agents():
             model="stub/review-model",
             system_prompt="You are a critical reviewer.",
             max_research_searches=1,
+            web_research_enabled=False,
             research_instructions="",
             created_at=datetime(2025, 1, 3, tzinfo=timezone.utc),
         ),
@@ -167,7 +169,7 @@ def test_workflow_requires_question_node_first():
     asyncio.run(scenario())
 
 
-def test_question_node_cannot_be_placed_after_an_arrow():
+def test_workflow_rejects_duplicate_agent_ids():
     async def scenario():
         engine, sessions = _database()
         async with engine.begin() as connection:
@@ -234,7 +236,10 @@ def test_each_specialist_runs_its_own_search_and_receives_its_own_sources():
         llm = StubLLM()
         searcher = StubWebSearch()
         async with sessions() as session:
-            session.add_all(_create_agents())
+            agents = _create_agents()
+            agents[1].web_research_enabled = True
+            agents[2].web_research_enabled = True
+            session.add_all(agents)
             await session.commit()
             run = await AgentOrchestrator(llm, web_searcher=searcher).execute(
                 session,
@@ -306,7 +311,7 @@ def test_each_agent_runs_its_own_bounded_research_loop():
                 }
             )
             return ResearchDecision(
-                query=f"{agent.role} focused corroborating evidence",
+                query=f"{agent.role} focused corroborating evidence {len(history) + 1}",
                 rationale="Add independent corroboration.",
                 stop=False,
             )
@@ -337,7 +342,7 @@ def test_each_agent_runs_its_own_bounded_research_loop():
                 "Reviewer",
             ]
             assert llm.plans[1]["history"] == [
-                "Technical research focused corroborating evidence"
+                "Technical research focused corroborating evidence 1"
             ]
             assert llm.plans[1]["evidence_count"] == 1
         await engine.dispose()
