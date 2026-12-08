@@ -642,6 +642,122 @@ async def push_github_product(
     }
 
 
+
+async def commit_github_file(
+    token: str,
+    *,
+    repository: str,
+    path: str,
+    append_text: str,
+    commit_message: str,
+    run_id: str,
+) -> dict[str, Any]:
+    """Append text to one explicitly selected file on a new AI Ecosystem review branch."""
+    owner, repo = _validate_repository(repository)
+    selected_path = str(path or "").strip().replace("\\", "/")
+    path_parts = selected_path.split("/")
+    if (
+        not selected_path
+        or selected_path.startswith("/")
+        or any(part in {"", ".", ".."} for part in path_parts)
+        or "\x00" in selected_path
+        or len(selected_path) > 500
+    ):
+        raise ValueError("Provide a safe relative repository file path.")
+    addition = str(append_text or "").strip()
+    if not addition or len(addition) > 20_000:
+        raise ValueError("The commit text must contain 1 to 20,000 characters.")
+    clean_message = " ".join(str(commit_message or "").split())
+    if not clean_message or len(clean_message) > 500:
+        raise ValueError("Commit messages must contain 1 to 500 characters.")
+
+    branch = autonomous_git_branch_name(f"{repo}-test-commit", run_id)
+    prefix = _repo_path(owner, repo)
+    async with _client() as client:
+        info = _require_repo_document(await _request(client, "GET", prefix, token=token))
+        permissions = info.get("permissions")
+        if isinstance(permissions, dict) and permissions.get("push") is False:
+            raise RuntimeError("The saved GitHub credential does not have push permission for this repository.")
+
+        default_branch = str(info.get("default_branch") or "").strip()
+        if not default_branch:
+            raise RuntimeError("GitHub did not return a default branch.")
+
+        _, _, source_branch, base_sha = await _repository_and_branch(
+            client, token, repository, default_branch
+        )
+        created = await _request(
+            client,
+            "POST",
+            prefix + "/git/refs",
+            token=token,
+            payload={"ref": "refs/heads/" + branch, "sha": base_sha},
+            accepted_statuses={201},
+        )
+        if str(created.get("ref") or "") != "refs/heads/" + branch:
+            raise RuntimeError("GitHub returned a different review branch than requested.")
+
+        contents_path = prefix + "/contents/" + quote(selected_path, safe="/")
+        file_document = await _request(
+            client,
+            "GET",
+            contents_path + "?ref=" + quote(branch, safe=""),
+            token=token,
+        )
+        if not isinstance(file_document, dict) or file_document.get("type") != "file":
+            raise RuntimeError("GitHub did not return the selected repository file.")
+        file_sha = str(file_document.get("sha") or "")
+        if not re.fullmatch(r"[0-9a-fA-F]{40}", file_sha):
+            raise RuntimeError("GitHub did not return a valid file SHA.")
+        if str(file_document.get("encoding") or "").lower() != "base64":
+            raise RuntimeError("GitHub returned the selected file in an unsupported encoding.")
+        try:
+            original = base64.b64decode(
+                "".join(str(file_document.get("content") or "").split()),
+                validate=True,
+            ).decode("utf-8")
+        except (ValueError, UnicodeDecodeError) as exc:
+            raise RuntimeError("The selected file is not valid UTF-8 text.") from exc
+
+        separator = "" if not original or original.endswith("\n") else "\n"
+        updated_content = original + separator + "\n" + addition + "\n"
+        if len(updated_content.encode("utf-8")) > MAX_REMOTE_FILE_BYTES:
+            raise ValueError("The updated file exceeds the 300 KB GitHub file limit.")
+        updated = await _request(
+            client,
+            "PUT",
+            contents_path,
+            token=token,
+            payload={
+                "message": clean_message,
+                "content": base64.b64encode(updated_content.encode("utf-8")).decode("ascii"),
+                "branch": branch,
+                "sha": file_sha,
+            },
+            accepted_statuses={200},
+        )
+
+    commit = updated.get("commit") if isinstance(updated, dict) else None
+    commit_sha = str((commit or {}).get("sha") or "")
+    if not re.fullmatch(r"[0-9a-fA-F]{40}", commit_sha):
+        raise RuntimeError("GitHub did not return a valid commit SHA after updating the file.")
+    return {
+        "repository": f"{owner}/{repo}",
+        "path": selected_path,
+        "branch": branch,
+        "source_branch": source_branch,
+        "commit_sha": commit_sha,
+        "commit_url": str((commit or {}).get("html_url") or f"https://github.com/{owner}/{repo}/commit/{commit_sha}"),
+        "branch_url": f"https://github.com/{owner}/{repo}/tree/{quote(branch, safe='/')}",
+        "status": "committed",
+        "message": (
+            f"Appended the requested text to {selected_path} and committed it on {branch}. "
+            "The repository default branch was not changed."
+        ),
+    }
+
+
+
 async def list_github_pull_requests(
     token: str | None, repository: str, state: str = "open", limit: int = 20
 ) -> dict[str, Any]:
