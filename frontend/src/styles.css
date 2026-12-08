@@ -906,3 +906,9 @@ input::placeholder, textarea::placeholder { color: #586881; }
   .workflow-node-zoom { gap: 2px; }
   .workflow-zoom-button { width: 23px; height: 23px; }
 }
+
+
+/* Keep the node header controls usable at narrower zoom levels. */
+.workflow-node-top { flex-wrap: wrap; }
+.workflow-node-type { flex-basis: 130px; }
+.workflow-node-zoom { margin-left: auto; }
