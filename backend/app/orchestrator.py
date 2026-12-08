@@ -3283,7 +3283,7 @@ class AgentOrchestrator:
                                 if len(tool_result_content) > 6_000:
                                     tool_result_content = (
                                         tool_result_content[:5_900]
-                                        + "\\n...[tool result truncated for model context]"
+                                        + "\n...[tool result truncated for model context]"
                                     )
                                 tool_history.append({
                                     "role": "tool",
