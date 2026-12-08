@@ -135,6 +135,8 @@ class AgentCreate(BaseModel):
     description: str = Field(default="", max_length=500)
     model: str = Field(min_length=3, max_length=240)
     system_prompt: str = Field(min_length=8, max_length=12000)
+    node_type: Literal["question", "specialist"] = "specialist"
+    user_question: str | None = Field(default=None, max_length=20000)
     web_research_enabled: bool = True
     max_research_searches: int = Field(default=2, ge=1, le=4)
     research_instructions: str = Field(default="", max_length=2000)
@@ -165,6 +167,18 @@ class AgentCreate(BaseModel):
     def clean_research_instructions(cls, value: str) -> str:
         return value.strip()
 
+    @model_validator(mode="after")
+    def validate_workflow_node(self):
+        question = (self.user_question or "").strip()
+        if self.node_type == "question" and len(question) < 2:
+            raise ValueError("A question node must contain the user question.")
+        if self.node_type == "specialist" and question:
+            raise ValueError("Only a question node can contain a user question.")
+        if self.node_type == "specialist" and self.research_instructions:
+            raise ValueError("Research instructions are only available on question nodes.")
+        self.user_question = question or None
+        return self
+
 
 class AgentUpdate(BaseModel):
     name: str | None = Field(default=None, min_length=2, max_length=120)
@@ -172,6 +186,8 @@ class AgentUpdate(BaseModel):
     description: str | None = Field(default=None, max_length=500)
     model: str | None = Field(default=None, min_length=3, max_length=240)
     system_prompt: str | None = Field(default=None, min_length=8, max_length=12000)
+    node_type: Literal["question", "specialist"] | None = None
+    user_question: str | None = Field(default=None, max_length=20000)
     web_research_enabled: bool | None = None
     max_research_searches: int | None = Field(default=None, ge=1, le=4)
     research_instructions: str | None = Field(default=None, max_length=2000)
@@ -203,8 +219,22 @@ class AgentUpdate(BaseModel):
         return value.strip() if value is not None else None
 
     @model_validator(mode="after")
+    def validate_workflow_node_update(self):
+        question = (self.user_question or "").strip()
+        node_type = self.node_type or "specialist"
+        if node_type == "question" and "node_type" in self.model_fields_set and len(question) < 2 and "user_question" not in self.model_fields_set:
+            raise ValueError("A question node must contain the user question.")
+        if node_type == "specialist" and question:
+            raise ValueError("Only a question node can contain a user question.")
+        if node_type == "specialist" and self.research_instructions:
+            raise ValueError("Research instructions are only available on question nodes.")
+        if "user_question" in self.model_fields_set:
+            self.user_question = question or None
+        return self
+
+    @model_validator(mode="after")
     def reject_null_for_required_fields(self):
-        for field_name in ("name", "role", "description", "model", "system_prompt", "web_research_enabled", "max_research_searches", "research_instructions", "enabled"):
+        for field_name in ("name", "role", "description", "model", "system_prompt", "node_type", "web_research_enabled", "max_research_searches", "research_instructions", "enabled"):
             if field_name in self.model_fields_set and getattr(self, field_name) is None:
                 raise ValueError(f"{field_name} cannot be null.")
         return self
@@ -217,6 +247,8 @@ class AgentOut(BaseModel):
     description: str
     model: str
     system_prompt: str
+    node_type: str
+    user_question: str | None
     web_research_enabled: bool
     max_research_searches: int
     research_instructions: str
@@ -226,25 +258,16 @@ class AgentOut(BaseModel):
 
 
 class RunCreate(BaseModel):
-    prompt: str = Field(min_length=2, max_length=20000)
-    strategy: Literal["parallel", "sequential", "consensus"] = "parallel"
-    agent_ids: list[str] | None = Field(default=None, min_length=1, max_length=12)
+    agent_ids: list[str] = Field(min_length=1, max_length=12)
     max_tokens: int = Field(default=1200, ge=64, le=4096)
-    web_search: bool = True
-
-    @field_validator("prompt")
-    @classmethod
-    def prompt_is_not_blank(cls, value: str) -> str:
-        return _clean_text(value, "Prompt", 2)
 
     @field_validator("agent_ids")
     @classmethod
-    def agent_ids_are_unique_and_nonblank(cls, value: list[str] | None) -> list[str] | None:
-        if value is not None:
-            if any(not item.strip() for item in value):
-                raise ValueError("Agent IDs cannot be blank.")
-            if len(set(value)) != len(value):
-                raise ValueError("An agent can only be selected once per run.")
+    def agent_ids_are_unique_and_nonblank(cls, value: list[str]) -> list[str]:
+        if any(not item.strip() for item in value):
+            raise ValueError("Agent IDs cannot be blank.")
+        if len(set(value)) != len(value):
+            raise ValueError("An agent can only appear once in a workflow.")
         return value
 
 
