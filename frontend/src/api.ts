@@ -58,6 +58,23 @@ export type ToolAction = {
   completed_at: string | null;
 };
 
+export type WorkspaceProductSummary = {
+  id: string;
+  name: string;
+  description: string;
+  file_count: number;
+  file_paths: string[];
+  created_by_agent_id: string | null;
+  created_by_agent_name: string;
+  run_id: string | null;
+  created_at: string;
+  updated_at: string;
+};
+
+export type WorkspaceProductDetail = WorkspaceProductSummary & {
+  files: Record<string, string>;
+};
+
 export type Agent = {
   id: string;
   name: string;
@@ -210,6 +227,25 @@ export const api = {
   deleteAgent: (id: string) => request<void>("/agents/" + id, { method: "DELETE" }),
   runs: () => request<Run[]>("/runs?limit=40"),
   runToolActions: (runId: string) => request<ToolAction[]>("/runs/" + runId + "/tool-actions"),
+  products: () => request<WorkspaceProductSummary[]>("/products?limit=100"),
+  product: (id: string) => request<WorkspaceProductDetail>("/products/" + encodeURIComponent(id)),
+  downloadProductArchive: async (id: string): Promise<Blob> => {
+    const headers = new Headers();
+    const token = getAppKey();
+    if (token) headers.set("Authorization", "Bearer " + token);
+    const response = await fetch("/api/v1/products/" + encodeURIComponent(id) + "/archive", { headers });
+    if (!response.ok) {
+      let message = "Could not download the product archive (" + response.status + ").";
+      try {
+        const body = await response.json();
+        if (typeof body?.detail === "string") message = body.detail;
+      } catch {
+        // Keep the HTTP status message if the server did not return JSON.
+      }
+      throw new Error(message);
+    }
+    return response.blob();
+  },
   run: (body: { agent_ids: string[]; connections: WorkflowConnection[] }) =>
     request<Run>("/runs", { method: "POST", body: JSON.stringify(body) })
 };
