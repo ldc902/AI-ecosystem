@@ -9,6 +9,7 @@ from app.github_git import (
     supports_github_remote,
     _safe_snapshot,
     _three_way_merge,
+    github_read_matches_task,
     github_write_matches_task,
     pull_github_repository,
     push_github_product,
@@ -94,6 +95,47 @@ def test_safe_remote_snapshot_rejects_secret_paths_and_oversized_bundles():
         _safe_snapshot({".env": "API_KEY=secret"})
     with pytest.raises(ValueError, match="secret"):
         _safe_snapshot({"credentials.json": "{}"})
+
+
+def test_github_reads_require_explicit_repository_or_account_discovery_intent():
+    assert github_read_matches_task(
+        "Inspect ldc902/AI-ecosystem and tell me its default branch.",
+        "inspect_repository",
+        "ldc902/AI-ecosystem",
+    )
+    assert github_read_matches_task(
+        "List branches in ldc902/AI-ecosystem.",
+        "list_branches",
+        "ldc902/AI-ecosystem",
+    )
+    assert github_read_matches_task(
+        "List my GitHub repositories.",
+        "list_repositories",
+    )
+    assert github_read_matches_task(
+        "Show repositories accessible to my connected GitHub account.",
+        "list_repositories",
+    )
+
+    assert not github_read_matches_task(
+        "Inspect the repository and tell me its default branch.",
+        "inspect_repository",
+        "ldc902/AI-ecosystem",
+    )
+    assert not github_read_matches_task(
+        "List branches in ldc902/AI-ecosystem-fork.",
+        "list_branches",
+        "ldc902/AI-ecosystem",
+    )
+    assert not github_read_matches_task(
+        "List repositories.",
+        "list_repositories",
+    )
+    assert not github_read_matches_task(
+        "List pull requests in ldc902/AI-ecosystem.",
+        "list_pull_requests",
+        "acme/other",
+    )
 
 
 def test_github_write_intent_requires_a_direct_affirmative_action():

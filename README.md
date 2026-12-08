@@ -84,7 +84,20 @@ Supported local operations include:
 - \`commit\` — create a local commit from staged changes.
 - \`merge\` and \`merge_abort\` — merge local branches, inspect conflict-marked files, and resolve or abort merges.
 
-Changes from branch switches and merges are synchronized back into the workspace product's file bundle. Git runs through a fixed subcommand allowlist, never an arbitrary shell. Repositories are isolated under per-product unprivileged UIDs with process, CPU, memory, file-size, file-count, output, and execution-time limits. The sandbox has no network, host filesystem, application secrets, or Docker socket. Hooks and external diff/text-conversion helpers are disabled. Commits are blocked when staged files appear to contain common credentials or private keys.
+Changes from branch switches, merges, rebases, cherry-picks, reverts, and stash application are synchronized back into the workspace product's file bundle.
+
+The local Git tool also supports:
+
+- `show` to inspect a commit; `tags` and `tag_create` for local annotated tags.
+- `stash`, `stash_list`, and `stash_apply`; applying a stash keeps its stash entry so it is not silently dropped.
+- `merge`, `rebase`, and `cherry_pick`, with conflict-aware `*_continue` and `*_abort` operations.
+- `revert` to undo a commit through a new commit, with explicit continue/abort when a conflict occurs.
+
+**Routine local Git automation:** within a user-requested software implementation or fix task, agents may automatically initialize the product's local Git repository, create/switch to a feature branch, stage only the files they changed, and create a local commit after relevant checks pass. The user does not need to separately request each of those normal workflow steps. Explicit instructions such as “do not create a branch”, “stay on the current branch”, “do not stage”, or “leave changes uncommitted” always override automation. Agents must inspect diffs and avoid staging every file by default.
+
+**Advanced history operations**—merge, rebase, cherry-pick, revert, stash changes, and tag creation—still require a direct explicit user request. The runner deliberately does not expose branch/tag deletion, hard reset, clean, amend, force-push, arbitrary shell commands, or arbitrary filesystem access.
+
+The local tool can access only this application's saved workspace product repository. It has no network, host filesystem, mounted computer folders, personal files, or application credentials. The authenticated GitHub adapter is separate: private repository content is accessed only when the original user task names the repository, account-wide repository discovery must be explicitly requested, and every remote write still requires direct authorisation. Git runs through a fixed subcommand allowlist, never an arbitrary shell. Repositories are isolated under per-product unprivileged UIDs with process, CPU, memory, file-size, file-count, output, and execution-time limits. The sandbox has no network, host filesystem, application secrets, or Docker socket. Hooks and external diff/text-conversion helpers are disabled. Commits are blocked when staged files appear to contain common credentials or private keys.
 
 ### Authenticated remote GitHub operations
 

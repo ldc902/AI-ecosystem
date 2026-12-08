@@ -15,18 +15,13 @@ MAX_JOB_FILE_BYTES = 4_000_000
 MAX_RESULT_FILE_BYTES = 120_000
 MAX_GIT_RESULT_FILE_BYTES = 4_000_000
 SUPPORTED_GIT_ACTIONS = {
-    "git_init",
-    "git_status",
-    "git_branches",
-    "git_branch_create",
-    "git_branch_switch",
-    "git_add",
-    "git_unstage",
-    "git_commit",
-    "git_log",
-    "git_diff",
-    "git_merge",
-    "git_merge_abort",
+    "git_init", "git_status", "git_branches", "git_branch_create",
+    "git_branch_switch", "git_add", "git_unstage", "git_commit",
+    "git_log", "git_diff", "git_show", "git_merge", "git_merge_abort",
+    "git_rebase", "git_rebase_continue", "git_rebase_abort",
+    "git_cherry_pick", "git_cherry_pick_continue", "git_cherry_pick_abort",
+    "git_revert", "git_revert_continue", "git_revert_abort", "git_stash_push", "git_stash_list", "git_stash_apply",
+    "git_tags", "git_tag_create",
 }
 SUPPORTED_ACTIONS = {
     "python_compile",
@@ -118,47 +113,110 @@ async def run_product_sandbox(
 
 
 
+def git_stage_all_matches_task(query: str) -> bool:
+    """Stage every product file only when the user explicitly asks for that scope."""
+    task = " ".join(str(query or "").lower().split())
+    return bool(re.search(
+        r"\b(?:stage|add)\s+all\b|\ball\s+(?:changed\s+)?files\b|\ball\s+product\s+files\b",
+        task,
+    ))
+
+
 def git_operation_matches_task(query: str, operation: str) -> bool:
-    """Require a direct, explicit user request before any local Git state change."""
+    """Allow safe local Git lifecycle automation for coding tasks; gate advanced history changes."""
     task = " ".join(str(query or "").lower().split())
     if not task:
         return False
+
+    read_only = {
+        "git_status", "git_branches", "git_log", "git_diff",
+        "git_show", "git_tags", "git_stash_list",
+    }
+    if operation in read_only:
+        return True
 
     patterns = {
         "git_init": r"(?:git\s+init\b|initiali[sz]e\s+(?:a\s+)?git(?:\s+repository)?\b|start\s+(?:a\s+)?git\s+(?:repo|repository)\b)",
         "git_branch_create": r"(?:create|make|start)\b.{0,50}\bbranch\b",
         "git_branch_switch": r"(?:switch|checkout)\b.{0,50}\bbranch\b|change\s+branch\b",
-        "git_add": r"(?:git\s+add\b|stage\s+(?:the\s+)?(?:changed\s+)?(?:files|changes|paths)\b|add\s+(?:the\s+)?(?:files|changes)\s+to\s+(?:the\s+)?staging\b)",
+        "git_add": r"(?:git\s+add\b|stage\s+all\s+(?:files|changes|paths)\b|add\s+all\s+(?:files|changes)\b|stage\s+(?:the\s+)?(?:changed\s+)?(?:files|changes|paths)\b|add\s+(?:the\s+)?(?:files|changes)\s+to\s+(?:the\s+)?staging\b)",
         "git_unstage": r"(?:git\s+restore\s+--staged\b|unstage\b)",
         "git_commit": r"(?:git\s+commit\b|commit\s+(?:the\s+)?(?:staged\s+)?(?:changes|files|work|updates)\b)",
         "git_merge": r"(?:git\s+merge\b|merge\b.{0,50}\b(?:branch|branches|changes)\b)",
         "git_merge_abort": r"(?:git\s+merge\s+--abort\b|abort\s+(?:the\s+)?merge\b)",
+        "git_rebase": r"(?:git\s+rebase\b|rebase\b.{0,50}\b(?:branch|onto)\b)",
+        "git_rebase_continue": r"(?:git\s+rebase\s+--continue\b|continue\s+(?:the\s+)?rebase\b)",
+        "git_rebase_abort": r"(?:git\s+rebase\s+--abort\b|abort\s+(?:the\s+)?rebase\b)",
+        "git_cherry_pick": r"(?:git\s+cherry-pick\b|cherry-pick\b.{0,50}\b[0-9a-f]{7,40}\b)",
+        "git_cherry_pick_continue": r"(?:git\s+cherry-pick\s+--continue\b|continue\s+(?:the\s+)?cherry-pick\b)",
+        "git_cherry_pick_abort": r"(?:git\s+cherry-pick\s+--abort\b|abort\s+(?:the\s+)?cherry-pick\b)",
+        "git_revert": r"(?:git\s+revert\b|revert\b.{0,50}\bcommit\b)",
+        "git_revert_continue": r"(?:git\s+revert\s+--continue\b|continue\s+(?:the\s+)?revert\b)",
+        "git_revert_abort": r"(?:git\s+revert\s+--abort\b|abort\s+(?:the\s+)?revert\b)",
+        "git_stash_push": r"(?:git\s+stash(?:\s+push)?\b|stash\s+(?:the\s+)?(?:current\s+)?changes\b)",
+        "git_stash_apply": r"(?:git\s+stash\s+apply\b|apply\s+(?:the\s+)?stash\b)",
+        "git_tag_create": r"(?:git\s+tag\s+-a\b|create|make)\b.{0,50}\btag\b",
     }
     pattern = patterns.get(operation)
-    if pattern is None:
-        return operation in {"git_status", "git_branches", "git_log", "git_diff"}
+    direct_match = None
+    if pattern is not None:
+        for prefix in (
+            r"^(?:please\s+)?",
+            r"^(?:(?:can|could|would|will)\s+you\s+(?:please\s+)?|(?:i want|i need)\s+(?:you to|to)\s+|(?:i would like|i'd like)\s+(?:you to|to)\s+|(?:help me|go ahead and)\s+)",
+            r"\b(?:and|then|also|next|after that)\s+(?:please\s+)?",
+            r"[.!?;]\s*(?:please\s+)?",
+        ):
+            direct_match = re.search(prefix + pattern, task)
+            if direct_match:
+                break
+    if direct_match:
+        before = task[max(0, direct_match.start() - 100):direct_match.start()]
+        if re.search(r"\b(?:don't|do not|never|avoid|without|must not|should not)\b[^.!?;]{0,90}$", before):
+            return False
+        after = task[direct_match.end():direct_match.end() + 60]
+        if operation == "git_merge" and re.match(r"\s*(?:--abort|abort)\b", after):
+            return False
+        return True
 
-    direct_prefixes = (
-        r"^(?:please\s+)?",
-        r"^(?:(?:can|could|would|will)\s+you\s+(?:please\s+)?|(?:i want|i need)\s+(?:you to|to)\s+|(?:i would like|i'd like)\s+(?:you to|to)\s+|(?:help me|go ahead and)\s+)",
-        r"\b(?:and|then|also|next|after that)\s+(?:please\s+)?",
-        r"[.!?;]\s*(?:please\s+)?",
+    # Continuing a conflict-resolution sequence is covered by the user's explicit
+    # request for its parent operation. Aborting still needs a separate direct request.
+    continuation_parent = {
+        "git_rebase_continue": "git_rebase",
+        "git_cherry_pick_continue": "git_cherry_pick",
+        "git_revert_continue": "git_revert",
+    }
+    if operation in continuation_parent:
+        return git_operation_matches_task(task, continuation_parent[operation])
+
+    # Automatic local Git is limited to the application's saved product repository.
+    routine = {"git_init", "git_branch_create", "git_branch_switch", "git_add", "git_commit"}
+    if operation not in routine:
+        return False
+
+    coding_intent = (
+        re.search(r"\b(?:build|create|implement|write|develop|modify|update|fix|refactor|extend|improve)\b", task)
+        and re.search(
+            r"\b(?:code|codebase|website|web app|application|app|script|program|feature|bug|api|backend|frontend|module|function|library|service|software project|repository|repo|product source)\b",
+            task,
+        )
     )
-    match = None
-    for prefix in direct_prefixes:
-        match = re.search(prefix + pattern, task)
-        if match:
-            break
-    if not match:
+    if not coding_intent:
         return False
 
-    before = task[max(0, match.start() - 100):match.start()]
-    if re.search(r"\b(?:don't|do not|never|avoid|without|must not|should not)\b[^.!?;]{0,90}$", before):
-        return False
-    after = task[match.end():match.end() + 60]
-    if operation == "git_merge" and re.match(r"\s*(?:--abort|abort)\b", after):
-        return False
-    return True
+    routine_denials = {
+        "git_init": r"\b(?:don't|do not|never|avoid)\s+(?:initialize|initialise|init)\b",
+        "git_branch_create": (
+            r"\b(?:don't|do not|never|avoid)\s+(?:create|make|start)\s+(?:a\s+)?(?:new\s+)?branch\b"
+            r"|\b(?:don't|do not|never|avoid)\s+branch\b|\bno\s+(?:new\s+)?branch\b"
+            r"|\b(?:stay|work)\s+on\s+(?:the\s+)?current\s+branch\b|\buse\s+the\s+current\s+branch\b"
+        ),
+        "git_branch_switch": r"\b(?:don't|do not|never|avoid)\s+(?:switch|checkout)\b|\bstay\s+on\s+(?:the\s+)?current\s+branch\b",
+        "git_add": r"\b(?:don't|do not|never|avoid)\s+(?:stage|git\s+add)\b|\bleave\s+(?:the\s+)?(?:files|changes)\s+unstaged\b",
+        "git_commit": r"\b(?:don't|do not|never|avoid)\s+(?:commit|create\s+a\s+commit)\b|\bleave\s+(?:the\s+)?(?:changes|work)\s+uncommitted\b|\bwithout\s+committing\b|\bno\s+commits?\b",
+    }
+    denial = routine_denials.get(operation)
+    return not (denial and re.search(denial, task))
+
 
 async def _run_product_git_operation_unlocked(
     files: dict[str, str],

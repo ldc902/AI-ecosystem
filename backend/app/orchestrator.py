@@ -39,6 +39,7 @@ from app.github_git import (
     create_github_branch,
     create_github_pull_request,
     get_github_commit_checks,
+    github_read_matches_task,
     github_write_matches_task,
     inspect_github_pull_request,
     inspect_github_repository,
@@ -56,7 +57,8 @@ from app.products import (
     validate_product_files, validate_product_name,
 )
 from app.sandbox import (
-    git_operation_matches_task, run_product_git_operation, run_product_sandbox,
+    git_operation_matches_task, git_stage_all_matches_task,
+    run_product_git_operation, run_product_sandbox,
 )
 from app.mcp_registry import (
     call_mcp_tool, get_mcp_registry_server, initialize_mcp_server,
@@ -850,13 +852,12 @@ class AgentOrchestrator:
                             "name": "git_workspace_operation",
                             "description": (
                                 "Perform real Git CLI operations on the persistent local Git repository associated with a saved workspace product. "
-                                "Supported operations: init, status, branches, create_branch, switch_branch, add, unstage, commit, log, diff, merge, merge_abort. "
-                                "Use init once before other operations. The repository persists across workflow runs and is shared with the product's files. "
-                                "Changes made by branch switches or merges are synchronized back to the workspace product. "
-                                "This Git environment is isolated and has no network access or remote configured; it cannot clone, fetch, pull, or push. "
-                                "Use publish_workspace_product_to_github to publish the current product snapshot to a new review branch, or use an available GitHub/MCP remote tool for remote operations. "
-                                "Write operations are blocked unless the user's current task explicitly requests that specific Git action. "
-                                "Never discard pre-existing work or claim that a remote operation occurred."
+                                "Supported operations: init, status, branches, create_branch, switch_branch, add, unstage, commit, log, diff, show, tags, tag_create, stash, stash_list, stash_apply, merge, merge_abort, rebase, rebase_continue, rebase_abort, cherry_pick, cherry_pick_continue, cherry_pick_abort, revert, revert_continue, revert_abort. "
+                                "Within an explicitly requested software coding task, routine local init/feature-branch/stage-changed-files/commit operations are automatically permitted after checks pass. Respect explicit instructions not to branch, stage, or commit; do not stage all files by default. "
+                                "Advanced history operations (merge, rebase, cherry-pick, revert, stash, and tag creation) still require a direct explicit user request. "
+                                "Changes to the repository are synchronized back to the workspace product. This environment is isolated: no network, host filesystem, local computer, mounted folders, personal data, or credentials. "
+                                "Remote repository access must use the separate authenticated GitHub tool and remain explicitly authorised by the user. "
+                                "No branch/tag deletion, hard reset, clean, amend, force push, or arbitrary shell operations are available. Never discard pre-existing work or claim that a remote operation occurred."
                             ),
                             "parameters": {
                                 "type": "object",
@@ -866,7 +867,12 @@ class AgentOrchestrator:
                                         "enum": [
                                             "init", "status", "branches", "create_branch",
                                             "switch_branch", "add", "unstage", "commit",
-                                            "log", "diff", "merge", "merge_abort",
+                                            "log", "diff", "show", "tags", "tag_create",
+                                            "stash", "stash_list", "stash_apply",
+                                            "merge", "merge_abort", "rebase", "rebase_continue",
+                                            "rebase_abort", "cherry_pick", "cherry_pick_continue",
+                                            "cherry_pick_abort", "revert",
+                                            "revert_continue", "revert_abort",
                                         ],
                                     },
                                     "product_id": {
@@ -900,6 +906,21 @@ class AgentOrchestrator:
                                         "type": "boolean",
                                         "default": False,
                                         "description": "For diff only: show the staged diff when true.",
+                                    },
+                                    "revision": {
+                                        "type": "string",
+                                        "maxLength": 40,
+                                        "description": "Commit SHA for show, cherry_pick, or revert. Show may use HEAD.",
+                                    },
+                                    "tag": {
+                                        "type": "string",
+                                        "maxLength": 180,
+                                        "description": "Local annotated tag name for tag_create.",
+                                    },
+                                    "stash_ref": {
+                                        "type": "string",
+                                        "pattern": "^stash@\\{[0-9]+\\}$",
+                                        "description": "Existing stash selector, such as stash@{0}; apply leaves the stash entry intact.",
                                     },
                                 },
                                 "required": ["operation", "product_id"],
@@ -1426,14 +1447,29 @@ class AgentOrchestrator:
                                                 "clone_repository", "pull", "create_branch", "push",
                                                 "create_pull_request", "submit_review", "merge_pull_request",
                                             }
-                                            if mutating_operation and not github_write_matches_task(explicit_text, operation):
+                                            read_repository_operation = operation in {
+                                                "list_repositories", "inspect_repository", "list_branches",
+                                                "list_pull_requests", "inspect_pull_request", "check_ci",
+                                            }
+                                            blocked_reason = None
+                                            if read_repository_operation and not github_read_matches_task(
+                                                explicit_text, operation, repository
+                                            ):
+                                                blocked_reason = (
+                                                    "Remote repository/account data was not accessed because the original user task "
+                                                    "did not explicitly request this read and name the exact repository where applicable."
+                                                )
+                                            elif mutating_operation and not github_write_matches_task(explicit_text, operation):
+                                                blocked_reason = (
+                                                    f"GitHub {operation} was not executed because the original user task does not directly authorise it. "
+                                                    "No remote repository, branch, pull request, review, or merge was changed."
+                                                )
+
+                                            if blocked_reason:
                                                 tool_result = {
                                                     "blocked": True,
                                                     "operation": operation,
-                                                    "message": (
-                                                        f"GitHub {operation} was not executed because the original user task does not directly authorize it. "
-                                                        "No remote repository, branch, pull request, review, or merge was changed."
-                                                    ),
+                                                    "message": blocked_reason,
                                                 }
                                             else:
                                                 if operation not in {"list_repositories"}:
@@ -1735,8 +1771,23 @@ class AgentOrchestrator:
                                                 "commit": "git_commit",
                                                 "log": "git_log",
                                                 "diff": "git_diff",
+                                                "show": "git_show",
+                                                "tags": "git_tags",
+                                                "tag_create": "git_tag_create",
+                                                "stash": "git_stash_push",
+                                                "stash_list": "git_stash_list",
+                                                "stash_apply": "git_stash_apply",
                                                 "merge": "git_merge",
                                                 "merge_abort": "git_merge_abort",
+                                                "rebase": "git_rebase",
+                                                "rebase_continue": "git_rebase_continue",
+                                                "rebase_abort": "git_rebase_abort",
+                                                "cherry_pick": "git_cherry_pick",
+                                                "cherry_pick_continue": "git_cherry_pick_continue",
+                                                "cherry_pick_abort": "git_cherry_pick_abort",
+                                                "revert": "git_revert",
+                                                "revert_continue": "git_revert_continue",
+                                                "revert_abort": "git_revert_abort",
                                             }
                                             git_action = action_map.get(operation)
                                             if git_action is None:
@@ -1753,13 +1804,17 @@ class AgentOrchestrator:
                                                     str(agent.user_question or ""),
                                                 ) if part
                                             )
-                                            if not git_operation_matches_task(task_for_git, git_action):
+                                            allow_all_stage = (
+                                                not bool(arguments.get("all", False))
+                                                or git_stage_all_matches_task(task_for_git)
+                                            )
+                                            if not git_operation_matches_task(task_for_git, git_action) or not allow_all_stage:
                                                 tool_result = {
                                                     "blocked": True,
                                                     "operation": operation,
                                                     "product_id": product.id,
                                                     "message": (
-                                                        f"Git {operation} was not run because the current user task does not explicitly request this state-changing Git operation. "
+                                                        f"Git {operation} was not run because it is neither a routine local action permitted by this coding task nor an explicitly authorised advanced operation. "
                                                         "No Git state was changed."
                                                     ),
                                                 }
@@ -1791,6 +1846,9 @@ class AgentOrchestrator:
                                                             "all": bool(arguments.get("all", False)),
                                                             "message": arguments.get("message"),
                                                             "cached": bool(arguments.get("cached", False)),
+                                                            "revision": arguments.get("revision"),
+                                                            "tag": arguments.get("tag"),
+                                                            "stash_ref": arguments.get("stash_ref"),
                                                         },
                                                     )
                                                     product.files = git_result.pop("files")
@@ -1800,8 +1858,8 @@ class AgentOrchestrator:
                                                     action_status = "executed" if git_status == "passed" else "failed"
                                                     if git_status == "conflict":
                                                         operation_message = (
-                                                            "Git merge started but encountered conflicts. Conflict-marked files were synchronized back into the workspace product. "
-                                                            "Inspect and resolve those files, then commit the merge or explicitly abort it."
+                                                            f"Git {operation} encountered conflicts. Conflict-marked files were synchronized back into the workspace product. "
+                                                            "Inspect and resolve those files, then use the matching continue operation where applicable or explicitly abort the in-progress operation."
                                                         )
                                                     elif git_status == "passed":
                                                         operation_message = (
@@ -1836,6 +1894,9 @@ class AgentOrchestrator:
                                                             "all": bool(arguments.get("all", False)),
                                                             "message": str(arguments.get("message") or "")[:500],
                                                             "cached": bool(arguments.get("cached", False)),
+                                                            "revision": str(arguments.get("revision") or "")[:40],
+                                                            "tag": str(arguments.get("tag") or "")[:180],
+                                                            "stash_ref": str(arguments.get("stash_ref") or "")[:32],
                                                         },
                                                         action_status,
                                                         json.dumps(tool_result, ensure_ascii=False, default=str),

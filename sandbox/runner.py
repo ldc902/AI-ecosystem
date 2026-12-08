@@ -29,19 +29,42 @@ ACTIONS = {
     "npm_build",
 }
 GIT_ACTIONS = {
-    "git_init",
-    "git_status",
-    "git_branches",
-    "git_branch_create",
-    "git_branch_switch",
-    "git_add",
-    "git_unstage",
-    "git_commit",
-    "git_log",
-    "git_diff",
-    "git_merge",
-    "git_merge_abort",
+    "git_init", "git_status", "git_branches", "git_branch_create",
+    "git_branch_switch", "git_add", "git_unstage", "git_commit",
+    "git_log", "git_diff", "git_show", "git_merge", "git_merge_abort",
+    "git_rebase", "git_rebase_continue", "git_rebase_abort",
+    "git_cherry_pick", "git_cherry_pick_continue", "git_cherry_pick_abort",
+    "git_revert", "git_revert_continue", "git_revert_abort", "git_stash_push", "git_stash_list", "git_stash_apply",
+    "git_tags", "git_tag_create",
 }
+
+GIT_COMMIT_SHA_PATTERN = re.compile(r"^[0-9a-fA-F]{7,40}$")
+GIT_HEAD_REVISION_PATTERN = re.compile(r"^HEAD(?:~[1-9][0-9]*|\^[1-9]?)?$")
+GIT_STASH_REF_PATTERN = re.compile(r"^stash@\{[0-9]+\}$")
+
+
+def _validate_revision_input(value: object, *, allow_head: bool = False) -> str:
+    revision = str(value or "").strip()
+    if GIT_COMMIT_SHA_PATTERN.fullmatch(revision):
+        return revision.lower()
+    if allow_head and GIT_HEAD_REVISION_PATTERN.fullmatch(revision):
+        return revision
+    raise ValueError("Provide a commit SHA (7–40 hexadecimal characters)" + (" or a safe HEAD expression." if allow_head else "."))
+
+
+def _validate_stash_reference(value: object) -> str:
+    reference = str(value or "").strip()
+    if not GIT_STASH_REF_PATTERN.fullmatch(reference):
+        raise ValueError("Use a stash reference in the form stash@{0}.")
+    return reference
+
+
+def _is_git_conflict(exit_code: int, stdout: str, stderr: str) -> bool:
+    if exit_code == 0:
+        return False
+    combined = (stdout + "\n" + stderr).upper()
+    return "CONFLICT" in combined or "COULD NOT APPLY" in combined or "CONFLICTING" in combined
+
 MAX_GIT_FILES = 100
 MAX_GIT_TOTAL_BYTES = 3_000_000
 MAX_GIT_OUTPUT_BYTES = 48_000
@@ -457,6 +480,135 @@ async def _execute_git_job_as_current_user(job: dict) -> dict:
                 raise RuntimeError(stderr or "Git diff failed.")
             if not stdout:
                 stdout = "No differences."
+        elif action == "git_show":
+            revision = _validate_revision_input(arguments.get("revision") or "HEAD", allow_head=True)
+            code, resolved, stderr = await call("rev-parse", "--verify", f"{revision}^{{commit}}")
+            if code != 0:
+                raise ValueError(stderr or "The requested commit could not be resolved.")
+            code, stdout, stderr = await call(
+                "show", "--no-ext-diff", "--no-textconv", "--no-color",
+                "--format=fuller", "--stat", "--summary", resolved.strip(),
+            )
+            if code != 0:
+                raise RuntimeError(stderr or "Git show failed.")
+        elif action == "git_tags":
+            code, stdout, stderr = await call("tag", "--list", "--sort=-creatordate")
+            if code != 0:
+                raise RuntimeError(stderr or "Could not list Git tags.")
+            stdout = stdout or "This repository has no local tags."
+        elif action == "git_tag_create":
+            tag_name = str(arguments.get("tag") or "").strip()
+            message = " ".join(str(arguments.get("message") or "").split())
+            if not tag_name or len(tag_name) > 180:
+                raise ValueError("Provide a valid tag name of at most 180 characters.")
+            valid_code, _, _ = await call("check-ref-format", f"refs/tags/{tag_name}")
+            if valid_code != 0:
+                raise ValueError("The requested tag name is invalid.")
+            if not message or len(message) > 500:
+                raise ValueError("Annotated tag messages must contain 1 to 500 characters.")
+            revision = _validate_revision_input(arguments.get("revision") or "HEAD", allow_head=True)
+            code, resolved, stderr = await call("rev-parse", "--verify", f"{revision}^{{commit}}")
+            if code != 0:
+                raise ValueError(stderr or "The tag target commit could not be resolved.")
+            code, stdout, stderr = await call("tag", "-a", tag_name, resolved.strip(), "-m", message)
+            if code != 0:
+                raise RuntimeError(stderr or "Git tag creation failed.")
+            stdout = f"Created local annotated tag {tag_name} at {resolved.strip()}."
+        elif action == "git_stash_push":
+            message = " ".join(str(arguments.get("message") or "AI Ecosystem agent work").split())[:500]
+            code, stdout, stderr = await call("stash", "push", "--include-untracked", "-m", message)
+            if code != 0:
+                raise RuntimeError(stderr or "Git stash failed.")
+            stdout = stdout or "Git stash command completed."
+        elif action == "git_stash_list":
+            code, stdout, stderr = await call("stash", "list", "--format=%gd%x1f%gs")
+            if code != 0:
+                raise RuntimeError(stderr or "Could not list Git stashes.")
+            entries = [
+                {"reference": row.split("\x1f",1)[0], "message": row.split("\x1f",1)[1][:500]}
+                for row in stdout.splitlines() if "\x1f" in row
+            ]
+            stdout = json.dumps(entries, ensure_ascii=False) if entries else "There are no saved Git stashes."
+        elif action == "git_stash_apply":
+            stash_ref = _validate_stash_reference(arguments.get("stash_ref"))
+            code, stdout, stderr = await call("stash", "apply", stash_ref)
+            if _is_git_conflict(code, stdout, stderr):
+                status = "conflict"
+                exit_code = code
+                stdout = (stdout + "\n" + stderr).strip()
+            elif code != 0:
+                raise RuntimeError(stderr or stdout or "Git stash apply failed.")
+            else:
+                stdout = (stdout + "\nThe stash was applied and retained in the stash list.").strip()
+        elif action == "git_rebase":
+            branch = str(arguments.get("branch") or "").strip()
+            if not branch or len(branch) > 180:
+                raise ValueError("Provide the branch to rebase the current branch onto.")
+            valid_code, _, _ = await call("check-ref-format", "--branch", branch)
+            if valid_code != 0:
+                raise ValueError("The requested rebase branch is invalid.")
+            _, dirty, _ = await call("status", "--porcelain")
+            if dirty.strip():
+                raise ValueError("Rebase requires a clean working tree. Commit or stash the current changes first.")
+            code, stdout, stderr = await call("rebase", "--no-autostash", "--no-verify", branch)
+            if _is_git_conflict(code, stdout, stderr):
+                status = "conflict"
+                exit_code = code
+                stdout = (stdout + "\n" + stderr).strip()
+            elif code != 0:
+                raise RuntimeError(stderr or stdout or "Git rebase failed.")
+        elif action == "git_rebase_continue":
+            code, stdout, stderr = await call("rebase", "--continue")
+            if _is_git_conflict(code, stdout, stderr):
+                status = "conflict"
+                exit_code = code
+                stdout = (stdout + "\n" + stderr).strip()
+            elif code != 0:
+                raise RuntimeError(stderr or stdout or "Git rebase could not continue.")
+        elif action == "git_rebase_abort":
+            code, stdout, stderr = await call("rebase", "--abort")
+            if code != 0:
+                raise RuntimeError(stderr or "There is no rebase in progress to abort.")
+            stdout = "The rebase was aborted; the pre-rebase branch state was restored."
+        elif action in {"git_cherry_pick", "git_revert"}:
+            revision = _validate_revision_input(arguments.get("revision"))
+            code, resolved, stderr = await call("rev-parse", "--verify", f"{revision}^{{commit}}")
+            if code != 0:
+                raise ValueError(stderr or "The requested commit could not be resolved.")
+            command = "cherry-pick" if action == "git_cherry_pick" else "revert"
+            code, stdout, stderr = await call(command, "--no-edit", resolved.strip())
+            if _is_git_conflict(code, stdout, stderr):
+                status = "conflict"
+                exit_code = code
+                stdout = (stdout + "\n" + stderr).strip()
+            elif code != 0:
+                raise RuntimeError(stderr or stdout or f"Git {command} failed.")
+        elif action == "git_cherry_pick_continue":
+            code, stdout, stderr = await call("cherry-pick", "--continue")
+            if _is_git_conflict(code, stdout, stderr):
+                status = "conflict"
+                exit_code = code
+                stdout = (stdout + "\n" + stderr).strip()
+            elif code != 0:
+                raise RuntimeError(stderr or stdout or "Git cherry-pick could not continue.")
+        elif action == "git_cherry_pick_abort":
+            code, stdout, stderr = await call("cherry-pick", "--abort")
+            if code != 0:
+                raise RuntimeError(stderr or "There is no cherry-pick in progress to abort.")
+            stdout = "The cherry-pick was aborted; the current branch was preserved."
+        elif action == "git_revert_continue":
+            code, stdout, stderr = await call("revert", "--continue")
+            if _is_git_conflict(code, stdout, stderr):
+                status = "conflict"
+                exit_code = code
+                stdout = (stdout + "\n" + stderr).strip()
+            elif code != 0:
+                raise RuntimeError(stderr or stdout or "Git revert could not continue.")
+        elif action == "git_revert_abort":
+            code, stdout, stderr = await call("revert", "--abort")
+            if code != 0:
+                raise RuntimeError(stderr or "There is no revert in progress to abort.")
+            stdout = "The revert was aborted; the current branch was preserved."
         elif action == "git_merge":
             branch = str(arguments.get("branch") or "").strip()
             if not branch or len(branch) > 180:
@@ -465,7 +617,7 @@ async def _execute_git_job_as_current_user(job: dict) -> dict:
             if valid_code != 0:
                 raise ValueError("The requested merge branch is not valid.")
             code, stdout, stderr = await call("merge", "--no-edit", "--no-verify", branch)
-            if code != 0 and "CONFLICT" in (stdout + stderr).upper():
+            if _is_git_conflict(code, stdout, stderr):
                 status = "conflict"
                 exit_code = code
                 stdout = (stdout + "\n" + stderr).strip()

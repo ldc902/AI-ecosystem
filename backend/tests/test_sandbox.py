@@ -8,7 +8,9 @@ import pytest
 
 from app.products import product_check_matches_task
 from app.sandbox import (
+    SUPPORTED_GIT_ACTIONS,
     git_operation_matches_task,
+    git_stage_all_matches_task,
     run_product_git_operation,
     run_product_sandbox,
 )
@@ -245,24 +247,92 @@ def test_backend_rejects_untrusted_sandbox_result_metadata(tmp_path, monkeypatch
 
 
 
-def test_git_operation_intent_requires_the_requested_state_change():
-    assert git_operation_matches_task("Initialize a Git repository for this product.", "git_init")
-    assert git_operation_matches_task("Please create a feature branch named feat/login.", "git_branch_create")
-    assert git_operation_matches_task("Stage the changed files and commit the changes.", "git_add")
-    assert git_operation_matches_task("Commit the staged changes with a clear message.", "git_commit")
-    assert git_operation_matches_task("Merge the feature branch into the current branch.", "git_merge")
-    assert not git_operation_matches_task("Do not create a new branch yet.", "git_branch_create")
-    assert not git_operation_matches_task("Do not commit these changes.", "git_commit")
-    assert not git_operation_matches_task("Explain how Git merge works.", "git_merge")
-    assert git_operation_matches_task("Please inspect the Git status.", "git_status")
-    assert git_operation_matches_task("Review the latest Git diff.", "git_diff")
+def test_git_operation_intent_automates_routine_local_work_only_for_coding_tasks():
+    coding_task = "Implement a search feature in this backend application and verify it with tests."
+    for action in ("git_init", "git_branch_create", "git_branch_switch", "git_add", "git_commit"):
+        assert git_operation_matches_task(coding_task, action), action
+
+    assert not git_operation_matches_task(
+        coding_task + " Do not create a new branch; stay on the current branch.",
+        "git_branch_create",
+    )
+    assert not git_operation_matches_task(
+        coding_task + " Leave all changes uncommitted.",
+        "git_commit",
+    )
+    assert not git_operation_matches_task(
+        coding_task + " Do not stage any files.",
+        "git_add",
+    )
+    assert not git_operation_matches_task(
+        "Explain how to build a website with Git.",
+        "git_commit",
+    )
+
+
+def test_git_advanced_history_operations_require_direct_authorisation():
+    coding_task = "Implement a search feature in this backend application."
+    advanced = (
+        "git_merge", "git_rebase", "git_cherry_pick", "git_revert",
+        "git_stash_push", "git_stash_apply", "git_tag_create",
+    )
+    for action in advanced:
+        assert not git_operation_matches_task(coding_task, action), action
+
+    assert git_operation_matches_task("Please merge the feature branch.", "git_merge")
+    assert git_operation_matches_task("Please rebase feature/search onto main.", "git_rebase")
+    assert git_operation_matches_task(
+        "Please cherry-pick commit abcdef0123456789.", "git_cherry_pick"
+    )
+    assert git_operation_matches_task(
+        "Please revert commit abcdef0123456789.", "git_revert"
+    )
+    assert git_operation_matches_task("Please stash the current changes.", "git_stash_push")
+    assert git_operation_matches_task("Please apply the stash.", "git_stash_apply")
+    assert git_operation_matches_task("Please stage all files in the product.", "git_add")
+    assert git_operation_matches_task("Please create tag v1.2.0.", "git_tag_create")
+    assert git_operation_matches_task(
+        "Please rebase feature/search onto main.", "git_rebase_continue"
+    )
+    assert git_operation_matches_task(
+        "Please cherry-pick commit abcdef0123456789.", "git_cherry_pick_continue"
+    )
+    assert git_operation_matches_task(
+        "Please revert commit abcdef0123456789.", "git_revert_continue"
+    )
+    assert not git_operation_matches_task(
+        "Do not rebase feature/search onto main.", "git_rebase"
+    )
+
+
+def test_git_read_only_inspection_is_available_automatically():
+    for action in (
+        "git_status", "git_branches", "git_log", "git_diff",
+        "git_show", "git_tags", "git_stash_list",
+    ):
+        assert git_operation_matches_task("Implement a feature.", action), action
+
+
+def test_git_stage_all_requires_an_explicit_user_request():
+    assert git_stage_all_matches_task("Please stage all files in this workspace.")
+    assert git_stage_all_matches_task("Add all changed files to Git.")
+    assert not git_stage_all_matches_task(
+        "Implement a feature and commit the changes after tests."
+    )
+    assert not git_stage_all_matches_task("Stage only src/main.py.")
 
 
 def test_git_runner_has_a_fixed_allowlist_and_secret_scanning(tmp_path):
+    assert runner.GIT_ACTIONS == SUPPORTED_GIT_ACTIONS
     assert runner.GIT_ACTIONS == {
         "git_init", "git_status", "git_branches", "git_branch_create",
         "git_branch_switch", "git_add", "git_unstage", "git_commit",
-        "git_log", "git_diff", "git_merge", "git_merge_abort",
+        "git_log", "git_diff", "git_show", "git_merge", "git_merge_abort",
+        "git_rebase", "git_rebase_continue", "git_rebase_abort",
+        "git_cherry_pick", "git_cherry_pick_continue", "git_cherry_pick_abort",
+        "git_revert", "git_revert_continue", "git_revert_abort",
+        "git_stash_push", "git_stash_list", "git_stash_apply",
+        "git_tags", "git_tag_create",
     }
     safe_file = tmp_path / "README.md"
     safe_file.write_text("# Project\n", encoding="utf-8")
@@ -275,6 +345,20 @@ def test_git_runner_has_a_fixed_allowlist_and_secret_scanning(tmp_path):
     for blocked in (".env", ".git/config", "secrets.json", "private/id_rsa"):
         with pytest.raises(ValueError):
             runner._safe_relative_path(blocked)
+
+
+def test_git_revision_and_stash_inputs_reject_option_injection():
+    assert runner._validate_revision_input("a" * 40) == "a" * 40
+    assert runner._validate_revision_input("HEAD", allow_head=True) == "HEAD"
+    assert runner._validate_revision_input("HEAD~2", allow_head=True) == "HEAD~2"
+    assert runner._validate_stash_reference("stash@{0}") == "stash@{0}"
+
+    for revision in ("--help", "HEAD; rm -rf /", "../HEAD", "main", "HEAD~0"):
+        with pytest.raises(ValueError):
+            runner._validate_revision_input(revision, allow_head=True)
+    for stash_ref in ("--help", "stash@{0}; echo bad", "stash@{-1}", "stash@{abc}"):
+        with pytest.raises(ValueError):
+            runner._validate_stash_reference(stash_ref)
 
 
 def test_git_runner_collects_only_bounded_text_files(tmp_path):

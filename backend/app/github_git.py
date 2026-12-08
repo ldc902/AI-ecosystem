@@ -765,6 +765,30 @@ async def get_github_commit_checks(token: str, repository: str, commit_sha: str)
     }
 
 
+def github_read_matches_task(query: str, operation: str, repository: str | None = None) -> bool:
+    """Require explicit user intent before reading linked-account or repository data."""
+    task = " ".join(str(query or "").lower().split())
+    if not task:
+        return False
+    if operation == "list_repositories":
+        return bool(re.search(
+            r"\b(?:list|show|enumerate|find|search|display)\b.{0,80}\b(?:repositories|repos)\b.{0,80}\b(?:github|my account|connected account|linked account|accessible|available)\b|\b(?:list|show|enumerate|find|search|display)\b.{0,60}\b(?:my|accessible|available|linked|connected|github)\b.{0,40}\b(?:repositories|repos)\b",
+            task,
+        ))
+    if operation not in {
+        "inspect_repository", "list_branches", "list_pull_requests",
+        "inspect_pull_request", "check_ci",
+    }:
+        return False
+    target = str(repository or "").strip().lower()
+    if not target:
+        return False
+    return bool(re.search(
+        r"(?<![a-z0-9_.-])" + re.escape(target) + r"(?![a-z0-9_.-])",
+        task,
+    ))
+
+
 def github_write_matches_task(query: str, operation: str) -> bool:
     """Permit remote Git writes only for direct, affirmative user instructions."""
     task = " ".join(str(query or "").lower().split())
