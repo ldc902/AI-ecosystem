@@ -3896,44 +3896,104 @@ class AgentOrchestrator:
                 )
                 return step, None, None
 
-        steps: list[AgentExecution] = []
-        handoffs: dict[str, str] = {}
-        outputs: dict[str, str] = {}
+        steps = list((await session.scalars(
+            select(AgentExecution).where(AgentExecution.run_id == run.id).order_by(AgentExecution.created_at.asc())
+        )).all())
+        saved_state = dict(run.execution_state or execution_state or {})
+        completed_agent_ids = set(saved_state.get("completed_agent_ids") or [])
+        handoffs: dict[str, str] = dict(saved_state.get("handoffs") or {})
+        outputs: dict[str, str] = dict(saved_state.get("outputs") or {})
+        current_agent_id = saved_state.get("current_agent_id")
+        current_agent_state = saved_state.get("current_agent_state")
         try:
             for agent in agents:
+                if agent.id in completed_agent_ids:
+                    continue
+
                 parent_ids = incoming[agent.id]
                 missing_parents = [
                     parent_id for parent_id in parent_ids if parent_id not in handoffs
                 ]
                 if missing_parents:
                     parent_names = ", ".join(by_id[parent_id].name for parent_id in missing_parents)
-                    steps.append(
-                        AgentExecution(
-                            run_id=run.id,
-                            agent_id=agent.id,
-                            agent_name=agent.name,
-                            model=agent.model,
-                            phase="skipped",
-                            status="failed",
-                            input_summary=(
-                                "This box was not run because an incoming connection did not "
-                                f"complete successfully: {parent_names}."
-                            ),
-                            error="Skipped because one or more upstream boxes failed.",
-                            duration_ms=0,
-                        )
+                    step = AgentExecution(
+                        run_id=run.id,
+                        agent_id=agent.id,
+                        agent_name=agent.name,
+                        model=agent.model,
+                        phase="skipped",
+                        status="failed",
+                        input_summary=(
+                            "This box was not run because an incoming connection did not "
+                            f"complete successfully: {parent_names}."
+                        ),
+                        error="Skipped because one or more upstream boxes failed.",
+                        duration_ms=0,
                     )
+                    session.add(step)
+                    await session.flush()
+                    steps.append(step)
+                    completed_agent_ids.add(agent.id)
+                    run.execution_state = {
+                        "version": 1,
+                        "request": request.model_dump(mode="json"),
+                        "completed_agent_ids": sorted(completed_agent_ids),
+                        "outputs": outputs,
+                        "handoffs": handoffs,
+                        "current_agent_id": None,
+                        "current_agent_state": None,
+                    }
+                    await session.commit()
                     continue
 
                 input_context = [
                     (by_id[parent_id].name, handoffs[parent_id])
                     for parent_id in parent_ids
                 ]
-                step, output, next_handoff = await invoke(agent, input_context)
+                try:
+                    step, output, next_handoff = await invoke(
+                        agent,
+                        input_context,
+                        current_agent_state if agent.id == current_agent_id else None,
+                    )
+                except ServiceAuthPause as pause:
+                    run.execution_state = {
+                        "version": 1,
+                        "request": request.model_dump(mode="json"),
+                        "completed_agent_ids": sorted(completed_agent_ids),
+                        "outputs": outputs,
+                        "handoffs": handoffs,
+                        "current_agent_id": agent.id,
+                        "current_agent_state": pause.agent_state,
+                    }
+                    run.status = "waiting_for_connection"
+                    run.result = (
+                        f"Paused while waiting for {pause.service} authentication. "
+                        "The workflow will continue automatically after the service is connected."
+                    )
+                    run.completed_at = None
+                    await session.commit()
+                    await session.refresh(run, attribute_names=["steps"])
+                    return run
+
                 steps.append(step)
+                session.add(step)
                 if output and next_handoff is not None:
                     outputs[agent.id] = output
                     handoffs[agent.id] = next_handoff
+                completed_agent_ids.add(agent.id)
+                current_agent_id = None
+                current_agent_state = None
+                run.execution_state = {
+                    "version": 1,
+                    "request": request.model_dump(mode="json"),
+                    "completed_agent_ids": sorted(completed_agent_ids),
+                    "outputs": outputs,
+                    "handoffs": handoffs,
+                    "current_agent_id": None,
+                    "current_agent_state": None,
+                }
+                await session.commit()
 
             terminal_ids = [
                 agent.id for agent in agents if not outgoing[agent.id]
@@ -3953,7 +4013,6 @@ class AgentOrchestrator:
             else:
                 final_result = None
 
-            session.add_all(steps)
             run.result = final_result
             if not final_result:
                 run.status = "failed"
@@ -3961,6 +4020,7 @@ class AgentOrchestrator:
                 run.status = "partial"
             else:
                 run.status = "completed"
+            run.execution_state = None
             run.completed_at = datetime.now(timezone.utc)
             await session.commit()
         except asyncio.CancelledError:
@@ -3972,6 +4032,39 @@ class AgentOrchestrator:
 
         await session.refresh(run, attribute_names=["steps"])
         return run
+
+    async def resume_waiting_run(self, run_id: str, session_factory) -> RunRecord | None:
+        """Resume a paused workflow only after all of its requested connections are resolved."""
+        async with session_factory() as session:
+            run = await session.scalar(
+                select(RunRecord).where(RunRecord.id == run_id).with_for_update()
+            )
+            if run is None or run.status not in {"waiting_for_connection", "waiting_for_auth"}:
+                return None
+
+            notifications = list((await session.scalars(
+                select(ServiceNotification).where(ServiceNotification.run_id == run_id)
+            )).all())
+            if not notifications or any(item.status == "active" for item in notifications):
+                return None
+            if not any(item.status == "resolved" for item in notifications):
+                return None
+
+            checkpoint = dict(run.execution_state or {})
+            request_payload = checkpoint.get("request")
+            if not isinstance(request_payload, dict):
+                run.status = "failed"
+                run.result = "The saved workflow checkpoint is incomplete and cannot be resumed."
+                run.completed_at = datetime.now(timezone.utc)
+                await session.commit()
+                return run
+
+            request = RunCreate.model_validate(request_payload)
+            run.status = "running"
+            run.result = None
+            run.completed_at = None
+            await session.commit()
+            return await self.execute(session, request, resume_run_id=run_id)
 
     @staticmethod
     async def _mark_run_terminal(session: AsyncSession, run_id: str, status: str) -> None:
