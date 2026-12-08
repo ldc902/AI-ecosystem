@@ -116,6 +116,21 @@ def test_question_node_requires_a_user_question_and_specialist_cannot_have_one()
             user_question="This is not allowed here.",
         )
 
+
+def test_partial_updates_cannot_add_question_only_fields_to_specialists():
+    with pytest.raises(ValidationError):
+        AgentUpdate(user_question="A question without a question node type.")
+    with pytest.raises(ValidationError):
+        AgentUpdate(research_instructions="Prefer primary sources.")
+
+    question_update = AgentUpdate(
+        node_type="question",
+        user_question="Assess the market.",
+        research_instructions="Prefer official statistics.",
+    )
+    assert question_update.node_type == "question"
+    assert question_update.user_question == "Assess the market."
+
 def test_update_rejects_null_for_required_database_fields():
     with pytest.raises(ValidationError):
         AgentUpdate(name=None)
