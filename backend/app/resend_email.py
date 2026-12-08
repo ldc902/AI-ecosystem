@@ -59,6 +59,17 @@ def _safe_error(value: Any, api_key: str) -> str:
     return message[:800]
 
 
+def is_recipient_explicitly_authorized(recipients: list[str], explicit_user_text: str) -> bool:
+    """Only allow addresses present in the original user request/configured agent query."""
+    authorized_text = str(explicit_user_text or "").lower()
+    return bool(recipients) and all(
+        isinstance(address, str)
+        and address.strip()
+        and address.strip().lower() in authorized_text
+        for address in recipients
+    )
+
+
 def _validate_recipients(value: Any) -> list[str]:
     raw = [value] if isinstance(value, str) else value
     if not isinstance(raw, list) or not 1 <= len(raw) <= MAX_RECIPIENTS:
