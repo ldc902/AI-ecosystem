@@ -1,4 +1,5 @@
 import asyncio
+import base64
 import ipaddress
 import json
 import re
@@ -12,6 +13,7 @@ import httpx
 READ_METHODS = {"get", "head", "options"}
 HTTP_METHODS = {"get", "post", "put", "patch", "delete"}
 MAX_RESPONSE_BYTES = 48_000
+MAX_OPENAPI_MEDIA_BYTES = 24_000_000
 MAX_TOOL_DESCRIPTION = 1_200
 
 
@@ -444,7 +446,7 @@ async def execute_openapi_operation(
     base = urlsplit(integration.base_url)
     base_path = base.path.rstrip("/")
     final_url = f"{base.scheme}://{base.netloc}{base_path}/{path.lstrip('/')}"
-    headers = {"Accept": "application/json"}
+    headers = {"Accept": "application/json, image/*, video/*, audio/*"}
     if credential:
         if integration.auth_type == "bearer":
             headers["Authorization"] = "Bearer " + credential
@@ -464,24 +466,63 @@ async def execute_openapi_operation(
             json=body,
             headers=headers,
         ) as response:
+            content_type = response.headers.get("content-type", "")
+            normalized_content_type = content_type.split(";", 1)[0].strip().lower()
+            is_media = normalized_content_type.startswith(("image/", "video/", "audio/"))
+            response_limit = MAX_OPENAPI_MEDIA_BYTES if is_media else MAX_RESPONSE_BYTES
             collected = bytearray()
+            truncated = False
             async for chunk in response.aiter_bytes():
                 collected.extend(chunk)
-                if len(collected) > MAX_RESPONSE_BYTES:
-                    collected = collected[:MAX_RESPONSE_BYTES]
+                if len(collected) > response_limit:
+                    collected = collected[:response_limit]
+                    truncated = True
                     break
-            raw = bytes(collected).decode(response.encoding or "utf-8", errors="replace")
-            content_type = response.headers.get("content-type", "")
-            if "json" in content_type.lower():
-                try:
-                    response_body: Any = _redact_payload(json.loads(raw))
-                except json.JSONDecodeError:
-                    response_body = _redact_text(raw)
+
+            media_content = None
+            if is_media and 200 <= response.status_code < 300 and not truncated:
+                disposition = response.headers.get("content-disposition", "")
+                match = re.search(
+                    r"""filename\\*?=(?:UTF-8''|")?([^";]+)""",
+                    disposition,
+                    re.IGNORECASE,
+                )
+                filename = (
+                    match.group(1).strip().strip('"')
+                    if match
+                    else urlsplit(final_url).path.rsplit("/", 1)[-1]
+                )
+                filename = re.sub(r"[^A-Za-z0-9._-]+", "-", filename).strip("-._")[:180]
+                media_content = {
+                    "type": normalized_content_type.split("/", 1)[0],
+                    "mimeType": normalized_content_type,
+                    "data": base64.b64encode(bytes(collected)).decode("ascii"),
+                    "name": filename or "",
+                }
+                response_body: Any = (
+                    f"Binary {normalized_content_type} response ({len(collected)} bytes) "
+                    "was extracted for the shared workspace Assets collection."
+                )
+            elif is_media:
+                response_body = (
+                    f"Binary {normalized_content_type} response was omitted because it was empty, "
+                    "too large, or returned an unsuccessful HTTP status."
+                )
             else:
-                response_body = _redact_text(raw)
-            return {
+                raw = bytes(collected).decode(response.encoding or "utf-8", errors="replace")
+                if "json" in content_type.lower():
+                    try:
+                        response_body = _redact_payload(json.loads(raw))
+                    except json.JSONDecodeError:
+                        response_body = _redact_text(raw)
+                else:
+                    response_body = _redact_text(raw)
+            result = {
                 "status_code": response.status_code,
                 "content_type": content_type[:120],
                 "body": response_body,
-                "truncated": len(collected) >= MAX_RESPONSE_BYTES,
+                "truncated": truncated,
             }
+            if media_content is not None:
+                result["media_content"] = media_content
+            return result
