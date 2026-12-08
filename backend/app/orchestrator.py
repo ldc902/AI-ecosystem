@@ -1,4 +1,5 @@
 import asyncio
+import hashlib
 import json
 import time
 from datetime import datetime, timezone
@@ -20,6 +21,10 @@ from app.tooling import (
     mcp_tool_is_read_only, mcp_write_matches_task, validate_openapi_spec,
 )
 from app.media_assets import extract_mcp_media_assets, download_mcp_media_assets
+from app.openai_media import (
+    DEFAULT_IMAGE_MODEL, IMAGE_MODELS, generate_openai_images,
+    supports_openai_image_generation,
+)
 from app.products import (
     product_check_matches_task, validate_product_description,
     validate_product_files, validate_product_name,
@@ -127,6 +132,9 @@ class AgentOrchestrator:
         agents = [by_id[agent_id] for agent_id in execution_ids]
 
         provider_types = {agent.model.split("/", 1)[0] for agent in agents}
+        # Image generation can use the workspace's existing OpenAI provider key,
+        # even when this workflow's language model is hosted elsewhere.
+        provider_types.add("openai")
         provider_rows = list(
             (
                 await session.scalars(
@@ -153,6 +161,9 @@ class AgentOrchestrator:
 
         def provider_for(agent: Agent) -> ProviderRuntime | None:
             return providers.get(agent.model.split("/", 1)[0])
+
+        image_provider = providers.get("openai")
+        image_generation_enabled = supports_openai_image_generation(image_provider)
 
         def summarize_input(
             actual_prompt: str,
@@ -635,6 +646,59 @@ class AgentOrchestrator:
                     },
                 ]
                 available_tools.extend([discover_definition, connect_definition, *product_tools])
+                if image_generation_enabled:
+                    available_tools.append({
+                        "type": "function",
+                        "function": {
+                            "name": "generate_workspace_image",
+                            "description": (
+                                "Generate an image from a text prompt using the workspace's already-configured official OpenAI Images API. "
+                                "Use this for explicitly requested logos, illustrations, artwork, product photos, posters, thumbnails, "
+                                "concept art, diagrams, and other image assets. The generated binary is automatically saved to the shared Assets collection "
+                                "and becomes available to every agent. No new API key or manual integration setup is required. "
+                                "Only call this when the current user task requests image creation."
+                            ),
+                            "parameters": {
+                                "type": "object",
+                                "properties": {
+                                    "prompt": {
+                                        "type": "string",
+                                        "minLength": 1,
+                                        "maxLength": 32000,
+                                        "description": "Detailed visual prompt describing the requested image.",
+                                    },
+                                    "model": {
+                                        "type": "string",
+                                        "enum": list(IMAGE_MODELS),
+                                        "default": DEFAULT_IMAGE_MODEL,
+                                    },
+                                    "size": {
+                                        "type": "string",
+                                        "enum": ["auto", "1024x1024", "1536x1024", "1024x1536"],
+                                        "default": "auto",
+                                    },
+                                    "quality": {
+                                        "type": "string",
+                                        "enum": ["low", "medium", "high"],
+                                        "default": "high",
+                                    },
+                                    "output_format": {
+                                        "type": "string",
+                                        "enum": ["png", "webp", "jpeg"],
+                                        "default": "png",
+                                    },
+                                    "count": {
+                                        "type": "integer",
+                                        "minimum": 1,
+                                        "maximum": 2,
+                                        "default": 1,
+                                    },
+                                },
+                                "required": ["prompt"],
+                                "additionalProperties": False,
+                            },
+                        },
+                    })
 
                 async def connect_discovered_mcp(server_name: str) -> tuple[IntegrationConnection, AgentIntegrationAccess, list[dict]]:
                     discovered = discovery_cache.get(server_name)
@@ -721,18 +785,21 @@ class AgentOrchestrator:
                     status: str,
                     result_text: str,
                     error_text: str | None = None,
+                    integration_id: str = "internal-products",
+                    integration_name: str = "Internal product workspace",
+                    path: str = "/api/v1/products",
                 ) -> None:
                     action = AgentToolAction(
                         id=str(uuid4()),
                         run_id=run.id,
                         agent_id=agent.id,
                         agent_name=agent.name,
-                        integration_id="internal-products",
-                        integration_name="Internal product workspace",
+                        integration_id=integration_id,
+                        integration_name=integration_name,
                         tool_name=tool_name,
                         operation_id=operation_id,
                         http_method="INTERNAL",
-                        path="/api/v1/products",
+                        path=path,
                         arguments=arguments,
                         status=status,
                         result=result_text[:12_000],
@@ -743,6 +810,7 @@ class AgentOrchestrator:
                     await session.flush()
 
                 tool_call_count = 0
+                generated_image_count = 0
                 output = ""
                 if callable(getattr(self.llm, "complete_with_tools", None)):
                     tool_history: list[dict] = []
@@ -785,7 +853,135 @@ class AgentOrchestrator:
                                         if not isinstance(arguments, dict):
                                             raise ValueError("Tool arguments must be a JSON object.")
 
-                                        if tool_name == "discover_mcp_servers":
+                                        if tool_name == "generate_workspace_image":
+                                            task_for_image = str(run.prompt or "") + "\\n" + actual_prompt
+                                            image_intent_allowed = mcp_write_matches_task(
+                                                task_for_image,
+                                                {
+                                                    "name": "generate_image",
+                                                    "description": (
+                                                        "Generate an image picture photo logo illustration artwork poster thumbnail "
+                                                        "diagram concept art or product image."
+                                                    ),
+                                                },
+                                            )
+                                            requested_count = int(arguments.get("count") or 1)
+                                            if not image_intent_allowed:
+                                                tool_result = {
+                                                    "blocked": True,
+                                                    "message": "The current workflow query does not explicitly request image creation. No image was generated.",
+                                                }
+                                                await record_product_action(
+                                                    tool_name,
+                                                    "generate_workspace_image",
+                                                    {"prompt": str(arguments.get("prompt") or "")[:1000]},
+                                                    "blocked",
+                                                    json.dumps(tool_result, ensure_ascii=False),
+                                                    "Image generation was not directly requested by the workflow query.",
+                                                    integration_id="openai-image-generator",
+                                                    integration_name="OpenAI GPT Image",
+                                                    path="/v1/images/generations",
+                                                )
+                                            elif image_provider is None or not supports_openai_image_generation(image_provider):
+                                                tool_result = {
+                                                    "error": "Native OpenAI image generation is unavailable because no eligible OpenAI API credential is configured. Search the MCP Registry for another suitable image-generation service."
+                                                }
+                                            elif generated_image_count >= 4:
+                                                tool_result = {
+                                                    "error": "This agent has reached its limit of four generated images for this workflow step."
+                                                }
+                                            elif requested_count < 1 or requested_count > 2:
+                                                raise ValueError("Generate between one and two images per tool call.")
+                                            else:
+                                                safe_count = min(requested_count, 4 - generated_image_count)
+                                                image_arguments = {
+                                                    "model": str(arguments.get("model") or DEFAULT_IMAGE_MODEL),
+                                                    "size": str(arguments.get("size") or "auto"),
+                                                    "quality": str(arguments.get("quality") or "high"),
+                                                    "output_format": str(arguments.get("output_format") or "png"),
+                                                    "count": safe_count,
+                                                }
+                                                try:
+                                                    generated_assets = await generate_openai_images(
+                                                        str(image_provider.api_key or ""),
+                                                        str(arguments.get("prompt") or ""),
+                                                        model=image_arguments["model"],
+                                                        size=image_arguments["size"],
+                                                        quality=image_arguments["quality"],
+                                                        output_format=image_arguments["output_format"],
+                                                        count=image_arguments["count"],
+                                                        safety_identifier=hashlib.sha256(
+                                                            ("ai-ecosystem-agent:" + agent.id).encode("utf-8")
+                                                        ).hexdigest(),
+                                                    )
+                                                    saved_assets = []
+                                                    for media in generated_assets:
+                                                        asset_id = str(uuid4())
+                                                        asset = WorkspaceAsset(
+                                                            id=asset_id,
+                                                            name=media["name"],
+                                                            mime_type=media["mime_type"],
+                                                            data=media["data"],
+                                                            size_bytes=media["size_bytes"],
+                                                            run_id=run.id,
+                                                            agent_id=agent.id,
+                                                            agent_name=agent.name,
+                                                            integration_name="OpenAI GPT Image",
+                                                        )
+                                                        session.add(asset)
+                                                        saved_assets.append({
+                                                            "id": asset_id,
+                                                            "name": media["name"],
+                                                            "mime_type": media["mime_type"],
+                                                            "size_bytes": media["size_bytes"],
+                                                            "content_endpoint": f"/api/v1/assets/{asset_id}/content",
+                                                            "revised_prompt": media.get("revised_prompt") or None,
+                                                        })
+                                                    await session.flush()
+                                                    generated_image_count += len(saved_assets)
+                                                    tool_result = {
+                                                        "status": "saved",
+                                                        "message": "Image generation succeeded. The binary asset(s) have been saved to the shared workspace Assets collection and are available to every agent.",
+                                                        "model": image_arguments["model"],
+                                                        "assets": saved_assets,
+                                                    }
+                                                    await record_product_action(
+                                                        tool_name,
+                                                        "generate_workspace_image",
+                                                        {
+                                                            **image_arguments,
+                                                            "prompt": str(arguments.get("prompt") or "")[:1200],
+                                                        },
+                                                        "executed",
+                                                        json.dumps(tool_result, ensure_ascii=False, default=str),
+                                                        integration_id="openai-image-generator",
+                                                        integration_name="OpenAI GPT Image",
+                                                        path="/v1/images/generations",
+                                                    )
+                                                    research_notes.append(
+                                                        f"Generated and saved {len(saved_assets)} image asset(s) with {image_arguments['model']}."
+                                                    )
+                                                except Exception as image_error:
+                                                    error_message = str(image_error)[:1000]
+                                                    tool_result = {
+                                                        "error": error_message,
+                                                        "message": "OpenAI image generation failed. You may search the MCP Registry for another suitable image-generation service; do not claim an image was created.",
+                                                    }
+                                                    await record_product_action(
+                                                        tool_name,
+                                                        "generate_workspace_image",
+                                                        {
+                                                            **image_arguments,
+                                                            "prompt": str(arguments.get("prompt") or "")[:1200],
+                                                        },
+                                                        "failed",
+                                                        json.dumps(tool_result, ensure_ascii=False),
+                                                        error_message,
+                                                        integration_id="openai-image-generator",
+                                                        integration_name="OpenAI GPT Image",
+                                                        path="/v1/images/generations",
+                                                    )
+                                        elif tool_name == "discover_mcp_servers":
                                             registry_results = await search_mcp_registry(
                                                 str(arguments.get("query") or ""),
                                                 int(arguments.get("limit") or 6),
