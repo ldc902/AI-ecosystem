@@ -773,7 +773,6 @@ function WorkflowPage({ agents, providers, workflowIds, setWorkflowIds, onSaveKe
                 <div className="workflow-node-foot"><span>Drag this box to move it</span>{agent.web_research_enabled && <span>Independent research</span>}</div>
               </article>;
             })}
-            {!!workflowAgents.length && workflowAgents.every(agent => agent.node_type !== "question") && <div className="workflow-missing-root"><strong>Starting question required</strong><span>Add a question / start box from the library. It becomes the workflow source.</span></div>}
           </div>
         </div>
         <div className="workflow-run-footer">
