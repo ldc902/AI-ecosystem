@@ -263,17 +263,27 @@ class LLMService:
         current_user_content = user_content
         for attempt in range(3):
             try:
-                response = await acompletion(
-                    model=agent.model,
-                    messages=messages,
-                    api_key=provider.api_key,
-                    api_base=provider.api_base,
-                    max_tokens=current_max_tokens,
-                    timeout=120,
+                completion_kwargs = {
+                    "model": agent.model,
+                    "messages": messages,
+                    "api_key": provider.api_key,
+                    "api_base": provider.api_base,
+                    "max_tokens": current_max_tokens,
+                    "timeout": 120,
                     # Retry behavior is controlled here so each TPM retry changes
                     # the request instead of repeating the same oversized payload.
-                    num_retries=0,
-                )
+                    "num_retries": 0,
+                }
+                if (
+                    provider.provider_type.lower() == "groq"
+                    and "openai/gpt-oss-" in agent.model.lower()
+                ):
+                    # GPT-OSS spends part of its completion budget on reasoning.
+                    # Low effort leaves more of a small per-agent budget available
+                    # for the user-visible answer and planner JSON.
+                    completion_kwargs["reasoning_effort"] = "low"
+
+                response = await acompletion(**completion_kwargs)
                 break
             except Exception as exc:
                 if attempt < 2:
@@ -322,14 +332,25 @@ class LLMService:
 
         if response is None or not response.choices:
             raise RuntimeError("The model returned no response choices.")
-        content = response.choices[0].message.content
+        choice = response.choices[0]
+        content = choice.message.content
         if isinstance(content, list):
             content = "\n".join(
                 str(item.get("text", "")) if isinstance(item, dict) else str(item)
                 for item in content
             )
         if not content or not str(content).strip():
-            raise RuntimeError("The model returned an empty response.")
+            finish_reason = getattr(choice, "finish_reason", None)
+            if finish_reason == "length":
+                raise RuntimeError(
+                    "The model reached its output-token limit while reasoning and "
+                    "did not have enough tokens left to produce a visible answer. "
+                    "Increase this agent's maximum output tokens (try 800-1200)."
+                )
+            raise RuntimeError(
+                "The model returned an empty response"
+                + (f" (finish reason: {finish_reason})." if finish_reason else ".")
+            )
         return str(content).strip()
 
     async def plan_research(
