@@ -600,7 +600,14 @@ def _redact_mcp_result(result: dict[str, Any]) -> dict[str, Any]:
     """Redact text but preserve bounded image/video/audio payloads for workspace storage."""
     safe: dict[str, Any] = {}
     for key, value in result.items():
-        if key != "content" or not isinstance(value, list):
+        if key != "content":
+            safe[key] = (
+                "[REDACTED]"
+                if re.search(r"(?i)(api[_-]?key|access[_-]?token|secret|password|authorization)", str(key))
+                else _redact_payload(value)
+            )
+            continue
+        if not isinstance(value, list):
             safe[key] = _redact_payload(value)
             continue
         blocks = []
