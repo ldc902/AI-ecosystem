@@ -10,7 +10,7 @@ from app.llm import LLMService, ProviderRuntime
 from app.models import Agent, AgentExecution, Provider, RunRecord
 from app.schemas import RunCreate
 from app.security import decrypt_secret
-from app.web_research import TavilyWebSearch, WebResearchResult, WebSource
+from app.web_research import TavilyWebSearch, WebSource
 
 
 class AgentOrchestrator:
