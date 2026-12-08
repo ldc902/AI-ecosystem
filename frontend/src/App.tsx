@@ -39,7 +39,10 @@ import {
   Eye,
   EyeOff,
   Copy,
-  Plug
+  Plug,
+  Package,
+  Download,
+  FileCode
 } from 'lucide-react'
 import {
   api,
@@ -48,6 +51,8 @@ import {
   type Agent,
   type IntegrationConnection,
   type ToolAction,
+  type WorkspaceProductSummary,
+  type WorkspaceProductDetail,
   type Metrics,
   type Provider,
   type Run,
@@ -55,7 +60,7 @@ import {
   type WorkflowDiagramUpdate
 } from './api'
 
-type Tab = 'overview' | 'providers' | 'integrations' | 'workflow' | 'runs'
+type Tab = 'overview' | 'providers' | 'integrations' | 'products' | 'workflow' | 'runs'
 type DiagramPosition = { x: number; y: number }
 const DIAGRAM_NODE_WIDTH = 360
 const DIAGRAM_NODE_ANCHOR_Y = 170
@@ -378,6 +383,7 @@ function App () {
   const [agents, setAgents] = useState<Agent[]>([])
   const [integrations, setIntegrations] = useState<IntegrationConnection[]>([])
   const [pendingToolActions, setPendingToolActions] = useState<ToolAction[]>([])
+  const [products, setProducts] = useState<WorkspaceProductSummary[]>([])
   const [workflowIds, setWorkflowIds] = useState<string[]>(() => {
     try {
       const saved = JSON.parse(
@@ -407,11 +413,12 @@ function App () {
     else setLoading(true)
     setError('')
     try {
-      const [providerData, agentData, integrationData, pendingActions, runData, metricData] = await Promise.all([
+      const [providerData, agentData, integrationData, pendingActions, productData, runData, metricData] = await Promise.all([
         api.providers(),
         api.agents(),
         api.integrations(),
         api.pendingToolActions(),
+        api.products(),
         api.runs(),
         api.metrics()
       ])
@@ -419,6 +426,7 @@ function App () {
       setAgents(agentData)
       setIntegrations(integrationData)
       setPendingToolActions(pendingActions)
+      setProducts(productData)
       setRuns(runData)
       setMetrics(metricData)
     } catch (loadError) {
@@ -516,6 +524,12 @@ function App () {
       label: 'Autonomous tools',
       icon: Plug,
       count: integrations.length
+    },
+    {
+      id: 'products' as const,
+      label: 'Products',
+      icon: Package,
+      count: products.length
     },
     {
       id: 'workflow' as const,
@@ -717,6 +731,9 @@ function App () {
                     flash('Integration settings updated.')
                   }}
                 />
+              )}
+              {tab === 'products' && (
+                <ProductsPage products={products} onRefresh={() => load(true)} />
               )}
               {tab === 'workflow' && (
                 <WorkflowPage
@@ -2915,6 +2932,115 @@ function IntegrationsPage ({
             These were created by the previous manually configured OpenAPI workflow. Newly discovered MCP
             tools use the query-driven action policy instead of an approval inbox.
           </p>
+        </section>
+      )}
+    </>
+  )
+}
+
+function ProductsPage ({
+  products,
+  onRefresh
+}: {
+  products: WorkspaceProductSummary[]
+  onRefresh: () => Promise<void>
+}) {
+  const [selectedProduct, setSelectedProduct] = useState<WorkspaceProductDetail | null>(null)
+  const [loadingProduct, setLoadingProduct] = useState('')
+  const [downloadingProduct, setDownloadingProduct] = useState('')
+  const [error, setError] = useState('')
+
+  const openProduct = async (product: WorkspaceProductSummary) => {
+    setLoadingProduct(product.id)
+    setError('')
+    try {
+      setSelectedProduct(await api.product(product.id))
+    } catch (issue) {
+      setError(issue instanceof Error ? issue.message : 'Could not open this product.')
+    } finally {
+      setLoadingProduct('')
+    }
+  }
+
+  const download = async (product: WorkspaceProductSummary) => {
+    setDownloadingProduct(product.id)
+    setError('')
+    try {
+      const blob = await api.downloadProductArchive(product.id)
+      const url = URL.createObjectURL(blob)
+      const anchor = document.createElement('a')
+      anchor.href = url
+      anchor.download = product.name.replace(/[^A-Za-z0-9._-]+/g, '-').slice(0, 80) + '.zip'
+      document.body.appendChild(anchor)
+      anchor.click()
+      anchor.remove()
+      window.setTimeout(() => URL.revokeObjectURL(url), 1500)
+    } catch (issue) {
+      setError(issue instanceof Error ? issue.message : 'Could not download this product.')
+    } finally {
+      setDownloadingProduct('')
+    }
+  }
+
+  return (
+    <>
+      <PageTitle
+        eyebrow='AGENT-CREATED WORK'
+        title='Products'
+        description='Source bundles created and revised by agents from existing queries. Agents can save websites, apps, scripts and documentation here without requiring a Git provider.'
+        action={
+          <button type='button' className='button button-secondary' onClick={() => void onRefresh()}>
+            <RefreshCw size={14} /> Refresh products
+          </button>
+        }
+      />
+      <section className='panel products-summary'>
+        <div className='products-summary-stat'><strong>{products.length}</strong><span>saved products</span></div>
+        <div className='products-summary-stat'><strong>{products.reduce((total, product) => total + product.file_count, 0)}</strong><span>project files</span></div>
+        <div className='products-summary-stat'><strong>{new Set(products.map(product => product.created_by_agent_name)).size}</strong><span>contributing agents</span></div>
+      </section>
+      {error && <div className='inline-error'>{error}</div>}
+      <section className='products-grid'>
+        {products.length ? products.map(product => (
+          <article className='panel product-card' key={product.id}>
+            <div className='product-card-heading'>
+              <div className='product-card-icon'><Package size={18} /></div>
+              <div><strong>{product.name}</strong><small>{product.created_by_agent_name} · {product.file_count} files</small></div>
+            </div>
+            <p>{product.description || 'Agent-created product source bundle.'}</p>
+            <div className='product-file-list'>
+              {product.file_paths.slice(0, 5).map(path => <span key={path}><FileCode size={12} /> {path}</span>)}
+              {product.file_count > 5 && <small>and {product.file_count - 5} more files</small>}
+            </div>
+            <div className='product-card-meta'>
+              <span>Updated {new Date(product.updated_at).toLocaleString()}</span>
+              <span>{product.run_id ? 'Linked to workflow run' : 'Workspace product'}</span>
+            </div>
+            <div className='product-card-actions'>
+              <button type='button' className='button button-secondary button-small' disabled={loadingProduct === product.id} onClick={() => void openProduct(product)}>
+                {loadingProduct === product.id ? <LoaderCircle size={14} className='spin' /> : <FileCode size={14} />} View source
+              </button>
+              <button type='button' className='button button-primary button-small' disabled={downloadingProduct === product.id} onClick={() => void download(product)}>
+                {downloadingProduct === product.id ? <LoaderCircle size={14} className='spin' /> : <Download size={14} />} Download ZIP
+              </button>
+            </div>
+          </article>
+        )) : (
+          <Empty icon={<Package size={23} />} title='No agent-created products yet' detail='When an existing query asks an agent to build or revise a website, app, script or other product, the agent can save the source files here and continue the work in later queries.' />
+        )}
+      </section>
+      {selectedProduct && (
+        <section className='panel product-source-panel'>
+          <div className='panel-heading'>
+            <div><div className='eyebrow'>PRODUCT SOURCE</div><h2>{selectedProduct.name}</h2><p>{selectedProduct.description}</p></div>
+            <button type='button' className='icon-button' aria-label='Close product source' onClick={() => setSelectedProduct(null)}><X size={16} /></button>
+          </div>
+          {Object.entries(selectedProduct.files).sort(([a], [b]) => a.localeCompare(b)).map(([path, content]) => (
+            <details className='product-source-file' key={path}>
+              <summary><FileCode size={13} /> {path}</summary>
+              <pre>{content.length > 20000 ? content.slice(0, 20000) + '\n...[preview truncated]' : content}</pre>
+            </details>
+          ))}
         </section>
       )}
     </>
