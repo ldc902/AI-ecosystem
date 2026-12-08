@@ -1,11 +1,12 @@
 import asyncio
+import json
 from datetime import datetime, timezone
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.llm import ResearchDecision
-from app.models import Agent, Base, RunRecord
+from app.models import Agent, AgentToolAction, Base, Provider, RunRecord, WorkspaceAsset
 from app.orchestrator import AgentOrchestrator
 from app.schemas import RunCreate, WorkflowConnection
 from app.web_research import WebResearchResult, WebSource
@@ -701,6 +702,129 @@ def test_any_agent_box_can_receive_an_incoming_arrow():
             ]
             assert len(llm.calls[1]["context"]) == 1
             assert "Answer from Researcher" in llm.calls[1]["context"][0][1]
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+def test_agent_generates_image_with_workspace_openai_key_and_saves_shared_asset(monkeypatch):
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        agent = Agent(
+            id="image-agent",
+            name="Image creator",
+            role="Visual designer",
+            query="Create a logo for a battery recycling company.",
+            model="stub/test-model",
+            system_prompt="You are a designer.",
+            web_research_enabled=False,
+            max_research_searches=1,
+            research_instructions="",
+        )
+        openai_provider = Provider(
+            id="openai-provider",
+            provider_type="openai",
+            name="OpenAI",
+            api_base="https://api.openai.com/v1",
+            api_key_encrypted="encrypted-test-key",
+            enabled=True,
+        )
+
+        class ImageToolLLM:
+            def __init__(self):
+                self.tools = []
+                self.turn = 0
+
+            async def complete_with_tools(self, **kwargs):
+                self.tools = kwargs["tools"]
+                if self.turn == 0:
+                    self.turn += 1
+                    call = {
+                        "id": "image-call-1",
+                        "name": "generate_workspace_image",
+                        "arguments": json.dumps({
+                            "prompt": "A simple modern green battery recycling logo.",
+                            "size": "1024x1024",
+                            "quality": "high",
+                            "output_format": "png",
+                            "count": 1,
+                        }),
+                    }
+                    return {
+                        "tool_calls": [call],
+                        "assistant_message": {
+                            "role": "assistant",
+                            "content": None,
+                            "tool_calls": [{
+                                "id": call["id"],
+                                "type": "function",
+                                "function": {
+                                    "name": call["name"],
+                                    "arguments": call["arguments"],
+                                },
+                            }],
+                        },
+                    }
+                return {
+                    "tool_calls": [],
+                    "content": "The logo was generated and saved to the shared Assets collection.",
+                    "assistant_message": {
+                        "role": "assistant",
+                        "content": "The logo was generated and saved to the shared Assets collection.",
+                    },
+                }
+
+        image_bytes = b"\x89PNG\r\n\x1a\nsmall-test-image"
+
+        async def fake_generate(api_key, prompt, **kwargs):
+            assert api_key == "decrypted-openai-key"
+            assert "battery recycling logo" in prompt
+            return [{
+                "name": "battery-logo.png",
+                "mime_type": "image/png",
+                "data": image_bytes,
+                "size_bytes": len(image_bytes),
+                "revised_prompt": "A refined green battery recycling mark.",
+                "model": "gpt-image-2.6-flare",
+            }]
+
+        monkeypatch.setattr("app.orchestrator.decrypt_secret", lambda value: "decrypted-openai-key")
+        monkeypatch.setattr("app.orchestrator.generate_openai_images", fake_generate)
+        llm = ImageToolLLM()
+
+        async with sessions() as session:
+            session.add_all([agent, openai_provider])
+            await session.commit()
+            run = await AgentOrchestrator(llm).execute(
+                session,
+                RunCreate(agent_ids=["image-agent"]),
+            )
+            assert run.status == "completed"
+            assert "generated and saved" in run.result.lower()
+            assert any(
+                item["function"]["name"] == "generate_workspace_image"
+                for item in llm.tools
+            )
+
+            saved_asset = await session.scalar(select(WorkspaceAsset))
+            assert saved_asset is not None
+            assert saved_asset.name == "battery-logo.png"
+            assert saved_asset.mime_type == "image/png"
+            assert saved_asset.data == image_bytes
+            assert saved_asset.agent_name == "Image creator"
+            assert saved_asset.integration_name == "OpenAI GPT Image"
+
+            action = await session.scalar(
+                select(AgentToolAction).where(
+                    AgentToolAction.operation_id == "generate_workspace_image"
+                )
+            )
+            assert action is not None
+            assert action.status == "executed"
+            assert action.integration_name == "OpenAI GPT Image"
+
         await engine.dispose()
 
     asyncio.run(scenario())
