@@ -1415,6 +1415,7 @@ function WorkflowPage ({
         if (cancelled) return
 
         if (saved.updated_at) {
+
           const validIds = saved.node_ids.filter(id => agentById.has(id))
           const validQuestionIds = validIds.filter(
             id => agentById.get(id)?.node_type === 'question'
@@ -1426,6 +1427,14 @@ function WorkflowPage ({
                   .concat(validQuestionIds.slice(0, 1))
               : validIds
           const retainedSet = new Set(retainedIds)
+
+          const validIds = saved.node_ids.filter(id => agentById.has(id));
+          const validQuestionIds = validIds.filter(id => agentById.get(id)?.node_type === "question");
+          const retainedIds = validQuestionIds.length > 1
+            ? validIds.filter(id => agentById.get(id)?.node_type !== "question").concat(validQuestionIds.slice(0, 1))
+            : validIds;
+          const retainedSet = new Set(retainedIds);
+>>>>>>> 5bce3cc76cb3af82228244c6d5f97b9fbea0c231
           applyDiagram({
             node_ids: retainedIds,
             positions: Object.fromEntries(
