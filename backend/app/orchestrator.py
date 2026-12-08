@@ -854,7 +854,7 @@ class AgentOrchestrator:
                                             raise ValueError("Tool arguments must be a JSON object.")
 
                                         if tool_name == "generate_workspace_image":
-                                            task_for_image = str(run.prompt or "") + "\\n" + actual_prompt
+                                            task_for_image = str(run.prompt or "") + "\n" + actual_prompt
                                             image_intent_allowed = mcp_write_matches_task(
                                                 task_for_image,
                                                 {
