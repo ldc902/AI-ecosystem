@@ -611,13 +611,13 @@ function WorkflowPage({ agents, providers, workflowIds, setWorkflowIds, onSaveKe
     <div className="workflow-builder-layout">
       <section className="panel workflow-canvas-panel">
         <div className="panel-heading"><div><div className="eyebrow">01 / WORKFLOW CANVAS</div><h2>Arrow sequence</h2></div><span className="count-bubble">{workflowIds.length}</span></div>
-        <p className="panel-description">The question box is the entry point. Each arrow passes the preceding agent's successful output to the next box. Drag specialist boxes to change their order.</p>
+        <p className="panel-description">The question box is the entry point. Each arrow passes the preceding box's answer and the working context it used—including inherited notes and retrieved research—to the next box. Drag specialist boxes to change their order.</p>
         {canvasError && <div className="alert alert-warning"><CircleHelp size={16} />{canvasError}</div>}
         <div className="workflow-canvas">
           {!workflowAgents.length && <div className="workflow-empty" onDragOver={allowDrop} onDrop={event => handleDrop(event, 0)}><Bot size={25} /><strong>Drop a question box here to start</strong><span>Or create a new question / start box.</span></div>}
           {workflowAgents.map((agent, index) => <div className="workflow-stage" key={agent.id}>
             {index > 0 && <div className="workflow-drop-slot" onDragOver={allowDrop} onDrop={event => handleDrop(event, index)}><span>Drop here to insert</span></div>}
-            {index > 0 && <div className="workflow-arrow"><ArrowDown size={19} /><span>Pass output and context to next agent</span></div>}
+            {index > 0 && <div className="workflow-arrow"><ArrowDown size={19} /><span>Pass answer + working context forward</span></div>}
             <article className={"workflow-node " + (agent.node_type === "question" ? "workflow-node-question" : "workflow-node-specialist") + (!isReady(agent) ? " workflow-node-unready" : "")}
               draggable={agent.node_type !== "question"}
               onDragStart={event => handleDragStart(event, agent.id)}
