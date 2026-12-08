@@ -212,14 +212,14 @@ def mcp_write_matches_task(query: str, operation: dict[str, Any]) -> bool:
     def is_direct_action_request(verb: str) -> bool:
         escaped = re.escape(verb)
         patterns = (
-            rf"^(?:please\\s+)?{escaped}\\b",
-            rf"^(?:can|could|would|will)\\s+you\\s+(?:please\\s+)?{escaped}\\b",
-            rf"^(?:i want|i need)\\s+(?:you to|to)\\s+{escaped}\\b",
-            rf"^(?:i would like|i'd like)\\s+(?:you to|to)\\s+{escaped}\\b",
-            rf"^(?:help me|go ahead and)\\s+{escaped}\\b",
-            rf"\\b(?:and then|then|also|next|after that)\\s+(?:please\\s+)?{escaped}\\b",
-            rf"\\bplease\\s+{escaped}\\b",
-            rf"[.!?;]\\s*(?:please\\s+)?{escaped}\\b",
+            rf"^(?:please\s+)?{escaped}\b",
+            rf"^(?:can|could|would|will)\s+you\s+(?:please\s+)?{escaped}\b",
+            rf"^(?:i want|i need)\s+(?:you to|to)\s+{escaped}\b",
+            rf"^(?:i would like|i'd like)\s+(?:you to|to)\s+{escaped}\b",
+            rf"^(?:help me|go ahead and)\s+{escaped}\b",
+            rf"\b(?:and then|then|also|next|after that)\s+(?:please\s+)?{escaped}\b",
+            rf"\bplease\s+{escaped}\b",
+            rf"[.!?;]\s*(?:please\s+)?{escaped}\b",
         )
         return any(re.search(pattern, task) for pattern in patterns)
 
