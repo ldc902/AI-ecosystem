@@ -105,19 +105,29 @@ class AgentOrchestrator:
             parts.append("Agent task: " + actual_prompt[:1200])
             return "\n".join(parts)[:6000]
 
-        all_web_sources: list[WebSource] = []
+        web_sources_by_agent: dict[str, list[WebSource]] = {}
 
-        def synthesis_sources(sources: list[WebSource], limit: int = 12) -> list[WebSource]:
+        def synthesis_sources(
+            sources_by_agent: dict[str, list[WebSource]],
+            limit: int = 24,
+        ) -> list[WebSource]:
+            # Round-robin across agents so the synthesis chair does not see
+            # only the first agent's evidence when the team is large.
             selected: list[WebSource] = []
             seen_urls: set[str] = set()
-            for source in sources:
-                normalized_url = source.url.rstrip("/").lower()
-                if normalized_url in seen_urls:
-                    continue
-                seen_urls.add(normalized_url)
-                selected.append(source)
-                if len(selected) >= limit:
-                    break
+            depth = max((len(items) for items in sources_by_agent.values()), default=0)
+            for source_index in range(depth):
+                for agent_sources in sources_by_agent.values():
+                    if source_index >= len(agent_sources):
+                        continue
+                    source = agent_sources[source_index]
+                    normalized_url = source.url.rstrip("/").lower()
+                    if normalized_url in seen_urls:
+                        continue
+                    seen_urls.add(normalized_url)
+                    selected.append(source)
+                    if len(selected) >= limit:
+                        return selected
             return selected
 
         def make_search_query(agent: Agent, actual_prompt: str) -> str:
@@ -217,7 +227,7 @@ class AgentOrchestrator:
                             if normalized_url not in seen_urls:
                                 seen_urls.add(normalized_url)
                                 web_evidence.append(source)
-                                all_web_sources.append(source)
+                                web_sources_by_agent.setdefault(agent.id, []).append(source)
                         if not research_result.sources:
                             web_search_status = research_result.error or (
                                 "The search returned no usable sources; this agent stopped its research loop."
@@ -226,7 +236,7 @@ class AgentOrchestrator:
 
                     if web_evidence:
                         web_search_status = (
-                            f"This agent independently planned {len(web_queries)} search iteration(s), "
+                            f"This agent independently planned {len(web_queries)} of {max_searches} allowed search iteration(s), "
                             f"retrieving {len(web_evidence)} distinct source(s) with Tavily"
                             + (f"; {total_credits} search credit(s) reported." if total_credits else ".")
                         )
@@ -236,7 +246,7 @@ class AgentOrchestrator:
                         web_search_status = "The agent decided that no web search was needed."
 
             elif request.web_search and phase == "synthesis":
-                web_evidence = synthesis_sources(all_web_sources)
+                web_evidence = synthesis_sources(web_sources_by_agent)
                 web_search_status = (
                     f"Synthesis is using {len(web_evidence)} source(s) gathered by the agents; "
                     "no additional search was run."
