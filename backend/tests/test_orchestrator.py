@@ -6,7 +6,10 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.llm import ResearchDecision
-from app.models import Agent, AgentToolAction, Base, Provider, RunRecord, WorkspaceAsset
+from app.models import (
+    Agent, AgentIntegrationAccess, AgentToolAction, Base,
+    IntegrationConnection, Provider, RunRecord, WorkspaceAsset,
+)
 from app.orchestrator import AgentOrchestrator
 from app.schemas import RunCreate, WorkflowConnection
 from app.web_research import WebResearchResult, WebSource
@@ -852,6 +855,174 @@ def test_agent_generates_image_with_workspace_openai_key_and_saves_shared_asset(
             assert len(actions) == 2
             assert all(item.status == "executed" for item in actions)
             assert all(item.integration_name == "OpenAI GPT Image" for item in actions)
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+def test_agent_discovers_connects_and_uses_public_openapi_api(monkeypatch):
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        agent = Agent(
+            id="api-agent",
+            name="Weather analyst",
+            role="Weather analyst",
+            query="Use a public weather REST API to retrieve current conditions.",
+            model="stub/test-model",
+            system_prompt="You are a weather analyst.",
+            web_research_enabled=False,
+            max_research_searches=1,
+            research_instructions="",
+        )
+        candidate = {
+            "id": "weather.example/weather-api/1.0.0",
+            "provider": "weather.example",
+            "service": "weather-api",
+            "version": "1.0.0",
+            "title": "Public Weather API",
+            "description": "Current public weather conditions.",
+            "spec_url": "https://specs.example/weather.json",
+        }
+        filtered_spec = {
+            "openapi": "3.0.3",
+            "info": {"title": "Public Weather API", "version": "1.0.0"},
+            "servers": [{"url": "https://api.weather.example/v1"}],
+            "paths": {
+                "/current": {
+                    "get": {
+                        "operationId": "get_current_weather",
+                        "summary": "Get current public weather",
+                        "responses": {"200": {"description": "OK"}},
+                    }
+                }
+            },
+        }
+        operations = [{
+            "operation_id": "get_current_weather",
+            "method": "GET",
+            "path": "/current",
+            "summary": "Get current public weather",
+            "description": "",
+            "properties": {},
+            "required": [],
+            "parameter_locations": {},
+            "has_json_body": False,
+        }]
+
+        async def fake_search(query, limit=6):
+            assert "weather" in query
+            return [candidate]
+
+        async def fake_resolve(item):
+            assert item["id"] == candidate["id"]
+            return "https://api.weather.example/v1", filtered_spec, operations
+
+        async def fake_execute(integration, operation, arguments, credential):
+            assert integration.name == "Public Weather API"
+            assert operation["operation_id"] == "get_current_weather"
+            assert arguments == {}
+            assert credential is None
+            return {"status_code": 200, "body": {"temperature_c": 24, "conditions": "clear"}}
+
+        monkeypatch.setattr("app.orchestrator.search_public_apis", fake_search)
+        monkeypatch.setattr("app.orchestrator.resolve_public_api_spec", fake_resolve)
+        monkeypatch.setattr("app.orchestrator.execute_openapi_operation", fake_execute)
+
+        class PublicApiLLM:
+            def __init__(self):
+                self.turn = 0
+                self.discovered_tools = []
+
+            @staticmethod
+            def _result(call):
+                return {
+                    "tool_calls": [call],
+                    "assistant_message": {
+                        "role": "assistant",
+                        "content": None,
+                        "tool_calls": [{
+                            "id": call["id"],
+                            "type": "function",
+                            "function": {
+                                "name": call["name"],
+                                "arguments": call["arguments"],
+                            },
+                        }],
+                    },
+                }
+
+            async def complete_with_tools(self, **kwargs):
+                self.discovered_tools = kwargs["tools"]
+                self.turn += 1
+                if self.turn == 1:
+                    return self._result({
+                        "id": "discover-public-api",
+                        "name": "discover_public_apis",
+                        "arguments": json.dumps({"query": "weather forecast", "limit": 5}),
+                    })
+                if self.turn == 2:
+                    return self._result({
+                        "id": "connect-public-api",
+                        "name": "connect_public_api",
+                        "arguments": json.dumps({"api_id": candidate["id"]}),
+                    })
+                if self.turn == 3:
+                    api_tool = next(
+                        item["function"]["name"]
+                        for item in kwargs["tools"]
+                        if item["function"]["name"].startswith("api_")
+                    )
+                    return self._result({
+                        "id": "call-public-api",
+                        "name": api_tool,
+                        "arguments": "{}",
+                    })
+                return {
+                    "tool_calls": [],
+                    "content": "The public API returned a temperature of 24 C with clear conditions.",
+                    "assistant_message": {
+                        "role": "assistant",
+                        "content": "The public API returned a temperature of 24 C with clear conditions.",
+                    },
+                }
+
+        llm = PublicApiLLM()
+        async with sessions() as session:
+            session.add(agent)
+            await session.commit()
+            run = await AgentOrchestrator(llm).execute(
+                session,
+                RunCreate(agent_ids=["api-agent"]),
+            )
+            assert run.status == "completed"
+            assert "24 C" in run.result
+
+            integration = await session.scalar(select(IntegrationConnection))
+            assert integration is not None
+            assert integration.connector_type == "openapi"
+            assert integration.registry_name == "apis.guru:weather.example:weather-api"
+            assert integration.auth_type == "none"
+            assert integration.credential_encrypted is None
+            assert integration.enabled is True
+            assert set(integration.openapi_spec["paths"]) == {"/current"}
+
+            access = await session.scalar(select(AgentIntegrationAccess))
+            assert access is not None
+            assert access.agent_id == "api-agent"
+            assert access.allow_write is True
+            assert access.allowed_operations == ["get_current_weather"]
+
+            action = await session.scalar(
+                select(AgentToolAction).where(
+                    AgentToolAction.operation_id == "get_current_weather"
+                )
+            )
+            assert action is not None
+            assert action.status == "executed"
+            assert action.integration_name == "Public Weather API"
 
         await engine.dispose()
 
