@@ -149,7 +149,7 @@ async def _repository_and_branch(
     reference = await _request(
         client,
         "GET",
-        prefix + "/git/ref/heads/" + quote(selected_branch, safe=""),
+        prefix + "/git/ref/heads/" + quote(selected_branch, safe="/"),
         token=token,
     )
     sha = str((reference.get("object") or {}).get("sha") or "")
@@ -792,11 +792,11 @@ def github_write_matches_task(query: str, operation: str) -> bool:
     if forbidden.search(before[-140:]):
         return False
     direct_prefix = re.fullmatch(
-        r"(?:please\s+|kindly\s+)?"
-        r"(?:(?:can|could|would|will)\s+you\s+(?:please\s+)?|"
-        r"(?:i want|i need)\s+(?:you to|to)\s+|"
-        r"(?:i would like|i'd like)\s+(?:you to|to)\s+|"
-        r"(?:help me|go ahead and)\s+)?",
+        r"(?:please|kindly)?|"
+        r"(?:(?:can|could|would|will)\s+you(?:\s+please)?|"
+        r"(?:i want|i need)\s+(?:you to|to)|"
+        r"(?:i would like|i'd like)\s+(?:you to|to)|"
+        r"(?:help me|go ahead and))",
         before.strip(),
     )
     continuation_prefix = re.search(
