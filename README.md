@@ -69,6 +69,14 @@ The built-in path is enabled only when the saved provider is the official OpenAI
 
 Current GPT Image models and parameters are based on the [OpenAI Images API reference](https://developers.openai.com/api/reference/resources/images/methods/generate) and [image generation guide](https://developers.openai.com/api/docs/guides/image-generation). An OpenAI API key is not implicitly created by the ecosystem; this native capability is available only when the workspace already has an eligible key saved. Animated GIF output requires access to the image model's GIF preview.
 
+### Native email sending
+
+When the workspace already has an enabled `resend` provider with a valid API key for the official `https://api.resend.com` host, every agent automatically receives `send_workspace_email`. The agent first asks the Resend account for its verified domains, selects a verified domain, and sends as `AI Ecosystem <agents@verified-domain>`. It does not impersonate the user's personal mailbox, ask for credentials, or require a per-agent connector grant. The tool is only used when the current query explicitly asks to send an email; a request to draft an email does not trigger delivery.
+
+Each send uses Resend's idempotency header to avoid duplicate sends on retries. The action audit stores recipients, subject, sender, provider message ID and status, but not the message body. The runtime reports when Resend accepts an email request; API acceptance does not prove final delivery to a recipient's mailbox. The native path is unavailable when the provider key is missing, invalid, lacks permission to list verified domains, or has no verified sender domain. In that case agents search for another already-authorized MCP or public API email service and do not request manual setup.
+
+This uses Resend's official [send-email API](https://resend.com/docs/api-reference/emails/send-email), [domains API](https://resend.com/docs/api-reference/domains/list-domains), and documented [Idempotency-Key header](https://resend.com/docs/dashboard/emails/idempotency-keys).
+
 ### Native MP4 video creation
 
 When the workspace already has a saved provider credential with type `fal`, `fal_ai`, or `falai`, and its API base is the official `https://queue.fal.run` host, every agent automatically receives `generate_workspace_video`. The adapter submits a Kling 4.0 text-to-video job through fal.ai's queue API, polls the job, validates the returned MP4 URL and MIME type, and downloads the MP4 into the shared Assets collection without forwarding the fal.ai API key to the media host. The asset is shared with all agents and each request is included in the run's tool-action audit.
@@ -85,7 +93,7 @@ Media returned as binary MCP content, signed HTTPS media URLs, and direct image/
 
 ### Remaining autonomy capabilities
 
-The shared integration layer, MCP and public OpenAPI discovery, internal product workspace, isolated build/test worker, native OpenAI image/GIF generation, native fal.ai Kling 4.0 MP4 generation (when an eligible saved key exists), and shared media Assets are implemented. Remaining major capabilities are an authorised OAuth/account-link broker for private SaaS services such as personal email and cloud storage, isolated browser/computer automation for websites that have no API/MCP interface, and end-to-end Git repository workflows and deployment infrastructure. These require dedicated service adapters and strict sandboxing; agents must not invent credentials, user consent, or claim private-account access that the workspace does not have.
+The shared integration layer, MCP and public OpenAPI discovery, internal product workspace, isolated build/test worker, native OpenAI image/GIF generation, native fal.ai Kling 4.0 MP4 generation, native Resend email sending, and shared media Assets are implemented when their corresponding credentials and account prerequisites are already available. Remaining major capabilities are an authorised OAuth/account-link broker for private personal SaaS accounts and inboxes, isolated browser/computer automation for websites that have no API/MCP interface, and end-to-end Git repository workflows and deployment infrastructure. These require dedicated service adapters and strict sandboxing; agents must not invent credentials, user consent, or claim private-account access that the workspace does not have.
 
 ## Enable automatic web research
 
