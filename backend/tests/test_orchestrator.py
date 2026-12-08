@@ -2171,7 +2171,7 @@ def test_explicit_github_commit_waits_for_oauth_before_calling_model(monkeypatch
         agent.query = (
             "Inspect this public GitHub repository: "
             "https://github.com/ldc902/ai-business-ecosystem "
-            "Please make a commit on the repository."
+            "You should create a \"test commit\" in the README.md file of that repository."
         )
         async def fake_inspect(token, repository):
             assert token is None
@@ -2212,6 +2212,138 @@ def test_explicit_github_commit_waits_for_oauth_before_calling_model(monkeypatch
             assert notifications[0].status == "active"
             assert notifications[0].login_path == "/api/v1/auth/github/start"
             assert run.steps == []
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_agent_can_commit_one_explicitly_named_github_file_without_product_grant(monkeypatch):
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        agent = Agent(
+            id="github-single-file-commit-agent",
+            name="Repository engineer",
+            role="Developer and tool executor",
+            query=(
+                "Inspect this public GitHub repository: "
+                "https://github.com/ldc902/ai-business-ecosystem "
+                "You should create a \"test commit\" in the README.md file of that repository."
+            ),
+            model="stub/test-model",
+            system_prompt="Make only the explicitly requested repository change.",
+            web_research_enabled=False,
+            max_research_searches=1,
+            research_instructions="",
+        )
+        provider = Provider(
+            id="github-provider",
+            provider_type="github",
+            name="GitHub repository access",
+            api_base="https://api.github.com",
+            api_key_encrypted="encrypted-github-key",
+            enabled=True,
+        )
+
+        class CommitFileLLM:
+            def __init__(self):
+                self.tools = []
+                self.turn = 0
+
+            async def complete_with_tools(self, **kwargs):
+                self.tools = kwargs["tools"]
+                if self.turn == 0:
+                    self.turn += 1
+                    call = {
+                        "id": "github-commit-file-call",
+                        "name": "github_repository_operation",
+                        "arguments": json.dumps({
+                            "operation": "commit_file",
+                            "repository": "ldc902/ai-business-ecosystem",
+                            "file_path": "README.md",
+                            "append_text": "## Test commit\\nCreated by the AI Ecosystem test.",
+                            "commit_message": "Test commit: update README.md",
+                        }),
+                    }
+                    return {
+                        "tool_calls": [call],
+                        "assistant_message": {
+                            "role": "assistant",
+                            "content": None,
+                            "tool_calls": [{
+                                "id": call["id"],
+                                "type": "function",
+                                "function": {
+                                    "name": call["name"],
+                                    "arguments": call["arguments"],
+                                },
+                            }],
+                        },
+                    }
+                return {
+                    "tool_calls": [],
+                    "content": "The test commit was created on a new review branch.",
+                    "assistant_message": {
+                        "role": "assistant",
+                        "content": "The test commit was created on a new review branch.",
+                    },
+                }
+
+        calls = []
+
+        async def fake_commit(token, **kwargs):
+            assert token == "decrypted-github-key"
+            calls.append(kwargs)
+            return {
+                "repository": kwargs["repository"],
+                "path": kwargs["path"],
+                "branch": "ai-ecosystem/ai-business-ecosystem-test-12345678",
+                "commit_sha": "a" * 40,
+                "commit_url": "https://github.com/ldc902/ai-business-ecosystem/commit/" + "a" * 40,
+                "status": "committed",
+                "message": "Appended the test text to README.md on a new review branch.",
+            }
+
+        monkeypatch.setattr("app.orchestrator.decrypt_secret", lambda value: "decrypted-github-key")
+        monkeypatch.setattr("app.orchestrator.commit_github_file", fake_commit)
+        llm = CommitFileLLM()
+
+        async with sessions() as session:
+            session.add_all([agent, provider])
+            await session.commit()
+            run = await AgentOrchestrator(llm).execute(
+                session,
+                RunCreate(agent_ids=[agent.id]),
+            )
+
+            assert run.status == "completed"
+            assert "test commit was created" in run.result.lower()
+            assert calls == [{
+                "repository": "ldc902/ai-business-ecosystem",
+                "path": "README.md",
+                "append_text": "## Test commit\\nCreated by the AI Ecosystem test.",
+                "commit_message": "Test commit: update README.md",
+                "run_id": run.id,
+            }]
+            github_tool = next(
+                item for item in llm.tools
+                if item["function"]["name"] == "github_repository_operation"
+            )
+            assert "commit_file" in github_tool["function"]["parameters"]["properties"]["operation"]["enum"]
+            assert "append_text" in github_tool["function"]["parameters"]["properties"]
+            action = await session.scalar(
+                select(AgentToolAction).where(
+                    AgentToolAction.run_id == run.id,
+                    AgentToolAction.operation_id == "commit_file",
+                )
+            )
+            assert action is not None
+            assert action.status == "executed"
+            assert action.arguments["repository"] == "ldc902/ai-business-ecosystem"
+            assert action.arguments["file_path"] == "README.md"
 
         await engine.dispose()
 
