@@ -855,7 +855,7 @@ function WorkflowPage({ agents, providers, workflowIds, setWorkflowIds, onSaveKe
         <button type="button" className={nodeType === "question" ? "node-type-option selected" : "node-type-option"} onClick={() => setNodeType("question")}><strong>Question / start box</strong><small>Contains the user question. It starts the workflow and cannot receive an arrow.</small></button>
         <button type="button" className={nodeType === "specialist" ? "node-type-option selected" : "node-type-option"} onClick={() => setNodeType("specialist")}><strong>Specialist box</strong><small>Can receive answer + context from several boxes, then pass it to other specialists.</small></button>
       </div>}
-      {editingId && <div className="workflow-type-note">{nodeType === "question" ? "Question / start box · cannot be placed after an arrow" : "Specialist box · can be placed before or after an arrow"}</div>}
+      {editingId && <div className="workflow-type-note">{nodeType === "question" ? "Question / start box · source only; cannot receive an incoming arrow" : "Specialist box · can receive and send multiple arrows"}</div>}
       <div className="form-grid">
         <div><label className="field-label">Agent name</label><input required minLength={2} value={name} onChange={event => setName(event.target.value)} placeholder="Financial analyst" /></div>
         <div><label className="field-label">Specialist role</label><input required minLength={2} value={role} onChange={event => setRole(event.target.value)} placeholder="Financial analysis" /></div>
