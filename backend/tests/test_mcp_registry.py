@@ -357,6 +357,14 @@ def test_mcp_tool_catalog_and_task_intent_gate():
         "Delete an old email from the inbox.",
         write_operation,
     )
+    assert mcp_write_matches_task(
+        "Send an email to Alex.",
+        {"name": "send_email"},
+    )
+    assert not mcp_write_matches_task(
+        "Send an email to Alex.",
+        {"name": "delete_email"},
+    )
     image_operation = {
         "name": "create_image",
         "description": "Create an image from a prompt",
