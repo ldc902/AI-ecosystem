@@ -209,13 +209,31 @@ def mcp_write_matches_task(query: str, operation: dict[str, Any]) -> bool:
         "commit": {"commit", "push"},
         "add": {"add", "insert"},
     }
-    task_words_for_action = set(re.findall(r"[a-z0-9]+", task))
+    def is_direct_action_request(verb: str) -> bool:
+        escaped = re.escape(verb)
+        patterns = (
+            rf"^(?:please\\s+)?{escaped}\\b",
+            rf"^(?:can|could|would|will)\\s+you\\s+(?:please\\s+)?{escaped}\\b",
+            rf"^(?:i want|i need)\\s+(?:you to|to)\\s+{escaped}\\b",
+            rf"^(?:i would like|i'd like)\\s+(?:you to|to)\\s+{escaped}\\b",
+            rf"^(?:help me|go ahead and)\\s+{escaped}\\b",
+            rf"\\b(?:and then|then|also|next|after that)\\s+(?:please\\s+)?{escaped}\\b",
+            rf"\\bplease\\s+{escaped}\\b",
+            rf"[.!?;]\\s*(?:please\\s+)?{escaped}\\b",
+        )
+        return any(re.search(pattern, task) for pattern in patterns)
+
+    task_actions = {
+        group for group, verbs in action_groups.items()
+        if any(is_direct_action_request(verb) for verb in verbs)
+    }
+    if is_email_imperative:
+        task_actions.add("send")
     tool_name_tokens = re.findall(r"[a-z0-9]+", name)
     tool_description_words = set(re.findall(r"[a-z0-9]+", description))
     all_action_words = set().union(*action_groups.values())
     # Operation identifiers conventionally begin with their action. Only that
-    # first action token classifies the operation: "delete_email" is delete,
-    # not send merely because "email" is its subject.
+    # first action token classifies the operation.
     leading_action = next(
         (word for word in tool_name_tokens if word in all_action_words),
         None,
@@ -223,12 +241,6 @@ def mcp_write_matches_task(query: str, operation: dict[str, Any]) -> bool:
     tool_words_for_action = (
         {leading_action} if leading_action else tool_description_words
     )
-    task_actions = {
-        group for group, verbs in action_groups.items()
-        if task_words_for_action.intersection(verbs)
-    }
-    if is_email_imperative:
-        task_actions.add("send")
     tool_actions = {
         group for group, verbs in action_groups.items()
         if tool_words_for_action.intersection(verbs)
