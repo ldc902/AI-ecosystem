@@ -191,7 +191,7 @@ def mcp_write_matches_task(query: str, operation: dict[str, Any]) -> bool:
         (("email", "mail", "message", "inbox"), ("email", "mail", "message", "draft", "inbox")),
         (("image", "picture", "photo", "logo", "illustration", "artwork"), ("image", "picture", "photo", "logo", "illustration", "artwork", "render")),
         (("video", "clip", "animation", "movie"), ("video", "clip", "animation", "movie", "render")),
-        (("website", "web app", "application", "software", "product", "code", "repository", "repo"), ("file", "code", "repo", "repository", "project", "website", "application", "software")),
+        (("website", "web app", "web page", "landing page", "application", "app", "apps", "software", "product", "code", "repository", "repo", "game", "dashboard", "program", "script", "bot"), ("file", "code", "repo", "repository", "project", "website", "web page", "page", "application", "app", "software", "product", "game", "dashboard", "program", "script", "bot")),
     )
     for task_terms, tool_terms in groups:
         if any(term in task for term in task_terms) and any(term in capability for term in tool_terms):
