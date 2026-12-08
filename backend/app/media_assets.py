@@ -12,7 +12,8 @@ from app.tooling import _assert_safe_destination
 
 MAX_MEDIA_ASSETS_PER_CALL = 4
 MAX_MEDIA_ASSET_BYTES = 24_000_000
-MAX_MEDIA_TOTAL_BYTES = 24_000_000
+MAX_MEDIA_VIDEO_BYTES = 64_000_000
+MAX_MEDIA_TOTAL_BYTES = 64_000_000
 ALLOWED_MEDIA_PREFIXES = ("image/", "video/", "audio/")
 
 
@@ -163,11 +164,13 @@ def _extract_media_url_candidates(result: dict[str, Any]) -> list[dict[str, str]
                 value.get("mimeType")
                 or value.get("mime_type")
                 or value.get("contentType")
+                or value.get("content_type")
                 or inherited_mime
             )
             local_name = str(
                 value.get("filename")
                 or value.get("fileName")
+                or value.get("file_name")
                 or value.get("name")
                 or value.get("title")
                 or inherited_name
@@ -241,6 +244,11 @@ async def download_mcp_media_assets(
             url = candidate["url"]
             try:
                 await _assert_safe_destination(url, False, allow_query=True)
+                asset_limit = (
+                    MAX_MEDIA_VIDEO_BYTES
+                    if candidate["mime_type"].startswith("video/")
+                    else MAX_MEDIA_ASSET_BYTES
+                )
                 async with client.stream(
                     "GET",
                     url,
@@ -262,7 +270,7 @@ async def download_mcp_media_assets(
                     declared_length = response.headers.get("content-length")
                     if declared_length:
                         try:
-                            if int(declared_length) > MAX_MEDIA_ASSET_BYTES:
+                            if int(declared_length) > asset_limit:
                                 continue
                         except ValueError:
                             continue
@@ -270,7 +278,7 @@ async def download_mcp_media_assets(
                     async for chunk in response.aiter_bytes():
                         buffer.extend(chunk)
                         if (
-                            len(buffer) > MAX_MEDIA_ASSET_BYTES
+                            len(buffer) > asset_limit
                             or total_bytes + len(buffer) > MAX_MEDIA_TOTAL_BYTES
                         ):
                             buffer.clear()
