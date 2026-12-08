@@ -1,4 +1,5 @@
 import asyncio
+import base64
 from types import SimpleNamespace
 
 import pytest
@@ -235,3 +236,124 @@ def test_fetch_openapi_document_loads_bounded_json(monkeypatch):
 
     assert result["openapi"] == "3.0.3"
     assert "paths" in result
+
+
+
+def test_openapi_binary_image_response_is_returned_as_media_content(monkeypatch):
+    class FakeResponse:
+        status_code = 200
+        headers = {
+            "content-type": "image/png",
+            "content-length": "8",
+            "content-disposition": 'inline; filename="product image.png"',
+        }
+        encoding = "utf-8"
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        async def aiter_bytes(self):
+            yield b"png-"
+            yield b"data"
+
+    class FakeClient:
+        def __init__(self, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        def stream(self, method, url, params=None, json=None, headers=None):
+            assert method == "GET"
+            assert url == "https://api.example.com/v1/image"
+            assert headers["Accept"] == "application/json, image/*, video/*, audio/*"
+            assert headers["Authorization"] == "Bearer service-secret"
+            return FakeResponse()
+
+    async def allow_destination(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr("app.tooling.httpx.AsyncClient", FakeClient)
+    monkeypatch.setattr("app.tooling._assert_safe_destination", allow_destination)
+
+    operation = {
+        "method": "GET",
+        "path": "/v1/image",
+        "parameter_locations": {},
+        "required": [],
+        "has_json_body": False,
+    }
+    result = asyncio.run(
+        execute_openapi_operation(_integration(), operation, {}, "service-secret")
+    )
+
+    media = result["media_content"]
+    assert media["type"] == "image"
+    assert media["mimeType"] == "image/png"
+    assert media["name"] == "product-image.png"
+    assert base64.b64decode(media["data"]) == b"png-data"
+    assert "media_content" not in result["body"]
+    assert result["status_code"] == 200
+
+
+def test_openapi_binary_media_response_respects_size_limit(monkeypatch):
+    from app import tooling
+
+    class FakeResponse:
+        status_code = 200
+        headers = {"content-type": "video/mp4"}
+        encoding = "utf-8"
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        async def aiter_bytes(self):
+            yield b"0123456789"
+
+    class FakeClient:
+        def __init__(self, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        def stream(self, *args, **kwargs):
+            return FakeResponse()
+
+    async def allow_destination(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr(tooling.httpx, "AsyncClient", FakeClient)
+    monkeypatch.setattr(tooling, "_assert_safe_destination", allow_destination)
+    monkeypatch.setattr(tooling, "MAX_OPENAPI_MEDIA_BYTES", 5)
+
+    result = asyncio.run(
+        execute_openapi_operation(
+            _integration(),
+            {
+                "method": "GET",
+                "path": "/v1/video",
+                "parameter_locations": {},
+                "required": [],
+                "has_json_body": False,
+            },
+            {},
+            None,
+        )
+    )
+
+    assert result["truncated"] is True
+    assert "media_content" not in result
+    assert "too large" in result["body"]
