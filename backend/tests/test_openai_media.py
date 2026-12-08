@@ -150,3 +150,70 @@ def test_api_error_redacts_credentials(monkeypatch):
         asyncio.run(generate_openai_images("test-secret", "Create a simple image."))
     assert "sk-abcdefghijklmnopqrstuvwxyz" not in str(error.value)
     assert "[REDACTED]" in str(error.value)
+
+def test_generate_animated_gif_uses_frame_parameters_and_stores_gif_binary(monkeypatch):
+    captured = {}
+    gif_bytes = b"GIF89a" + b"small-test-gif"
+    payload = {"data": [{"b64_json": base64.b64encode(gif_bytes).decode("ascii")}]}
+
+    class FakeResponse:
+        status_code = 200
+        headers = {"content-type": "application/json"}
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        async def aiter_bytes(self):
+            yield json.dumps(payload).encode("utf-8")
+
+    class FakeClient:
+        def __init__(self, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        def stream(self, method, url, headers=None, json=None):
+            captured.update({"method": method, "url": url, "json": json})
+            return FakeResponse()
+
+    monkeypatch.setattr("app.openai_media.httpx.AsyncClient", FakeClient)
+    assets = asyncio.run(generate_openai_images(
+        "test-secret",
+        "A seamless six-step animated loop of a friendly robot waving.",
+        model="gpt-image-2.6-flare",
+        output_format="gif",
+        frame_count=8,
+        frame_duration_ms=120,
+    ))
+
+    assert captured["json"]["output_format"] == "gif"
+    assert captured["json"]["frame_count"] == 8
+    assert captured["json"]["frame_duration_ms"] == 120
+    assert len(assets) == 1
+    assert assets[0]["mime_type"] == "image/gif"
+    assert assets[0]["name"].endswith(".gif")
+    assert assets[0]["data"] == gif_bytes
+
+
+def test_animated_gif_requires_supported_model_and_frame_bounds(monkeypatch):
+    def network_must_not_run(*args, **options):
+        raise AssertionError("The API must not be called for invalid GIF requests.")
+
+    monkeypatch.setattr("app.openai_media.httpx.AsyncClient", network_must_not_run)
+    with pytest.raises(ValueError, match="GPT Image 2.6"):
+        asyncio.run(generate_openai_images(
+            "key", "Create animation", model="gpt-image-2", output_format="gif"
+        ))
+    with pytest.raises(ValueError, match="2 and 16 frames"):
+        asyncio.run(generate_openai_images(
+            "key", "Create animation", model="gpt-image-2.6-flare",
+            output_format="gif", frame_count=1,
+        ))
+
