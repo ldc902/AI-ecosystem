@@ -685,7 +685,7 @@ def test_commit_github_file_appends_on_generated_review_branch_without_touching_
         if method == "POST" and path == "/repos/acme/widget/git/refs":
             return {"ref": "refs/heads/ai-ecosystem/widget-test-commit-12345678"}
         if method == "GET" and path == (
-            "/repos/acme/widget/contents/README.md?ref=ai-ecosystem/widget-test-commit-12345678"
+            "/repos/acme/widget/contents/README.md?ref=ai-ecosystem%2Fwidget-test-commit-12345678"
         ):
             return {
                 "type": "file",
