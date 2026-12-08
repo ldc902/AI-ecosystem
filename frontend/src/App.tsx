@@ -2294,8 +2294,15 @@ function WorkflowPage ({
                     const to = positionFor(edge.target_id, toIndex)
                     const fromScale = scaleFor(edge.source_id)
                     const toScale = scaleFor(edge.target_id)
-                    const startX = from.x + DIAGRAM_NODE_WIDTH * fromScale
-                    const endX = to.x
+                    const sourceIsLeftOfTarget =
+                      from.x + (DIAGRAM_NODE_WIDTH * fromScale) / 2 <=
+                      to.x + (DIAGRAM_NODE_WIDTH * toScale) / 2
+                    const startX = sourceIsLeftOfTarget
+                      ? from.x + DIAGRAM_NODE_WIDTH * fromScale
+                      : from.x
+                    const endX = sourceIsLeftOfTarget
+                      ? to.x
+                      : to.x + DIAGRAM_NODE_WIDTH * toScale
                     const startY = from.y + DIAGRAM_NODE_ANCHOR_Y * fromScale
                     const endY = to.y + DIAGRAM_NODE_ANCHOR_Y * toScale
                     const direction = endX >= startX ? 1 : -1
@@ -2366,7 +2373,12 @@ function WorkflowPage ({
                         sourceIndex
                       )
                       const sourceScale = scaleFor(connectionDraft.sourceId)
-                      const startX = source.x + DIAGRAM_NODE_WIDTH * sourceScale
+                      const sourceCenterX =
+                        source.x + (DIAGRAM_NODE_WIDTH * sourceScale) / 2
+                      const startX =
+                        connectionDraft.x >= sourceCenterX
+                          ? source.x + DIAGRAM_NODE_WIDTH * sourceScale
+                          : source.x
                       const startY =
                         source.y + DIAGRAM_NODE_ANCHOR_Y * sourceScale
                       const endX = connectionDraft.x
@@ -2427,16 +2439,18 @@ function WorkflowPage ({
                       type='button'
                       className='workflow-connection-port workflow-port-input'
                       data-connection-target={agent.id}
-                      aria-label={`Connect an incoming arrow to ${agent.name}`}
-                      title='Drop an arrow here to receive answer + context from another box'
+                      aria-label={`Start an arrow from ${agent.name}, or receive an incoming arrow`}
+                      title='Drag from here to make this box the source, or drop an arrow here to make it the target'
+                      onPointerDown={event => startConnection(event, agent.id)}
                     >
                       <span />
                     </button>
                     <button
                       type='button'
                       className='workflow-connection-port workflow-port-output'
-                      aria-label={`Drag an arrow out of ${agent.name}`}
-                      title='Drag from here to any agent box input dot'
+                      data-connection-target={agent.id}
+                      aria-label={`Start an arrow from ${agent.name}, or receive an incoming arrow`}
+                      title='Drag from here to make this box the source, or drop an arrow here to make it the target'
                       onPointerDown={event => startConnection(event, agent.id)}
                     >
                       <span />
