@@ -216,8 +216,10 @@ def _replace_saved_media_urls(value: Any, saved_names: dict[str, str]) -> Any:
         return [_replace_saved_media_urls(item, saved_names) for item in value]
     if isinstance(value, str):
         updated = value
-        for url, filename in saved_names.items():
-            updated = updated.replace(url, f"[saved media asset: {filename}]")
+        for url, replacement_text in saved_names.items():
+            # Callers store either a final saved-asset label or a final
+            # omitted-URL notice. Do not wrap those values a second time.
+            updated = updated.replace(url, replacement_text)
         return updated
     return value
 
