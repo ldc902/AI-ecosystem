@@ -414,11 +414,11 @@ function WorkflowPage({ agents, providers, workflowIds, setWorkflowIds, onSaveKe
     height: Math.max(820, maxDiagramY + 80),
   };
   const rootNodes = workflowAgents.filter(agent => agent.node_type === "question");
-  const rootNode = rootNodes[0];
-  const hasValidRoot = rootNodes.length === 1 && !!rootNode.user_question?.trim();
+  const rootNode = rootNodes.length === 1 ? rootNodes[0] : undefined;
+  const hasValidRoot = !!rootNode && !!rootNode.user_question?.trim();
   const graphError = (() => {
     if (!workflowAgents.length) return "Add a question / start box, then connect specialist boxes with arrows.";
-    if (rootNodes.length !== 1) return "Add exactly one question / start box to the diagram.";
+    if (!rootNode || rootNodes.length !== 1) return "Add exactly one question / start box to the diagram.";
     if (!rootNode.user_question?.trim()) return "The question / start box needs a user question.";
     const selected = new Set(workflowAgents.map(agent => agent.id));
     const outgoing = new Map(workflowAgents.map(agent => [agent.id, [] as string[]]));
