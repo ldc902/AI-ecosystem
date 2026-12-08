@@ -12,7 +12,7 @@ from sqlalchemy.orm import selectinload
 
 from app.config import settings
 from app.database import SessionLocal, engine, get_session
-from app.models import Agent, Base, Provider, RunRecord
+from app.models import Agent, Base, Provider, RunRecord, WorkflowDiagram
 from app.orchestrator import AgentOrchestrator
 from app.schemas import (
     AgentCreate,
@@ -23,6 +23,8 @@ from app.schemas import (
     ProviderUpdate,
     RunCreate,
     RunOut,
+    WorkflowDiagramOut,
+    WorkflowDiagramUpdate,
 )
 from app.security import constant_time_equal, decrypt_secret, encrypt_secret
 
@@ -301,6 +303,94 @@ async def delete_provider(provider_id: str, session: AsyncSession = Depends(get_
     return Response(status_code=204)
 
 
+@app.get("/api/v1/workflow/diagram", response_model=WorkflowDiagramOut)
+async def get_workflow_diagram(session: AsyncSession = Depends(get_session)):
+    diagram = await session.get(WorkflowDiagram, "workspace")
+    if diagram is None:
+        return WorkflowDiagramOut(
+            node_ids=[],
+            positions={},
+            scales={},
+            connections=[],
+            updated_at=None,
+        )
+    return diagram
+
+
+@app.put("/api/v1/workflow/diagram", response_model=WorkflowDiagramOut)
+async def save_workflow_diagram(
+    payload: WorkflowDiagramUpdate,
+    session: AsyncSession = Depends(get_session),
+):
+    selected_agents = list(
+        (
+            await session.scalars(
+                select(Agent).where(Agent.id.in_(payload.node_ids))
+            )
+        ).all()
+    ) if payload.node_ids else []
+    agent_by_id = {agent.id: agent for agent in selected_agents}
+    if set(agent_by_id) != set(payload.node_ids):
+        raise HTTPException(
+            status_code=400,
+            detail="The saved diagram contains an agent that no longer exists.",
+        )
+
+    question_ids = {
+        agent.id for agent in selected_agents if agent.node_type == "question"
+    }
+    if len(question_ids) > 1:
+        raise HTTPException(
+            status_code=400,
+            detail="A diagram can contain only one question/start box.",
+        )
+
+    outgoing: dict[str, list[str]] = {agent_id: [] for agent_id in payload.node_ids}
+    indegree: dict[str, int] = {agent_id: 0 for agent_id in payload.node_ids}
+    for connection in payload.connections:
+        if agent_by_id[connection.target_id].node_type == "question":
+            raise HTTPException(
+                status_code=400,
+                detail="The question/start box cannot receive an incoming arrow.",
+            )
+        outgoing[connection.source_id].append(connection.target_id)
+        indegree[connection.target_id] += 1
+
+    ready = [agent_id for agent_id, degree in indegree.items() if degree == 0]
+    visited = 0
+    while ready:
+        current_id = ready.pop()
+        visited += 1
+        for target_id in outgoing[current_id]:
+            indegree[target_id] -= 1
+            if indegree[target_id] == 0:
+                ready.append(target_id)
+    if visited != len(payload.node_ids):
+        raise HTTPException(
+            status_code=400,
+            detail="Diagram arrows cannot contain a cycle.",
+        )
+
+    diagram = await session.get(WorkflowDiagram, "workspace")
+    if diagram is None:
+        diagram = WorkflowDiagram(id="workspace")
+        session.add(diagram)
+
+    diagram.node_ids = list(payload.node_ids)
+    diagram.positions = {
+        agent_id: point.model_dump()
+        for agent_id, point in payload.positions.items()
+    }
+    diagram.scales = dict(payload.scales)
+    diagram.connections = [
+        connection.model_dump() for connection in payload.connections
+    ]
+    diagram.updated_at = datetime.now(timezone.utc)
+    await session.commit()
+    await session.refresh(diagram)
+    return diagram
+
+
 @app.get("/api/v1/agents", response_model=list[AgentOut])
 async def list_agents(session: AsyncSession = Depends(get_session)):
     return list(
@@ -353,6 +443,20 @@ async def delete_agent(agent_id: str, session: AsyncSession = Depends(get_sessio
     agent = await session.get(Agent, agent_id)
     if not agent:
         raise HTTPException(status_code=404, detail="Agent not found.")
+    diagram = await session.get(WorkflowDiagram, "workspace")
+    if diagram is not None and agent_id in diagram.node_ids:
+        diagram.node_ids = [item for item in diagram.node_ids if item != agent_id]
+        diagram.positions = {
+            key: value for key, value in diagram.positions.items() if key != agent_id
+        }
+        diagram.scales = {
+            key: value for key, value in diagram.scales.items() if key != agent_id
+        }
+        diagram.connections = [
+            edge for edge in diagram.connections
+            if edge.get("source_id") != agent_id and edge.get("target_id") != agent_id
+        ]
+        diagram.updated_at = datetime.now(timezone.utc)
     await session.delete(agent)
     await session.commit()
     return Response(status_code=204)
