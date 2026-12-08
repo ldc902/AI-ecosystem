@@ -2842,7 +2842,6 @@ function IntegrationsPage ({
     enabled: boolean,
     allowWrite: boolean
   ) => {
-    const existing = integration.accesses.find(item => item.agent_id === agent.id)
     setBusyAccess(integration.id + ':' + agent.id)
     setError('')
     try {
