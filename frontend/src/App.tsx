@@ -2051,47 +2051,6 @@ function WorkflowPage ({
               <X size={17} />
             </button>
           </div>
-          {!editingId && (
-            <div className='node-type-picker'>
-              <button
-                type='button'
-                className={
-                  nodeType === 'question'
-                    ? 'node-type-option selected'
-                    : 'node-type-option'
-                }
-                onClick={() => setNodeType('question')}
-              >
-                <strong>Question / start box</strong>
-                <small>
-                  Contains the user question. It starts the workflow and cannot
-                  receive an arrow.
-                </small>
-              </button>
-              <button
-                type='button'
-                className={
-                  nodeType === 'specialist'
-                    ? 'node-type-option selected'
-                    : 'node-type-option'
-                }
-                onClick={() => setNodeType('specialist')}
-              >
-                <strong>Specialist box</strong>
-                <small>
-                  Can receive answer + context from several boxes, then pass it
-                  to other specialists.
-                </small>
-              </button>
-            </div>
-          )}
-          {editingId && (
-            <div className='workflow-type-note'>
-              {nodeType === 'question'
-                ? 'Question / start box · source only; cannot receive an incoming arrow'
-                : 'Specialist box · can receive and send multiple arrows'}
-            </div>
-          )}
           <div className='form-grid'>
             <div>
               <label className='field-label'>Agent name</label>
@@ -2172,19 +2131,21 @@ function WorkflowPage ({
                 Input and inherited context tokens are separate.
               </small>
             </div>
-            {nodeType === 'question' && (
-              <div className='span-two'>
-                <label className='field-label'>User question</label>
-                <textarea
-                  required
-                  rows={4}
-                  maxLength={20000}
-                  value={userQuestion}
-                  onChange={event => setUserQuestion(event.target.value)}
-                  placeholder='What should this workflow investigate or accomplish?'
-                />
-              </div>
-            )}
+            <div className='span-two'>
+              <label className='field-label'>Query</label>
+              <textarea
+                required
+                rows={4}
+                maxLength={20000}
+                value={query}
+                onChange={event => setQuery(event.target.value)}
+                placeholder='What should this agent investigate, decide, or produce?'
+              />
+              <small>
+                This box's own task. When it receives arrows, it also gets the
+                answers and working context from every connected source box.
+              </small>
+            </div>
             <div className='span-two'>
               <label className='field-label'>System instructions</label>
               <textarea
@@ -2227,30 +2188,26 @@ function WorkflowPage ({
                   <option value={4}>4 searches</option>
                 </select>
               </div>
-              {nodeType === 'question' && (
-                <div className='research-guidance'>
-                  <label className='field-label'>
-                    Research instructions <span>(optional)</span>
-                  </label>
-                  <textarea
-                    rows={3}
-                    maxLength={2000}
-                    value={researchInstructions}
-                    onChange={event =>
-                      setResearchInstructions(event.target.value)
-                    }
-                    placeholder='Prioritize primary sources, official documentation, or peer-reviewed research.'
-                  />
-                </div>
-              )}
+              <div className='research-guidance'>
+                <label className='field-label'>
+                  Research instructions <span>(optional)</span>
+                </label>
+                <textarea
+                  rows={3}
+                  maxLength={2000}
+                  value={researchInstructions}
+                  onChange={event =>
+                    setResearchInstructions(event.target.value)
+                  }
+                  placeholder='Prioritize primary sources, official documentation, or peer-reviewed research.'
+                />
+              </div>
             </div>
           </div>
           {error && <div className='inline-error'>{error}</div>}
           <div className='form-footer'>
             <span>
-              {nodeType === 'question'
-                ? 'This box starts the arrow workflow.'
-                : 'This box can be moved to any position after the start box.'}
+              Any box can receive arrows, send arrows, or do both.
             </span>
             <div className='button-row'>
               <button
@@ -2295,10 +2252,9 @@ function WorkflowPage ({
             </div>
           </div>
           <p className='panel-description'>
-            Arrange the boxes freely. Drag a right-side output dot to a
-            specialist's left-side input dot to draw an arrow. One box can feed
-            many specialists, and specialists can combine multiple incoming
-            answers + context.
+            Arrange the boxes freely. Drag a right-side output dot to any box's
+            left-side input dot to draw an arrow. Every box can send, receive,
+            or merge answer + context.
           </p>
           {canvasError && (
             <div className='alert alert-warning'>
@@ -2453,7 +2409,7 @@ function WorkflowPage ({
                   <Bot size={32} />
                   <strong>Your diagram starts here</strong>
                   <span>
-                    Drag a question / start box from the library onto this grid.
+                    Add an agent box from the library, then connect boxes in any direction.
                   </span>
                 </div>
               )}
@@ -2464,10 +2420,7 @@ function WorkflowPage ({
                   <article
                     key={agent.id}
                     className={
-                      'workflow-node workflow-diagram-node ' +
-                      (agent.node_type === 'question'
-                        ? 'workflow-node-question'
-                        : 'workflow-node-specialist') +
+                      'workflow-node workflow-diagram-node' +
                       (!isReady(agent) ? ' workflow-node-unready' : '')
                     }
                     style={{
@@ -2483,22 +2436,20 @@ function WorkflowPage ({
                     onPointerUp={stopNodeMove}
                     onPointerCancel={stopNodeMove}
                   >
-                    {agent.node_type === 'specialist' && (
-                      <button
-                        type='button'
-                        className='workflow-connection-port workflow-port-input'
-                        data-connection-target={agent.id}
-                        aria-label={`Connect an incoming arrow to ${agent.name}`}
-                        title='Drop an arrow here to pass answer + context into this specialist'
-                      >
-                        <span />
-                      </button>
-                    )}
+                    <button
+                      type='button'
+                      className='workflow-connection-port workflow-port-input'
+                      data-connection-target={agent.id}
+                      aria-label={`Connect an incoming arrow to ${agent.name}`}
+                      title='Drop an arrow here to receive answer + context from another box'
+                    >
+                      <span />
+                    </button>
                     <button
                       type='button'
                       className='workflow-connection-port workflow-port-output'
                       aria-label={`Drag an arrow out of ${agent.name}`}
-                      title='Drag from here to one or more specialist input dots'
+                      title='Drag from here to any agent box input dot'
                       onPointerDown={event => startConnection(event, agent.id)}
                     >
                       <span />
@@ -2507,11 +2458,7 @@ function WorkflowPage ({
                       <span className='workflow-node-index'>
                         {String(index + 1).padStart(2, '0')}
                       </span>
-                      <span className='workflow-node-type'>
-                        {agent.node_type === 'question'
-                          ? 'QUESTION / START · SOURCE'
-                          : 'SPECIALIST'}
-                      </span>
+                      <span className='workflow-node-type'>AGENT BOX</span>
                       <Status good={isReady(agent)}>
                         {isReady(agent) ? 'Ready' : 'Needs setup'}
                       </Status>
@@ -2607,15 +2554,15 @@ function WorkflowPage ({
                           : 'Search disabled'}
                       </span>
                     </div>
-                    {agent.node_type === 'question' && (
-                      <div className='workflow-user-question'>
-                        <small>USER QUESTION</small>
-                        <p>{agent.user_question}</p>
+                    <div className='workflow-user-question'>
+                      <small>QUERY</small>
+                      <p>{agent.query}</p>
+                      {agent.research_instructions && (
                         <span>
-                          Source node · cannot receive an incoming arrow
+                          Research guidance: {agent.research_instructions}
                         </span>
-                      </div>
-                    )}
+                      )}
+                    </div>
                     <div className='workflow-node-foot'>
                       <span>Drag this box to move it</span>
                       {agent.web_research_enabled && (
@@ -2645,7 +2592,7 @@ function WorkflowPage ({
                   workflowConnections.length +
                   ' manual arrow' +
                   (workflowConnections.length === 1 ? '' : 's') +
-                  ' · drag an output dot to another specialist, or click an arrow to remove it'}
+                  ' · drag an output dot to any box input, or click an arrow to remove it'}
           </small>
           <div className='workflow-run-footer'>
             <small>Each box uses its own saved maximum output-token setting.</small>
@@ -2667,10 +2614,9 @@ function WorkflowPage ({
             </button>
           </div>
           <small className='privacy-note'>
-            <ShieldCheck size={13} /> Draw each arrow manually. Every connected
-            specialist receives the source answer and inherited working context;
-            merge boxes receive context from every connected parent. Click an
-            arrow to remove it.
+            <ShieldCheck size={13} /> Draw each arrow manually. Every target
+            receives answers and inherited working context from its connected
+            sources. Boxes can both receive and send arrows. Click an arrow to remove it.
           </small>
         </section>
 
@@ -2692,17 +2638,9 @@ function WorkflowPage ({
               type='button'
               className='button button-primary button-small workflow-create-button'
               disabled={!diagramLoaded}
-              onClick={() => openNew('question')}
+              onClick={openNew}
             >
-              <Plus size={14} /> Create question / start box
-            </button>
-            <button
-              type='button'
-              className='button button-secondary button-small workflow-create-button'
-              disabled={!diagramLoaded}
-              onClick={() => openNew('specialist')}
-            >
-              <Plus size={14} /> Create specialist box
+              <Plus size={14} /> Create agent box
             </button>
           </div>
           <div className='workflow-library-list'>
@@ -2718,22 +2656,12 @@ function WorkflowPage ({
                   onDragStart={event => handleDragStart(event, agent.id)}
                 >
                   <div className='workflow-library-main'>
-                    <span
-                      className={
-                        agent.node_type === 'question'
-                          ? 'workflow-library-mark question'
-                          : 'workflow-library-mark'
-                      }
-                    >
+                    <span className='workflow-library-mark'>
                       <Bot size={15} />
                     </span>
                     <div>
                       <strong>{agent.name}</strong>
-                      <small>
-                        {agent.node_type === 'question'
-                          ? 'Question / start box'
-                          : agent.role}
-                      </small>
+                      <small>{agent.role}</small>
                     </div>
                   </div>
                   <div className='workflow-library-actions'>
@@ -2784,7 +2712,7 @@ function WorkflowPage ({
               <Empty
                 icon={<Bot size={22} />}
                 title='No agents created'
-                detail='Create a question box to start, then add specialist boxes to continue the workflow.'
+                detail='Create agent boxes, then connect any box as a source or target.'
               />
             )}
           </div>
