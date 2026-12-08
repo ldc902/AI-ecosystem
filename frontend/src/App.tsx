@@ -130,7 +130,7 @@ function AgentCard({ agent, providerName, onToggle, onDelete, onEdit }: {
   return <div className="agent-card">
     <div className="agent-card-top"><div className="agent-avatar"><Bot size={20} /></div><Status good={agent.enabled}>{agent.enabled ? "Active" : "Paused"}</Status></div>
     <h3>{agent.name}</h3><div className="agent-role">{agent.role}</div><p>{agent.description || "No description added yet."}</p>
-    <div className="model-chip"><Cpu size={13} /><span><small>PROVIDER</small><strong>{providerName ?? providerPrefix} ({providerPrefix})</strong></span><span><small>MODEL ID</small><strong>{modelId}</strong></span></div>
+    <div className="model-chip"><Cpu size={13} /><span><small>PROVIDER</small><strong>{providerName ?? providerPrefix} ({providerPrefix})</strong></span><span><small>MODEL ID</small><strong>{modelId}</strong></span></div><div className="agent-research-meta">{agent.web_research_enabled ? ` + "`Independent research · up to ${agent.max_research_searches ?? 2} searches`" + ` : "Web research disabled for this agent"}</div>
     <div className="agent-card-foot"><div className="agent-card-actions"><button className="text-button" onClick={() => onEdit(agent)}>Edit</button><button className="text-button" onClick={() => onToggle(agent)}>{agent.enabled ? "Pause agent" : "Enable agent"}</button></div><button className="icon-button danger" onClick={() => onDelete(agent.id)} aria-label="Delete agent"><Trash2 size={16} /></button></div>
   </div>;
 }
@@ -324,6 +324,9 @@ function AgentsPage({ agents, providers, onSaveKey, onCreated, onToggle, onDelet
   const [providerType, setProviderType] = useState("openai");
   const [modelId, setModelId] = useState("");
   const [systemPrompt, setSystemPrompt] = useState("");
+  const [webResearchEnabled, setWebResearchEnabled] = useState(true);
+  const [maxResearchSearches, setMaxResearchSearches] = useState(2);
+  const [researchInstructions, setResearchInstructions] = useState("");
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState("");
   const [keyDialogProvider, setKeyDialogProvider] = useState<Provider | null>(null);
@@ -339,6 +342,9 @@ function AgentsPage({ agents, providers, onSaveKey, onCreated, onToggle, onDelet
     setProviderType(agentProvider);
     setModelId(agentModelParts.join("/"));
     setSystemPrompt(agent.system_prompt);
+    setWebResearchEnabled(agent.web_research_enabled ?? true);
+    setMaxResearchSearches(agent.max_research_searches ?? 2);
+    setResearchInstructions(agent.research_instructions ?? "");
     setError("");
     setOpen(true);
   };
@@ -350,6 +356,9 @@ function AgentsPage({ agents, providers, onSaveKey, onCreated, onToggle, onDelet
     setProviderType(providers.find(provider => provider.provider_type === "openai")?.provider_type ?? providers[0]?.provider_type ?? "openai");
     setModelId("");
     setSystemPrompt("");
+    setWebResearchEnabled(true);
+    setMaxResearchSearches(2);
+    setResearchInstructions("");
     setError("");
     setOpen(true);
   };
@@ -367,7 +376,7 @@ function AgentsPage({ agents, providers, onSaveKey, onCreated, onToggle, onDelet
       const model = providerType + "/" + normalizedModelId;
       const modelPrefix = providerType;
       const existingAgent = editingId ? agents.find(agent => agent.id === editingId) : undefined;
-      const payload = { name, role, description, model, system_prompt: systemPrompt, enabled: existingAgent?.enabled ?? true };
+      const payload = { name, role, description, model, system_prompt: systemPrompt, web_research_enabled: webResearchEnabled, max_research_searches: maxResearchSearches, research_instructions: researchInstructions, enabled: existingAgent?.enabled ?? true };
       if (editingId) await api.updateAgent(editingId, payload);
       else await api.createAgent(payload);
       closeForm();
@@ -410,7 +419,7 @@ function AgentsPage({ agents, providers, onSaveKey, onCreated, onToggle, onDelet
         <div className="form-footer"><button type="button" className="button button-secondary button-small" onClick={() => { setKeyDialogProvider(null); setProviderKey(""); }}>Not now</button><button className="button button-primary button-small" disabled={savingProviderKey}>{savingProviderKey ? <LoaderCircle className="spin" size={14} /> : <Check size={14} />} Save API key</button></div>
       </form>
     </div>}
-    {open && <form className="panel agent-form" onSubmit={submit}><div className="panel-heading"><div><div className="eyebrow">{editingId ? "EDIT SPECIALIST" : "NEW SPECIALIST"}</div><h2>{editingId ? "Update agent" : "Define an agent"}</h2></div><button type="button" className="icon-button" onClick={closeForm} aria-label="Close agent form"><X size={17} /></button></div><div className="form-grid"><div><label className="field-label">Agent name</label><input required value={name} onChange={event => setName(event.target.value)} /></div><div><label className="field-label">Specialist role</label><input required value={role} onChange={event => setRole(event.target.value)} /></div><div><label className="field-label">Provider</label><select required value={providerType} onChange={event => setProviderType(event.target.value)}>{providers.map(provider => <option key={provider.id} value={provider.provider_type}>{provider.name} ({provider.provider_type})</option>)}</select><small>Choose the service that hosts the model.</small></div><div><label className="field-label">Model ID</label><input required value={modelId} onChange={event => setModelId(event.target.value)} placeholder="Enter model ID" /><small>Enter the provider's model ID only, exactly as documented.</small></div><div className="span-two model-preview"><span>Final model identifier</span><code>{modelId.trim() ? `${providerType}/${modelId.trim()}` : "Enter a model ID to preview"}</code><small>Provider prefix is added automatically after you enter a model ID.</small></div><div className="span-two"><label className="field-label">Short description</label><input value={description} onChange={event => setDescription(event.target.value)} /></div><div className="span-two"><label className="field-label">System instructions</label><textarea required rows={4} value={systemPrompt} onChange={event => setSystemPrompt(event.target.value)} /></div></div>{error && <div className="inline-error">{error}</div>}<div className="form-footer"><span>Specialist instructions shape every task this agent receives.</span><button className="button button-primary button-small" disabled={creating}>{creating ? <LoaderCircle className="spin" size={14} /> : <Check size={14} />} {editingId ? "Save changes" : "Create agent"}</button></div></form>}
+    {open && <form className="panel agent-form" onSubmit={submit}><div className="panel-heading"><div><div className="eyebrow">{editingId ? "EDIT SPECIALIST" : "NEW SPECIALIST"}</div><h2>{editingId ? "Update agent" : "Define an agent"}</h2></div><button type="button" className="icon-button" onClick={closeForm} aria-label="Close agent form"><X size={17} /></button></div><div className="form-grid"><div><label className="field-label">Agent name</label><input required value={name} onChange={event => setName(event.target.value)} /></div><div><label className="field-label">Specialist role</label><input required value={role} onChange={event => setRole(event.target.value)} /></div><div><label className="field-label">Provider</label><select required value={providerType} onChange={event => setProviderType(event.target.value)}>{providers.map(provider => <option key={provider.id} value={provider.provider_type}>{provider.name} ({provider.provider_type})</option>)}</select><small>Choose the service that hosts the model.</small></div><div><label className="field-label">Model ID</label><input required value={modelId} onChange={event => setModelId(event.target.value)} placeholder="Enter model ID" /><small>Enter the provider's model ID only, exactly as documented.</small></div><div className="span-two model-preview"><span>Final model identifier</span><code>{modelId.trim() ? `${providerType}/${modelId.trim()}` : "Enter a model ID to preview"}</code><small>Provider prefix is added automatically after you enter a model ID.</small></div><div className="span-two"><label className="field-label">Short description</label><input value={description} onChange={event => setDescription(event.target.value)} /></div><div className="span-two"><label className="field-label">System instructions</label><textarea required rows={4} value={systemPrompt} onChange={event => setSystemPrompt(event.target.value)} /></div><div className="span-two research-profile"><div className="research-profile-heading"><label className="switch-label"><input type="checkbox" checked={webResearchEnabled} onChange={event => setWebResearchEnabled(event.target.checked)} /><span>Allow this agent to conduct independent web research</span></label><small>This agent will plan its own searches, inspect the retrieved evidence, and decide whether another search is worthwhile.</small></div><div><label className="field-label">Maximum searches per task</label><select value={maxResearchSearches} onChange={event => setMaxResearchSearches(Number(event.target.value))}><option value={1}>1 search</option><option value={2}>2 searches</option><option value={3}>3 searches</option><option value={4}>4 searches</option></select><small className="field-help">A hard limit for this agent. More searches increase research coverage and provider usage.</small></div><div><label className="field-label">Research instructions <span>(optional)</span></label><textarea rows={3} maxLength={2000} value={researchInstructions} onChange={event => setResearchInstructions(event.target.value)} placeholder="e.g. Prioritize official documentation, peer-reviewed research, and primary sources. Compare publication dates." /></div></div></div>{error && <div className="inline-error">{error}</div>}<div className="form-footer"><span>Specialist instructions shape every task this agent receives.</span><button className="button button-primary button-small" disabled={creating}>{creating ? <LoaderCircle className="spin" size={14} /> : <Check size={14} />} {editingId ? "Save changes" : "Create agent"}</button></div></form>}
     {!open && !editingId && (agents.length ? <div className="agent-grid">{agents.map(agent => <AgentCard key={agent.id} agent={agent} providerName={providers.find(provider => provider.provider_type === agent.model.split("/", 1)[0])?.name} onToggle={onToggle} onDelete={onDelete} onEdit={beginEdit} />)}</div> : <Empty icon={<Bot size={24} />} title="Your agent network starts here" detail="Create a specialist such as a researcher, architect, critic, or coordinator. Assign different providers and models to each one." action={<button className="button button-primary button-small" onClick={startNew}><Plus size={14} /> Create first agent</button>} />)}
   </>;
 }
@@ -460,15 +469,15 @@ function WorkspacePage({ agents, providers, webSearchConfigured, onRun }: {
       <div className="workspace-data-copy">
         <strong>Web research</strong>
         <span>{webSearchConfigured
-          ? "Each selected agent can search independently using its specialist role, then receives source excerpts, detected publish/update dates, and citation links. Sources are treated as untrusted evidence, not instructions."
+          ? "Each selected agent uses its own model to plan searches, inspect the evidence, and decide whether to search again. Each agent follows its individual research profile and search limit."
           : "Web search is not configured. Add TAVILY_API_KEY to the root .env file and restart the backend to enable automatic research."}</span>
         <small>{webSearchConfigured
-          ? "When enabled, the task and agent role/description are sent to Tavily; retrieved page excerpts are sent to the selected model providers. Each agent search uses one basic-search credit. Do not use it with confidential prompts."
+          ? "The Tavily connector is shared plumbing only. Search decisions, query history, evidence review, and search budgets are per-agent. Every search uses provider credits; a six-agent run at the default two-search limit can make up to 12 searches. Do not use with confidential prompts."
           : "Agents can still run without web research, using the task and any earlier agent outputs."}</small>
       </div>
       <label className="web-search-toggle">
         <input type="checkbox" checked={webSearch && webSearchConfigured} disabled={!webSearchConfigured} onChange={event => setWebSearch(event.target.checked)} />
-        <span>Search the web for each agent</span>
+        <span>Enable agentic web research</span>
       </label>
     </div>
     {!providers.length && <div className="alert alert-warning"><CircleHelp size={17} />No provider is configured yet. Connect one in the Providers section before starting a run.</div>}
@@ -477,9 +486,9 @@ function WorkspacePage({ agents, providers, webSearchConfigured, onRun }: {
       <section className="panel task-panel"><div className="panel-heading"><div><div className="eyebrow">01 / DEFINE THE TASK</div><h2>What should the network solve?</h2></div><Sparkles size={20} /></div><textarea className="task-input" rows={8} value={prompt} onChange={event => setPrompt(event.target.value)} placeholder="Describe the problem, desired outcome, constraints, and any relevant context…" /><div className="task-bottom"><span>{prompt.length.toLocaleString()} / 20,000 characters</span><label>Max output tokens <select value={maxTokens} onChange={event => setMaxTokens(Number(event.target.value))}><option value={512}>512</option><option value={1200}>1,200</option><option value={2048}>2,048</option><option value={4096}>4,096</option></select></label></div>
         <div className="strategy-heading"><div><div className="eyebrow">02 / COLLABORATION</div><h2>Choose a strategy</h2></div></div>
         <div className="strategy-grid">
-          <button type="button" className={"strategy-card " + (strategy === "parallel" ? "strategy-selected" : "")} onClick={() => setStrategy("parallel")}><div className="strategy-icon"><Network size={18} /></div><strong>Parallel</strong><span>Agents research the original task independently from their specialist roles. They do not see each other’s work before answering.</span></button>
-          <button type="button" className={"strategy-card " + (strategy === "sequential" ? "strategy-selected" : "")} onClick={() => setStrategy("sequential")}><div className="strategy-icon"><Workflow size={18} /></div><strong>Sequential</strong><span>Each agent runs its own specialist search and receives all earlier successful outputs as unverified context, in the order you set.</span></button>
-          <button type="button" className={"strategy-card " + (strategy === "consensus" ? "strategy-selected" : "")} onClick={() => setStrategy("consensus")}><div className="strategy-icon"><GitBranch size={18} /></div><strong>Consensus</strong><span>Agents research and answer independently; the first selected agent then compares their claims and the collected source evidence.</span></button>
+          <button type="button" className={"strategy-card " + (strategy === "parallel" ? "strategy-selected" : "")} onClick={() => setStrategy("parallel")}><div className="strategy-icon"><Network size={18} /></div><strong>Parallel</strong><span>Each agent plans its own specialist searches, reviews its own sources, and produces an independent answer. No other agent’s findings are shared before answering.</span></button>
+          <button type="button" className={"strategy-card " + (strategy === "sequential" ? "strategy-selected" : "")} onClick={() => setStrategy("sequential")}><div className="strategy-icon"><Workflow size={18} /></div><strong>Sequential</strong><span>Each agent runs its own research cycle and receives earlier successful outputs as unverified context. Each keeps its own search history and limit.</span></button>
+          <button type="button" className={"strategy-card " + (strategy === "consensus" ? "strategy-selected" : "")} onClick={() => setStrategy("consensus")}><div className="strategy-icon"><GitBranch size={18} /></div><strong>Consensus</strong><span>Agents complete their own research cycles independently; the first selected agent then compares their conclusions and the collected source evidence.</span></button>
         </div>
       </section>
       <aside className="panel team-panel"><div className="panel-heading"><div><div className="eyebrow">03 / ASSEMBLE THE TEAM</div><h2>Choose agents</h2></div><span className="count-bubble">{selected.length}</span></div><p className="panel-description">Select the specialists that should join this run. Order determines the hand-off sequence and which agent leads consensus.</p><div className="team-list">{agents.map(agent => {
