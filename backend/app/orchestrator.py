@@ -907,15 +907,22 @@ class AgentOrchestrator:
                                         if tool_name in {"generate_workspace_image", "generate_workspace_animation"}:
                                             is_animation_tool = tool_name == "generate_workspace_animation"
                                             task_for_image = str(run.prompt or "") + "\n" + actual_prompt
-                                            image_intent_allowed = mcp_write_matches_task(
-                                                task_for_image,
-                                                {
-                                                    "name": "generate_image",
-                                                    "description": (
-                                                        "Generate an image picture photo logo illustration artwork poster thumbnail "
-                                                        "diagram concept art product image animation animated GIF looping motion or short video clip."
-                                                    ),
-                                                },
+                                            animation_requested = any(
+                                                term in task_for_image.lower()
+                                                for term in ("gif", "animation", "animated", "loop", "looping")
+                                            )
+                                            image_intent_allowed = (
+                                                mcp_write_matches_task(
+                                                    task_for_image,
+                                                    {
+                                                        "name": "generate_image",
+                                                        "description": (
+                                                            "Generate an image picture photo logo illustration artwork poster thumbnail "
+                                                            "diagram concept art product image animation animated GIF looping motion or short video clip."
+                                                        ),
+                                                    },
+                                                )
+                                                and (not is_animation_tool or animation_requested)
                                             )
                                             requested_count = 1 if is_animation_tool else int(arguments.get("count") or 1)
                                             if not image_intent_allowed:
@@ -954,8 +961,8 @@ class AgentOrchestrator:
                                                     "count": safe_count,
                                                 }
                                                 if is_animation_tool:
-                                                    image_arguments["frame_count"] = int(arguments.get("frame_count") or 9)
-                                                    image_arguments["frame_duration_ms"] = int(arguments.get("frame_duration_ms") or 200)
+                                                    image_arguments["frame_count"] = int(arguments.get("frame_count", 9))
+                                                    image_arguments["frame_duration_ms"] = int(arguments.get("frame_duration_ms", 200))
                                                 try:
                                                     generated_assets = await generate_openai_images(
                                                         str(image_provider.api_key or ""),
