@@ -2170,7 +2170,8 @@ def test_explicit_github_commit_waits_for_oauth_before_calling_model(monkeypatch
         agent = _create_agents()[0]
         agent.query = (
             "Inspect this public GitHub repository: "
-            "https://github.com/ldc902/ai-business-ecosystem "
+            "[https://github.com/ldc902/ai-business-ecosystem]"
+            "(https://github.com/ldc902/ai-business-ecosystem) "
             "You should create a \"test commit\" in the README.md file of that repository."
         )
         async def fake_inspect(token, repository):
