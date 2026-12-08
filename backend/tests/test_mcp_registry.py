@@ -357,6 +357,22 @@ def test_mcp_tool_catalog_and_task_intent_gate():
         "Delete an old email from the inbox.",
         write_operation,
     )
+    assert not mcp_write_matches_task(
+        "Research how to send an email to Alex.",
+        write_operation,
+    )
+    assert not mcp_write_matches_task(
+        "Build a website that lets customers send email notifications.",
+        write_operation,
+    )
+    assert mcp_write_matches_task(
+        "Please send an email to Alex.",
+        write_operation,
+    )
+    assert mcp_write_matches_task(
+        "Build the website and then send an email summary.",
+        write_operation,
+    )
     assert mcp_write_matches_task(
         "Send an email to Alex.",
         {"name": "send_email"},
