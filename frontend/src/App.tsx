@@ -874,6 +874,8 @@ function WorkflowPage({ agents, providers, workflowIds, setWorkflowIds, onSaveKe
       const saved = editingId
         ? await api.updateAgent(editingId, payload)
         : await api.createAgent(payload);
+      closeForm();
+      await onChanged();
       if (!editingId) {
         if (nodeType === "question") {
           const previousQuestion = workflowAgents.find(agent => agent.node_type === "question");
@@ -884,11 +886,9 @@ function WorkflowPage({ agents, providers, workflowIds, setWorkflowIds, onSaveKe
           }
           setWorkflowIds(current => [saved.id, ...current.filter(id => agentById.get(id)?.node_type !== "question")]);
         } else {
-          setWorkflowIds(current => [...current, saved.id]);
+          setWorkflowIds(current => current.includes(saved.id) ? current : [...current, saved.id]);
         }
       }
-      closeForm();
-      await onChanged();
       const selectedProvider = providers.find(item => item.provider_type === providerType);
       if (!editingId && selectedProvider && selectedProvider.provider_type !== "ollama" && !selectedProvider.has_api_key) {
         setKeyDialogProvider(selectedProvider);
