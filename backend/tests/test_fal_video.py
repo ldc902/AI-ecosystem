@@ -137,9 +137,18 @@ def test_invalid_fal_video_arguments_are_rejected_before_network(kwargs, monkeyp
     {"url": "https://files.example.com/clip.mp4", "content_type": "video/mp4"},
     {"url": "https://v3b.fal.media/clip.mp4", "content_type": "text/html"},
     {"url": "https://v3b.fal.media/clip.mp4", "content_type": "video/mp4", "file_size": 80_000_000},
+    {"url": "https://v3b.fal.media:8443/clip.mp4", "content_type": "video/mp4"},
 ])
 def test_external_video_result_must_be_an_official_bounded_mp4(monkeypatch, video):
     import app.fal_video as module
 
     with pytest.raises(RuntimeError):
         module._validate_video_result({"video": video})
+
+def test_fal_video_error_redacts_authorization_headers():
+    from app.fal_video import _safe_error
+
+    error = _safe_error("Authorization: Key another-service-secret", "different-key")
+    assert "another-service-secret" not in error
+    assert "[REDACTED]" in error
+
