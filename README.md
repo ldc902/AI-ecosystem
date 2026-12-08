@@ -67,7 +67,15 @@ When an OpenAI provider with an API key for the official OpenAI API is already c
 
 The built-in path is enabled only when the saved provider is the official OpenAI provider, is enabled, has a saved API key, and points to the official `api.openai.com` host. It is intentionally not enabled for custom OpenAI-compatible gateways, so the OpenAI credential is never sent to a different provider. If this native path is unavailable or the provider account cannot access an image model, the agent can discover and try suitable alternative MCP image services. The runtime bounds prompt length, image count, response size, and per-image bytes.
 
-Current GPT Image models and parameters are based on the [OpenAI Images API reference](https://developers.openai.com/api/reference/resources/images/methods/generate) and [image generation guide](https://developers.openai.com/api/docs/guides/image-generation). An OpenAI API key is not implicitly created by the ecosystem; this native capability is available only when the workspace already has an eligible key saved. Animated GIF output requires access to the image model's GIF preview. GIF creation is useful for short loops but does not replace MP4 video production; for full video creation or editing, agents search the MCP Registry for an appropriate video service.
+Current GPT Image models and parameters are based on the [OpenAI Images API reference](https://developers.openai.com/api/reference/resources/images/methods/generate) and [image generation guide](https://developers.openai.com/api/docs/guides/image-generation). An OpenAI API key is not implicitly created by the ecosystem; this native capability is available only when the workspace already has an eligible key saved. Animated GIF output requires access to the image model's GIF preview.
+
+### Native MP4 video creation
+
+When the workspace already has a saved provider credential with type `fal`, `fal_ai`, or `falai`, and its API base is the official `https://queue.fal.run` host, every agent automatically receives `generate_workspace_video`. The adapter submits a Kling 4.0 text-to-video job through fal.ai's queue API, polls the job, validates the returned MP4 URL and MIME type, and downloads the MP4 into the shared Assets collection without forwarding the fal.ai API key to the media host. The asset is shared with all agents and each request is included in the run's tool-action audit.
+
+The native path is only enabled from an existing eligible fal.ai key; it does not create an account or invent a key. If no eligible credential exists, or the provider is unavailable, agents search MCP and the public OpenAPI directory for other video services. Current native limits are 3–15 seconds per clip, up to two clips and 20 generated seconds per agent workflow step, 720p or 1080p, a 210-second queue wait, and a bounded 64 MB MP4 import. This initial path is text-to-video; video editing, reference-video workflows and long-form production still require an appropriate external service.
+
+The [fal.ai Kling 4.0 API reference](https://fal.ai/models/kling/v4/text-to-video/api) documents the text-to-video input schema, MP4 output, and queue lifecycle. A completed job is not reported as successful until the binary MP4 has actually been saved in shared Assets.
 
 ### Shared media Assets
 
@@ -77,7 +85,7 @@ Media returned as binary MCP content, signed HTTPS media URLs, and direct image/
 
 ### Remaining autonomy capabilities
 
-The shared integration layer, internal product workspace, isolated build/test worker, native OpenAI image/GIF generation, and shared media Assets are implemented. Remaining major capabilities are an authorised OAuth/account-link broker for private SaaS services, isolated browser/computer automation for websites that have no API/MCP interface, Git repository workflows and deployment infrastructure, and native full-length MP4 video generation/editing. These require dedicated service adapters and strict sandboxing; agents must not invent credentials or claim private-account access that the workspace does not have.
+The shared integration layer, MCP and public OpenAPI discovery, internal product workspace, isolated build/test worker, native OpenAI image/GIF generation, native fal.ai Kling 4.0 MP4 generation (when an eligible saved key exists), and shared media Assets are implemented. Remaining major capabilities are an authorised OAuth/account-link broker for private SaaS services such as personal email and cloud storage, isolated browser/computer automation for websites that have no API/MCP interface, and end-to-end Git repository workflows and deployment infrastructure. These require dedicated service adapters and strict sandboxing; agents must not invent credentials, user consent, or claim private-account access that the workspace does not have.
 
 ## Enable automatic web research
 
