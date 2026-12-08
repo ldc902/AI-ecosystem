@@ -122,19 +122,6 @@ function ProviderCard({ provider, onSave, onDelete }: {
   </div>;
 }
 
-function AgentCard({ agent, providerName, onToggle, onDelete, onEdit }: {
-  agent: Agent; providerName?: string; onToggle: (agent: Agent) => void; onDelete: (id: string) => void; onEdit: (agent: Agent) => void;
-}) {
-  const [providerPrefix, ...modelParts] = agent.model.split("/");
-  const modelId = modelParts.join("/");
-  return <div className="agent-card">
-    <div className="agent-card-top"><div className="agent-avatar"><Bot size={20} /></div><Status good={agent.enabled}>{agent.enabled ? "Active" : "Paused"}</Status></div>
-    <h3>{agent.name}</h3><div className="agent-role">{agent.role}</div><p>{agent.description || "No description added yet."}</p>
-    <div className="model-chip"><Cpu size={13} /><span><small>PROVIDER</small><strong>{providerName ?? providerPrefix} ({providerPrefix})</strong></span><span><small>MODEL ID</small><strong>{modelId}</strong></span></div><div className="agent-research-meta">{agent.web_research_enabled ? "Independent research · up to " + (agent.max_research_searches ?? 2) + " searches" : "Web research disabled for this agent"}</div>
-    <div className="agent-card-foot"><div className="agent-card-actions"><button className="text-button" onClick={() => onEdit(agent)}>Edit</button><button className="text-button" onClick={() => onToggle(agent)}>{agent.enabled ? "Pause agent" : "Enable agent"}</button></div><button className="icon-button danger" onClick={() => onDelete(agent.id)} aria-label="Delete agent"><Trash2 size={16} /></button></div>
-  </div>;
-}
-
 function App() {
   const [tab, setTab] = useState<Tab>("overview");
   const [providers, setProviders] = useState<Provider[]>([]);
@@ -308,86 +295,215 @@ function ProvidersPage({ providers, onSave, onDelete, onCreated }: {
   </>;
 }
 
-function AgentsPage({ agents, providers, onSaveKey, onCreated, onToggle, onDelete }: {
-  agents: Agent[]; providers: Provider[]; onSaveKey: (providerId: string, key: string) => Promise<void>;
-  onCreated: () => Promise<void>; onToggle: (agent: Agent) => void; onDelete: (id: string) => void;
+function WorkflowPage({ agents, providers, onSaveKey, onChanged, onToggle, onDelete, onRun }: {
+  agents: Agent[];
+  providers: Provider[];
+  onSaveKey: (providerId: string, key: string) => Promise<void>;
+  onChanged: () => Promise<void>;
+  onToggle: (agent: Agent) => void;
+  onDelete: (id: string) => Promise<boolean>;
+  onRun: (body: { agent_ids: string[]; max_tokens: number }) => Promise<void>;
 }) {
-  const [open, setOpen] = useState(false);
+  const [workflowIds, setWorkflowIds] = useState<string[]>([]);
+  const [formOpen, setFormOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
-  const [name, setName] = useState("Research analyst");
-  const [role, setRole] = useState("Research");
+  const [nodeType, setNodeType] = useState<"question" | "specialist">("question");
+  const [name, setName] = useState("");
+  const [role, setRole] = useState("");
   const [description, setDescription] = useState("");
-  const [providerType, setProviderType] = useState("openai");
+  const [providerType, setProviderType] = useState(providers[0]?.provider_type ?? "");
   const [modelId, setModelId] = useState("");
+  const [userQuestion, setUserQuestion] = useState("");
   const [systemPrompt, setSystemPrompt] = useState("");
   const [webResearchEnabled, setWebResearchEnabled] = useState(true);
   const [maxResearchSearches, setMaxResearchSearches] = useState(2);
   const [researchInstructions, setResearchInstructions] = useState("");
+  const [maxTokens, setMaxTokens] = useState(1200);
   const [creating, setCreating] = useState(false);
+  const [running, setRunning] = useState(false);
   const [error, setError] = useState("");
+  const [canvasError, setCanvasError] = useState("");
   const [keyDialogProvider, setKeyDialogProvider] = useState<Provider | null>(null);
   const [providerKey, setProviderKey] = useState("");
   const [savingProviderKey, setSavingProviderKey] = useState(false);
   const [providerKeyError, setProviderKeyError] = useState("");
-  const beginEdit = (agent: Agent) => {
-    setEditingId(agent.id);
-    setName(agent.name);
-    setRole(agent.role);
-    setDescription(agent.description);
-    const [agentProvider, ...agentModelParts] = agent.model.split("/");
-    setProviderType(agentProvider);
-    setModelId(agentModelParts.join("/"));
-    setSystemPrompt(agent.system_prompt);
-    setWebResearchEnabled(agent.web_research_enabled ?? true);
-    setMaxResearchSearches(agent.max_research_searches ?? 2);
-    setResearchInstructions(agent.research_instructions ?? "");
-    setError("");
-    setOpen(true);
+
+  const agentById = useMemo(() => new Map(agents.map(agent => [agent.id, agent])), [agents]);
+  const providerFor = (agent: Agent) => providers.find(provider => provider.provider_type === agent.model.split("/", 1)[0]);
+  const isReady = (agent: Agent) => {
+    const provider = providerFor(agent);
+    return agent.enabled && !!provider && provider.enabled
+      && (provider.has_api_key || provider.provider_type === "ollama");
   };
-  const startNew = () => {
+  const workflowAgents = workflowIds.map(id => agentById.get(id)).filter((agent): agent is Agent => !!agent);
+  const rootNode = workflowAgents[0];
+  const hasValidRoot = rootNode?.node_type === "question" && !!rootNode.user_question?.trim();
+  const workflowReady = hasValidRoot && workflowAgents.every(isReady);
+
+  useEffect(() => {
+    setWorkflowIds(current => current.filter(id => agentById.has(id)));
+  }, [agentById]);
+
+  const openNew = (type: "question" | "specialist" = "question") => {
     setEditingId(null);
-    setName("Research analyst");
-    setRole("Research");
+    setNodeType(type);
+    setName("");
+    setRole("");
     setDescription("");
-    setProviderType(providers.find(provider => provider.provider_type === "openai")?.provider_type ?? providers[0]?.provider_type ?? "openai");
+    setProviderType(providers.find(provider => provider.provider_type === "openai")?.provider_type ?? providers[0]?.provider_type ?? "");
     setModelId("");
+    setUserQuestion("");
     setSystemPrompt("");
     setWebResearchEnabled(true);
     setMaxResearchSearches(2);
     setResearchInstructions("");
     setError("");
-    setOpen(true);
+    setFormOpen(true);
   };
-  const closeForm = () => { setOpen(false); setEditingId(null); };
-  const submit = async (event: FormEvent) => {
-    event.preventDefault(); setCreating(true); setError("");
+  const openEdit = (agent: Agent) => {
+    setEditingId(agent.id);
+    setNodeType(agent.node_type ?? "specialist");
+    setName(agent.name);
+    setRole(agent.role);
+    setDescription(agent.description);
+    const [prefix, ...parts] = agent.model.split("/");
+    setProviderType(prefix);
+    setModelId(parts.join("/"));
+    setUserQuestion(agent.user_question ?? "");
+    setSystemPrompt(agent.system_prompt);
+    setWebResearchEnabled(agent.web_research_enabled ?? true);
+    setMaxResearchSearches(agent.max_research_searches ?? 2);
+    setResearchInstructions(agent.research_instructions ?? "");
+    setError("");
+    setFormOpen(true);
+  };
+  const closeForm = () => {
+    setFormOpen(false);
+    setEditingId(null);
+    setError("");
+  };
+
+  const addToWorkflow = (agentId: string) => {
+    const agent = agentById.get(agentId);
+    if (!agent) return;
+    setCanvasError("");
+    if (!isReady(agent)) {
+      setCanvasError("This agent is paused or its provider needs configuration.");
+      return;
+    }
+    setWorkflowIds(current => {
+      if (current.includes(agentId)) return current;
+      if (agent.node_type === "question") {
+        const existingQuestion = current.map(id => agentById.get(id)).find(item => item?.node_type === "question");
+        if (existingQuestion) {
+          setCanvasError("A workflow can have only one question node.");
+          return current;
+        }
+        return [agentId, ...current];
+      }
+      return [...current, agentId];
+    });
+  };
+
+  const insertAt = (agentId: string, requestedIndex: number) => {
+    const agent = agentById.get(agentId);
+    if (!agent) return;
+    setCanvasError("");
+    if (!isReady(agent)) {
+      setCanvasError("This agent is paused or its provider needs configuration.");
+      return;
+    }
+    setWorkflowIds(current => {
+      if (agent.node_type === "question") {
+        const otherQuestion = current
+          .filter(id => id !== agentId)
+          .map(id => agentById.get(id))
+          .some(item => item?.node_type === "question");
+        if (otherQuestion) {
+          setCanvasError("A workflow can have only one question node.");
+          return current;
+        }
+        return [agentId, ...current.filter(id => id !== agentId)];
+      }
+      const oldIndex = current.indexOf(agentId);
+      const next = current.filter(id => id !== agentId);
+      const rootIndex = next.findIndex(id => agentById.get(id)?.node_type === "question");
+      const minimumIndex = rootIndex >= 0 ? rootIndex + 1 : 0;
+      let target = requestedIndex;
+      if (oldIndex >= 0 && oldIndex < requestedIndex) target -= 1;
+      target = Math.max(minimumIndex, Math.min(target, next.length));
+      next.splice(target, 0, agentId);
+      return next;
+    });
+  };
+
+  const handleDragStart = (event: DragEvent<HTMLDivElement>, agentId: string) => {
+    event.dataTransfer.setData("text/plain", agentId);
+    event.dataTransfer.effectAllowed = "move";
+  };
+  const allowDrop = (event: DragEvent<HTMLDivElement>) => {
+    event.preventDefault();
+    event.dataTransfer.dropEffect = "move";
+  };
+  const handleDrop = (event: DragEvent<HTMLDivElement>, index: number) => {
+    event.preventDefault();
+    event.stopPropagation();
+    const agentId = event.dataTransfer.getData("text/plain");
+    if (agentId) insertAt(agentId, index);
+  };
+
+  const submitAgent = async (event: FormEvent) => {
+    event.preventDefault();
+    setCreating(true);
+    setError("");
     try {
-      const isCreating = !editingId;
       const normalizedModelId = modelId.trim().replace(/^\/+|\/+$/g, "");
       if (!providerType) throw new Error("Select a provider.");
       if (!normalizedModelId) throw new Error("Enter a model ID.");
       if (normalizedModelId.toLowerCase().startsWith(providerType.toLowerCase() + "/")) {
         throw new Error("Enter only the model ID, without repeating the provider prefix.");
       }
-      const model = providerType + "/" + normalizedModelId;
-      const modelPrefix = providerType;
-      const existingAgent = editingId ? agents.find(agent => agent.id === editingId) : undefined;
-      const payload = { name, role, description, model, system_prompt: systemPrompt, web_research_enabled: webResearchEnabled, max_research_searches: maxResearchSearches, research_instructions: researchInstructions, enabled: existingAgent?.enabled ?? true };
-      if (editingId) await api.updateAgent(editingId, payload);
-      else await api.createAgent(payload);
-      closeForm();
-      await onCreated();
-      if (isCreating) {
-        const provider = providers.find(item => item.provider_type === modelPrefix);
-        if (provider && provider.provider_type !== "ollama" && !provider.has_api_key) {
-          setKeyDialogProvider(provider);
-          setProviderKey("");
-          setProviderKeyError("");
-        }
+      if (nodeType === "question" && userQuestion.trim().length < 2) {
+        throw new Error("Enter the user question for the starting node.");
       }
-    } catch (issue) { setError(issue instanceof Error ? issue.message : "Could not save agent."); }
-    finally { setCreating(false); }
+      const model = providerType + "/" + normalizedModelId;
+      const existingAgent = editingId ? agentById.get(editingId) : undefined;
+      const payload = {
+        name,
+        role,
+        description,
+        model,
+        system_prompt: systemPrompt,
+        node_type: nodeType,
+        user_question: nodeType === "question" ? userQuestion.trim() : null,
+        web_research_enabled: webResearchEnabled,
+        max_research_searches: maxResearchSearches,
+        research_instructions: nodeType === "question" ? researchInstructions.trim() : "",
+        enabled: existingAgent?.enabled ?? true,
+      };
+      const saved = editingId
+        ? await api.updateAgent(editingId, payload)
+        : await api.createAgent(payload);
+      if (!editingId) {
+        setWorkflowIds(current => nodeType === "question"
+          ? [saved.id, ...current.filter(id => agentById.get(id)?.node_type !== "question")]
+          : [...current, saved.id]);
+      }
+      closeForm();
+      await onChanged();
+      const selectedProvider = providers.find(item => item.provider_type === providerType);
+      if (!editingId && selectedProvider && selectedProvider.provider_type !== "ollama" && !selectedProvider.has_api_key) {
+        setKeyDialogProvider(selectedProvider);
+        setProviderKey("");
+        setProviderKeyError("");
+      }
+    } catch (issue) {
+      setError(issue instanceof Error ? issue.message : "Could not save the agent.");
+    } finally {
+      setCreating(false);
+    }
   };
+
   const submitProviderKey = async (event: FormEvent) => {
     event.preventDefault();
     if (!keyDialogProvider || !providerKey.trim()) return;
@@ -403,8 +519,35 @@ function AgentsPage({ agents, providers, onSaveKey, onCreated, onToggle, onDelet
       setSavingProviderKey(false);
     }
   };
+
+  const launchWorkflow = async () => {
+    setCanvasError("");
+    if (!hasValidRoot) {
+      setCanvasError("Add a question node as the first box in the workflow.");
+      return;
+    }
+    if (!workflowReady) {
+      setCanvasError("One or more workflow agents are paused or their providers need configuration.");
+      return;
+    }
+    setRunning(true);
+    try {
+      await onRun({ agent_ids: workflowIds, max_tokens: maxTokens });
+    } catch (issue) {
+      setCanvasError(issue instanceof Error ? issue.message : "The workflow could not be started.");
+    } finally {
+      setRunning(false);
+    }
+  };
+
   return <>
-    <PageTitle eyebrow="SPECIALIST WORKFORCE" title="Agents" description="Create focused AI specialists and assign each one the best model for its role." action={<button className="button button-primary" onClick={() => { if (open) closeForm(); else startNew(); }}>{open ? <X size={16} /> : <Plus size={16} />} {open ? "Close form" : "New agent"}</button>} />
+    <PageTitle
+      eyebrow="VISUAL AGENT BUILDER"
+      title="Agent workflow"
+      description="Create specialist boxes, drag them onto the canvas, and connect their work with arrows."
+      action={<button className="button button-primary" onClick={() => openNew("question")}><Plus size={16} /> New agent</button>}
+    />
+
     {keyDialogProvider && <div className="modal-backdrop" role="presentation">
       <form className="panel key-dialog" role="dialog" aria-modal="true" aria-labelledby="save-provider-key-title" onSubmit={submitProviderKey}>
         <div className="panel-heading"><div><div className="eyebrow">MODEL CREDENTIAL</div><h2 id="save-provider-key-title">{keyDialogProvider.has_api_key ? "Replace saved API key?" : "Save an API key?"}</h2></div><button type="button" className="icon-button" onClick={() => { setKeyDialogProvider(null); setProviderKey(""); }} aria-label="Close key dialog"><X size={17} /></button></div>
@@ -415,93 +558,81 @@ function AgentsPage({ agents, providers, onSaveKey, onCreated, onToggle, onDelet
         <div className="form-footer"><button type="button" className="button button-secondary button-small" onClick={() => { setKeyDialogProvider(null); setProviderKey(""); }}>Not now</button><button className="button button-primary button-small" disabled={savingProviderKey}>{savingProviderKey ? <LoaderCircle className="spin" size={14} /> : <Check size={14} />} Save API key</button></div>
       </form>
     </div>}
-    {open && <form className="panel agent-form" onSubmit={submit}><div className="panel-heading"><div><div className="eyebrow">{editingId ? "EDIT SPECIALIST" : "NEW SPECIALIST"}</div><h2>{editingId ? "Update agent" : "Define an agent"}</h2></div><button type="button" className="icon-button" onClick={closeForm} aria-label="Close agent form"><X size={17} /></button></div><div className="form-grid"><div><label className="field-label">Agent name</label><input required value={name} onChange={event => setName(event.target.value)} /></div><div><label className="field-label">Specialist role</label><input required value={role} onChange={event => setRole(event.target.value)} /></div><div><label className="field-label">Provider</label><select required value={providerType} onChange={event => setProviderType(event.target.value)}>{providers.map(provider => <option key={provider.id} value={provider.provider_type}>{provider.name} ({provider.provider_type})</option>)}</select><small>Choose the service that hosts the model.</small></div><div><label className="field-label">Model ID</label><input required value={modelId} onChange={event => setModelId(event.target.value)} placeholder="Enter model ID" /><small>Enter the provider's model ID only, exactly as documented.</small></div><div className="span-two model-preview"><span>Final model identifier</span><code>{modelId.trim() ? `${providerType}/${modelId.trim()}` : "Enter a model ID to preview"}</code><small>Provider prefix is added automatically after you enter a model ID.</small></div><div className="span-two"><label className="field-label">Short description</label><input value={description} onChange={event => setDescription(event.target.value)} /></div><div className="span-two"><label className="field-label">System instructions</label><textarea required rows={4} value={systemPrompt} onChange={event => setSystemPrompt(event.target.value)} /></div><div className="span-two research-profile"><div className="research-profile-heading"><label className="switch-label"><input type="checkbox" checked={webResearchEnabled} onChange={event => setWebResearchEnabled(event.target.checked)} /><span>Allow this agent to conduct independent web research</span></label><small>This agent will plan its own searches, inspect the retrieved evidence, and decide whether another search is worthwhile.</small></div><div><label className="field-label">Maximum searches per task</label><select value={maxResearchSearches} onChange={event => setMaxResearchSearches(Number(event.target.value))}><option value={1}>1 search</option><option value={2}>2 searches</option><option value={3}>3 searches</option><option value={4}>4 searches</option></select><small className="field-help">A hard limit for this agent. More searches increase research coverage and provider usage.</small></div><div><label className="field-label">Research instructions <span>(optional)</span></label><textarea rows={3} maxLength={2000} value={researchInstructions} onChange={event => setResearchInstructions(event.target.value)} placeholder="e.g. Prioritize official documentation, peer-reviewed research, and primary sources. Compare publication dates." /></div></div></div>{error && <div className="inline-error">{error}</div>}<div className="form-footer"><span>Specialist instructions shape every task this agent receives.</span><button className="button button-primary button-small" disabled={creating}>{creating ? <LoaderCircle className="spin" size={14} /> : <Check size={14} />} {editingId ? "Save changes" : "Create agent"}</button></div></form>}
-    {!open && !editingId && (agents.length ? <div className="agent-grid">{agents.map(agent => <AgentCard key={agent.id} agent={agent} providerName={providers.find(provider => provider.provider_type === agent.model.split("/", 1)[0])?.name} onToggle={onToggle} onDelete={onDelete} onEdit={beginEdit} />)}</div> : <Empty icon={<Bot size={24} />} title="Your agent network starts here" detail="Create a specialist such as a researcher, architect, critic, or coordinator. Assign different providers and models to each one." action={<button className="button button-primary button-small" onClick={startNew}><Plus size={14} /> Create first agent</button>} />)}
-  </>;
-}
 
-function WorkspacePage({ agents, providers, webSearchConfigured, onRun }: {
-  agents: Agent[]; providers: Provider[]; webSearchConfigured: boolean;
-  onRun: (body: { prompt: string; strategy: string; agent_ids: string[]; max_tokens: number; web_search: boolean }) => Promise<void>;
-}) {
-  const [prompt, setPrompt] = useState("");
-  const [strategy, setStrategy] = useState("parallel");
-  const configuredPrefixes = useMemo(() => new Set(providers.map(provider => provider.provider_type)), [providers]);
-  const readyAgents = useMemo(
-    () => agents.filter(agent => configuredPrefixes.has(agent.model.split("/", 1)[0])),
-    [agents, configuredPrefixes]
-  );
-  const [selected, setSelected] = useState<string[]>([]);
-  const [maxTokens, setMaxTokens] = useState(1200);
-  const [webSearch, setWebSearch] = useState(true);
-  const [running, setRunning] = useState(false);
-  const [error, setError] = useState("");
-  useEffect(() => { setSelected(readyAgents.map(agent => agent.id)); }, [readyAgents]);
-  useEffect(() => { setWebSearch(webSearchConfigured); }, [webSearchConfigured]);
-  const toggle = (id: string) => {
-    if (!readyAgents.some(agent => agent.id === id)) return;
-    setSelected(current => current.includes(id) ? current.filter(item => item !== id) : [...current, id]);
-  };
-  const moveSelected = (id: string, direction: -1 | 1) => setSelected(current => {
-    const index = current.indexOf(id);
-    const nextIndex = index + direction;
-    if (index < 0 || nextIndex < 0 || nextIndex >= current.length) return current;
-    const reordered = [...current];
-    [reordered[index], reordered[nextIndex]] = [reordered[nextIndex], reordered[index]];
-    return reordered;
-  });
-  const submit = async (event: FormEvent) => {
-    event.preventDefault(); setError("");
-    if (!selected.length) { setError("Select at least one agent."); return; }
-    if (!prompt.trim()) { setError("Write a task before running the network."); return; }
-    setRunning(true);
-    try { await onRun({ prompt: prompt.trim(), strategy, agent_ids: selected, max_tokens: maxTokens, web_search: webSearch && webSearchConfigured }); }
-    catch (issue) { setError(issue instanceof Error ? issue.message : "The run could not be started."); }
-    finally { setRunning(false); }
-  };
-  return <>
-    <PageTitle eyebrow="ORCHESTRATION STUDIO" title="Workspace" description="Give your agents a task and choose how they should collaborate." />
-    <div className="workspace-data-note">
-      <div className="workspace-data-copy">
-        <strong>Web research</strong>
-        <span>{webSearchConfigured
-          ? "Each selected agent uses its own model to plan searches, inspect the evidence, and decide whether to search again. Each agent follows its individual research profile and search limit."
-          : "Web search is not configured. Add TAVILY_API_KEY to the root .env file and restart the backend to enable automatic research."}</span>
-        <small>{webSearchConfigured
-          ? "The Tavily connector is shared plumbing only. Search decisions, query history, evidence review, and search budgets are per-agent. Every search uses provider credits; a 12-agent run at the default two-search limit can make up to 24 searches. Do not use with confidential prompts."
-          : "Agents can still run without web research, using the task and any earlier agent outputs."}</small>
-      </div>
-      <label className="web-search-toggle">
-        <input type="checkbox" checked={webSearch && webSearchConfigured} disabled={!webSearchConfigured} onChange={event => setWebSearch(event.target.checked)} />
-        <span>Enable agentic web research</span>
-      </label>
-    </div>
-    {!providers.length && <div className="alert alert-warning"><CircleHelp size={17} />No provider is configured yet. Connect one in the Providers section before starting a run.</div>}
-    {providers.length > 0 && readyAgents.length < agents.length && <div className="alert alert-warning"><CircleHelp size={17} />Some agents are unavailable because their provider is disabled or has no saved API key. Configure the provider before selecting those agents.</div>}
-    {!agents.length ? <Empty icon={<Bot size={24} />} title="No active agents" detail="Create at least one agent and assign it a model before orchestrating a task." /> : <form className="workspace-layout" onSubmit={submit}>
-      <section className="panel task-panel"><div className="panel-heading"><div><div className="eyebrow">01 / DEFINE THE TASK</div><h2>What should the network solve?</h2></div><Sparkles size={20} /></div><textarea className="task-input" rows={8} value={prompt} onChange={event => setPrompt(event.target.value)} placeholder="Describe the problem, desired outcome, constraints, and any relevant context…" /><div className="task-bottom"><span>{prompt.length.toLocaleString()} / 20,000 characters</span><label>Max output tokens <select value={maxTokens} onChange={event => setMaxTokens(Number(event.target.value))}><option value={512}>512</option><option value={1200}>1,200</option><option value={2048}>2,048</option><option value={4096}>4,096</option></select></label></div>
-        <div className="strategy-heading"><div><div className="eyebrow">02 / COLLABORATION</div><h2>Choose a strategy</h2></div></div>
-        <div className="strategy-grid">
-          <button type="button" className={"strategy-card " + (strategy === "parallel" ? "strategy-selected" : "")} onClick={() => setStrategy("parallel")}><div className="strategy-icon"><Network size={18} /></div><strong>Parallel</strong><span>Each agent plans its own specialist searches, reviews its own sources, and produces an independent answer. No other agent’s findings are shared before answering.</span></button>
-          <button type="button" className={"strategy-card " + (strategy === "sequential" ? "strategy-selected" : "")} onClick={() => setStrategy("sequential")}><div className="strategy-icon"><Workflow size={18} /></div><strong>Sequential</strong><span>Each agent runs its own research cycle and receives earlier successful outputs as unverified context. Each keeps its own search history and limit.</span></button>
-          <button type="button" className={"strategy-card " + (strategy === "consensus" ? "strategy-selected" : "")} onClick={() => setStrategy("consensus")}><div className="strategy-icon"><GitBranch size={18} /></div><strong>Consensus</strong><span>Agents complete their own research cycles independently; the first selected agent then compares their conclusions and the collected source evidence.</span></button>
+    {formOpen && <form className="panel agent-form" onSubmit={submitAgent}>
+      <div className="panel-heading"><div><div className="eyebrow">{editingId ? "EDIT WORKFLOW BOX" : "CREATE WORKFLOW BOX"}</div><h2>{editingId ? "Edit agent" : "Create an agent box"}</h2></div><button type="button" className="icon-button" onClick={closeForm} aria-label="Close agent form"><X size={17} /></button></div>
+      {!editingId && <div className="node-type-picker">
+        <button type="button" className={nodeType === "question" ? "node-type-option selected" : "node-type-option"} onClick={() => setNodeType("question")}><strong>Question / start box</strong><small>Contains the user question. It starts the workflow and cannot receive an arrow.</small></button>
+        <button type="button" className={nodeType === "specialist" ? "node-type-option selected" : "node-type-option"} onClick={() => setNodeType("specialist")}><strong>Specialist box</strong><small>Can receive work from a previous box and pass its result to the next one.</small></button>
+      </div>}
+      {editingId && <div className="workflow-type-note">{nodeType === "question" ? "Question / start box · cannot be placed after an arrow" : "Specialist box · can be placed before or after an arrow"}</div>}
+      <div className="form-grid">
+        <div><label className="field-label">Agent name</label><input required minLength={2} value={name} onChange={event => setName(event.target.value)} placeholder="Financial analyst" /></div>
+        <div><label className="field-label">Specialist role</label><input required minLength={2} value={role} onChange={event => setRole(event.target.value)} placeholder="Financial analysis" /></div>
+        <div><label className="field-label">Provider</label><select required value={providerType} onChange={event => setProviderType(event.target.value)}>{providers.map(provider => <option key={provider.id} value={provider.provider_type}>{provider.name} ({provider.provider_type}){!provider.enabled ? " — disabled" : ""}</option>)}</select><small>Choose the service that hosts this agent's model.</small></div>
+        <div><label className="field-label">Model ID</label><input required value={modelId} onChange={event => setModelId(event.target.value)} placeholder="Enter model ID" /><small>Enter the upstream model ID only.</small></div>
+        <div className="span-two model-preview"><span>Final model identifier</span><code>{modelId.trim() ? providerType + "/" + modelId.trim() : "Enter a model ID to preview"}</code><small>The provider prefix is added automatically.</small></div>
+        <div className="span-two"><label className="field-label">Short description</label><input value={description} onChange={event => setDescription(event.target.value)} placeholder="What this agent is responsible for" /></div>
+        {nodeType === "question" && <div className="span-two"><label className="field-label">User question</label><textarea required rows={4} maxLength={20000} value={userQuestion} onChange={event => setUserQuestion(event.target.value)} placeholder="What should this workflow investigate or accomplish?" /></div>}
+        <div className="span-two"><label className="field-label">System instructions</label><textarea required rows={4} value={systemPrompt} onChange={event => setSystemPrompt(event.target.value)} placeholder="Define the agent's behavior, expertise, and output expectations." /></div>
+        <div className="research-profile">
+          <div className="research-profile-heading"><label className="switch-label"><input type="checkbox" checked={webResearchEnabled} onChange={event => setWebResearchEnabled(event.target.checked)} /><span>Allow search</span></label><small>This agent can plan its own web searches, review evidence, and decide whether to search again.</small></div>
+          <div><label className="field-label">Maximum searches</label><select value={maxResearchSearches} disabled={!webResearchEnabled} onChange={event => setMaxResearchSearches(Number(event.target.value))}><option value={1}>1 search</option><option value={2}>2 searches</option><option value={3}>3 searches</option><option value={4}>4 searches</option></select></div>
+          {nodeType === "question" && <div className="research-guidance"><label className="field-label">Research instructions <span>(optional)</span></label><textarea rows={3} maxLength={2000} value={researchInstructions} onChange={event => setResearchInstructions(event.target.value)} placeholder="Prioritize primary sources, official documentation, or peer-reviewed research." /></div>}
         </div>
-      </section>
-      <aside className="panel team-panel"><div className="panel-heading"><div><div className="eyebrow">03 / ASSEMBLE THE TEAM</div><h2>Choose agents</h2></div><span className="count-bubble">{selected.length}</span></div><p className="panel-description">Select the specialists that should join this run. Order determines the hand-off sequence and which agent leads consensus.</p><div className="team-list">{agents.map(agent => {
-          const isReady = readyAgents.some(item => item.id === agent.id);
-          const order = selected.indexOf(agent.id);
-          return <div className={"team-option " + (selected.includes(agent.id) ? "team-option-selected" : "") + (!isReady ? " team-option-disabled" : "")} key={agent.id}>
-            <input type="checkbox" aria-label={"Select " + agent.name} disabled={!isReady} checked={selected.includes(agent.id)} onChange={() => toggle(agent.id)} />
-            <span className="team-index">{order >= 0 ? String(order + 1).padStart(2, "0") : "—"}</span>
-            <span className="team-details"><strong>{agent.name}</strong><small>Provider: {providers.find(provider => provider.provider_type === agent.model.split("/", 1)[0])?.name ?? agent.model.split("/", 1)[0]} · Model ID: {agent.model.split("/").slice(1).join("/")}</small>{!isReady && <small className="team-provider-warning">Provider not ready</small>}</span>
-            <div className="team-order-controls">
-              <button type="button" disabled={order <= 0} aria-label={"Move " + agent.name + " up"} onClick={() => moveSelected(agent.id, -1)}><ArrowUp size={13} /></button>
-              <button type="button" disabled={order < 0 || order === selected.length - 1} aria-label={"Move " + agent.name + " down"} onClick={() => moveSelected(agent.id, 1)}><ArrowDown size={13} /></button>
-            </div>
-            <CheckCircle2 size={16} className="team-check" />
-          </div>;
-        })}</div><div className="run-summary"><div><span>Strategy</span><strong>{strategy}</strong></div><div><span>Team size</span><strong>{selected.length} agents</strong></div></div>{error && <div className="inline-error">{error}</div>}<button type="submit" className="button button-primary run-button" disabled={running || !providers.length || !selected.length}>{running ? <><LoaderCircle className="spin" size={17} /> Agents working…</> : <><Zap size={17} /> Launch agent network <ArrowRight size={16} /></>}</button><small className="privacy-note"><ShieldCheck size={13} /> Requests go to your configured model providers{webSearch && webSearchConfigured ? " and Tavily for web research" : ""}.</small></aside>
+      </div>
+      {error && <div className="inline-error">{error}</div>}
+      <div className="form-footer"><span>{nodeType === "question" ? "This box starts the arrow workflow." : "This box can be moved to any position after the start box."}</span><div className="button-row"><button type="button" className="button button-secondary button-small" onClick={closeForm}>Cancel</button><button className="button button-primary button-small" disabled={creating}>{creating ? <LoaderCircle className="spin" size={14} /> : <Check size={14} />} {editingId ? "Save agent" : "Create and add box"}</button></div></div>
     </form>}
+
+    <div className="workflow-builder-layout">
+      <section className="panel workflow-canvas-panel">
+        <div className="panel-heading"><div><div className="eyebrow">01 / WORKFLOW CANVAS</div><h2>Arrow sequence</h2></div><span className="count-bubble">{workflowIds.length}</span></div>
+        <p className="panel-description">The question box is the entry point. Each arrow passes the preceding agent's successful output to the next box. Drag specialist boxes to change their order.</p>
+        {canvasError && <div className="alert alert-warning"><CircleHelp size={16} />{canvasError}</div>}
+        <div className="workflow-canvas">
+          {!workflowAgents.length && <div className="workflow-empty" onDragOver={allowDrop} onDrop={event => handleDrop(event, 0)}><Bot size={25} /><strong>Drop a question box here to start</strong><span>Or create a new question / start box.</span></div>}
+          {workflowAgents.map((agent, index) => <div className="workflow-stage" key={agent.id}>
+            {index > 0 && <div className="workflow-drop-slot" onDragOver={allowDrop} onDrop={event => handleDrop(event, index)}><span>Drop here to insert</span></div>}
+            {index > 0 && <div className="workflow-arrow"><ArrowDown size={19} /><span>Pass output and context to next agent</span></div>}
+            <article className={"workflow-node " + (agent.node_type === "question" ? "workflow-node-question" : "workflow-node-specialist") + (!isReady(agent) ? " workflow-node-unready" : "")}
+              draggable={agent.node_type !== "question"}
+              onDragStart={event => handleDragStart(event, agent.id)}
+              onDragOver={agent.node_type === "question" ? undefined : allowDrop}
+              onDrop={agent.node_type === "question" ? undefined : event => handleDrop(event, index)}
+            >
+              <div className="workflow-node-top"><span className="workflow-node-index">{String(index + 1).padStart(2, "0")}</span><span className="workflow-node-type">{agent.node_type === "question" ? "QUESTION / START" : "SPECIALIST"}</span><Status good={isReady(agent)}>{isReady(agent) ? "Ready" : "Needs setup"}</Status></div>
+              <div className="workflow-node-title"><Bot size={18} /><div><strong>{agent.name}</strong><span>{agent.role}</span></div><div className="workflow-node-actions"><button type="button" className="text-button" onClick={() => openEdit(agent)}>Edit</button><button type="button" className="icon-button danger" title="Remove from workflow" onClick={() => setWorkflowIds(current => current.filter(id => id !== agent.id))}><X size={15} /></button></div></div>
+              {agent.description && <p>{agent.description}</p>}
+              <div className="workflow-node-meta"><span>{providerFor(agent)?.name ?? agent.model.split("/", 1)[0]}</span><code>{agent.model.split("/").slice(1).join("/")}</code><span>{agent.web_research_enabled ? "Search · up to " + agent.max_research_searches + "x" : "Search disabled"}</span></div>
+              {agent.node_type === "question" && <div className="workflow-user-question"><small>USER QUESTION</small><p>{agent.user_question}</p><span>This is the workflow source; it cannot receive an incoming arrow.</span></div>}
+              {agent.node_type === "specialist" && <div className="workflow-node-foot"><span>Drag to reposition</span>{agent.web_research_enabled && <span>Independent research</span>}</div>}
+            </article>
+          </div>)}
+          {!!workflowAgents.length && workflowAgents.every(agent => agent.node_type !== "question") && <div className="workflow-missing-root"><strong>Starting question required</strong><span>Add a question / start box. It will be pinned before these specialists.</span></div>}
+          {!!workflowAgents.length && <div className="workflow-drop-slot workflow-drop-end" onDragOver={allowDrop} onDrop={event => handleDrop(event, workflowIds.length)}><span>Drop here to append</span></div>}
+        </div>
+        <div className="workflow-run-footer">
+          <div><label className="field-label">Maximum output tokens</label><select value={maxTokens} onChange={event => setMaxTokens(Number(event.target.value))}><option value={512}>512</option><option value={1200}>1,200</option><option value={2048}>2,048</option><option value={4096}>4,096</option></select></div>
+          <button type="button" className="button button-primary run-button" disabled={running || !workflowReady} onClick={() => void launchWorkflow()}>{running ? <><LoaderCircle className="spin" size={17} /> Running workflow…</> : <><Zap size={17} /> Run workflow <ArrowRight size={16} /></>}</button>
+        </div>
+        <small className="privacy-note"><ShieldCheck size={13} /> Each box uses its own search setting and research budget.</small>
+      </section>
+
+      <aside className="panel workflow-library">
+        <div className="panel-heading"><div><div className="eyebrow">02 / AGENT LIBRARY</div><h2>Available boxes</h2></div><span className="count-bubble">{agents.length}</span></div>
+        <p className="panel-description">Drag a box to the workflow, or use Add. Question boxes always snap to the beginning; specialist boxes can be inserted or moved anywhere after the start.</p>
+        <button type="button" className="button button-primary button-small workflow-create-button" onClick={() => openNew("question")}><Plus size={14} /> Create question / start box</button>
+        <button type="button" className="button button-secondary button-small workflow-create-button" onClick={() => openNew("specialist")}><Plus size={14} /> Create specialist box</button>
+        <div className="workflow-library-list">
+          {agents.length ? agents.map(agent => <div className={"workflow-library-item " + (!isReady(agent) ? "workflow-library-unready" : "")} key={agent.id} draggable onDragStart={event => handleDragStart(event, agent.id)}>
+            <div className="workflow-library-main"><span className={agent.node_type === "question" ? "workflow-library-mark question" : "workflow-library-mark"}><Bot size={15} /></span><div><strong>{agent.name}</strong><small>{agent.node_type === "question" ? "Question / start box" : agent.role}</small></div></div>
+            <div className="workflow-library-actions"><button type="button" className="text-button" onClick={() => openEdit(agent)}>Edit</button><button type="button" className="text-button" onClick={() => addToWorkflow(agent.id)} disabled={!isReady(agent) || workflowIds.includes(agent.id)}>{workflowIds.includes(agent.id) ? "Added" : "Add"}</button><button type="button" className="icon-button danger" aria-label={"Delete " + agent.name} onClick={async () => { const deleted = await onDelete(agent.id); if (deleted) setWorkflowIds(current => current.filter(id => id !== agent.id)); }}><Trash2 size={14} /></button></div>
+            {!isReady(agent) && <small className="workflow-library-warning">Paused or provider not configured</small>}
+          </div>) : <Empty icon={<Bot size={22} />} title="No agents created" detail="Create a question box to start, then add specialist boxes to continue the workflow." />}
+        </div>
+      </aside>
+    </div>
   </>;
 }
 
