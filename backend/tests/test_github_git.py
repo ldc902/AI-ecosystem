@@ -258,6 +258,13 @@ def test_github_write_intent_requires_a_direct_affirmative_action():
         "Please push my changes to acme/widget on branch feature/login.", "push"
     )
     assert github_write_matches_task(
+        "Inspect this public GitHub repository: https://github.com/ldc902/ai-business-ecosystem Please make a commit on the repository.",
+        "push",
+    )
+    assert github_write_matches_task(
+        "Please make a commit to acme/widget.", "push"
+    )
+    assert github_write_matches_task(
         "Please create a pull request from feature/login in acme/widget.", "create_pull_request"
     )
     assert github_write_matches_task(
@@ -269,6 +276,12 @@ def test_github_write_intent_requires_a_direct_affirmative_action():
 
     assert not github_write_matches_task(
         "Do not push my changes to acme/widget on branch feature/login.", "push"
+    )
+    assert not github_write_matches_task(
+        "Please do not make a commit to acme/widget.", "push"
+    )
+    assert not github_write_matches_task(
+        "Explain how to make a commit to a repository.", "push"
     )
     assert not github_write_matches_task(
         "Explain how to create a branch in Git.", "create_branch"
