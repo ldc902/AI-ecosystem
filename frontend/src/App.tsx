@@ -93,6 +93,12 @@ function Status ({ good, children }: { good: boolean; children: ReactNode }) {
     </span>
   )
 }
+
+function formatRunStatus (status: string) {
+  return status === 'waiting_for_auth'
+    ? 'Waiting for GitHub sign-in'
+    : status.replace(/_/g, ' ')
+}
 function PageTitle ({
   eyebrow,
   title,
@@ -833,7 +839,7 @@ function App () {
                     const created = await api.run(body)
                     await load(true)
                     setTab('runs')
-                    flash('Workflow ' + created.status + '.')
+                    flash('Workflow ' + formatRunStatus(created.status) + '.')
                   }}
                 />
               )}
@@ -997,7 +1003,7 @@ function Overview ({
                     </span>
                   </div>
                   <Status good={run.status === 'completed'}>
-                    {run.status}
+                    {formatRunStatus(run.status)}
                   </Status>
                 </div>
               ))}
@@ -3439,7 +3445,7 @@ function RunsPage ({ runs }: { runs: Run[] }) {
       <PageTitle
         eyebrow='EXECUTION LOG'
         title='Run history'
-        description='Inspect completed tasks, agent contributions, model choices, and execution timings.'
+        description='Inspect task results, sign-in pauses, agent contributions, model choices, and execution timings.'
       />
       {!runs.length ? (
         <Empty
@@ -3476,7 +3482,7 @@ function RunsPage ({ runs }: { runs: Run[] }) {
                       : run.strategy}
                   </span>
                   <Status good={run.status === 'completed'}>
-                    {run.status}
+                    {formatRunStatus(run.status)}
                   </Status>
                 </div>
               </button>
@@ -3490,7 +3496,7 @@ function RunsPage ({ runs }: { runs: Run[] }) {
                   <h2>Execution trace</h2>
                 </div>
                 <Status good={current.status === 'completed'}>
-                  {current.status}
+                  {formatRunStatus(current.status)}
                 </Status>
               </div>
               <div className='run-prompt'>
