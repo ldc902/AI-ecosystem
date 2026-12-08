@@ -202,6 +202,7 @@ export const api = {
     request<Agent>("/agents/" + id, { method: "PUT", body: JSON.stringify(body) }),
   deleteAgent: (id: string) => request<void>("/agents/" + id, { method: "DELETE" }),
   runs: () => request<Run[]>("/runs?limit=40"),
+  runToolActions: (runId: string) => request<ToolAction[]>("/runs/" + runId + "/tool-actions"),
   run: (body: { agent_ids: string[]; connections: WorkflowConnection[] }) =>
     request<Run>("/runs", { method: "POST", body: JSON.stringify(body) })
 };
