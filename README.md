@@ -69,6 +69,16 @@ The built-in path is enabled only when the saved provider is the official OpenAI
 
 Current GPT Image models and parameters are based on the [OpenAI Images API reference](https://developers.openai.com/api/reference/resources/images/methods/generate) and [image generation guide](https://developers.openai.com/api/docs/guides/image-generation). An OpenAI API key is not implicitly created by the ecosystem; this native capability is available only when the workspace already has an eligible key saved. Animated GIF output requires access to the image model's GIF preview.
 
+### Native GitHub product publishing
+
+The workspace seeds a service-only `github` provider entry using the official `https://api.github.com` API host. When an enabled GitHub provider has a saved credential, every agent automatically receives `publish_workspace_product_to_github`. The agent can publish an existing workspace product to a repository only when the user explicitly names the exact `owner/repository` in the current request and asks to push, publish, or commit the product.
+
+Publication creates a single atomic Git commit on a new `ai-ecosystem/<product>-<run>` branch based on the repository's current default branch. It never updates the default branch. The tool returns a commit URL and compare URL so the changes can be reviewed or used to open a pull request. Repository metadata and push permission are checked first. The provider key is sent only to `api.github.com`, and tool-action audit records the repository, branch, product ID, and file count without storing the token or source contents.
+
+Use a GitHub fine-grained personal access token with access only to the intended repository and the required **Contents: read and write** and **Metadata: read** permissions. The GitHub provider is filtered out of the language-model selector; it is used only by the repository publishing tool. Without a saved eligible credential, agents continue with the internal product workspace and do not request a manual connector flow.
+
+The implementation follows GitHub's official [Git references API](https://docs.github.com/en/rest/git/refs), [Git trees API](https://docs.github.com/en/rest/git/trees), and [Git database guide](https://docs.github.com/en/rest/guides/using-the-rest-api-to-interact-with-your-git-database). It sends the currently documented `X-GitHub-Api-Version: 2026-03-10` header. This initial integration publishes source files to a branch; it does not merge changes or create a pull request automatically.
+
 ### Native email sending
 
 When the workspace already has an enabled `resend` provider with a valid API key for the official `https://api.resend.com` host, every agent automatically receives `send_workspace_email`. The agent first asks the Resend account for its verified domains, selects a verified domain, and sends as `AI Ecosystem <agents@verified-domain>`. It does not impersonate the user's personal mailbox, ask for credentials, or require a per-agent connector grant. The tool is only used when the current query explicitly asks to send an email; a request to draft an email does not trigger delivery.
@@ -93,7 +103,7 @@ Media returned as binary MCP content, signed HTTPS media URLs, and direct image/
 
 ### Remaining autonomy capabilities
 
-The shared integration layer, MCP and public OpenAPI discovery, internal product workspace, isolated build/test worker, native OpenAI image/GIF generation, native fal.ai Kling 4.0 MP4 generation, native Resend email sending, and shared media Assets are implemented when their corresponding credentials and account prerequisites are already available. Remaining major capabilities are an authorised OAuth/account-link broker for private personal SaaS accounts and inboxes, isolated browser/computer automation for websites that have no API/MCP interface, and end-to-end Git repository workflows and deployment infrastructure. These require dedicated service adapters and strict sandboxing; agents must not invent credentials, user consent, or claim private-account access that the workspace does not have.
+The shared integration layer, MCP and public OpenAPI discovery, internal product workspace, isolated build/test worker, native OpenAI image/GIF generation, native fal.ai Kling 4.0 MP4 generation, native Resend email sending, guarded GitHub branch publishing, and shared media Assets are implemented when their corresponding credentials and account prerequisites are already available. Remaining major capabilities are an authorised OAuth/account-link broker for private personal SaaS accounts and inboxes, isolated browser/computer automation for websites that have no API/MCP interface, end-to-end pull-request/review workflows, and deployment infrastructure. These require dedicated service adapters and strict sandboxing; agents must not invent credentials, user consent, or claim private-account access that the workspace does not have.
 
 ## Enable automatic web research
 
