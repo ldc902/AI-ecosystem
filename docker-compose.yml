@@ -18,12 +18,10 @@ services:
     network_mode: none
     init: true
     read_only: true
-    user: "0:0"
+    user: "0:10001"
     cap_drop:
       - ALL
     cap_add:
-      - CHOWN
-      - DAC_OVERRIDE
       - SETGID
       - SETUID
     security_opt:
