@@ -133,7 +133,7 @@ class AgentCreate(BaseModel):
     name: str = Field(min_length=2, max_length=120)
     role: str = Field(min_length=2, max_length=120)
     description: str = Field(default="", max_length=500)
-    query: str = Field(min_length=2, max_length=20000)
+    query: str = Field(default="", max_length=20000)
     model: str = Field(min_length=3, max_length=240)
     system_prompt: str = Field(min_length=8, max_length=12000)
     max_tokens: int = Field(default=1200, ge=128, le=4096)
@@ -155,7 +155,7 @@ class AgentCreate(BaseModel):
     @field_validator("query")
     @classmethod
     def query_is_not_blank(cls, value: str) -> str:
-        return _clean_text(value, "Agent query", 2)
+        return value.strip()
 
     @field_validator("model")
     @classmethod
@@ -177,7 +177,7 @@ class AgentUpdate(BaseModel):
     name: str | None = Field(default=None, min_length=2, max_length=120)
     role: str | None = Field(default=None, min_length=2, max_length=120)
     description: str | None = Field(default=None, max_length=500)
-    query: str | None = Field(default=None, min_length=2, max_length=20000)
+    query: str | None = Field(default=None, max_length=20000)
     model: str | None = Field(default=None, min_length=3, max_length=240)
     system_prompt: str | None = Field(default=None, min_length=8, max_length=12000)
     max_tokens: int | None = Field(default=None, ge=128, le=4096)
@@ -199,7 +199,7 @@ class AgentUpdate(BaseModel):
     @field_validator("query")
     @classmethod
     def query_is_not_blank(cls, value: str | None) -> str | None:
-        return _clean_text(value, "Agent query", 2) if value is not None else None
+        return value.strip() if value is not None else None
 
     @field_validator("model")
     @classmethod
