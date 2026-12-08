@@ -11,7 +11,7 @@ from app.config import settings
 from app.llm import LLMService, ProviderRuntime
 from app.models import (
     Agent, AgentExecution, AgentIntegrationAccess, AgentToolAction,
-    IntegrationConnection, Provider, RunRecord,
+    IntegrationConnection, Provider, RunRecord, WorkspaceProduct,
 )
 from app.schemas import RunCreate
 from app.security import decrypt_secret
@@ -19,7 +19,7 @@ from app.tooling import (
     build_agent_tool_catalog, execute_openapi_operation,
     mcp_tool_is_read_only, mcp_write_matches_task, validate_openapi_spec,
 )
-from app.mcp_registry import (
+from app.products import (\n    validate_product_description, validate_product_files, validate_product_name,\n)\nfrom app.mcp_registry import (
     call_mcp_tool, get_mcp_registry_server, initialize_mcp_server,
     resolve_remote_configuration, search_mcp_registry,
 )
@@ -506,7 +506,78 @@ class AgentOrchestrator:
                         },
                     },
                 }
-                available_tools.extend([discover_definition, connect_definition])
+                product_tools = [
+                    {
+                        "type": "function",
+                        "function": {
+                            "name": "create_or_update_workspace_product",
+                            "description": (
+                                "Create or revise a durable project in the internal product workspace. "
+                                "Use this to build websites, applications, scripts, product prototypes, source code, "
+                                "documentation, and project files without requiring GitHub or any external account. "
+                                "Provide complete file contents as a path-to-text object. On revision, provide only changed "
+                                "files and optionally delete_paths; files are merged unless replace_all is true. "
+                                "Use only when the current query asks you to create or modify a product/project."
+                            ),
+                            "parameters": {
+                                "type": "object",
+                                "properties": {
+                                    "product_id": {"type": "string", "description": "Existing product ID to revise; omit to create a new product."},
+                                    "name": {"type": "string", "minLength": 1, "maxLength": 160},
+                                    "description": {"type": "string", "maxLength": 2000},
+                                    "files": {
+                                        "type": "object",
+                                        "maxProperties": 100,
+                                        "additionalProperties": {"type": "string"},
+                                        "description": "Relative POSIX file paths mapped to full UTF-8 text file contents.",
+                                    },
+                                    "delete_paths": {
+                                        "type": "array",
+                                        "maxItems": 100,
+                                        "items": {"type": "string"},
+                                        "description": "Existing relative file paths to remove during a revision.",
+                                    },
+                                    "replace_all": {
+                                        "type": "boolean",
+                                        "default": False,
+                                        "description": "Replace the whole file tree instead of merging file changes.",
+                                    },
+                                },
+                                "required": ["name", "files"],
+                                "additionalProperties": False,
+                            },
+                        },
+                    },
+                    {
+                        "type": "function",
+                        "function": {
+                            "name": "list_workspace_products",
+                            "description": "List products created by any agent in this ecosystem, including IDs, descriptions, and file paths. Use this to find an existing project before revising it.",
+                            "parameters": {
+                                "type": "object",
+                                "properties": {"limit": {"type": "integer", "minimum": 1, "maximum": 20, "default": 10}},
+                                "additionalProperties": False,
+                            },
+                        },
+                    },
+                    {
+                        "type": "function",
+                        "function": {
+                            "name": "read_workspace_product_file",
+                            "description": "Read a text file from an existing workspace product so you can inspect and revise the project without external setup.",
+                            "parameters": {
+                                "type": "object",
+                                "properties": {
+                                    "product_id": {"type": "string"},
+                                    "path": {"type": "string"},
+                                },
+                                "required": ["product_id", "path"],
+                                "additionalProperties": False,
+                            },
+                        },
+                    },
+                ]
+                available_tools.extend([discover_definition, connect_definition, *product_tools])
 
                 async def connect_discovered_mcp(server_name: str) -> tuple[IntegrationConnection, AgentIntegrationAccess, list[dict]]:
                     discovered = discovery_cache.get(server_name)
