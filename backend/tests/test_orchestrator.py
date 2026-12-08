@@ -2199,9 +2199,12 @@ def test_explicit_github_commit_waits_for_oauth_before_calling_model(monkeypatch
                 RunCreate(agent_ids=[agent.id]),
             )
 
-            assert run.status == "waiting_for_auth"
-            assert "paused before its first model response" in run.result
-            assert "No repository changes have been made." in run.result
+            assert run.status == "waiting_for_connection"
+            assert "paused before its first agent step" in run.result
+            assert "No repository changes have been made yet." in run.result
+            assert run.completed_at is None
+            assert isinstance(run.execution_state, dict)
+            assert run.execution_state["request"]["agent_ids"] == [agent.id]
             assert llm.calls == []
             notifications = list((await session.scalars(
                 select(ServiceNotification).where(
@@ -2213,6 +2216,169 @@ def test_explicit_github_commit_waits_for_oauth_before_calling_model(monkeypatch
             assert notifications[0].status == "active"
             assert notifications[0].login_path == "/api/v1/auth/github/start"
             assert run.steps == []
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_paused_github_run_resumes_the_same_step_without_replaying_completed_agents(monkeypatch):
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        agents = _create_agents()[:2]
+        agents[1].query = (
+            "Inspect this public GitHub repository: "
+            "https://github.com/ldc902/ai-business-ecosystem "
+            "You should create a \"test commit\" in the README.md file of that repository."
+        )
+        agents[1].web_research_enabled = False
+        provider = Provider(
+            id="github-provider-resume",
+            provider_type="github",
+            name="GitHub repository access",
+            api_base="https://api.github.com",
+            api_key_encrypted="expired-encrypted-token",
+            enabled=True,
+        )
+
+        current_token = {"value": "expired-token"}
+
+        class ResumeLLM:
+            def __init__(self):
+                self.calls = []
+
+            async def complete_with_tools(self, **kwargs):
+                agent_id = kwargs["agent"].id
+                history = list(kwargs["tool_history"])
+                self.calls.append({"agent_id": agent_id, "tool_history": history})
+                if agent_id == "question-1":
+                    return {
+                        "tool_calls": [],
+                        "content": "The earlier workflow step is complete.",
+                        "assistant_message": {
+                            "role": "assistant",
+                            "content": "The earlier workflow step is complete.",
+                        },
+                    }
+                if not any(item.get("role") == "tool" for item in history):
+                    call = {
+                        "id": "resume-github-commit-call",
+                        "name": "github_repository_operation",
+                        "arguments": json.dumps({
+                            "operation": "commit_file",
+                            "repository": "ldc902/ai-business-ecosystem",
+                            "file_path": "README.md",
+                            "append_text": "Test commit added.",
+                            "commit_message": "Test commit: update README.md",
+                        }),
+                    }
+                    return {
+                        "tool_calls": [call],
+                        "assistant_message": {
+                            "role": "assistant",
+                            "content": None,
+                            "tool_calls": [{
+                                "id": call["id"],
+                                "type": "function",
+                                "function": {
+                                    "name": call["name"],
+                                    "arguments": call["arguments"],
+                                },
+                            }],
+                        },
+                    }
+                return {
+                    "tool_calls": [],
+                    "content": "The commit completed after reconnecting GitHub.",
+                    "assistant_message": {
+                        "role": "assistant",
+                        "content": "The commit completed after reconnecting GitHub.",
+                    },
+                }
+
+        inspect_calls = []
+
+        async def fake_inspect(token, repository):
+            inspect_calls.append(repository)
+            return {
+                "repository": repository,
+                "private": False,
+                "archived": False,
+                "default_branch": "main",
+                "html_url": "https://github.com/" + repository,
+                "description": "Public example repository",
+                "permissions": {},
+                "size_kb": 42,
+            }
+
+        commit_calls = []
+
+        async def fake_commit(token, **kwargs):
+            commit_calls.append(token)
+            if token == "expired-token":
+                raise RuntimeError("HTTP 401 Bad credentials")
+            return {
+                "repository": kwargs["repository"],
+                "path": kwargs["path"],
+                "branch": "ai-ecosystem/ai-business-ecosystem-test-resume",
+                "commit_sha": "b" * 40,
+                "commit_url": "https://github.com/ldc902/ai-business-ecosystem/commit/" + "b" * 40,
+                "status": "committed",
+                "message": "Committed on a review branch.",
+            }
+
+        monkeypatch.setattr("app.orchestrator.decrypt_secret", lambda _value: current_token["value"])
+        monkeypatch.setattr("app.orchestrator.inspect_github_repository", fake_inspect)
+        monkeypatch.setattr("app.orchestrator.commit_github_file", fake_commit)
+        llm = ResumeLLM()
+        orchestrator = AgentOrchestrator(llm)
+
+        async with sessions() as session:
+            session.add_all([*agents, provider])
+            await session.commit()
+            paused = await orchestrator.execute(
+                session,
+                RunCreate(agent_ids=["question-1", "agent-1"]),
+            )
+
+            assert paused.status == "waiting_for_connection"
+            assert len(paused.steps) == 1
+            assert paused.steps[0].agent_id == "question-1"
+            assert paused.execution_state["completed_agent_ids"] == ["question-1"]
+            assert paused.execution_state["current_agent_id"] == "agent-1"
+            assert len(llm.calls) == 2
+            assert llm.calls[0]["agent_id"] == "question-1"
+            assert llm.calls[1]["agent_id"] == "agent-1"
+            assert commit_calls == ["expired-token"]
+
+            notification = await session.scalar(
+                select(ServiceNotification).where(ServiceNotification.run_id == paused.id)
+            )
+            assert notification is not None
+            notification.status = "resolved"
+            notification.resolved_at = datetime.now(timezone.utc)
+            current_token["value"] = "fresh-token"
+            provider.api_key_encrypted = "fresh-encrypted-token"
+            await session.commit()
+            original_run_id = paused.id
+
+        resumed = await orchestrator.resume_waiting_run(original_run_id, sessions)
+        assert resumed is not None
+        assert resumed.id == original_run_id
+        assert resumed.status == "completed"
+        assert "completed after reconnecting" in resumed.result.lower()
+        assert len(resumed.steps) == 2
+        assert [step.agent_id for step in resumed.steps] == ["question-1", "agent-1"]
+        assert [call["agent_id"] for call in llm.calls].count("question-1") == 1
+        assert [call["agent_id"] for call in llm.calls].count("agent-1") == 2
+        assert len(llm.calls[2]["tool_history"]) == 2
+        assert llm.calls[2]["tool_history"][0]["role"] == "assistant"
+        assert llm.calls[2]["tool_history"][1]["role"] == "tool"
+        assert commit_calls == ["expired-token", "fresh-token"]
+        assert inspect_calls == ["ldc902/ai-business-ecosystem"]
 
         await engine.dispose()
 
