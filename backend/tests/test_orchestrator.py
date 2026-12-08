@@ -1028,3 +1028,145 @@ def test_agent_discovers_connects_and_uses_public_openapi_api(monkeypatch):
 
     asyncio.run(scenario())
 
+def test_agent_generates_mp4_video_with_saved_fal_key_and_persists_shared_asset(monkeypatch):
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        agent = Agent(
+            id="video-agent",
+            name="Video producer",
+            role="Video producer",
+            query="Create an MP4 video of a futuristic electric bus driving through a clean city.",
+            model="stub/test-model",
+            system_prompt="You are a video producer.",
+            web_research_enabled=False,
+            max_research_searches=1,
+            research_instructions="",
+        )
+        fal_provider = Provider(
+            id="fal-provider",
+            provider_type="fal",
+            name="fal.ai",
+            api_base="https://queue.fal.run",
+            api_key_encrypted="encrypted-fal-key",
+            enabled=True,
+        )
+
+        class VideoToolLLM:
+            def __init__(self):
+                self.tools = []
+                self.turn = 0
+
+            async def complete_with_tools(self, **kwargs):
+                self.tools = kwargs["tools"]
+                if self.turn == 0:
+                    self.turn += 1
+                    call = {
+                        "id": "video-call-1",
+                        "name": "generate_workspace_video",
+                        "arguments": json.dumps({
+                            "prompt": "A cinematic 5-second MP4 of a futuristic electric bus driving through a clean green city.",
+                            "duration": 5,
+                            "resolution": "720p",
+                            "aspect_ratio": "16:9",
+                        }),
+                    }
+                    return {
+                        "tool_calls": [call],
+                        "assistant_message": {
+                            "role": "assistant",
+                            "content": None,
+                            "tool_calls": [{
+                                "id": call["id"],
+                                "type": "function",
+                                "function": {
+                                    "name": call["name"],
+                                    "arguments": call["arguments"],
+                                },
+                            }],
+                        },
+                    }
+                return {
+                    "tool_calls": [],
+                    "content": "The MP4 video was generated and saved in the shared Assets collection.",
+                    "assistant_message": {
+                        "role": "assistant",
+                        "content": "The MP4 video was generated and saved in the shared Assets collection.",
+                    },
+                }
+
+        video_bytes = b"fake-mp4-binary"
+
+        async def fake_generate(api_key, prompt, **kwargs):
+            assert api_key == "decrypted-fal-key"
+            assert "electric bus" in prompt
+            assert kwargs["duration"] == 5
+            assert kwargs["resolution"] == "720p"
+            assert kwargs["aspect_ratio"] == "16:9"
+            return {
+                "model": "kling/v4/text-to-video",
+                "duration": 5,
+                "resolution": "720p",
+                "video": {
+                    "url": "https://v3b.fal.media/files/sample/generated.mp4",
+                    "content_type": "video/mp4",
+                    "file_name": "generated-video.mp4",
+                    "file_size": len(video_bytes),
+                },
+            }
+
+        async def fake_download(result):
+            assert result["video"]["url"].startswith("https://v3b.fal.media/")
+            return (
+                {"video": "[saved media asset: generated-video.mp4]"},
+                [{
+                    "name": "generated-video.mp4",
+                    "mime_type": "video/mp4",
+                    "data": video_bytes,
+                    "size_bytes": len(video_bytes),
+                }],
+            )
+
+        monkeypatch.setattr("app.orchestrator.decrypt_secret", lambda value: "decrypted-fal-key")
+        monkeypatch.setattr("app.orchestrator.generate_fal_video", fake_generate)
+        monkeypatch.setattr("app.orchestrator.download_mcp_media_assets", fake_download)
+        llm = VideoToolLLM()
+
+        async with sessions() as session:
+            session.add_all([agent, fal_provider])
+            await session.commit()
+            run = await AgentOrchestrator(llm).execute(
+                session,
+                RunCreate(agent_ids=["video-agent"]),
+            )
+            assert run.status == "completed"
+            assert "mp4 video was generated and saved" in run.result.lower()
+            assert any(
+                item["function"]["name"] == "generate_workspace_video"
+                for item in llm.tools
+            )
+
+            saved_asset = await session.scalar(select(WorkspaceAsset))
+            assert saved_asset is not None
+            assert saved_asset.name == "generated-video.mp4"
+            assert saved_asset.mime_type == "video/mp4"
+            assert saved_asset.data == video_bytes
+            assert saved_asset.agent_name == "Video producer"
+            assert saved_asset.integration_name == "fal.ai Kling 4.0"
+
+            action = await session.scalar(
+                select(AgentToolAction).where(
+                    AgentToolAction.operation_id == "generate_workspace_video"
+                )
+            )
+            assert action is not None
+            assert action.status == "executed"
+            assert action.integration_name == "fal.ai Kling 4.0"
+            assert "decrypted-fal-key" not in (action.arguments or {})
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
