@@ -396,6 +396,18 @@ class RunOut(BaseModel):
 
 
 
+class IntegrationCredentialUpdate(BaseModel):
+    auth_type: Literal["bearer", "api_key"]
+    credential: str = Field(min_length=1, max_length=4096)
+    credential_header: str = Field(default="Authorization", min_length=1, max_length=120)
+    credential_prefix: str = Field(default="Bearer ", max_length=80)
+
+    @field_validator("credential")
+    @classmethod
+    def credential_not_blank(cls, value: str) -> str:
+        return _clean_text(value, "Credential", 1)
+
+
 class IntegrationCreate(BaseModel):
     name: str = Field(min_length=2, max_length=120)
     base_url: str = Field(min_length=8, max_length=1000)
