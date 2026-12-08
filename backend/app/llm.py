@@ -161,11 +161,11 @@ def _reduced_context_budget_for_tpm(
     return reduced_budget
 
 
-TPM_RETRY_SYSTEM_PROMPT_CHARS = 4_000
-TPM_RETRY_TOOL_SCHEMA_CHARS = 12_000
-TPM_RETRY_TOOL_HISTORY_CHARS = 8_000
-TPM_RETRY_TOOL_RESULT_CHARS = 1_800
-TPM_RETRY_MAX_OUTPUT_TOKENS = 768
+TPM_RETRY_SYSTEM_PROMPT_CHARS = 2_800
+TPM_RETRY_TOOL_SCHEMA_CHARS = 8_000
+TPM_RETRY_TOOL_HISTORY_CHARS = 4_000
+TPM_RETRY_TOOL_RESULT_CHARS = 1_200
+TPM_RETRY_MAX_OUTPUT_TOKENS = 512
 TPM_RETRY_TRUNCATION_MARKER = "\n...[truncated to fit the provider TPM budget]"
 
 
@@ -174,9 +174,9 @@ def _compact_system_content(agent: Agent) -> str:
     authored_prompt = str(agent.system_prompt or "")
     if len(authored_prompt) > 2_600:
         authored_prompt = (
-            authored_prompt[:1_900]
+            authored_prompt[:1_100]
             + "\n...[middle of agent instructions omitted for TPM retry]...\n"
-            + authored_prompt[-500:]
+            + authored_prompt[-350:]
         )
     identity = (
         f"Assigned specialist role: {agent.role}\n"
@@ -265,20 +265,24 @@ def _compact_tool_definitions(
         description = str(function.get("description") or "")
         searchable = f"{name} {description}".lower()
         score = sum(1 for word in prompt_words if word in searchable)
-        if name in used_names:
+        if name == recent_used_name:
             score += 10_000
+        elif name in used_names:
+            score += 1_000
         scored.append((score, index, tool))
 
-    selected_indices: set[int] = {
-        index
-        for _, index, tool in scored
-        if str((tool.get("function") or {}).get("name") or "") in used_names
-    }
-    selected_size = 2 + sum(
-        len(json.dumps(tool, ensure_ascii=False, default=str)) + 1
-        for _, index, tool in scored
-        if index in selected_indices
-    )
+    recent_used_name = None
+    for message in reversed(tool_history or []):
+        if message.get("role") != "assistant":
+            continue
+        calls = message.get("tool_calls") or []
+        if calls:
+            recent_function = calls[-1].get("function") or {}
+            recent_used_name = str(recent_function.get("name") or "").strip()
+            break
+
+    selected_indices: set[int] = set()
+    selected_size = 2
     for score, index, tool in sorted(scored, key=lambda item: (-item[0], item[1])):
         if index in selected_indices:
             continue

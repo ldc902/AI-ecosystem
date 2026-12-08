@@ -887,7 +887,7 @@ def test_tool_completion_compacts_system_tools_and_history_after_repeated_tpm_re
     )
     assert "operation" in github_schema["properties"]
     assert github_schema["required"] == ["operation"]
-    assert calls[2]["max_tokens"] == 768
+    assert calls[2]["max_tokens"] == 512
     assert len(history[1]["content"]) > len(calls[2]["messages"][3]["content"])
 
 
