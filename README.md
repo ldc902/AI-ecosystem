@@ -14,6 +14,25 @@ A self-hosted multi-agent workspace for configuring model providers, agent panel
 
 4. Open http://localhost:8080.
 
+
+## Connect external APIs and agent tools
+
+The **Integrations & tools** workspace supports importing OpenAPI 3.x JSON documents as external service connectors. This gives each agent a permission-controlled set of callable API operations during its own workflow step. It can be used with services that publish OpenAPI specifications, including email delivery, image/video generation, Git hosting, project management, storage, and other HTTP APIs.
+
+1. Open **Integrations & tools**.
+2. Add a service name, its API base URL, an OpenAPI 3.x JSON document, and its authentication credential. The first release supports no-auth, bearer-token, and API-key-header authentication. Credentials are encrypted using `ENCRYPTION_KEY`; do not put secrets in the OpenAPI document itself.
+3. Enable the integration for each agent that should use it. The agent receives only the operations granted to it.
+4. Read operations can be called during an agent run. To expose POST, PUT, PATCH, and DELETE operations, enable **Allow write operations** for that agent. Write calls are queued in **Pending write actions** and do not execute until a workspace administrator approves them.
+5. The run trace records the operation, arguments, status, and result. Tool calls are limited to 12 per agent step and each response is bounded to 48 KB.
+
+External integrations must use HTTPS by default. **Allow private-network destinations** is an explicit opt-in for trusted internal services; enabling it allows HTTP and private/local network addresses. Redirects are not followed. External API responses are treated as untrusted content, and credential-like fields are redacted before tool results are returned to agents.
+
+### Current connector scope
+
+This is the first executable integration layer: it imports OpenAPI 3.x and calls documented HTTP operations. It can connect to email, image, and video providers when those services expose suitable API operations and you supply their API credentials and specification. It does not yet provide automatic discovery/import of arbitrary vendors, OAuth consent flows, MCP server connections, authenticated visual browser/computer control, unrestricted local terminal access, a persistent coding sandbox, or automatic continuation of a workflow after a queued write action is approved. Those are separate capabilities to add on top of the connector and permission framework.
+
+Do not grant an agent write access to services or data it should not modify. Review each queued write action carefully before approving external emails, publishing, deletion, purchases, deployment, or other consequential operations.
+
 ## Enable automatic web research
 
 The first web-research adapter uses Tavily Search. It searches the web and returns extracted page content, titles, URLs, and estimated publication or update dates when detected, for agents to analyse.
