@@ -33,6 +33,8 @@ Side-effecting tools are only called when the current workflow query explicitly 
 
 The runtime uses public HTTPS endpoints, does not follow redirects, blocks local/private network destinations for remote MCP servers, limits the number and size of tool calls, redacts common secret-like response fields, and treats registry entries, tool descriptions, and returned content as untrusted data. The official Registry's publisher namespace verification does not verify ownership of a listed remote URL; registry membership is therefore discovery metadata, not a security endorsement. The registry currently documents remote Streamable HTTP servers and marks the registry as preview, so entries and availability can change.
 
+Modern MCP multi-round-trip responses that ask the client for more information are not treated as completed tool calls. The agent will not invent account credentials, personal information, or user consent; the blocked input requirement is surfaced as a limitation in the run.
+
 ### What can run without user setup
 
 This release can automatically use public, unauthenticated MCP services for tasks such as web research, reading public data, and other advertised remote tools. Services can support email delivery, image/video generation, software development, and project workflows where an appropriate MCP server and the required service account are already available to the runtime.
@@ -49,7 +51,7 @@ Product bundles are limited to 100 files, 300 KB per file, and 3 MB total. Paths
 
 Remote MCP tools can return binary image, video, or audio content, or signed HTTPS media URLs. The runtime extracts supported base64 media blocks and media-only download links from tool results, validates public DNS destinations, refuses redirects, does not forward service credentials to media hosts, applies per-call size and count limits, and saves the binary files in the shared workspace instead of placing large encoded blobs or temporary signed URLs into the model context. The Assets dashboard displays the media type, size, generating agent, and connected service, with image/video/audio previews and downloads. The API exposes `GET /api/v1/assets` and `GET /api/v1/assets/{id}/content`.
 
-Only media returned as binary content blocks is stored this way. A tool that returns only a remote URL or a text link is not automatically downloaded; URL-based asset import and arbitrary-provider-specific media adapters remain future work. The current asset store uses the application database and should be backed up with the database.
+Media returned as binary MCP content, signed HTTPS media URLs, and direct image/video/audio HTTP responses from existing OpenAPI connectors can be saved this way. URL downloads are limited to public HTTPS hosts, do not follow redirects, and never receive the original service credentials. Signed URLs are removed from the model-facing result after the import attempt. The current asset store uses the application database and should be backed up with the database.
 
 ### Remaining work toward a fully self-sufficient ecosystem
 
