@@ -1,13 +1,13 @@
-import { useCallback, useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useState, type FormEvent, type ReactNode, type DragEvent } from "react";
 import {
-  Activity, ArrowDown, ArrowDownRight, ArrowRight, ArrowUp, Bot, Boxes, Check, CheckCircle2,
+  Activity, ArrowDownRight, ArrowRight, Bot, Boxes, Check, CheckCircle2,
   ChevronRight, CircleHelp, Cpu, GitBranch, KeyRound, LayoutDashboard,
   LoaderCircle, LockKeyhole, Network, Plus, RefreshCw, Rocket, Server,
   Settings2, ShieldCheck, Sparkles, Trash2, Workflow, X, Zap, Eye, EyeOff, Copy
 } from "lucide-react";
-import { api, getAppKey, saveAppKey, type Agent, type Capabilities, type Metrics, type Provider, type Run } from "./api";
+import { api, getAppKey, saveAppKey, type Agent, type Metrics, type Provider, type Run } from "./api";
 
-type Tab = "overview" | "providers" | "agents" | "workspace" | "runs";
+type Tab = "overview" | "providers" | "workflow" | "runs";
 const emptyMetrics: Metrics = { providers: 0, configured_providers: 0, agents: 0, runs: 0 };
 
 function Status({ good, children }: { good: boolean; children: ReactNode }) {
@@ -141,7 +141,6 @@ function App() {
   const [agents, setAgents] = useState<Agent[]>([]);
   const [runs, setRuns] = useState<Run[]>([]);
   const [metrics, setMetrics] = useState<Metrics>(emptyMetrics);
-  const [capabilities, setCapabilities] = useState<Capabilities>({ web_search_configured: false, web_search_provider: "Tavily" });
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [appKey, setAppKey] = useState(getAppKey());
@@ -154,17 +153,16 @@ function App() {
     if (quiet) setRefreshing(true); else setLoading(true);
     setError("");
     try {
-      const [providerData, agentData, runData, metricData, capabilityData] = await Promise.all([
-        api.providers(), api.agents(), api.runs(), api.metrics(), api.capabilities()
+      const [providerData, agentData, runData, metricData] = await Promise.all([
+        api.providers(), api.agents(), api.runs(), api.metrics()
       ]);
-      setProviders(providerData); setAgents(agentData); setRuns(runData); setMetrics(metricData); setCapabilities(capabilityData);
+      setProviders(providerData); setAgents(agentData); setRuns(runData); setMetrics(metricData);
     } catch (loadError) {
       setError(loadError instanceof Error ? loadError.message : "Unable to reach the API.");
     } finally { setLoading(false); setRefreshing(false); }
   }, []);
 
   useEffect(() => { void load(); }, [load]);
-  const activeAgents = useMemo(() => agents.filter(agent => agent.enabled), [agents]);
   const configuredProviders = useMemo(() => providers.filter(provider => provider.enabled && (provider.has_api_key || provider.provider_type === "ollama")), [providers]);
 
   const saveKey = async (event: FormEvent) => {
@@ -201,15 +199,14 @@ function App() {
   const saveAgent = async (agent: Agent) => {
     await api.updateAgent(agent.id, { enabled: !agent.enabled }); await load(true);
   };
-  const removeAgent = async (id: string) => {
-    if (!window.confirm("Delete this agent? Existing run history will remain.")) return;
-    await api.deleteAgent(id); await load(true); flash("Agent deleted.");
+  const removeAgent = async (id: string): Promise<boolean> => {
+    if (!window.confirm("Delete this agent? Existing run history will remain.")) return false;
+    await api.deleteAgent(id); await load(true); flash("Agent deleted."); return true;
   };
   const nav = [
     { id: "overview" as const, label: "Overview", icon: LayoutDashboard },
     { id: "providers" as const, label: "Providers", icon: Boxes, count: providers.length },
-    { id: "agents" as const, label: "Agents", icon: Bot, count: agents.length },
-    { id: "workspace" as const, label: "Workspace", icon: Workflow },
+    { id: "workflow" as const, label: "Agent workflow", icon: Workflow, count: agents.length },
     { id: "runs" as const, label: "Run history", icon: Activity }
   ];
 
@@ -243,8 +240,7 @@ function App() {
         {loading ? <div className="loading-state"><LoaderCircle className="spin" size={25} /><span>Connecting to your AI workspace…</span></div> : <>
           {tab === "overview" && <Overview metrics={metrics} providers={providers} agents={agents} runs={runs} onNavigate={setTab} />}
           {tab === "providers" && <ProvidersPage providers={providers} onSave={saveProvider} onDelete={deleteProvider} onCreated={async () => { await load(true); flash("Provider added."); }} />}
-          {tab === "agents" && <AgentsPage agents={agents} providers={providers} onSaveKey={saveProviderKey} onCreated={async () => { await load(true); flash("Agent created."); }} onToggle={saveAgent} onDelete={removeAgent} />}
-          {tab === "workspace" && <WorkspacePage agents={activeAgents} providers={configuredProviders} webSearchConfigured={capabilities.web_search_configured} onRun={async body => { const created = await api.run(body); await load(true); setTab("runs"); flash("Run " + created.status + "."); }} />}
+          {tab === "workflow" && <WorkflowPage agents={agents} providers={providers} onSaveKey={saveProviderKey} onChanged={async () => { await load(true); flash("Agent saved."); }} onToggle={saveAgent} onDelete={removeAgent} onRun={async body => { const created = await api.run(body); await load(true); setTab("runs"); flash("Workflow " + created.status + "."); }} />}
           {tab === "runs" && <RunsPage runs={runs} />}
         </>}
       </div>
@@ -258,7 +254,7 @@ function Overview({ metrics, providers, agents, runs, onNavigate }: {
 }) {
   const ready = providers.filter(provider => provider.enabled && (provider.has_api_key || provider.provider_type === "ollama"));
   return <>
-    <PageTitle eyebrow="SYSTEM OVERVIEW" title="Your AI network" description="A connected workspace for models, agents, and collaborative execution." action={<button className="button button-primary" onClick={() => onNavigate("workspace")}><Sparkles size={16} /> New run <ArrowRight size={15} /></button>} />
+    <PageTitle eyebrow="SYSTEM OVERVIEW" title="Your AI network" description="A connected workspace for models, agents, and collaborative execution." action={<button className="button button-primary" onClick={() => onNavigate("workflow")}><Sparkles size={16} /> New run <ArrowRight size={15} /></button>} />
     <div className="stat-grid">
       <StatCard label="Provider connections" value={ready.length + " / " + metrics.providers} helper="Configured and enabled" icon={<Boxes size={18} />} />
       <StatCard label="Active agents" value={agents.filter(agent => agent.enabled).length} helper={agents.length + " defined in your workspace"} icon={<Bot size={18} />} />
@@ -274,7 +270,7 @@ function Overview({ metrics, providers, agents, runs, onNavigate }: {
           <div className="topology-nodes">{(ready.length ? ready.slice(0, 4) : providers.slice(0, 4)).map(provider => <div className="topology-node" key={provider.id}><span className="node-dot" /><strong>{provider.name}</strong><small>{provider.provider_type}</small></div>)}</div>
           <div className="topology-caption"><GitBranch size={14} /> Provider adapters · Model routing · Shared execution traces</div>
         </div>
-        <div className="panel-bottom-link"><span>Agent network</span><strong>{agents.filter(agent => agent.enabled).length} active specialists</strong><button className="text-button" onClick={() => onNavigate("agents")}>Manage agents <ArrowRight size={14} /></button></div>
+        <div className="panel-bottom-link"><span>Agent network</span><strong>{agents.filter(agent => agent.enabled).length} active specialists</strong><button className="text-button" onClick={() => onNavigate("workflow")}>Manage agents <ArrowRight size={14} /></button></div>
       </section>
       <section className="panel activity-panel">
         <div className="panel-heading"><div><div className="eyebrow">RECENT ACTIVITY</div><h2>Latest runs</h2></div><button className="text-button" onClick={() => onNavigate("runs")}>View all <ArrowRight size={14} /></button></div>
