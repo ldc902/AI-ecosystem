@@ -516,8 +516,8 @@ class AgentOrchestrator:
                             "name": "create_or_update_workspace_product",
                             "description": (
                                 "Create or revise a durable project in the internal product workspace. "
-                                "Use this to build websites, applications, scripts, product prototypes, source code, "
-                                "documentation, and project files without requiring GitHub or any external account. "
+                                "Use this to build websites, web pages, mobile apps, games, dashboards, APIs, scripts, "
+                                "product prototypes, source code, documentation and project files without requiring GitHub or an external account. "
                                 "Provide complete file contents as a path-to-text object. On revision, provide only changed "
                                 "files and optionally delete_paths; files are merged unless replace_all is true. "
                                 "Use only when the current query asks you to create or modify a product/project."
