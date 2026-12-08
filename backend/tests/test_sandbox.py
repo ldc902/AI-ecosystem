@@ -180,3 +180,61 @@ def test_compose_sandbox_is_networkless_and_drops_host_privileges():
     assert "sandbox_jobs:/jobs" in sandbox_section
     assert "mem_limit:" in sandbox_section
     assert "pids_limit:" in sandbox_section
+
+
+
+@pytest.mark.parametrize(
+    "mutation",
+    ["wrong_job", "wrong_action", "unsupported_status", "oversized_log"],
+)
+def test_backend_rejects_untrusted_sandbox_result_metadata(tmp_path, monkeypatch, mutation):
+    async def scenario():
+        inbox = tmp_path / "inbox"
+        outbox = tmp_path / "outbox"
+        inbox.mkdir()
+        outbox.mkdir()
+        monkeypatch.setattr("app.sandbox.settings.sandbox_enabled", True)
+        monkeypatch.setattr("app.sandbox.settings.sandbox_jobs_path", str(tmp_path))
+        monkeypatch.setattr("app.sandbox.settings.sandbox_timeout_seconds", 1)
+
+        async def fake_worker():
+            for _ in range(100):
+                jobs = list(inbox.glob("*.json"))
+                if jobs:
+                    request = json.loads(jobs[0].read_text(encoding="utf-8"))
+                    result = {
+                        "job_id": request["id"],
+                        "action": request["action"],
+                        "status": "passed",
+                        "exit_code": 0,
+                        "stdout": "ok",
+                        "stderr": "",
+                        "duration_ms": 1,
+                    }
+                    if mutation == "wrong_job":
+                        result["job_id"] = "wrong-id"
+                    elif mutation == "wrong_action":
+                        result["action"] = "python_run"
+                    elif mutation == "unsupported_status":
+                        result["status"] = "unknown"
+                    elif mutation == "oversized_log":
+                        result["stdout"] = "x" * 48_001
+                    (outbox / (request["id"] + ".json")).write_text(
+                        json.dumps(result),
+                        encoding="utf-8",
+                    )
+                    return
+                await asyncio.sleep(0.02)
+            raise AssertionError("Backend did not enqueue a sandbox job.")
+
+        worker = asyncio.create_task(fake_worker())
+        with pytest.raises(RuntimeError):
+            await run_product_sandbox(
+                {"main.py": "print('hello')"},
+                "python_compile",
+            )
+        await worker
+        assert list(inbox.iterdir()) == []
+        assert list(outbox.iterdir()) == []
+
+    asyncio.run(scenario())
