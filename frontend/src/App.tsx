@@ -2847,14 +2847,15 @@ function IntegrationsPage ({
   const saveAccess = async (
     integration: IntegrationConnection,
     agent: Agent,
-    enabled: boolean,
+    allowedOperations: string[],
     allowWrite: boolean
   ) => {
+    const enabled = allowedOperations.length > 0
     setBusyAccess(integration.id + ':' + agent.id)
     setError('')
     try {
       await api.setIntegrationAccess(integration.id, agent.id, {
-        allowed_operations: enabled ? ['*'] : [],
+        allowed_operations: allowedOperations,
         allow_write: enabled && allowWrite,
         require_approval: true,
         enabled
@@ -3028,6 +3029,9 @@ function IntegrationsPage ({
                   {agents.length ? agents.map(agent => {
                     const access = integration.accesses.find(item => item.agent_id === agent.id)
                     const enabled = !!access?.enabled && access.allowed_operations.length > 0
+                    const selectedOperations = access?.allowed_operations.includes('*')
+                      ? integration.operation_ids
+                      : access?.allowed_operations ?? []
                     const busy = busyAccess === integration.id + ':' + agent.id
                     return (
                       <div className='integration-agent-access' key={agent.id}>
@@ -3037,7 +3041,12 @@ function IntegrationsPage ({
                               type='checkbox'
                               checked={enabled}
                               disabled={busy}
-                              onChange={event => void saveAccess(integration, agent, event.target.checked, access?.allow_write ?? false)}
+                              onChange={event => void saveAccess(
+                                integration,
+                                agent,
+                                event.target.checked ? ['*'] : [],
+                                access?.allow_write ?? false
+                              )}
                             />
                             <span>{agent.name}</span>
                           </label>
@@ -3048,11 +3057,46 @@ function IntegrationsPage ({
                             type='checkbox'
                             checked={!!access?.allow_write}
                             disabled={!enabled || busy}
-                            onChange={event => void saveAccess(integration, agent, true, event.target.checked)}
+                            onChange={event => void saveAccess(
+                              integration,
+                              agent,
+                              access?.allowed_operations ?? [],
+                              event.target.checked
+                            )}
                           />
                           Allow write operations
                         </label>
                         {busy && <LoaderCircle className='spin' size={13} />}
+                        {enabled && (
+                          <details className='integration-agent-operations'>
+                            <summary>
+                              Choose operations ({selectedOperations.length}/{integration.operation_ids.length})
+                            </summary>
+                            <div className='integration-operation-checks'>
+                              {integration.operation_ids.map(operation => (
+                                <label key={operation}>
+                                  <input
+                                    type='checkbox'
+                                    checked={selectedOperations.includes(operation)}
+                                    disabled={busy}
+                                    onChange={event => {
+                                      const next = event.target.checked
+                                        ? [...selectedOperations, operation]
+                                        : selectedOperations.filter(item => item !== operation)
+                                      void saveAccess(
+                                        integration,
+                                        agent,
+                                        next,
+                                        access?.allow_write ?? false
+                                      )
+                                    }}
+                                  />
+                                  <code>{operation}</code>
+                                </label>
+                              ))}
+                            </div>
+                          </details>
+                        )}
                       </div>
                     )
                   }) : <small>Create an agent before granting integration access.</small>}
