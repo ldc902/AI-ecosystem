@@ -334,4 +334,5 @@ def test_media_url_import_ignores_redirects_and_oversized_downloads(monkeypatch)
         "https://cdn.example.com/redirect.png",
         "https://cdn.example.com/too-large.mp4",
     ]
-    assert result["image_url"].endswith("redirect.png")
+    assert "https://cdn.example.com/redirect.png" not in result["image_url"]
+    assert "omitted after bounded import attempt" in result["image_url"]
