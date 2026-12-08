@@ -60,6 +60,36 @@ def test_agent_research_profile_has_independent_defaults_and_limits():
     assert customized.research_instructions.startswith("Prioritize")
 
 
+def test_agent_output_token_budget_has_a_default_and_can_be_customized():
+    default_agent = AgentCreate(
+        name="Analyst",
+        role="Research",
+        model="openai/gpt-4.1-mini",
+        system_prompt="You are a careful analyst.",
+    )
+    customized_agent = AgentCreate(
+        name="Long-form analyst",
+        role="Research",
+        model="openai/gpt-4.1-mini",
+        system_prompt="You are a careful analyst.",
+        max_tokens=3072,
+    )
+    assert default_agent.max_tokens == 1200
+    assert customized_agent.max_tokens == 3072
+    assert AgentUpdate(max_tokens=2048).max_tokens == 2048
+
+    with pytest.raises(ValidationError):
+        AgentCreate(
+            name="Analyst",
+            role="Research",
+            model="openai/gpt-4.1-mini",
+            system_prompt="You are a careful analyst.",
+            max_tokens=127,
+        )
+    with pytest.raises(ValidationError):
+        AgentUpdate(max_tokens=4097)
+
+
 def test_agent_research_search_budget_is_bounded():
     with pytest.raises(ValidationError):
         AgentCreate(
