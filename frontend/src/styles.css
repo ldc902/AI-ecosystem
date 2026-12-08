@@ -864,3 +864,45 @@ input::placeholder, textarea::placeholder { color: #586881; }
   .workflow-create-button { width: 100%; }
   .workflow-library-list { grid-template-columns: 1fr; }
 }
+
+
+/* Per-agent node zoom controls. */
+.workflow-node-zoom {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+  padding: 3px;
+  border: 1px solid rgba(137,158,199,.17);
+  border-radius: 7px;
+  background: rgba(5,12,23,.55);
+}
+.workflow-node-zoom > span {
+  min-width: 35px;
+  color: #aab9d6;
+  font: 9px "DM Mono", monospace;
+  text-align: center;
+}
+.workflow-zoom-button {
+  width: 25px;
+  height: 25px;
+  display: inline-grid;
+  place-items: center;
+  padding: 0;
+  color: #bdcaff;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: transparent;
+  cursor: pointer;
+}
+.workflow-zoom-button:hover:not(:disabled) {
+  color: #fff;
+  border-color: rgba(132,159,237,.28);
+  background: rgba(102,130,216,.18);
+}
+.workflow-zoom-button:disabled { opacity: .32; cursor: not-allowed; }
+@media (max-width: 760px) {
+  .workflow-node-zoom { gap: 2px; }
+  .workflow-zoom-button { width: 23px; height: 23px; }
+}
