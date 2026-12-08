@@ -234,8 +234,7 @@ class AgentOrchestrator:
         )
 
         # Stop explicit GitHub write requests before any agent/model turn when OAuth is missing.
-        # The notification is shown in the UI, and the run stays pending until the user signs in
-        # and retries the task. This prevents the LLM from returning a misleading credential refusal.
+        # An explicitly requested public read may still run as a deterministic, anonymous pre-check.
         if not github_remote_write_enabled:
             original_user_text = "\n".join(
                 part for part in (
@@ -250,6 +249,8 @@ class AgentOrchestrator:
                 re.IGNORECASE,
             )
             if github_url_match:
+                repository_name = github_url_match.group(2).removesuffix(".git").rstrip(".,;:!?)]}")
+                public_repository = github_url_match.group(1) + "/" + repository_name
                 github_write_requested = any(
                     github_write_matches_task(original_user_text, operation)
                     for operation in (
@@ -258,6 +259,84 @@ class AgentOrchestrator:
                     )
                 )
                 if github_write_requested:
+                    public_read_summary: dict | None = None
+                    if github_read_matches_task(
+                        original_user_text, "inspect_repository", public_repository
+                    ):
+                        try:
+                            public_repository_info = await inspect_github_repository(
+                                None, public_repository
+                            )
+                            matching_products = list((await session.scalars(
+                                select(WorkspaceProduct).where(
+                                    WorkspaceProduct.git_remote_repository == public_repository
+                                )
+                            )).all())
+                            public_read_summary = {
+                                "repository": public_repository_info.get("repository") or public_repository,
+                                "url": public_repository_info.get("html_url"),
+                                "public": not bool(public_repository_info.get("private")),
+                                "archived": bool(public_repository_info.get("archived")),
+                                "default_branch": public_repository_info.get("default_branch"),
+                                "description": public_repository_info.get("description"),
+                                "size_kb": public_repository_info.get("size_kb"),
+                                "matching_workspace_products": [
+                                    {
+                                        "product_id": item.id,
+                                        "name": item.name,
+                                        "tracked_branch": item.git_remote_branch,
+                                        "auto_push_enabled": bool(item.git_auto_push_enabled),
+                                    }
+                                    for item in matching_products[:10]
+                                ],
+                                "write_credential_available": False,
+                            }
+                            session.add(AgentToolAction(
+                                id=str(uuid4()),
+                                run_id=run.id,
+                                agent_id=agents[0].id if agents else None,
+                                agent_name=agents[0].name if agents else "GitHub pre-check",
+                                integration_id="github-native-git",
+                                integration_name="GitHub remote repository operations",
+                                tool_name="github_repository_operation",
+                                operation_id="inspect_repository",
+                                http_method="INTERNAL",
+                                path=f"/repos/{public_repository}",
+                                arguments={
+                                    "operation": "inspect_repository",
+                                    "repository": public_repository,
+                                    "product_id": None,
+                                },
+                                status="executed",
+                                result=json.dumps(public_read_summary, ensure_ascii=False, default=str)[:12_000],
+                                completed_at=datetime.now(timezone.utc),
+                            ))
+                            await session.flush()
+                        except Exception as preflight_error:
+                            preflight_message = str(preflight_error)[:500]
+                            session.add(AgentToolAction(
+                                id=str(uuid4()),
+                                run_id=run.id,
+                                agent_id=agents[0].id if agents else None,
+                                agent_name=agents[0].name if agents else "GitHub pre-check",
+                                integration_id="github-native-git",
+                                integration_name="GitHub remote repository operations",
+                                tool_name="github_repository_operation",
+                                operation_id="inspect_repository",
+                                http_method="INTERNAL",
+                                path=f"/repos/{public_repository}",
+                                arguments={
+                                    "operation": "inspect_repository",
+                                    "repository": public_repository,
+                                    "product_id": None,
+                                },
+                                status="failed",
+                                result=json.dumps({"error": preflight_message}, ensure_ascii=False),
+                                error=preflight_message,
+                                completed_at=datetime.now(timezone.utc),
+                            ))
+                            await session.flush()
+
                     existing_notification = await session.scalar(
                         select(ServiceNotification).where(
                             ServiceNotification.service == "github",
@@ -279,9 +358,16 @@ class AgentOrchestrator:
                             login_path="/api/v1/auth/github/start",
                         ))
                     run.status = "waiting_for_auth"
+                    read_note = ""
+                    if public_read_summary:
+                        read_note = (
+                            f" The public repository {public_repository} was checked anonymously; "
+                            f"its default branch is {public_read_summary.get('default_branch') or 'not reported'}."
+                        )
                     run.result = (
-                        "I have paused this task before starting the agent because GitHub sign-in is required. "
-                        "Click the Sign in to GitHub button in the notification, approve access on GitHub, "
+                        "The agent is paused before its first model response because GitHub sign-in is required."
+                        + read_note
+                        + " Click the Sign in to GitHub button in the notification, approve access on GitHub, "
                         "then run the same task again. No repository changes have been made."
                     )
                     run.completed_at = datetime.now(timezone.utc)
