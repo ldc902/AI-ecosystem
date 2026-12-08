@@ -185,6 +185,31 @@ def mcp_write_matches_task(query: str, operation: dict[str, Any]) -> bool:
     if not any(re.search(r"\b" + re.escape(verb) + r"\b", task) for verb in action_verbs):
         return False
 
+    action_groups = {
+        "create": {"create", "make", "build", "develop", "generate", "produce", "draft", "compose", "render", "write"},
+        "send": {"send", "transmit", "deliver"},
+        "modify": {"update", "edit", "modify", "change", "revise"},
+        "delete": {"delete", "remove", "destroy", "revoke"},
+        "publish": {"publish", "deploy", "release", "launch", "post"},
+        "upload": {"upload", "attach", "import"},
+        "purchase": {"purchase", "buy", "order", "pay", "checkout"},
+        "schedule": {"schedule", "book", "reserve"},
+        "share": {"share", "invite", "grant"},
+        "execute": {"run", "execute", "trigger"},
+        "commit": {"commit", "push"},
+        "add": {"add", "insert"},
+    }
+    task_actions = {
+        group for group, verbs in action_groups.items()
+        if any(re.search(r"\\b" + re.escape(verb) + r"\\b", task) for verb in verbs)
+    }
+    tool_actions = {
+        group for group, verbs in action_groups.items()
+        if any(re.search(r"\\b" + re.escape(verb) + r"\\b", capability) for verb in verbs)
+    }
+    if not task_actions or not (task_actions & tool_actions):
+        return False
+
     # High-confidence capability families catch common variations without
     # treating a shared generic verb ("create", "send") as authorization.
     groups = (
