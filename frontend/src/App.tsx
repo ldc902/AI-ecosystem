@@ -2239,9 +2239,10 @@ function WorkflowPage ({
             </div>
           </div>
           <p className='panel-description'>
-            Arrange the boxes freely. Drag a right-side output dot to any box's
-            left-side input dot to draw an arrow. Every box can send, receive,
-            or merge answer + context.
+            Arrange the boxes freely. Drag from either connection dot on one box
+            to either dot on another. The box you start from is the source; the
+            box you drop onto is the target. Every box can send and receive
+            answer + context.
           </p>
           {canvasError && (
             <div className='alert alert-warning'>
