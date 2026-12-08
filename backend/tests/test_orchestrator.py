@@ -553,3 +553,58 @@ def test_workflow_rejects_cycles_in_manual_arrows():
         await engine.dispose()
 
     asyncio.run(scenario())
+
+
+
+def test_explicitly_empty_arrows_do_not_fall_back_to_the_old_chain():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        async with sessions() as session:
+            session.add_all(_create_agents())
+            await session.commit()
+            try:
+                await AgentOrchestrator(StubLLM()).execute(
+                    session,
+                    RunCreate(
+                        agent_ids=["question-1", "agent-1"],
+                        connections=[],
+                    ),
+                )
+            except ValueError as exc:
+                assert "Every specialist must be connected" in str(exc)
+            else:
+                raise AssertionError("Explicitly unconnected boxes must not be auto-linked.")
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_specialist_arrow_cannot_target_the_question_source():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        async with sessions() as session:
+            session.add_all(_create_agents())
+            await session.commit()
+            try:
+                await AgentOrchestrator(StubLLM()).execute(
+                    session,
+                    RunCreate(
+                        agent_ids=["question-1", "agent-1"],
+                        connections=[
+                            WorkflowConnection(source_id="agent-1", target_id="question-1")
+                        ],
+                    ),
+                )
+            except ValueError as exc:
+                assert "cannot receive an incoming arrow" in str(exc)
+            else:
+                raise AssertionError("The question source must not be an arrow target.")
+        await engine.dispose()
+
+    asyncio.run(scenario())
