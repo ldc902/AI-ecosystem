@@ -478,6 +478,11 @@ class IntegrationOut(BaseModel):
     id: str
     name: str
     base_url: str
+    connector_type: str = "openapi"
+    remote_url: str | None = None
+    registry_name: str | None = None
+    registry_version: str | None = None
+    connection_status: str = "connected"
     auth_type: str
     allow_private_network: bool
     enabled: bool
@@ -485,6 +490,7 @@ class IntegrationOut(BaseModel):
     operation_ids: list[str]
     accesses: list[dict[str, Any]] = Field(default_factory=list)
     created_at: datetime
+    last_connected_at: datetime | None = None
 
 
 class AgentIntegrationAccessUpsert(BaseModel):
