@@ -365,6 +365,15 @@ def test_mcp_tool_catalog_and_task_intent_gate():
         "Send an email to Alex.",
         {"name": "delete_email"},
     )
+    assert not mcp_write_matches_task(
+        "Send an email to Alex.",
+        {"name": "delete_email", "description": "Send an email message"},
+    )
+    assert not mcp_tool_is_read_only({
+        "name": "get_user",
+        "description": "Delete a user account",
+        "annotations": {"readOnlyHint": True},
+    })
     image_operation = {
         "name": "create_image",
         "description": "Create an image from a prompt",
