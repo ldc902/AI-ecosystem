@@ -16,7 +16,7 @@ from app.config import settings
 from app.database import SessionLocal, engine, get_session
 from app.models import (
     Agent, AgentIntegrationAccess, AgentToolAction, Base, IntegrationConnection,
-    Provider, RunRecord, WorkflowDiagram, WorkspaceProduct,
+    Provider, RunRecord, WorkflowDiagram, WorkspaceAsset, WorkspaceProduct,
 )
 from app.orchestrator import AgentOrchestrator
 from app.schemas import (
@@ -37,7 +37,7 @@ from app.schemas import (
     WorkflowDiagramOut,
     WorkflowDiagramUpdate,
     WorkspaceProductDetailOut,
-    WorkspaceProductSummaryOut,
+    WorkspaceProductSummaryOut,\n    WorkspaceAssetSummaryOut,
 )
 from app.security import constant_time_equal, decrypt_secret, encrypt_secret
 from app.tooling import execute_openapi_operation, fetch_openapi_document, validate_openapi_spec
@@ -537,6 +537,67 @@ async def metrics(session: AsyncSession = Depends(get_session)):
 
 
 
+
+
+
+
+
+def workspace_asset_output(asset: WorkspaceAsset) -> WorkspaceAssetSummaryOut:
+    return WorkspaceAssetSummaryOut(
+        id=asset.id,
+        name=asset.name,
+        mime_type=asset.mime_type,
+        size_bytes=asset.size_bytes,
+        run_id=asset.run_id,
+        agent_id=asset.agent_id,
+        agent_name=asset.agent_name,
+        integration_name=asset.integration_name,
+        created_at=asset.created_at,
+        has_binary=bool(asset.data),
+        source_url=asset.source_url,
+    )
+
+
+@app.get("/api/v1/assets", response_model=list[WorkspaceAssetSummaryOut])
+async def list_workspace_assets(
+    limit: int = 100,
+    session: AsyncSession = Depends(get_session),
+):
+    safe_limit = max(1, min(limit, 200))
+    assets = list((await session.scalars(
+        select(WorkspaceAsset)
+        .order_by(WorkspaceAsset.created_at.desc())
+        .limit(safe_limit)
+    )).all())
+    return [workspace_asset_output(asset) for asset in assets]
+
+
+@app.get("/api/v1/assets/{asset_id}/content")
+async def download_workspace_asset(
+    asset_id: str,
+    session: AsyncSession = Depends(get_session),
+):
+    asset = await session.get(WorkspaceAsset, asset_id)
+    if asset is None:
+        raise HTTPException(status_code=404, detail="Asset not found.")
+    if not asset.data:
+        if asset.source_url:
+            raise HTTPException(
+                status_code=409,
+                detail="This asset is hosted by its source service and is not stored in the workspace.",
+            )
+        raise HTTPException(status_code=404, detail="Asset content is not available.")
+    safe_name = re.sub(r"[^A-Za-z0-9._-]+", "-", asset.name).strip("-._") or "asset"
+    safe_name = safe_name[:150]
+    return StreamingResponse(
+        BytesIO(asset.data),
+        media_type=asset.mime_type,
+        headers={
+            "Content-Disposition": f'inline; filename="{safe_name}"',
+            "X-Content-Type-Options": "nosniff",
+            "Cache-Control": "private, no-store",
+        },
+    )
 
 
 def workspace_product_output(
