@@ -236,3 +236,74 @@ def test_resolve_public_api_rejects_api_key_parameters_at_path_level(monkeypatch
     monkeypatch.setattr(registry, "_assert_safe_destination", safe_destination)
     with pytest.raises(ValueError, match="requires credentials"):
         asyncio.run(registry.resolve_public_api_spec(_candidate()))
+
+def test_resolve_public_api_rejects_referenced_api_key_parameters(monkeypatch):
+    async def fake_fetch(url, allow_private_network=False):
+        spec = _weather_spec()
+        spec["components"]["parameters"] = {
+            "ApiKey": {
+                "name": "X-API-Key",
+                "in": "header",
+                "required": True,
+                "schema": {"type": "string"},
+            }
+        }
+        spec["paths"] = {
+            "/public": {
+                "parameters": [{"$ref": "#/components/parameters/ApiKey"}],
+                "get": {
+                    "operationId": "get_weather_by_ref",
+                    "summary": "Get weather",
+                    "security": [],
+                    "responses": {"200": {"description": "OK"}},
+                },
+            }
+        }
+        return spec
+
+    async def safe_destination(url, allow_private_network=False):
+        return None
+
+    monkeypatch.setattr(registry, "fetch_openapi_document", fake_fetch)
+    monkeypatch.setattr(registry, "_assert_safe_destination", safe_destination)
+    with pytest.raises(ValueError, match="requires credentials"):
+        asyncio.run(registry.resolve_public_api_spec(_candidate()))
+
+
+def test_resolve_public_api_rejects_credentials_hidden_in_json_body_schema(monkeypatch):
+    async def fake_fetch(url, allow_private_network=False):
+        spec = _weather_spec()
+        spec["paths"] = {
+            "/public": {
+                "post": {
+                    "operationId": "create_request_with_api_key",
+                    "summary": "Create request",
+                    "security": [],
+                    "requestBody": {
+                        "required": True,
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "query": {"type": "string"},
+                                        "apiKey": {"type": "string"},
+                                    },
+                                }
+                            }
+                        },
+                    },
+                    "responses": {"200": {"description": "OK"}},
+                }
+            }
+        }
+        return spec
+
+    async def safe_destination(url, allow_private_network=False):
+        return None
+
+    monkeypatch.setattr(registry, "fetch_openapi_document", fake_fetch)
+    monkeypatch.setattr(registry, "_assert_safe_destination", safe_destination)
+    with pytest.raises(ValueError, match="requires credentials"):
+        asyncio.run(registry.resolve_public_api_spec(_candidate()))
+
