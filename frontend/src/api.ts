@@ -128,8 +128,8 @@ export const api = {
   deleteProvider: (id: string) => request<void>("/providers/" + id, { method: "DELETE" }),
   agents: () => request<Agent[]>("/agents"),
   workflowDiagram: () => request<WorkflowDiagram>("/workflow/diagram"),
-  saveWorkflowDiagram: (body: WorkflowDiagramUpdate) =>
-    request<WorkflowDiagram>("/workflow/diagram", { method: "PUT", body: JSON.stringify(body) }),
+  saveWorkflowDiagram: (body: WorkflowDiagramUpdate, keepalive = false) =>
+    request<WorkflowDiagram>("/workflow/diagram", { method: "PUT", body: JSON.stringify(body), keepalive }),
   createAgent: (body: Omit<Agent, "id" | "created_at">) =>
     request<Agent>("/agents", { method: "POST", body: JSON.stringify(body) }),
   updateAgent: (id: string, body: Partial<Agent>) =>
