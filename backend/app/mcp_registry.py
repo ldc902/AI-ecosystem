@@ -89,32 +89,49 @@ async def _registry_get(path: str, params: dict[str, Any] | None = None) -> dict
 
 
 async def search_mcp_registry(query: str, limit: int = MAX_REGISTRY_RESULTS) -> list[dict[str, Any]]:
-    """Search the official public MCP Registry by server-name substring."""
+    """Search the official Registry using one or more useful capability terms."""
     normalized = " ".join(str(query or "").split())[:120]
     if len(normalized) < 3:
         raise ValueError("MCP discovery searches must contain at least three characters.")
-    bounded_limit = max(1, min(limit, MAX_REGISTRY_RESULTS))
-    payload = await _registry_get(
-        "/v0.1/servers",
-        {"search": normalized, "version": "latest", "limit": bounded_limit},
-    )
-    entries = payload.get("servers") if isinstance(payload.get("servers"), list) else []
-    results: list[dict[str, Any]] = []
-    seen: set[str] = set()
-    for record in entries:
-        if not isinstance(record, dict):
-            continue
-        item = _clean_server_record(record)
-        if item is None or item["name"] in seen:
-            continue
-        if item["registry_status"] != "active" or not item["is_latest"]:
-            continue
-        seen.add(item["name"])
-        results.append(item)
-        if len(results) >= bounded_limit:
-            break
-    return results
 
+    stop_words = {
+        "create", "make", "build", "develop", "generate", "produce", "send",
+        "write", "upload", "publish", "deploy", "update", "edit", "delete",
+        "remove", "submit", "share", "schedule", "book", "purchase", "buy",
+        "transfer", "commit", "add", "set", "post", "run", "execute",
+        "use", "with", "from", "for", "the", "and", "that", "this",
+        "service", "services", "tool", "tools", "plugin", "plugins",
+        "server", "servers", "api", "apis", "mcp", "integration",
+    }
+    terms = []
+    for token in re.split(r"[\s,;/]+", normalized.lower()):
+        token = token.strip("._-")
+        if len(token) >= 3 and token not in stop_words and token not in terms:
+            terms.append(token)
+    search_terms = (terms or [normalized])[:4]
+    bounded_limit = max(1, min(limit, MAX_REGISTRY_RESULTS))
+
+    found: dict[str, dict[str, Any]] = {}
+    for term in search_terms:
+        payload = await _registry_get(
+            "/v0.1/servers",
+            {"search": term, "version": "latest", "limit": bounded_limit},
+        )
+        entries = payload.get("servers") if isinstance(payload.get("servers"), list) else []
+        for record in entries:
+            if not isinstance(record, dict):
+                continue
+            item = _clean_server_record(record)
+            if item is None or item["registry_status"] != "active" or not item["is_latest"]:
+                continue
+            found[item["name"]] = item
+
+    def relevance(item: dict[str, Any]) -> tuple[int, int, str]:
+        searchable = item["name"].lower() + " " + item["title"].lower()
+        matches = sum(1 for term in search_terms if term in searchable)
+        return (-matches, len(item["name"]), item["name"])
+
+    return sorted(found.values(), key=relevance)[:bounded_limit]
 
 async def get_mcp_registry_server(server_name: str) -> dict[str, Any]:
     """Fetch one exact server name at its latest published version."""
