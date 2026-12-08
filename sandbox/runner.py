@@ -260,7 +260,7 @@ async def _run_process(job: dict, uid: int, gid: int, timeout: int) -> dict:
             process.communicate(request),
             timeout=max(1, min(timeout, 45)) + 5,
         )
-        if len(stdout) > MAX_OUTPUT_BYTES + 2_000 or len(stderr) > 2_000:
+        if len(stdout) > (MAX_OUTPUT_BYTES * 2) + 4_000 or len(stderr) > 2_000:
             return {
                 "exit_code": process.returncode,
                 "status": "output_limit",
