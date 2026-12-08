@@ -1002,7 +1002,7 @@ def github_write_matches_task(query: str, operation: str) -> bool:
         "clone_repository": r"\bclone\b",
         "pull": r"\b(?:pull|fetch|sync)\b.{0,70}\b(?:github|remote|repository|repo|branch|changes|latest|updates|origin)\b|\b(?:github|remote|repository|repo|branch)\b.{0,70}\b(?:pull|fetch|sync)\b",
         "create_branch": r"\b(?:create|make|start)\b.{0,70}\bbranch\b",
-        "push": r"\bpush\b.{0,100}\b(?:github|remote|repository|repo|branch)\b|\b(?:github|remote|repository|repo|branch)\b.{0,100}\bpush\b",
+        "push": r"\b(?:push|commit|publish)\b.{0,100}\b(?:github|remote|repository|repo|branch|origin)\b|\b(?:github|remote|repository|repo|branch|origin)\b.{0,100}\b(?:push|commit|publish)\b",
         "create_pull_request": r"\b(?:create|open|submit|raise)\b.{0,50}\b(?:pull request|pr)\b|\b(?:pull request|pr)\b.{0,50}\b(?:create|open|submit|raise)\b",
         "merge_pull_request": r"\bmerge\b.{0,60}\b(?:pull request|pr)\b",
         "submit_review": r"\b(?:submit|post|leave|write|comment)\b.{0,50}\b(?:review|review comment|approval|request changes|pr|pull request)\b|\bapprove\b.{0,50}\b(?:pr|pull request)\b|\brequest changes\b.{0,50}\b(?:pr|pull request)\b",
@@ -1026,7 +1026,8 @@ def github_write_matches_task(query: str, operation: str) -> bool:
     )
     continuation_prefix = re.search(
         r"(?:^|[.!?;])\s*(?:please\s+)?$|"
-        r"\b(?:and then|then|also|next|after that)\s+(?:please\s+)?$",
+        r"\b(?:and then|then|also|next|after that)\s+(?:please\s+)?$|"
+        r"\b(?:please|kindly)\s+(?:make|create|add)\s+(?:a\s+)?$",
         before,
     )
     if not direct_prefix and not continuation_prefix:
