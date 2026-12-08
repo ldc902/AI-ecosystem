@@ -185,10 +185,10 @@ async def _assert_safe_destination(base_url: str, allow_private_network: bool) -
 
 
 def _redact_text(value: str) -> str:
-    value = re.sub(r"(?i)(Bearer\\s+)[A-Za-z0-9._~+/-]+=*", r"\\1[REDACTED]", value)
+    value = re.sub(r"(?i)(Bearer\s+)[A-Za-z0-9._~+/-]+=*", r"\1[REDACTED]", value)
     value = re.sub(
-        r"""(?i)(api[_-]?key|access[_-]?token|secret|password|authorization)(["']?\\s*[:=]\\s*["']?)[^\\s,"']+""",
-        r"\\1\\2[REDACTED]",
+        r"""(?i)(api[_-]?key|access[_-]?token|secret|password|authorization)(["']?\s*[:=]\s*["']?)[^\s,"']+""",
+        r"\1\2[REDACTED]",
         value,
     )
     return value[:MAX_RESPONSE_BYTES]
