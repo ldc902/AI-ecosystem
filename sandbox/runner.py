@@ -276,6 +276,13 @@ async def _handle_job(job_path: Path) -> None:
 async def main() -> None:
     for directory in (INBOX, PROCESSING, OUTBOX):
         directory.mkdir(parents=True, exist_ok=True)
+    # A worker restart kills its child processes; requeue any claimed jobs so
+    # the backend can receive a deterministic result instead of waiting forever.
+    for interrupted in PROCESSING.glob("*.json"):
+        try:
+            interrupted.replace(INBOX / interrupted.name)
+        except FileNotFoundError:
+            continue
     heartbeat = JOBS / "runner.heartbeat"
     active_jobs: set[asyncio.Task] = set()
     while True:
