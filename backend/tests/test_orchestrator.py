@@ -1170,3 +1170,122 @@ def test_agent_generates_mp4_video_with_saved_fal_key_and_persists_shared_asset(
 
     asyncio.run(scenario())
 
+def test_agent_sends_explicitly_requested_email_with_saved_resend_key(monkeypatch):
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        agent = Agent(
+            id="email-agent",
+            name="Communications agent",
+            role="Communications specialist",
+            query="Send an email to recipient@example.net confirming the project handoff.",
+            model="stub/test-model",
+            system_prompt="You are a communications specialist.",
+            web_research_enabled=False,
+            max_research_searches=1,
+            research_instructions="",
+        )
+        resend_provider = Provider(
+            id="resend-provider",
+            provider_type="resend",
+            name="Resend",
+            api_base="https://api.resend.com",
+            api_key_encrypted="encrypted-resend-key",
+            enabled=True,
+        )
+
+        class EmailToolLLM:
+            def __init__(self):
+                self.tools = []
+                self.turn = 0
+
+            async def complete_with_tools(self, **kwargs):
+                self.tools = kwargs["tools"]
+                if self.turn == 0:
+                    self.turn += 1
+                    call = {
+                        "id": "email-call-1",
+                        "name": "send_workspace_email",
+                        "arguments": json.dumps({
+                            "to": ["recipient@example.net"],
+                            "subject": "Project handoff confirmed",
+                            "text_body": "The project handoff is complete. The deliverables are ready for review.",
+                        }),
+                    }
+                    return {
+                        "tool_calls": [call],
+                        "assistant_message": {
+                            "role": "assistant",
+                            "content": None,
+                            "tool_calls": [{
+                                "id": call["id"],
+                                "type": "function",
+                                "function": {
+                                    "name": call["name"],
+                                    "arguments": call["arguments"],
+                                },
+                            }],
+                        },
+                    }
+                return {
+                    "tool_calls": [],
+                    "content": "Resend accepted the email and returned a message ID. Delivery has not been independently verified.",
+                    "assistant_message": {
+                        "role": "assistant",
+                        "content": "Resend accepted the email and returned a message ID. Delivery has not been independently verified.",
+                    },
+                }
+
+        async def fake_send(api_key, **kwargs):
+            assert api_key == "decrypted-resend-key"
+            assert kwargs["to"] == ["recipient@example.net"]
+            assert kwargs["subject"] == "Project handoff confirmed"
+            assert "handoff is complete" in kwargs["text_body"]
+            assert kwargs["idempotency_key"]
+            return {
+                "status": "accepted",
+                "id": "email_12345",
+                "from": "AI Ecosystem <agents@example.com>",
+                "to": ["recipient@example.net"],
+                "subject": "Project handoff confirmed",
+                "provider": "Resend",
+                "message": "Resend accepted the email request and returned a message ID.",
+            }
+
+        monkeypatch.setattr("app.orchestrator.decrypt_secret", lambda value: "decrypted-resend-key")
+        monkeypatch.setattr("app.orchestrator.send_resend_email", fake_send)
+        llm = EmailToolLLM()
+
+        async with sessions() as session:
+            session.add_all([agent, resend_provider])
+            await session.commit()
+            run = await AgentOrchestrator(llm).execute(
+                session,
+                RunCreate(agent_ids=["email-agent"]),
+            )
+            assert run.status == "completed"
+            assert "accepted the email" in run.result.lower()
+            assert any(
+                item["function"]["name"] == "send_workspace_email"
+                for item in llm.tools
+            )
+
+            action = await session.scalar(
+                select(AgentToolAction).where(
+                    AgentToolAction.operation_id == "send_workspace_email"
+                )
+            )
+            assert action is not None
+            assert action.status == "executed"
+            assert action.integration_name == "Resend email"
+            assert action.arguments["to"] == ["recipient@example.net"]
+            assert action.arguments["subject"] == "Project handoff confirmed"
+            assert "text_body" not in action.arguments
+            assert "decrypted-resend-key" not in json.dumps(action.arguments)
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
