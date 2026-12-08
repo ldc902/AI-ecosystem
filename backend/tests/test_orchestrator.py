@@ -2264,7 +2264,7 @@ def test_agent_can_commit_one_explicitly_named_github_file_without_product_grant
                             "operation": "commit_file",
                             "repository": "ldc902/ai-business-ecosystem",
                             "file_path": "README.md",
-                            "append_text": "## Test commit\\nCreated by the AI Ecosystem test.",
+                            "append_text": "## Test commit\nCreated by the AI Ecosystem test.",
                             "commit_message": "Test commit: update README.md",
                         }),
                     }
@@ -2324,7 +2324,7 @@ def test_agent_can_commit_one_explicitly_named_github_file_without_product_grant
             assert calls == [{
                 "repository": "ldc902/ai-business-ecosystem",
                 "path": "README.md",
-                "append_text": "## Test commit\\nCreated by the AI Ecosystem test.",
+                "append_text": "## Test commit\nCreated by the AI Ecosystem test.",
                 "commit_message": "Test commit: update README.md",
                 "run_id": run.id,
             }]
