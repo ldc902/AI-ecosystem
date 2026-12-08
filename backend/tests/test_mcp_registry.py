@@ -347,6 +347,16 @@ def test_mcp_tool_catalog_and_task_intent_gate():
     assert not mcp_tool_is_read_only(write_operation)
     assert mcp_write_matches_task("Send an email to alex@example.com with the report attached.", write_operation)
     assert not mcp_write_matches_task("Research email deliverability best practices.", write_operation)
+    delete_email_operation = {
+        "name": "delete_email",
+        "description": "Delete an email message",
+        "annotations": {},
+    }
+    assert not mcp_write_matches_task("Send an email to Alex.", delete_email_operation)
+    assert not mcp_write_matches_task(
+        "Delete an old email from the inbox.",
+        write_operation,
+    )
     image_operation = {
         "name": "create_image",
         "description": "Create an image from a prompt",
