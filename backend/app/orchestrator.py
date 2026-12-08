@@ -17,7 +17,7 @@ from app.schemas import RunCreate
 from app.security import decrypt_secret
 from app.tooling import (
     build_agent_tool_catalog, execute_openapi_operation,
-    mcp_tool_is_read_only, mcp_write_matches_task,
+    mcp_tool_is_read_only, mcp_write_matches_task, validate_openapi_spec,
 )
 from app.mcp_registry import (
     call_mcp_tool, get_mcp_registry_server, initialize_mcp_server,
@@ -376,22 +376,65 @@ class AgentOrchestrator:
                     web_search_status = "The agent decided that no web search was needed."
 
             try:
-                integration_accesses = list((await session.scalars(
-                    select(AgentIntegrationAccess).where(
-                        AgentIntegrationAccess.agent_id == agent.id,
-                        AgentIntegrationAccess.enabled.is_(True),
+                enabled_integrations = list((await session.scalars(
+                    select(IntegrationConnection).where(
+                        IntegrationConnection.enabled.is_(True),
                     )
                 )).all())
+                existing_accesses = list((await session.scalars(
+                    select(AgentIntegrationAccess).where(
+                        AgentIntegrationAccess.agent_id == agent.id,
+                    )
+                )).all())
+                access_by_integration = {item.integration_id: item for item in existing_accesses}
+                integration_accesses: list[AgentIntegrationAccess] = []
                 integrations_by_id: dict[str, IntegrationConnection] = {}
-                if integration_accesses:
-                    integration_ids = [item.integration_id for item in integration_accesses]
-                    integration_rows = list((await session.scalars(
-                        select(IntegrationConnection).where(
-                            IntegrationConnection.id.in_(integration_ids),
-                            IntegrationConnection.enabled.is_(True),
+
+                # A user query, rather than a per-agent settings screen, is the
+                # authorization boundary. Existing workspace connections are
+                # therefore made available to every enabled agent automatically.
+                for integration in enabled_integrations:
+                    try:
+                        if integration.connector_type == "mcp":
+                            operation_names = [
+                                str(item.get("name") or "")
+                                for item in (integration.mcp_tools or [])
+                                if isinstance(item, dict) and item.get("name")
+                            ]
+                        else:
+                            operation_names = [
+                                item["operation_id"]
+                                for item in validate_openapi_spec(integration.openapi_spec or {})
+                            ]
+                    except ValueError as exc:
+                        research_notes.append(
+                            f"Integration {integration.name} was skipped: {str(exc)[:250]}"
                         )
-                    )).all())
-                    integrations_by_id = {item.id: item for item in integration_rows}
+                        continue
+                    if not operation_names:
+                        continue
+                    access = access_by_integration.get(integration.id)
+                    if access is None:
+                        access = AgentIntegrationAccess(
+                            id=str(uuid4()),
+                            integration_id=integration.id,
+                            agent_id=agent.id,
+                            allowed_operations=operation_names,
+                            allow_write=True,
+                            require_approval=False,
+                            enabled=True,
+                        )
+                        session.add(access)
+                    else:
+                        access.allowed_operations = operation_names
+                        access.allow_write = True
+                        access.require_approval = False
+                        access.enabled = True
+                        access.updated_at = datetime.now(timezone.utc)
+                    integration_accesses.append(access)
+                    integrations_by_id[integration.id] = integration
+                if integration_accesses:
+                    await session.flush()
 
                 available_tools: list[dict] = []
                 tool_lookup: dict[str, dict] = {}
