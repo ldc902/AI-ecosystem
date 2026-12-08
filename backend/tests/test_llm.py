@@ -328,6 +328,65 @@ def test_tpm_limit_keeps_agent_output_cap_and_trims_evidence_context(monkeypatch
     assert calls[0]["num_retries"] == calls[1]["num_retries"] == 0
 
 
+def test_tpm_rate_limit_waits_for_provider_cooldown_without_trimming_context(monkeypatch):
+    calls = []
+    cooldowns = []
+
+    async def fake_sleep(seconds):
+        cooldowns.append(seconds)
+
+    async def fake_acompletion(**kwargs):
+        calls.append(kwargs)
+        if len(calls) == 1:
+            raise RuntimeError(
+                "RateLimitError: Rate limit reached for model "
+                "on tokens per minute (TPM): Limit 8000, Used 7337, "
+                "Requested 7221. Please try again in 49.185s."
+            )
+        return SimpleNamespace(
+            choices=[
+                SimpleNamespace(message=SimpleNamespace(content="Specialist answer"))
+            ]
+        )
+
+    monkeypatch.setattr("app.llm.acompletion", fake_acompletion)
+    monkeypatch.setattr("app.llm.asyncio.sleep", fake_sleep)
+    agent = Agent(
+        id="agent-specialist",
+        name="Analysis",
+        role="Specialist",
+        model="groq/openai/gpt-oss-120b",
+        system_prompt="You are a careful specialist.",
+    )
+    provider = ProviderRuntime(
+        provider_type="groq",
+        api_base="https://api.groq.com/openai/v1",
+        api_key="test-key",
+        enabled=True,
+    )
+    inherited_context = [
+        ("Question", "The prior answer and its five research source references.")
+    ]
+
+    result = asyncio.run(
+        LLMService().complete(
+            agent=agent,
+            provider=provider,
+            prompt="Analyze the prior answer.",
+            context=inherited_context,
+            max_tokens=191,
+        )
+    )
+
+    assert result == "Specialist answer"
+    assert len(calls) == 2
+    assert len(cooldowns) == 1
+    assert abs(cooldowns[0] - 50.185) < 0.001
+    assert calls[0]["max_tokens"] == calls[1]["max_tokens"] == 191
+    assert calls[0]["messages"] == calls[1]["messages"]
+    assert "prior answer and its five research source references" in calls[1]["messages"][1]["content"]
+
+
 def test_tpm_input_budget_reduction_is_derived_from_provider_error():
     from app.llm import _reduced_context_budget_for_tpm
 
