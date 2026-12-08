@@ -26,9 +26,6 @@ def upgrade() -> None:
         "agents",
         sa.Column("research_instructions", sa.Text(), nullable=False, server_default=""),
     )
-    op.alter_column("agents", "web_research_enabled", server_default=None)
-    op.alter_column("agents", "max_research_searches", server_default=None)
-    op.alter_column("agents", "research_instructions", server_default=None)
 
 
 def downgrade() -> None:
