@@ -15,6 +15,8 @@ MCP_LEGACY_PROTOCOLS = ("2025-11-25", "2025-06-18", "2025-03-26")
 MAX_REGISTRY_RESULTS = 10
 MAX_MCP_TOOLS = 40
 MAX_MCP_TOOL_SCHEMA_BYTES = 12_000
+MAX_MCP_RESPONSE_BYTES = 32_000_000
+MAX_MCP_MEDIA_BYTES = 24_000_000
 
 
 class MCPProtocolError(ValueError):
@@ -203,8 +205,8 @@ def resolve_remote_configuration(server: dict[str, Any]) -> tuple[str, dict[str,
 def _read_json_rpc_response(response: httpx.Response, request_id: int | str | None) -> dict[str, Any] | None:
     if response.status_code == 202 or not response.content:
         return None
-    if len(response.content) > MAX_RESPONSE_BYTES:
-        raise ValueError("MCP server response exceeded the 48 KB limit.")
+    if len(response.content) > MAX_MCP_RESPONSE_BYTES:
+        raise ValueError("MCP server response exceeded the 32 MB limit.")
 
     content_type = response.headers.get("content-type", "").lower()
     raw = response.text
@@ -594,6 +596,55 @@ async def initialize_mcp_server(
         return await _legacy_initialize_and_list(client, endpoint, safe_headers)
 
 
+def _redact_mcp_result(result: dict[str, Any]) -> dict[str, Any]:
+    """Redact text but preserve bounded image/video/audio payloads for workspace storage."""
+    safe: dict[str, Any] = {}
+    for key, value in result.items():
+        if key != "content" or not isinstance(value, list):
+            safe[key] = _redact_payload(value)
+            continue
+        blocks = []
+        for item in value[:80]:
+            if not isinstance(item, dict):
+                blocks.append(_redact_payload(item))
+                continue
+            block_type = str(item.get("type") or "")
+            mime_type = str(item.get("mimeType") or item.get("mime_type") or "").lower()
+            if block_type in {"image", "audio", "video"} and (
+                mime_type.startswith("image/")
+                or mime_type.startswith("video/")
+                or mime_type.startswith("audio/")
+            ):
+                data = item.get("data")
+                if isinstance(data, str) and len(data) <= MAX_MCP_RESPONSE_BYTES:
+                    block = _redact_payload({key: value for key, value in item.items() if key != "data"})
+                    block["data"] = data
+                    blocks.append(block)
+                    continue
+            if block_type in {"resource", "embeddedResource"}:
+                resource = item.get("resource")
+                if isinstance(resource, dict):
+                    resource_mime = str(resource.get("mimeType") or "").lower()
+                    binary = resource.get("blob") or resource.get("data")
+                    if (
+                        resource_mime.startswith(("image/", "video/", "audio/"))
+                        and isinstance(binary, str)
+                        and len(binary) <= MAX_MCP_RESPONSE_BYTES
+                    ):
+                        block = _redact_payload({key: value for key, value in item.items() if key != "resource"})
+                        clean_resource = _redact_payload({
+                            key: value for key, value in resource.items()
+                            if key not in {"blob", "data"}
+                        })
+                        clean_resource["blob"] = binary
+                        block["resource"] = clean_resource
+                        blocks.append(block)
+                        continue
+            blocks.append(_redact_payload(item))
+        safe["content"] = blocks
+    return safe
+
+
 async def call_mcp_tool(
     endpoint: str,
     tool_name: str,
@@ -687,5 +738,5 @@ async def call_mcp_tool(
         raise ValueError(
             "MCP server requested additional interactive input. This ecosystem currently supports query-driven, non-interactive tool calls only."
         )
-    safe_result = _redact_payload(result)
+    safe_result = _redact_mcp_result(result)
     return safe_result if isinstance(safe_result, dict) else {"content": safe_result}
