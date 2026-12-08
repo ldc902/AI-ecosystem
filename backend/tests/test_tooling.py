@@ -1,0 +1,191 @@
+import asyncio
+from types import SimpleNamespace
+
+import pytest
+
+from app.tooling import (
+    _assert_safe_destination,
+    _redact_payload,
+    build_agent_tool_catalog,
+    execute_openapi_operation,
+    validate_openapi_spec,
+)
+
+
+OPENAPI = {
+    "openapi": "3.0.3",
+    "info": {"title": "Example service", "version": "1.0.0"},
+    "paths": {
+        "/v1/messages": {
+            "get": {
+                "operationId": "listMessages",
+                "summary": "List messages",
+                "parameters": [
+                    {
+                        "name": "limit",
+                        "in": "query",
+                        "required": False,
+                        "schema": {"type": "integer", "minimum": 1},
+                    }
+                ],
+            },
+            "post": {
+                "operationId": "sendMessage",
+                "summary": "Send a message",
+                "requestBody": {
+                    "required": True,
+                    "content": {"application/json": {"schema": {"type": "object"}}},
+                },
+            },
+        },
+        "/v1/users/{user_id}": {
+            "get": {
+                "operationId": "getUser",
+                "parameters": [
+                    {
+                        "name": "user_id",
+                        "in": "path",
+                        "required": True,
+                        "schema": {"type": "string"},
+                    }
+                ],
+            }
+        },
+    },
+}
+
+
+def _integration(**overrides):
+    values = {
+        "id": "integration-1234",
+        "name": "Example service",
+        "base_url": "https://api.example.com",
+        "openapi_spec": OPENAPI,
+        "auth_type": "bearer",
+        "credential_header": "Authorization",
+        "credential_prefix": "Bearer ",
+        "allow_private_network": False,
+        "enabled": True,
+    }
+    values.update(overrides)
+    return SimpleNamespace(**values)
+
+
+def _access(**overrides):
+    values = {
+        "allowed_operations": ["*"],
+        "allow_write": False,
+        "require_approval": True,
+        "enabled": True,
+    }
+    values.update(overrides)
+    return SimpleNamespace(**values)
+
+
+def test_openapi_parser_discovers_read_and_write_operations():
+    operations = validate_openapi_spec(OPENAPI)
+
+    assert [item["operation_id"] for item in operations] == [
+        "listMessages",
+        "sendMessage",
+        "getUser",
+    ]
+    assert operations[0]["parameter_locations"] == {"limit": "query"}
+    assert operations[1]["has_json_body"] is True
+    assert "body" in operations[1]["required"]
+    assert operations[2]["required"] == ["user_id"]
+
+
+def test_openapi_parser_rejects_duplicate_operation_ids():
+    invalid = {
+        **OPENAPI,
+        "paths": {
+            "/one": {"get": {"operationId": "duplicate"}},
+            "/two": {"get": {"operationId": "duplicate"}},
+        },
+    }
+
+    with pytest.raises(ValueError, match="must be unique"):
+        validate_openapi_spec(invalid)
+
+
+def test_agent_tool_catalog_exposes_only_granted_read_operations_by_default():
+    tools, lookup = build_agent_tool_catalog(_integration(), _access())
+
+    assert len(tools) == 2
+    assert {item["operation"]["method"] for item in lookup.values()} == {"GET"}
+    assert all("sendMessage" not in item["function"]["description"] for item in tools)
+
+
+def test_agent_tool_catalog_exposes_write_operations_only_when_granted():
+    tools, lookup = build_agent_tool_catalog(
+        _integration(),
+        _access(allow_write=True),
+    )
+
+    assert len(tools) == 3
+    assert any(item["operation"]["method"] == "POST" for item in lookup.values())
+
+
+def test_agent_tool_catalog_returns_no_tools_without_an_operation_grant():
+    tools, lookup = build_agent_tool_catalog(
+        _integration(),
+        _access(allowed_operations=[]),
+    )
+
+    assert tools == []
+    assert lookup == {}
+
+
+def test_private_network_destinations_are_blocked_by_default():
+    with pytest.raises(ValueError, match="private, local"):
+        asyncio.run(_assert_safe_destination("https://127.0.0.1", False))
+
+
+def test_private_network_access_requires_an_explicit_opt_in():
+    assert asyncio.run(_assert_safe_destination("http://127.0.0.1:8080", True)) is None
+
+
+def test_execution_rejects_missing_path_parameters_before_network_request():
+    integration = _integration(
+        base_url="http://127.0.0.1:9000",
+        allow_private_network=True,
+    )
+    operation = next(
+        item for item in validate_openapi_spec(OPENAPI)
+        if item["operation_id"] == "getUser"
+    )
+
+    with pytest.raises(ValueError, match="Missing required API parameter"):
+        asyncio.run(
+            execute_openapi_operation(integration, operation, {}, "secret")
+        )
+
+
+def test_execution_requires_required_json_body():
+    integration = _integration(
+        base_url="http://127.0.0.1:9000",
+        allow_private_network=True,
+    )
+    operation = next(
+        item for item in validate_openapi_spec(OPENAPI)
+        if item["operation_id"] == "sendMessage"
+    )
+
+    with pytest.raises(ValueError, match="requires a JSON request body"):
+        asyncio.run(
+            execute_openapi_operation(integration, operation, {}, "secret")
+        )
+
+
+def test_tool_response_redacts_secret_fields_and_inline_tokens():
+    result = _redact_payload({
+        "message": "authorization: Bearer abc.def.ghi",
+        "api_key": "dont-show",
+        "nested": {"access_token": "also-secret", "status": "ok"},
+    })
+
+    assert result["api_key"] == "[REDACTED]"
+    assert result["nested"]["access_token"] == "[REDACTED]"
+    assert "abc.def.ghi" not in result["message"]
+    assert result["nested"]["status"] == "ok"
