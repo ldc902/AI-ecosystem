@@ -427,6 +427,7 @@ class AgentOrchestrator:
 
         steps: list[AgentExecution] = []
         handoffs: dict[str, str] = {}
+        outputs: dict[str, str] = {}
         try:
             for agent in agents:
                 parent_ids = incoming[agent.id]
@@ -460,23 +461,22 @@ class AgentOrchestrator:
                 step, output, next_handoff = await invoke(agent, input_context)
                 steps.append(step)
                 if output and next_handoff is not None:
+                    outputs[agent.id] = output
                     handoffs[agent.id] = next_handoff
 
             terminal_ids = [
                 agent.id for agent in agents if not outgoing[agent.id]
             ]
             terminal_outputs = [
-                (by_id[agent_id].name, handoffs[agent_id])
+                (by_id[agent_id].name, outputs[agent_id])
                 for agent_id in terminal_ids
-                if agent_id in handoffs
+                if agent_id in outputs
             ]
             if len(terminal_outputs) == 1:
-                final_result = terminal_outputs[0][1].split(
-                    "## Working context used by this cell", 1
-                )[0].split("\n", 1)[-1]
+                final_result = terminal_outputs[0][1]
             elif terminal_outputs:
-                final_result = "\n\n".join(
-                    f"## {name}\n{content.split('## Working context used by this cell', 1)[0].split(chr(10), 1)[-1]}"
+                final_result = "\\n\\n".join(
+                    f"## {name}\\n{content}"
                     for name, content in terminal_outputs
                 )
             else:
