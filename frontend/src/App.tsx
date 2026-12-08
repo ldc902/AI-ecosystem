@@ -580,6 +580,16 @@ function WorkflowPage({ agents, providers, workflowIds, setWorkflowIds, onSaveKe
     return () => { cancelled = true; };
   }, []);
 
+  // Save the latest snapshot when the browser refreshes or closes the page.
+  useEffect(() => {
+    const saveOnPageExit = () => {
+      if (!diagramHydrated.current) return;
+      void api.saveWorkflowDiagram(latestDiagramPayload.current, true).catch(() => undefined);
+    };
+    window.addEventListener("pagehide", saveOnPageExit);
+    return () => window.removeEventListener("pagehide", saveOnPageExit);
+  }, []);
+
   // Best-effort flush on tab navigation/unmount, in addition to the debounced
   // autosave that normally completes after each edit.
   useEffect(() => () => {
