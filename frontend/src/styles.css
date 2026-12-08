@@ -1099,3 +1099,19 @@ input::placeholder, textarea::placeholder { color: #586881; }
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+
+.integration-spec-divider {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  color: #8296b5;
+  font-size: 9px;
+  letter-spacing: .8px;
+}
+.integration-spec-divider::before,
+.integration-spec-divider::after {
+  content: '';
+  height: 1px;
+  flex: 1;
+  background: rgba(138,160,199,.2);
+}
