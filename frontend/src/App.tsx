@@ -597,7 +597,7 @@ function WorkflowPage({ agents, providers, workflowIds, setWorkflowIds, onSaveKe
   }, [diagramLoaded, workflowIds, nodePositions, nodeScales, workflowConnections]);
 
   const startNodeResize = (event: ReactPointerEvent<HTMLDivElement>, agentId: string, scale: number) => {
-    if (event.button !== 0) return;
+    if (!diagramLoaded || event.button !== 0) return;
     activeNodeResize.current = {
       agentId,
       pointerId: event.pointerId,
@@ -741,7 +741,7 @@ function WorkflowPage({ agents, providers, workflowIds, setWorkflowIds, onSaveKe
   };
 
   const startConnection = (event: ReactPointerEvent<HTMLButtonElement>, sourceId: string) => {
-    if (event.button !== 0 || !boardRef.current) return;
+    if (!diagramLoaded || event.button !== 0 || !boardRef.current) return;
     event.preventDefault();
     event.stopPropagation();
     activeConnection.current = { sourceId, pointerId: event.pointerId };
@@ -796,6 +796,10 @@ function WorkflowPage({ agents, providers, workflowIds, setWorkflowIds, onSaveKe
   };
   const handleCanvasDrop = (event: DragEvent<HTMLDivElement>) => {
     event.preventDefault();
+    if (!diagramLoaded) {
+      setCanvasError("Wait until the database-saved diagram has loaded before editing it.");
+      return;
+    }
     const agentId = event.dataTransfer.getData("text/plain");
     if (!agentId || !boardRef.current) return;
     const bounds = boardRef.current.getBoundingClientRect();
@@ -807,7 +811,7 @@ function WorkflowPage({ agents, providers, workflowIds, setWorkflowIds, onSaveKe
     if (!workflowIds.includes(agentId)) addToWorkflow(agentId);
   };
   const startNodeMove = (event: ReactPointerEvent<HTMLElement>, agentId: string, index: number) => {
-    if (event.button !== 0 || (event.target as HTMLElement).closest("button, .workflow-node-resize-grip")) return;
+    if (!diagramLoaded || event.button !== 0 || (event.target as HTMLElement).closest("button, .workflow-node-resize-grip")) return;
     if (!boardRef.current) return;
     const bounds = boardRef.current.getBoundingClientRect();
     const position = positionFor(agentId, index);
@@ -839,6 +843,10 @@ function WorkflowPage({ agents, providers, workflowIds, setWorkflowIds, onSaveKe
 
   const submitAgent = async (event: FormEvent) => {
     event.preventDefault();
+    if (!diagramLoaded) {
+      setError("Wait until the saved diagram has loaded from the database before creating a box.");
+      return;
+    }
     setCreating(true);
     setError("");
     try {
@@ -951,7 +959,7 @@ function WorkflowPage({ agents, providers, workflowIds, setWorkflowIds, onSaveKe
       eyebrow="VISUAL AGENT BUILDER"
       title="Agent workflow"
       description="Arrange agent nodes on a freeform grid and connect them with execution arrows."
-      action={<button className="button button-primary" onClick={() => openNew("question")}><Plus size={16} /> New agent</button>}
+      action={<button className="button button-primary" disabled={!diagramLoaded} onClick={() => openNew("question")}><Plus size={16} /> New agent</button>}
     />
 
     {keyDialogProvider && <div className="modal-backdrop" role="presentation">
@@ -1138,8 +1146,8 @@ function WorkflowPage({ agents, providers, workflowIds, setWorkflowIds, onSaveKe
         <div className="panel-heading"><div><div className="eyebrow">02 / AGENT LIBRARY</div><h2>Available boxes</h2></div><span className="count-bubble">{agents.length}</span></div>
         <p className="panel-description">Drag a card onto the grid or add it here. Then draw arrows between the circular ports to choose exactly which specialists receive each answer + context.</p>
         <div className="workflow-library-create-actions">
-          <button type="button" className="button button-primary button-small workflow-create-button" onClick={() => openNew("question")}><Plus size={14} /> Create question / start box</button>
-          <button type="button" className="button button-secondary button-small workflow-create-button" onClick={() => openNew("specialist")}><Plus size={14} /> Create specialist box</button>
+          <button type="button" className="button button-primary button-small workflow-create-button" disabled={!diagramLoaded} onClick={() => openNew("question")}><Plus size={14} /> Create question / start box</button>
+          <button type="button" className="button button-secondary button-small workflow-create-button" disabled={!diagramLoaded} onClick={() => openNew("specialist")}><Plus size={14} /> Create specialist box</button>
         </div>
         <div className="workflow-library-list">
           {agents.length ? agents.map(agent => <div className={"workflow-library-item " + (!isReady(agent) ? "workflow-library-unready" : "")} key={agent.id} draggable onDragStart={event => handleDragStart(event, agent.id)}>
