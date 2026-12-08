@@ -3,7 +3,7 @@ name: Build and test
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches: [main, feat/agent-git-knowledge]
   pull_request:
     branches: [main]
 
@@ -164,6 +164,70 @@ jobs:
                   time.sleep(0.5)
               else:
                   raise RuntimeError("Sandbox worker did not return the policy-test result.")
+
+              def run_sandbox_job(payload):
+                  job_id = str(uuid.uuid4())
+                  payload["id"] = job_id
+                  writer = (
+                      "from pathlib import Path; import json,sys; "
+                      "Path('/jobs/inbox', sys.argv[1]+'.json').write_text(sys.argv[2], encoding='utf-8')"
+                  )
+                  subprocess.run(
+                      ["docker", "exec", name, "python", "-c", writer, job_id, json.dumps(payload)],
+                      check=True,
+                  )
+                  reader = (
+                      "from pathlib import Path; import sys; "
+                      "p=Path('/jobs/outbox', sys.argv[1]+'.json'); "
+                      "print(p.read_text() if p.exists() else '')"
+                  )
+                  deadline = time.time() + 50
+                  while time.time() < deadline:
+                      result_text = subprocess.run(
+                          ["docker", "exec", name, "python", "-c", reader, job_id],
+                          capture_output=True,
+                          text=True,
+                          check=True,
+                      ).stdout.strip()
+                      if result_text:
+                          result = json.loads(result_text)
+                          if result.get("job_id") != job_id or result.get("action") != payload["action"]:
+                              raise RuntimeError("Sandbox Git job result metadata did not match.")
+                          if result.get("status") != "passed" or result.get("exit_code") != 0:
+                              raise RuntimeError("Sandbox Git operation failed: " + json.dumps(result))
+                          return result
+                      time.sleep(0.5)
+                  raise RuntimeError("Sandbox Git operation did not return a result.")
+
+              repository_id = str(uuid.uuid4())
+              product_files = {"README.md": "# Git smoke test\n"}
+              git_base = {
+                  "repository_id": repository_id,
+                  "files": product_files,
+                  "timeout_seconds": 25,
+              }
+              initialized = run_sandbox_job({**git_base, "action": "git_init"})
+              assert initialized.get("branch") == "main"
+              staged = run_sandbox_job({
+                  **git_base, "action": "git_add", "arguments": {"all": True}
+              })
+              assert "README.md" in staged.get("stdout", "")
+              committed = run_sandbox_job({
+                  **git_base, "action": "git_commit",
+                  "arguments": {"message": "Add Git sandbox smoke-test file"},
+              })
+              assert "Commit:" in committed.get("stdout", "")
+              created = run_sandbox_job({
+                  **git_base, "action": "git_branch_create",
+                  "arguments": {"branch": "feature/ci-git-smoke"},
+              })
+              switched = run_sandbox_job({
+                  **git_base, "action": "git_branch_switch",
+                  "arguments": {"branch": "feature/ci-git-smoke"},
+              })
+              assert switched.get("branch") == "feature/ci-git-smoke"
+              status = run_sandbox_job({**git_base, "action": "git_status"})
+              assert "feature/ci-git-smoke" in status.get("stdout", "")
           finally:
               subprocess.run(["docker", "rm", "-f", name], capture_output=True)
               subprocess.run(["docker", "volume", "rm", "-f", volume], capture_output=True)

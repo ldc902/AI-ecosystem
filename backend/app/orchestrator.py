@@ -38,7 +38,9 @@ from app.products import (
     product_check_matches_task, validate_product_description,
     validate_product_files, validate_product_name,
 )
-from app.sandbox import run_product_sandbox
+from app.sandbox import (
+    git_operation_matches_task, run_product_git_operation, run_product_sandbox,
+)
 from app.mcp_registry import (
     call_mcp_tool, get_mcp_registry_server, initialize_mcp_server,
     resolve_remote_configuration, search_mcp_registry,
@@ -716,6 +718,70 @@ class AgentOrchestrator:
                         },
                     },
                 ]
+                if settings.sandbox_enabled:
+                    product_tools.append({
+                        "type": "function",
+                        "function": {
+                            "name": "git_workspace_operation",
+                            "description": (
+                                "Perform real Git CLI operations on the persistent local Git repository associated with a saved workspace product. "
+                                "Supported operations: init, status, branches, create_branch, switch_branch, add, unstage, commit, log, diff, merge, merge_abort. "
+                                "Use init once before other operations. The repository persists across workflow runs and is shared with the product's files. "
+                                "Changes made by branch switches or merges are synchronized back to the workspace product. "
+                                "This Git environment is isolated and has no network access or remote configured; it cannot clone, fetch, pull, or push. "
+                                "Use publish_workspace_product_to_github to publish the current product snapshot to a new review branch, or use an available GitHub/MCP remote tool for remote operations. "
+                                "Write operations are blocked unless the user's current task explicitly requests that specific Git action. "
+                                "Never discard pre-existing work or claim that a remote operation occurred."
+                            ),
+                            "parameters": {
+                                "type": "object",
+                                "properties": {
+                                    "operation": {
+                                        "type": "string",
+                                        "enum": [
+                                            "init", "status", "branches", "create_branch",
+                                            "switch_branch", "add", "unstage", "commit",
+                                            "log", "diff", "merge", "merge_abort",
+                                        ],
+                                    },
+                                    "product_id": {
+                                        "type": "string",
+                                        "minLength": 1,
+                                        "maxLength": 36,
+                                        "description": "Existing workspace product ID whose persistent Git repository to use.",
+                                    },
+                                    "branch": {
+                                        "type": "string",
+                                        "maxLength": 180,
+                                        "description": "Required for create_branch, switch_branch, and merge.",
+                                    },
+                                    "paths": {
+                                        "type": "array",
+                                        "maxItems": 100,
+                                        "items": {"type": "string", "maxLength": 240},
+                                        "description": "Explicit relative file paths for add or unstage.",
+                                    },
+                                    "all": {
+                                        "type": "boolean",
+                                        "default": False,
+                                        "description": "For add only: stage all product changes instead of listing paths.",
+                                    },
+                                    "message": {
+                                        "type": "string",
+                                        "maxLength": 500,
+                                        "description": "Required commit message for commit.",
+                                    },
+                                    "cached": {
+                                        "type": "boolean",
+                                        "default": False,
+                                        "description": "For diff only: show the staged diff when true.",
+                                    },
+                                },
+                                "required": ["operation", "product_id"],
+                                "additionalProperties": False,
+                            },
+                        },
+                    })
                 available_tools.extend([
                     discover_definition,
                     connect_definition,
@@ -1184,7 +1250,160 @@ class AgentOrchestrator:
                                         if not isinstance(arguments, dict):
                                             raise ValueError("Tool arguments must be a JSON object.")
 
-                                        if tool_name == "publish_workspace_product_to_github":
+                                        if tool_name == "git_workspace_operation":
+                                            operation = str(arguments.get("operation") or "").strip().lower()
+                                            action_map = {
+                                                "init": "git_init",
+                                                "status": "git_status",
+                                                "branches": "git_branches",
+                                                "create_branch": "git_branch_create",
+                                                "switch_branch": "git_branch_switch",
+                                                "add": "git_add",
+                                                "unstage": "git_unstage",
+                                                "commit": "git_commit",
+                                                "log": "git_log",
+                                                "diff": "git_diff",
+                                                "merge": "git_merge",
+                                                "merge_abort": "git_merge_abort",
+                                            }
+                                            git_action = action_map.get(operation)
+                                            if git_action is None:
+                                                raise ValueError("Unsupported Git workspace operation.")
+                                            product_id = str(arguments.get("product_id") or "").strip()
+                                            product = await session.get(WorkspaceProduct, product_id)
+                                            if product is None:
+                                                raise ValueError("Workspace product was not found.")
+
+                                            task_for_git = "\n".join(
+                                                part for part in (
+                                                    str(run.prompt or ""),
+                                                    str(agent.query or ""),
+                                                    str(agent.user_question or ""),
+                                                ) if part
+                                            )
+                                            if not git_operation_matches_task(task_for_git, git_action):
+                                                tool_result = {
+                                                    "blocked": True,
+                                                    "operation": operation,
+                                                    "product_id": product.id,
+                                                    "message": (
+                                                        f"Git {operation} was not run because the current user task does not explicitly request this state-changing Git operation. "
+                                                        "No Git state was changed."
+                                                    ),
+                                                }
+                                                await record_product_action(
+                                                    tool_name,
+                                                    git_action,
+                                                    {
+                                                        "product_id": product.id,
+                                                        "operation": operation,
+                                                        "branch": str(arguments.get("branch") or "")[:180],
+                                                        "paths": arguments.get("paths") or [],
+                                                    },
+                                                    "blocked",
+                                                    json.dumps(tool_result, ensure_ascii=False),
+                                                    "The current user task did not explicitly authorize this Git write operation.",
+                                                    integration_id="workspace-git",
+                                                    integration_name="Isolated workspace Git",
+                                                    path=f"/products/{product.id}/git/{operation}",
+                                                )
+                                            else:
+                                                try:
+                                                    git_result = await run_product_git_operation(
+                                                        validate_product_files(product.files or {}),
+                                                        product.id,
+                                                        git_action,
+                                                        {
+                                                            "branch": arguments.get("branch"),
+                                                            "paths": arguments.get("paths") or [],
+                                                            "all": bool(arguments.get("all", False)),
+                                                            "message": arguments.get("message"),
+                                                            "cached": bool(arguments.get("cached", False)),
+                                                        },
+                                                    )
+                                                    product.files = git_result.pop("files")
+                                                    product.updated_at = datetime.now(timezone.utc)
+                                                    await session.flush()
+                                                    git_status = str(git_result.get("status") or "failed")
+                                                    action_status = "executed" if git_status == "passed" else "failed"
+                                                    if git_status == "conflict":
+                                                        operation_message = (
+                                                            "Git merge started but encountered conflicts. Conflict-marked files were synchronized back into the workspace product. "
+                                                            "Inspect and resolve those files, then commit the merge or explicitly abort it."
+                                                        )
+                                                    elif git_status == "passed":
+                                                        operation_message = (
+                                                            f"Git {operation} completed in the isolated persistent local repository. "
+                                                            f"Current branch: {git_result.get('branch') or '(detached)'}. "
+                                                            "The resulting working-tree files were synchronized with the workspace product."
+                                                        )
+                                                    else:
+                                                        operation_message = (
+                                                            f"Git {operation} did not complete successfully. Review the Git output before deciding what to do next."
+                                                        )
+                                                    tool_result = {
+                                                        "operation": operation,
+                                                        "product_id": product.id,
+                                                        "product_name": product.name,
+                                                        "status": git_status,
+                                                        "exit_code": git_result.get("exit_code"),
+                                                        "branch": git_result.get("branch"),
+                                                        "stdout": str(git_result.get("stdout") or "")[:48_000],
+                                                        "stderr": str(git_result.get("stderr") or "")[:48_000],
+                                                        "duration_ms": git_result.get("duration_ms", 0),
+                                                        "message": operation_message,
+                                                    }
+                                                    await record_product_action(
+                                                        tool_name,
+                                                        git_action,
+                                                        {
+                                                            "product_id": product.id,
+                                                            "operation": operation,
+                                                            "branch": str(arguments.get("branch") or "")[:180],
+                                                            "paths": arguments.get("paths") or [],
+                                                            "all": bool(arguments.get("all", False)),
+                                                            "message": str(arguments.get("message") or "")[:500],
+                                                            "cached": bool(arguments.get("cached", False)),
+                                                        },
+                                                        action_status,
+                                                        json.dumps(tool_result, ensure_ascii=False, default=str),
+                                                        (
+                                                            str(git_result.get("stderr") or "")[:1000]
+                                                            if action_status == "failed" else None
+                                                        ),
+                                                        integration_id="workspace-git",
+                                                        integration_name="Isolated workspace Git",
+                                                        path=f"/products/{product.id}/git/{operation}",
+                                                    )
+                                                    research_notes.append(
+                                                        f"Git {operation} for workspace product '{product.name}' returned {git_status}."
+                                                    )
+                                                except Exception as git_error:
+                                                    error_message = str(git_error)[:1000]
+                                                    tool_result = {
+                                                        "error": error_message,
+                                                        "message": (
+                                                            "The isolated Git operation could not be completed. "
+                                                            "No successful Git result was recorded."
+                                                        ),
+                                                    }
+                                                    await record_product_action(
+                                                        tool_name,
+                                                        git_action,
+                                                        {
+                                                            "product_id": product.id,
+                                                            "operation": operation,
+                                                            "branch": str(arguments.get("branch") or "")[:180],
+                                                            "paths": arguments.get("paths") or [],
+                                                        },
+                                                        "failed",
+                                                        json.dumps(tool_result, ensure_ascii=False),
+                                                        error_message,
+                                                        integration_id="workspace-git",
+                                                        integration_name="Isolated workspace Git",
+                                                        path=f"/products/{product.id}/git/{operation}",
+                                                    )
+                                        elif tool_name == "publish_workspace_product_to_github":
                                             explicit_publish_text = "\n".join(
                                                 part for part in (
                                                     str(run.prompt or ""),

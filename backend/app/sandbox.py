@@ -3,6 +3,8 @@ import json
 import os
 import time
 from pathlib import Path
+import re
+import uuid
 from uuid import uuid4
 
 from app.config import settings
@@ -11,6 +13,21 @@ from app.products import validate_product_files
 
 MAX_JOB_FILE_BYTES = 4_000_000
 MAX_RESULT_FILE_BYTES = 120_000
+MAX_GIT_RESULT_FILE_BYTES = 4_000_000
+SUPPORTED_GIT_ACTIONS = {
+    "git_init",
+    "git_status",
+    "git_branches",
+    "git_branch_create",
+    "git_branch_switch",
+    "git_add",
+    "git_unstage",
+    "git_commit",
+    "git_log",
+    "git_diff",
+    "git_merge",
+    "git_merge_abort",
+}
 SUPPORTED_ACTIONS = {
     "python_compile",
     "python_tests",
@@ -98,3 +115,163 @@ async def run_product_sandbox(
                 candidate.unlink()
             except OSError:
                 pass
+
+
+
+def git_operation_matches_task(query: str, operation: str) -> bool:
+    """Require clear user intent before a local Git state change."""
+    task = " ".join(str(query or "").lower().split())
+    if not task:
+        return False
+    patterns = {
+        "git_init": r"\b(?:git\s+init|initiali[sz]e\s+(?:a\s+)?git(?:\s+repository)?|start\s+(?:a\s+)?git\s+(?:repo|repository))\b",
+        "git_branch_create": r"\b(?:create|make|start)\b.{0,50}\bbranch\b",
+        "git_branch_switch": r"\b(?:switch|checkout)\b.{0,50}\bbranch\b|\bchange\s+branch\b",
+        "git_add": r"\b(?:git\s+add|stage\s+(?:the\s+)?(?:changed\s+)?(?:files|changes|paths)|add\s+(?:the\s+)?(?:files|changes)\s+to\s+(?:the\s+)?staging)\b",
+        "git_unstage": r"\b(?:unstage|git\s+restore\s+--staged)\b",
+        "git_commit": r"\b(?:git\s+commit|commit\s+(?:the\s+)?(?:staged\s+)?(?:changes|files|work|updates))\b",
+        "git_merge": r"\b(?:git\s+merge|merge\b.{0,50}\b(?:branch|branches|changes))",
+        "git_merge_abort": r"\b(?:git\s+merge\s+--abort|abort\s+(?:the\s+)?merge)\b",
+    }
+    pattern = patterns.get(operation)
+    if pattern is None:
+        return operation in {
+            "git_status", "git_branches", "git_log", "git_diff"
+        }
+    match = re.search(pattern, task)
+    if not match:
+        return False
+    before = task[max(0, match.start() - 90):match.start()]
+    if re.search(r"\b(?:don't|do not|never|avoid|without|must not|should not)\b[^.!?;]{0,90}$", before):
+        return False
+    after = task[match.end():match.end() + 60]
+    if operation == "git_merge" and re.match(r"\s*(?:--abort|abort)\b", after):
+        return False
+    return True
+
+
+async def _run_product_git_operation_unlocked(
+    files: dict[str, str],
+    repository_id: str,
+    action: str,
+    arguments: dict | None = None,
+) -> dict:
+    """Run a fixed Git operation against a persistent, per-product isolated repository."""
+    if not settings.sandbox_enabled:
+        raise RuntimeError("The isolated Git sandbox is disabled.")
+    if action not in SUPPORTED_GIT_ACTIONS:
+        raise ValueError("Unsupported Git workspace operation.")
+    try:
+        canonical_id = str(uuid.UUID(str(repository_id)))
+    except (ValueError, TypeError, AttributeError) as exc:
+        raise ValueError("Invalid workspace product identifier for Git.") from exc
+    if canonical_id != str(repository_id).lower():
+        raise ValueError("Workspace product identifier must be a canonical UUID.")
+
+    safe_files = validate_product_files(files)
+    operation_arguments = arguments if isinstance(arguments, dict) else {}
+    if len(json.dumps(operation_arguments, ensure_ascii=False).encode("utf-8")) > 24_000:
+        raise ValueError("Git operation arguments exceed the supported size limit.")
+
+    root = Path(settings.sandbox_jobs_path).resolve()
+    inbox = root / "inbox"
+    outbox = root / "outbox"
+    repositories = root / "repositories"
+    if not inbox.is_dir() or not outbox.is_dir() or not repositories.is_dir():
+        raise RuntimeError("Persistent isolated Git workspace storage is unavailable.")
+
+    job_id = str(uuid4())
+    payload = {
+        "id": job_id,
+        "action": action,
+        "repository_id": canonical_id,
+        "arguments": operation_arguments,
+        "files": safe_files,
+        "timeout_seconds": max(10, min(settings.sandbox_timeout_seconds, 45)),
+    }
+    encoded = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    if len(encoded) > MAX_JOB_FILE_BYTES:
+        raise ValueError("Git workspace request exceeds the sandbox job size limit.")
+
+    request_path = inbox / f"{job_id}.json"
+    temporary = inbox / f".{job_id}.tmp"
+    try:
+        temporary.write_bytes(encoded)
+        temporary.chmod(0o660)
+        temporary.replace(request_path)
+    except OSError as exc:
+        for candidate in (temporary, request_path):
+            try:
+                candidate.unlink()
+            except OSError:
+                pass
+        raise RuntimeError("Could not submit the Git operation to the isolated sandbox.") from exc
+
+    result_path = outbox / f"{job_id}.json"
+    deadline = time.monotonic() + payload["timeout_seconds"] + 12
+    try:
+        while time.monotonic() < deadline:
+            if result_path.is_file():
+                if result_path.stat().st_size > MAX_GIT_RESULT_FILE_BYTES:
+                    raise RuntimeError("Git sandbox returned an oversized workspace snapshot.")
+                try:
+                    result = json.loads(result_path.read_text(encoding="utf-8"))
+                except (OSError, json.JSONDecodeError) as exc:
+                    raise RuntimeError("Git sandbox returned an invalid result.") from exc
+                if (
+                    not isinstance(result, dict)
+                    or result.get("job_id") != job_id
+                    or result.get("action") != action
+                ):
+                    raise RuntimeError("Git sandbox result did not match the submitted operation.")
+                allowed_statuses = {
+                    "passed", "failed", "conflict", "rejected", "timed_out", "output_limit"
+                }
+                if result.get("status") not in allowed_statuses:
+                    raise RuntimeError("Git sandbox returned an unsupported execution status.")
+                for field in ("stdout", "stderr"):
+                    value = result.get(field, "")
+                    if not isinstance(value, str) or len(value.encode("utf-8")) > 48_000:
+                        raise RuntimeError("Git sandbox returned an invalid operation log.")
+                returned_files = result.get("files")
+                if not isinstance(returned_files, dict):
+                    raise RuntimeError("Git sandbox did not return the synchronized working tree.")
+                try:
+                    result["files"] = validate_product_files(returned_files)
+                except ValueError as exc:
+                    raise RuntimeError("Git sandbox returned an unsafe working tree.") from exc
+                if sum(len(value.encode("utf-8")) for value in result["files"].values()) > 3_000_000:
+                    raise RuntimeError("Git sandbox returned an oversized working tree.")
+                return result
+            await asyncio.sleep(0.2)
+        raise TimeoutError("The isolated Git sandbox did not return before the job deadline.")
+    finally:
+        for candidate in (request_path, result_path, temporary):
+            try:
+                candidate.unlink()
+            except OSError:
+                pass
+
+
+_GIT_REPOSITORY_LOCKS: dict[str, asyncio.Lock] = {}
+
+
+async def run_product_git_operation(
+    files: dict[str, str],
+    repository_id: str,
+    action: str,
+    arguments: dict | None = None,
+) -> dict:
+    """Serialize operations against the same shared product repository."""
+    try:
+        key = str(uuid.UUID(str(repository_id)))
+    except (ValueError, TypeError, AttributeError):
+        # The underlying operation returns the consistent validation error.
+        return await _run_product_git_operation_unlocked(
+            files, repository_id, action, arguments
+        )
+    lock = _GIT_REPOSITORY_LOCKS.setdefault(key, asyncio.Lock())
+    async with lock:
+        return await _run_product_git_operation_unlocked(
+            files, key, action, arguments
+        )

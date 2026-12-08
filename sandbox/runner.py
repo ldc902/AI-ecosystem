@@ -1,6 +1,7 @@
 import asyncio
 import json
 import os
+import re
 import signal
 import tempfile
 import time
@@ -27,6 +28,37 @@ ACTIONS = {
     "node_run",
     "npm_build",
 }
+GIT_ACTIONS = {
+    "git_init",
+    "git_status",
+    "git_branches",
+    "git_branch_create",
+    "git_branch_switch",
+    "git_add",
+    "git_unstage",
+    "git_commit",
+    "git_log",
+    "git_diff",
+    "git_merge",
+    "git_merge_abort",
+}
+MAX_GIT_FILES = 100
+MAX_GIT_TOTAL_BYTES = 3_000_000
+MAX_GIT_OUTPUT_BYTES = 48_000
+SECRET_FILE_NAMES = {
+    ".env", ".npmrc", ".pypirc", ".netrc", ".htpasswd",
+    "id_rsa", "id_ed25519", "credentials.json", "secrets.json",
+    "auth.json",
+}
+SECRET_CONTENT_PATTERNS = (
+    re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----", re.IGNORECASE),
+    re.compile(r"\bgh[pousr]_[A-Za-z0-9_]{20,}\b"),
+    re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}\b"),
+    re.compile(r"\bsk-[A-Za-z0-9_-]{20,}\b"),
+    re.compile(
+        r"""(?i)\b(?:api[_-]?key|access[_-]?token|client[_-]?secret|password)\s*[:=]\s*["']?[A-Za-z0-9_./+=-]{20,}"""
+    ),
+)
 
 
 def _safe_relative_path(raw: object) -> PurePosixPath:
@@ -88,6 +120,414 @@ def _write_product_files(workdir: Path, files: object, uid: int, gid: int) -> No
     for target, content in checked:
         target.write_text(content, encoding="utf-8")
         target.chmod(0o600)
+
+
+def _git_secret_paths_or_contents(repo: Path, staged_paths: list[str]) -> list[str]:
+    flagged: list[str] = []
+    for raw_path in staged_paths:
+        try:
+            relative = _safe_relative_path(raw_path)
+        except ValueError:
+            flagged.append(str(raw_path)[:240])
+            continue
+        basename = relative.name.lower()
+        if (
+            basename in SECRET_FILE_NAMES
+            or basename.startswith(".env.")
+            or basename.endswith((".pem", ".key", ".p12", ".pfx", ".keystore"))
+        ):
+            flagged.append(raw_path)
+            continue
+        target = repo.joinpath(*relative.parts)
+        if not target.is_file() or target.is_symlink():
+            continue
+        try:
+            content = target.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            continue
+        if any(pattern.search(content) for pattern in SECRET_CONTENT_PATTERNS):
+            flagged.append(raw_path)
+    return flagged
+
+
+async def _git_call(repo: Path, arguments: list[str], timeout_seconds: int = 20) -> tuple[int, str, str]:
+    if not isinstance(arguments, list) or not arguments or any(not isinstance(arg, str) for arg in arguments):
+        raise ValueError("Invalid Git operation arguments.")
+    command = [
+        "/usr/bin/git",
+        "-c", "core.hooksPath=/dev/null",
+        "-c", "commit.gpgsign=false",
+        "--no-pager",
+        *arguments,
+    ]
+    environment = {
+        "PATH": "/usr/bin:/bin",
+        "HOME": str(repo),
+        "TMPDIR": "/tmp",
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_CONFIG_GLOBAL": "/dev/null",
+        "GIT_TERMINAL_PROMPT": "0",
+        "GIT_PAGER": "cat",
+        "GIT_EDITOR": "true",
+        "GIT_SEQUENCE_EDITOR": "true",
+        "GIT_AUTHOR_NAME": "AI Ecosystem Agent",
+        "GIT_AUTHOR_EMAIL": "agent@ai-ecosystem.local",
+        "GIT_COMMITTER_NAME": "AI Ecosystem Agent",
+        "GIT_COMMITTER_EMAIL": "agent@ai-ecosystem.local",
+        "GIT_OPTIONAL_LOCKS": "0",
+    }
+    process = await asyncio.create_subprocess_exec(
+        *command,
+        cwd=str(repo),
+        env=environment,
+        stdin=asyncio.subprocess.DEVNULL,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+        start_new_session=True,
+    )
+    try:
+        stdout, stderr = await asyncio.wait_for(
+            process.communicate(),
+            timeout=max(1, min(int(timeout_seconds), 30)),
+        )
+    except asyncio.TimeoutError:
+        if process.returncode is None:
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            await process.wait()
+        raise TimeoutError("The Git operation exceeded its sandbox time limit.")
+    if len(stdout) > MAX_GIT_OUTPUT_BYTES or len(stderr) > MAX_GIT_OUTPUT_BYTES:
+        raise ValueError("Git output exceeded the 48 KB limit.")
+    return (
+        int(process.returncode or 0),
+        stdout.decode("utf-8", errors="replace"),
+        stderr.decode("utf-8", errors="replace"),
+    )
+
+
+async def _sync_product_files(repo: Path, files: object) -> None:
+    if not isinstance(files, dict) or not files or len(files) > MAX_GIT_FILES:
+        raise ValueError("Git workspace must contain between 1 and 100 text files.")
+    checked: list[tuple[Path, str, str]] = []
+    total = 0
+    for raw_path, content in files.items():
+        relative = _safe_relative_path(raw_path)
+        if not isinstance(content, str):
+            raise ValueError("Git workspace files must contain UTF-8 text.")
+        size = len(content.encode("utf-8"))
+        total += size
+        if size > MAX_FILE_BYTES or total > MAX_GIT_TOTAL_BYTES:
+            raise ValueError("Git workspace exceeds its file or total size limit.")
+        target = repo.joinpath(*relative.parts)
+        if not target.resolve().is_relative_to(repo) or target.is_symlink():
+            raise ValueError("Git workspace file path escaped its repository.")
+        checked.append((target, raw_path, content))
+
+    # The database-backed product file tree is the agent-visible working tree.
+    # Synchronise it into the persistent .git checkout without touching .git.
+    try:
+        tracked_code, tracked_output, tracked_error = await _git_call(repo, ["ls-files", "-z"])
+    except Exception:
+        tracked_code, tracked_output = 128, ""
+    if tracked_code == 0:
+        incoming_paths = {raw_path for _, raw_path, _ in checked}
+        for tracked_path in tracked_output.split("\x00"):
+            if not tracked_path or tracked_path in incoming_paths:
+                continue
+            try:
+                relative = _safe_relative_path(tracked_path)
+            except ValueError:
+                continue
+            candidate = repo.joinpath(*relative.parts)
+            if candidate.is_file() and not candidate.is_symlink():
+                candidate.unlink()
+
+    for target, _, content in checked:
+        target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        if target.exists() and target.is_symlink():
+            raise ValueError("Git workspace refuses to overwrite symbolic links.")
+        current = target.read_text(encoding="utf-8") if target.is_file() else None
+        if current == content:
+            continue
+        temporary = target.with_name("." + target.name + ".git-sync-tmp")
+        temporary.write_text(content, encoding="utf-8")
+        temporary.chmod(0o600)
+        temporary.replace(target)
+        target.chmod(0o600)
+
+
+def _collect_git_files(repo: Path) -> dict[str, str]:
+    files: dict[str, str] = {}
+    total = 0
+    for root, directories, names in os.walk(repo, followlinks=False):
+        directories[:] = [
+            name for name in directories
+            if name != ".git" and not (Path(root) / name).is_symlink()
+        ]
+        for name in names:
+            path = Path(root) / name
+            if path.is_symlink() or not path.is_file():
+                raise ValueError("Git workspace contains an unsupported symbolic link or special file.")
+            relative = path.relative_to(repo).as_posix()
+            _safe_relative_path(relative)
+            raw = path.read_bytes()
+            try:
+                text = raw.decode("utf-8")
+            except UnicodeDecodeError as exc:
+                raise ValueError(f"Git workspace file '{relative}' is not UTF-8 text.") from exc
+            total += len(raw)
+            if len(files) >= MAX_GIT_FILES or total > MAX_GIT_TOTAL_BYTES:
+                raise ValueError("Git workspace exceeds its 100-file or 3 MB limit.")
+            files[relative] = text
+    if not files:
+        raise ValueError("Git workspace cannot be synchronized because it contains no text files.")
+    return files
+
+
+async def _execute_git_job_as_current_user(job: dict) -> dict:
+    repository_id = str(job.get("repository_id") or "")
+    try:
+        repository_uuid = uuid.UUID(repository_id)
+    except (ValueError, TypeError, AttributeError) as exc:
+        raise ValueError("Invalid workspace Git repository identifier.") from exc
+    if str(repository_uuid) != repository_id.lower():
+        raise ValueError("Workspace Git repository identifier must be a canonical UUID.")
+
+    repositories_root = JOBS / "repositories"
+    if not repositories_root.is_dir():
+        raise RuntimeError("Persistent Git workspace storage is unavailable.")
+    repo = repositories_root / repository_id
+    repo.mkdir(mode=0o700, exist_ok=True)
+    repo.chmod(0o700)
+    if repo.stat().st_uid != os.getuid():
+        raise RuntimeError("Git workspace ownership validation failed.")
+
+    await _sync_product_files(repo, job.get("files"))
+    action = str(job.get("action") or "")
+    arguments = job.get("arguments") if isinstance(job.get("arguments"), dict) else {}
+    stdout = ""
+    stderr = ""
+    status = "passed"
+    exit_code = 0
+
+    async def call(*args: str) -> tuple[int, str, str]:
+        return await _git_call(repo, list(args))
+
+    is_repo_code, is_repo_out, _ = await call("rev-parse", "--is-inside-work-tree")
+    initialized = is_repo_code == 0 and is_repo_out.strip() == "true"
+
+    if action == "git_init":
+        if not initialized:
+            exit_code, stdout, stderr = await call("init", "--initial-branch=main")
+            if exit_code != 0:
+                raise RuntimeError(stderr or "Git repository initialization failed.")
+            _, config_out, config_err = await call("config", "user.name", "AI Ecosystem Agent")
+            _, _, _ = await call("config", "user.email", "agent@ai-ecosystem.local")
+            _, _, _ = await call("config", "core.hooksPath", "/dev/null")
+            stdout = (stdout + "\nInitialized an isolated Git repository on branch main.").strip()
+        else:
+            stdout = "This product already has an initialized Git repository."
+    else:
+        if not initialized:
+            raise ValueError("This product has no Git repository yet. Run git_init first.")
+
+        if action == "git_status":
+            _, stdout, stderr = await call("status", "--short", "--branch")
+            _, current_branch, _ = await call("branch", "--show-current")
+            _, remotes, _ = await call("remote", "-v")
+            stdout = (
+                f"Current branch: {current_branch.strip() or '(detached)'}\n"
+                f"Repository status:\n{stdout or '(clean)'}\n"
+                f"Configured remotes:\n{remotes or '(none; sandbox network is disabled)'}"
+            )
+        elif action == "git_branches":
+            code, stdout, stderr = await call("branch", "--list", "--format=%(refname:short)")
+            if code != 0:
+                raise RuntimeError(stderr or "Could not list Git branches.")
+            stdout = stdout or "No local branches yet."
+        elif action in {"git_branch_create", "git_branch_switch"}:
+            branch = str(arguments.get("branch") or "").strip()
+            if not branch or len(branch) > 180:
+                raise ValueError("Provide a valid Git branch name.")
+            valid_code, _, valid_error = await call("check-ref-format", "--branch", branch)
+            if valid_code != 0:
+                raise ValueError("The requested branch name is not a valid Git branch.")
+            if action == "git_branch_create":
+                code, stdout, stderr = await call("branch", branch)
+            else:
+                code, stdout, stderr = await call("switch", branch)
+            if code != 0:
+                raise RuntimeError(stderr or "The Git branch operation failed.")
+            stdout = (stdout + "\nCurrent branch: " + (await call("branch", "--show-current"))[1].strip()).strip()
+        elif action == "git_add":
+            paths = arguments.get("paths") or []
+            add_all = bool(arguments.get("all", False))
+            if add_all:
+                if paths:
+                    raise ValueError("Choose either explicit paths or all files, not both.")
+                code, stdout, stderr = await call("add", "-A", "--", ".")
+            else:
+                if not isinstance(paths, list) or not paths or len(paths) > MAX_FILES:
+                    raise ValueError("Provide 1 to 100 explicit relative paths to stage, or set all=true.")
+                pathspecs = []
+                for raw_path in paths:
+                    relative = _safe_relative_path(raw_path)
+                    pathspecs.append(":(literal)" + relative.as_posix())
+                code, stdout, stderr = await call("add", "--", *pathspecs)
+            if code != 0:
+                raise RuntimeError(stderr or "Git could not stage the requested paths.")
+            _, staged, staged_error = await call("diff", "--cached", "--name-only")
+            stdout = "Staged paths:\n" + (staged or "(no staged changes)")
+        elif action == "git_unstage":
+            paths = arguments.get("paths") or []
+            if not isinstance(paths, list) or not paths or len(paths) > MAX_FILES:
+                raise ValueError("Provide 1 to 100 relative paths to unstage.")
+            pathspecs = []
+            for raw_path in paths:
+                relative = _safe_relative_path(raw_path)
+                pathspecs.append(":(literal)" + relative.as_posix())
+            code, stdout, stderr = await call("restore", "--staged", "--", *pathspecs)
+            if code != 0:
+                # Before the first commit, restore --staged has no HEAD tree.
+                # Removing a new path from the index leaves its working file intact.
+                code, stdout, stderr = await call("rm", "--cached", "--ignore-unmatch", "--", *pathspecs)
+                if code != 0:
+                    raise RuntimeError(stderr or "Git could not unstage the requested paths.")
+            stdout = "Unstaged paths:\n" + ", ".join(paths)
+        elif action == "git_commit":
+            message = " ".join(str(arguments.get("message") or "").split())
+            if not message or len(message) > 500:
+                raise ValueError("Commit messages must contain 1 to 500 characters.")
+            _, staged_text, staged_error = await call("diff", "--cached", "--name-only", "-z")
+            staged_paths = [item for item in staged_text.split("\x00") if item]
+            if not staged_paths:
+                raise ValueError("There are no staged changes to commit. Use git_add first.")
+            _, unstaged_text, _ = await call("diff", "--name-only", "-z")
+            unstaged_paths = {item for item in unstaged_text.split("\x00") if item}
+            staged_and_modified = sorted(set(staged_paths) & unstaged_paths)
+            if staged_and_modified:
+                raise ValueError(
+                    "Some staged paths also contain newer unstaged edits: "
+                    + ", ".join(staged_and_modified[:10])
+                    + ". Stage their latest contents before committing."
+                )
+            flagged = _git_secret_paths_or_contents(repo, staged_paths)
+            if flagged:
+                raise ValueError(
+                    "Commit blocked because staged files may contain credentials or secrets: "
+                    + ", ".join(flagged[:10])
+                    + ". Unstage or remove the secret before committing."
+                )
+            code, stdout, stderr = await call("commit", "--no-gpg-sign", "--no-verify", "-m", message)
+            if code != 0:
+                raise RuntimeError(stderr or "Git commit failed.")
+            _, commit_sha, _ = await call("rev-parse", "HEAD")
+            stdout = (stdout + "\nCommit: " + commit_sha.strip()).strip()
+        elif action == "git_log":
+            code, raw_log, stderr = await call(
+                "log", "-n", "20", "--date=iso-strict",
+                "--format=%H%x1f%an%x1f%ad%x1f%s",
+            )
+            if code != 0:
+                if "does not have any commits yet" in stderr.lower():
+                    stdout = "This repository has no commits yet."
+                else:
+                    raise RuntimeError(stderr or "Git log failed.")
+            else:
+                entries = []
+                for row in raw_log.splitlines():
+                    parts = row.split("\x1f", 3)
+                    if len(parts) == 4:
+                        entries.append({
+                            "sha": parts[0],
+                            "author": parts[1],
+                            "date": parts[2],
+                            "message": parts[3][:500],
+                        })
+                stdout = json.dumps(entries, ensure_ascii=False)
+        elif action == "git_diff":
+            cached = bool(arguments.get("cached", False))
+            diff_args = ["diff", "--no-ext-diff", "--no-textconv", "--no-color"]
+            if cached:
+                diff_args.append("--cached")
+            code, stdout, stderr = await call(*diff_args)
+            if code != 0:
+                raise RuntimeError(stderr or "Git diff failed.")
+            if not stdout:
+                stdout = "No differences."
+        elif action == "git_merge":
+            branch = str(arguments.get("branch") or "").strip()
+            if not branch or len(branch) > 180:
+                raise ValueError("Provide the branch name to merge into the current branch.")
+            valid_code, _, _ = await call("check-ref-format", "--branch", branch)
+            if valid_code != 0:
+                raise ValueError("The requested merge branch is not valid.")
+            code, stdout, stderr = await call("merge", "--no-edit", "--no-verify", branch)
+            if code != 0 and "CONFLICT" in (stdout + stderr).upper():
+                status = "conflict"
+                exit_code = code
+                stdout = (stdout + "\n" + stderr).strip()
+            elif code != 0:
+                raise RuntimeError(stderr or stdout or "Git merge failed.")
+        elif action == "git_merge_abort":
+            code, stdout, stderr = await call("merge", "--abort")
+            if code != 0:
+                raise RuntimeError(stderr or "There is no merge in progress to abort.")
+            stdout = "The merge was aborted; the current branch was preserved."
+        else:
+            raise ValueError("Unsupported Git workspace action.")
+
+    if action == "git_init":
+        initialized_code, initialized_result, _ = await call("rev-parse", "--is-inside-work-tree")
+        if initialized_code != 0 or initialized_result.strip() != "true":
+            raise RuntimeError("Git repository initialization could not be verified.")
+
+    files = _collect_git_files(repo)
+    return {
+        "status": status,
+        "exit_code": exit_code,
+        "stdout": stdout[:MAX_GIT_OUTPUT_BYTES],
+        "stderr": stderr[:MAX_GIT_OUTPUT_BYTES],
+        "files": files,
+        "branch": (await call("branch", "--show-current"))[1].strip(),
+        "duration_ms": 0,
+    }
+
+
+async def execute_git_job_cli() -> None:
+    try:
+        raw = sys.stdin.buffer.read(MAX_JOB_BYTES + 1)
+        if len(raw) > MAX_JOB_BYTES:
+            raise ValueError("Git workspace job exceeded the request size limit.")
+        job = json.loads(raw.decode("utf-8"))
+        if not isinstance(job, dict) or job.get("action") not in GIT_ACTIONS:
+            raise ValueError("Unsupported Git workspace job.")
+        result = await _execute_git_job_as_current_user(job)
+    except TimeoutError as exc:
+        fallback_files = job.get("files") if isinstance(locals().get("job"), dict) else {}
+        result = {
+            "status": "timed_out",
+            "exit_code": None,
+            "stdout": "",
+            "stderr": str(exc)[:1000],
+            "files": fallback_files if isinstance(fallback_files, dict) else {},
+            "branch": "",
+            "duration_ms": 0,
+        }
+    except Exception as exc:
+        fallback_files = job.get("files") if isinstance(locals().get("job"), dict) else {}
+        result = {
+            "status": "rejected",
+            "exit_code": None,
+            "stdout": "",
+            "stderr": str(exc)[:1000],
+            "files": fallback_files if isinstance(fallback_files, dict) else {},
+            "branch": "",
+            "duration_ms": 0,
+        }
+    sys.stdout.write(json.dumps(result, ensure_ascii=False))
 
 
 def _command(job: dict, root: Path) -> list[str]:
@@ -242,10 +682,13 @@ async def _run_process(job: dict, uid: int, gid: int, timeout: int) -> dict:
         "npm_config_update_notifier": "false",
         "CI": "1",
     }
+    execute_mode = (
+        "--execute-git-job" if job.get("action") in GIT_ACTIONS else "--execute-job"
+    )
     process = await asyncio.create_subprocess_exec(
         "/usr/local/bin/python",
         "/runner.py",
-        "--execute-job",
+        execute_mode,
         cwd="/tmp",
         env=environment,
         stdin=asyncio.subprocess.PIPE,
@@ -260,7 +703,12 @@ async def _run_process(job: dict, uid: int, gid: int, timeout: int) -> dict:
             process.communicate(request),
             timeout=max(1, min(timeout, 45)) + 5,
         )
-        if len(stdout) > (MAX_OUTPUT_BYTES * 2) + 4_000 or len(stderr) > 2_000:
+        stdout_limit = (
+            MAX_GIT_TOTAL_BYTES + MAX_GIT_OUTPUT_BYTES + 100_000
+            if job.get("action") in GIT_ACTIONS
+            else (MAX_OUTPUT_BYTES * 2) + 4_000
+        )
+        if len(stdout) > stdout_limit or len(stderr) > 2_000:
             return {
                 "exit_code": process.returncode,
                 "status": "output_limit",
@@ -322,10 +770,16 @@ async def _handle_job(job_path: Path) -> None:
         uuid.UUID(job_id)
         if len(processing_path.read_bytes()) > MAX_JOB_BYTES:
             raise ValueError("Sandbox job exceeded the request size limit.")
-        if job.get("action") not in ACTIONS:
+        if job.get("action") not in ACTIONS | GIT_ACTIONS:
             raise ValueError("Unsupported sandbox action.")
-        uid = 20_000 + (uuid.UUID(job_id).int % 40_000)
-        gid = uid
+        if job.get("action") in GIT_ACTIONS:
+            repository_id = str(job.get("repository_id") or "")
+            repository_uuid = uuid.UUID(repository_id)
+            uid = 200_000 + (repository_uuid.int % 1_000_000_000)
+            gid = 10_001
+        else:
+            uid = 20_000 + (uuid.UUID(job_id).int % 40_000)
+            gid = uid
         result = await _run_process(
             job,
             uid,
@@ -359,8 +813,9 @@ async def _handle_job(job_path: Path) -> None:
 
 
 async def main() -> None:
-    for directory in (INBOX, PROCESSING, OUTBOX):
+    for directory in (INBOX, PROCESSING, OUTBOX, JOBS / "repositories"):
         directory.mkdir(parents=True, exist_ok=True)
+    (JOBS / "repositories").chmod(0o770)
     # A worker restart kills its child processes; requeue any claimed jobs so
     # the backend can receive a deterministic result instead of waiting forever.
     for interrupted in PROCESSING.glob("*.json"):
@@ -409,5 +864,7 @@ async def execute_job_cli() -> None:
 if __name__ == "__main__":
     if sys.argv[1:] == ["--execute-job"]:
         asyncio.run(execute_job_cli())
+    elif sys.argv[1:] == ["--execute-git-job"]:
+        asyncio.run(execute_git_job_cli())
     else:
         asyncio.run(main())

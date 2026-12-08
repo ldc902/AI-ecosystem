@@ -77,6 +77,25 @@ This is Git knowledge, not an assertion that every runtime can execute Git comma
 
 Agents must honour explicit workflow constraints such as “do not create a branch yet.” They must not push, open a pull request, merge, modify the default branch, or publish a release unless the current user explicitly authorises that action. When Git execution is unavailable, agents must say so accurately and use supported workspace/file operations without claiming Git commands ran.
 
+### Native Git operations for every agent
+
+Every agent receives the shared Git workflow instructions and, when the isolated sandbox is enabled, the git_workspace_operation tool. The tool runs the real Git CLI inside the separate sandbox and maintains a persistent local .git repository for each workspace product in the sandbox_jobs Docker volume. The repository is shared across agents working on that product and survives container rebuilds as long as the volume is retained.
+
+Supported local operations are:
+
+- init — initialize a repository on the local main branch.
+- status, branches, log, and diff — inspect the working tree, local branches, commit history, and staged/unstaged changes.
+- create_branch and switch_branch — manage local branches.
+- add and unstage — stage selected paths or all product files, and unstage selected paths.
+- commit — create a local commit from staged changes.
+- merge and merge_abort — merge a local branch, inspect synchronized conflict-marked files, then resolve or abort the merge.
+
+Changes from branch switches and merges are synchronized back into the product's file bundle. Agents can continue editing those files through the normal workspace product tools; the next Git operation synchronizes those files into the local working tree. The tool records each Git action in the workflow's tool-action history.
+
+Git runs as a fixed set of subcommands, never as an arbitrary shell command. Each product repository is isolated under a per-product unprivileged UID, with process, CPU, memory, file-size, file-count, output, and execution-time limits. The sandbox has no network, host filesystem, application secrets, or Docker socket. Git hooks and external diff/text-conversion helpers are disabled. Before a commit, staged paths and file contents are checked for common credential and private-key patterns; secret-like staged files are rejected.
+
+**Remote Git limitation:** the local sandbox has no remote network access, so it cannot clone, fetch, pull, or push to GitHub or another server. Use a connected, authorized GitHub/MCP remote service for those operations. The existing publish_workspace_product_to_github tool publishes the current workspace product snapshot as one new branch commit; it does not push the local repository's commit history. A push/publication, pull request, or merge must be explicitly requested in the current user task. A normal implementation task does not authorize remote publishing or merging.
+
 ### Native GitHub product publishing
 
 The workspace seeds a service-only `github` provider entry using the official `https://api.github.com` API host. When an enabled GitHub provider has a saved credential, every agent automatically receives `publish_workspace_product_to_github`. The agent can publish an existing workspace product to a repository only when the user explicitly names the exact `owner/repository` in the current request and asks to push, publish, or commit the product.
