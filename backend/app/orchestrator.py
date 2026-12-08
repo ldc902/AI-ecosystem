@@ -27,7 +27,7 @@ class AgentOrchestrator:
 
     async def execute(self, session: AsyncSession, request: RunCreate) -> RunRecord:
         if not request.agent_ids:
-            raise ValueError("Add a question/start box to the workflow.")
+            raise ValueError("Add at least one agent box to the workflow.")
 
         query = (
             select(Agent)
@@ -39,13 +39,6 @@ class AgentOrchestrator:
             raise ValueError("One or more workflow agents do not exist or are disabled.")
 
         selected_agents = [by_id[agent_id] for agent_id in request.agent_ids]
-        question_nodes = [agent for agent in selected_agents if agent.node_type == "question"]
-        if len(question_nodes) != 1:
-            raise ValueError("A workflow must contain exactly one question/start node.")
-        root = question_nodes[0]
-        prompt = " ".join(str(root.user_question or "").split())
-        if len(prompt) < 2:
-            raise ValueError("The starting question node must contain a user question.")
 
         # Explicit edges are the diagram. Older clients that omit connections
         # retain their previous ordered-chain behavior.
@@ -67,14 +60,27 @@ class AgentOrchestrator:
                 raise ValueError("Every arrow must connect boxes included in this workflow.")
             if source_id == target_id:
                 raise ValueError("A box cannot connect to itself.")
-            if by_id[target_id].node_type == "question":
-                raise ValueError("The question/start box cannot receive an incoming arrow.")
             if target_id not in outgoing[source_id]:
                 outgoing[source_id].append(target_id)
                 incoming[target_id].append(source_id)
 
-        if incoming[root.id]:
-            raise ValueError("The question/start box cannot receive an incoming arrow.")
+        source_agents = [
+            agent for agent in selected_agents if not incoming[agent.id]
+        ]
+        prompt_parts = []
+        for source_agent in source_agents:
+            source_query = " ".join(
+                str(getattr(source_agent, "query", "") or source_agent.user_question or "").split()
+            )
+            if source_query:
+                prompt_parts.append((source_agent.name, source_query))
+        if not prompt_parts:
+            raise ValueError("Every source box needs a query before the workflow can run.")
+        prompt = (
+            prompt_parts[0][1]
+            if len(prompt_parts) == 1
+            else "\n\n".join(f"## {name}\n{query_text}" for name, query_text in prompt_parts)
+        )
 
         # Stable topological ordering lets branches execute independently and
         # lets merge nodes wait for all of their connected upstream inputs.
@@ -97,16 +103,9 @@ class AgentOrchestrator:
         if len(execution_ids) != len(request.agent_ids):
             raise ValueError("Workflow arrows cannot contain a cycle.")
 
-        reachable = {root.id}
-        pending = [root.id]
-        while pending:
-            current_id = pending.pop()
-            for target_id in outgoing[current_id]:
-                if target_id not in reachable:
-                    reachable.add(target_id)
-                    pending.append(target_id)
-        if reachable != set(request.agent_ids):
-            raise ValueError("Every specialist must be connected to the question/start box.")
+        # Every acyclic graph may have one or several source boxes. Each
+        # source starts from its own query; downstream boxes receive the
+        # handoffs from whichever boxes point into them.
 
         agents = [by_id[agent_id] for agent_id in execution_ids]
 
@@ -148,7 +147,8 @@ class AgentOrchestrator:
             agent: Agent,
         ) -> str:
             parts: list[str] = [
-                f"Workflow node type: {agent.node_type}",
+                f"Agent role: {agent.role}",
+                f"Agent query: {actual_prompt[:1200]}",
                 f"Agent maximum output tokens: {agent.max_tokens}",
                 f"Agent research status: {web_search_status or 'No research status recorded.'}",
             ]
@@ -172,7 +172,7 @@ class AgentOrchestrator:
                     for name, _ in context
                 )
                 parts.append(f"Prior context from: {contributor_names}")
-            parts.append("User question: " + actual_prompt[:1200])
+            parts.append("Agent query: " + actual_prompt[:1200])
             return "\n".join(parts)[:6000]
 
         def build_handoff(
@@ -234,8 +234,7 @@ class AgentOrchestrator:
             context: list[tuple[str, str]] | None = None,
         ) -> tuple[AgentExecution, str | None, str | None]:
             started = time.perf_counter()
-            actual_prompt = prompt
-            web_evidence: list[WebSource] = []
+            actual_prompt = " ".join(\n                str(getattr(agent, "query", "") or agent.user_question or prompt).split()\n            )\n            web_evidence: list[WebSource] = []
             web_queries: list[str] = []
             research_notes: list[str] = []
             web_search_status: str | None = None
