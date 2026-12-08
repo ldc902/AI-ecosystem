@@ -81,6 +81,11 @@ export type WorkspaceProductSummary = {
   created_by_agent_id: string | null;
   created_by_agent_name: string;
   run_id: string | null;
+  git_remote_repository: string | null;
+  git_remote_branch: string | null;
+  git_remote_sha: string | null;
+  git_auto_push_enabled: boolean;
+  git_auto_draft_pr_enabled: boolean;
   created_at: string;
   updated_at: string;
 };
@@ -261,6 +266,13 @@ export const api = {
   },
   products: () => request<WorkspaceProductSummary[]>("/products?limit=100"),
   product: (id: string) => request<WorkspaceProductDetail>("/products/" + encodeURIComponent(id)),
+  updateProductGitAutomation: (id: string, body: {
+    git_auto_push_enabled: boolean;
+    git_auto_draft_pr_enabled: boolean;
+  }) => request<WorkspaceProductSummary>(
+    "/products/" + encodeURIComponent(id) + "/git-automation",
+    { method: "PUT", body: JSON.stringify(body) }
+  ),
   downloadProductArchive: async (id: string): Promise<Blob> => {
     const headers = new Headers();
     const token = getAppKey();

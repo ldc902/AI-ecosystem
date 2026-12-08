@@ -1,4 +1,5 @@
 import asyncio
+from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -6,8 +7,10 @@ import pytest
 from fastapi import HTTPException
 
 from app import main
-from app.models import WorkflowDiagram
-from app.schemas import WorkflowConnection, WorkflowDiagramUpdate
+from app.models import WorkflowDiagram, WorkspaceProduct
+from app.schemas import (
+    WorkflowConnection, WorkflowDiagramUpdate, WorkspaceProductGitAutomationUpdate,
+)
 
 
 def test_reveal_provider_api_key_decrypts_saved_credential(monkeypatch):
@@ -194,3 +197,112 @@ def test_save_workflow_diagram_rejects_cycles():
     assert error.value.status_code == 400
     assert "cannot contain a cycle" in error.value.detail
     session.commit.assert_not_awaited()
+
+def _git_linked_product(**overrides):
+    values = {
+        "id": "product-123",
+        "name": "Example product",
+        "description": "A linked source project.",
+        "files": {"README.md": "# Example\\n"},
+        "created_by_agent_id": None,
+        "created_by_agent_name": "Agent",
+        "run_id": None,
+        "git_remote_repository": "acme/widget",
+        "git_remote_branch": "main",
+        "git_remote_sha": "a" * 40,
+        "git_remote_base_files": {"README.md": "# Example\\n"},
+        "git_auto_push_enabled": False,
+        "git_auto_draft_pr_enabled": False,
+        "created_at": datetime.now(timezone.utc),
+        "updated_at": datetime.now(timezone.utc),
+    }
+    values.update(overrides)
+    return WorkspaceProduct(**values)
+
+
+def test_product_github_automation_can_be_enabled_only_with_link_and_saved_official_credential():
+    product = _git_linked_product()
+    provider = SimpleNamespace(
+        provider_type="github",
+        enabled=True,
+        api_key_encrypted="encrypted-token",
+        api_base="https://api.github.com",
+    )
+    session = SimpleNamespace(
+        get=AsyncMock(return_value=product),
+        scalar=AsyncMock(return_value=provider),
+        commit=AsyncMock(),
+        refresh=AsyncMock(),
+    )
+    payload = WorkspaceProductGitAutomationUpdate(
+        git_auto_push_enabled=True,
+        git_auto_draft_pr_enabled=True,
+    )
+
+    result = asyncio.run(
+        main.update_workspace_product_git_automation("product-123", payload, session)
+    )
+
+    assert product.git_auto_push_enabled is True
+    assert product.git_auto_draft_pr_enabled is True
+    assert result.git_remote_repository == "acme/widget"
+    assert result.git_auto_push_enabled is True
+    assert result.git_auto_draft_pr_enabled is True
+    session.commit.assert_awaited_once()
+
+
+def test_product_github_automation_rejects_unlinked_product():
+    product = _git_linked_product(git_remote_repository=None, git_remote_branch=None)
+    session = SimpleNamespace(get=AsyncMock(return_value=product), scalar=AsyncMock())
+
+    payload = WorkspaceProductGitAutomationUpdate(git_auto_push_enabled=True)
+
+    with pytest.raises(HTTPException) as error:
+        asyncio.run(main.update_workspace_product_git_automation("product-123", payload, session))
+
+    assert error.value.status_code == 409
+    session.scalar.assert_not_awaited()
+
+
+def test_disabling_product_github_automation_does_not_need_the_saved_credential():
+    product = _git_linked_product(
+        git_auto_push_enabled=True,
+        git_auto_draft_pr_enabled=True,
+    )
+    session = SimpleNamespace(
+        get=AsyncMock(return_value=product),
+        scalar=AsyncMock(),
+        commit=AsyncMock(),
+        refresh=AsyncMock(),
+    )
+    payload = WorkspaceProductGitAutomationUpdate()
+
+    result = asyncio.run(
+        main.update_workspace_product_git_automation("product-123", payload, session)
+    )
+
+    assert result.git_auto_push_enabled is False
+    assert result.git_auto_draft_pr_enabled is False
+    session.scalar.assert_not_awaited()
+    session.commit.assert_awaited_once()
+
+
+def test_product_github_automation_rejects_non_official_api_host():
+    product = _git_linked_product()
+    provider = SimpleNamespace(
+        provider_type="github",
+        enabled=True,
+        api_key_encrypted="encrypted-token",
+        api_base="https://api.github.com.attacker.example",
+    )
+    session = SimpleNamespace(
+        get=AsyncMock(return_value=product),
+        scalar=AsyncMock(return_value=provider),
+    )
+
+    payload = WorkspaceProductGitAutomationUpdate(git_auto_push_enabled=True)
+    with pytest.raises(HTTPException) as error:
+        asyncio.run(main.update_workspace_product_git_automation("product-123", payload, session))
+
+    assert error.value.status_code == 409
+    assert "official" in error.value.detail

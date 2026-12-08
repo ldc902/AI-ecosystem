@@ -560,8 +560,21 @@ class WorkspaceProductSummaryOut(BaseModel):
     git_remote_repository: str | None = None
     git_remote_branch: str | None = None
     git_remote_sha: str | None = None
+    git_auto_push_enabled: bool = False
+    git_auto_draft_pr_enabled: bool = False
     created_at: datetime
     updated_at: datetime
+
+
+class WorkspaceProductGitAutomationUpdate(BaseModel):
+    git_auto_push_enabled: bool = False
+    git_auto_draft_pr_enabled: bool = False
+
+    @model_validator(mode="after")
+    def draft_pr_requires_auto_push(self):
+        if self.git_auto_draft_pr_enabled and not self.git_auto_push_enabled:
+            raise ValueError("Automatic draft pull requests require automatic branch publishing.")
+        return self
 
 
 class WorkspaceProductDetailOut(WorkspaceProductSummaryOut):

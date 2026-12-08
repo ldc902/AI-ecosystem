@@ -37,6 +37,7 @@ from app.schemas import (
     WorkflowDiagramOut,
     WorkflowDiagramUpdate,
     WorkspaceProductDetailOut,
+    WorkspaceProductGitAutomationUpdate,
     WorkspaceProductSummaryOut,
     WorkspaceAssetSummaryOut,
 )
@@ -623,6 +624,8 @@ def workspace_product_output(
         "git_remote_repository": product.git_remote_repository,
         "git_remote_branch": product.git_remote_branch,
         "git_remote_sha": product.git_remote_sha,
+        "git_auto_push_enabled": bool(product.git_auto_push_enabled),
+        "git_auto_draft_pr_enabled": bool(product.git_auto_draft_pr_enabled),
         "created_at": product.created_at,
         "updated_at": product.updated_at,
     }
@@ -658,6 +661,67 @@ async def get_workspace_product(
         return workspace_product_output(product, include_files=True)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@app.put(
+    "/api/v1/products/{product_id}/git-automation",
+    response_model=WorkspaceProductSummaryOut,
+)
+async def update_workspace_product_git_automation(
+    product_id: str,
+    payload: WorkspaceProductGitAutomationUpdate,
+    session: AsyncSession = Depends(get_session),
+):
+    product = await session.get(WorkspaceProduct, product_id)
+    if product is None:
+        raise HTTPException(status_code=404, detail="Product not found.")
+    if payload.git_auto_push_enabled:
+        if not product.git_remote_repository or not product.git_remote_branch:
+            raise HTTPException(
+                status_code=409,
+                detail="Clone or connect this product to its exact GitHub repository before enabling automation.",
+            )
+        github_provider = await session.scalar(
+            select(Provider).where(Provider.provider_type == "github")
+        )
+        if (
+            github_provider is None
+            or not github_provider.enabled
+            or not github_provider.api_key_encrypted
+        ):
+            raise HTTPException(
+                status_code=409,
+                detail="An enabled official GitHub credential must already be saved before granting automatic publishing.",
+            )
+        from urllib.parse import urlsplit
+        github_base = str(github_provider.api_base or "https://api.github.com").strip()
+        try:
+            parsed = urlsplit(github_base)
+            port = parsed.port
+        except ValueError:
+            parsed = None
+            port = None
+        if not (
+            parsed is not None
+            and parsed.scheme == "https"
+            and parsed.hostname == "api.github.com"
+            and port in (None, 443)
+            and parsed.username is None
+            and parsed.password is None
+            and parsed.path.rstrip("/") in {"", "/"}
+            and not parsed.query
+            and not parsed.fragment
+        ):
+            raise HTTPException(
+                status_code=409,
+                detail="Automatic GitHub publishing only supports the official https://api.github.com endpoint.",
+            )
+    product.git_auto_push_enabled = payload.git_auto_push_enabled
+    product.git_auto_draft_pr_enabled = payload.git_auto_draft_pr_enabled
+    product.updated_at = datetime.now(timezone.utc)
+    await session.commit()
+    await session.refresh(product)
+    return workspace_product_output(product)
 
 
 @app.get("/api/v1/products/{product_id}/archive")

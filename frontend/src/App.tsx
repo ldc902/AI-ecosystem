@@ -3160,6 +3160,7 @@ function ProductsPage ({
   const [selectedProduct, setSelectedProduct] = useState<WorkspaceProductDetail | null>(null)
   const [loadingProduct, setLoadingProduct] = useState('')
   const [downloadingProduct, setDownloadingProduct] = useState('')
+  const [savingGitPolicy, setSavingGitPolicy] = useState('')
   const [error, setError] = useState('')
   const previewDocument = useMemo(
     () => selectedProduct ? buildSandboxedProductPreview(selectedProduct) : '',
@@ -3175,6 +3176,39 @@ function ProductsPage ({
       setError(issue instanceof Error ? issue.message : 'Could not open this product.')
     } finally {
       setLoadingProduct('')
+    }
+  }
+
+  const updateGitAutomation = async (
+    product: WorkspaceProductSummary,
+    next: { git_auto_push_enabled: boolean; git_auto_draft_pr_enabled: boolean }
+  ) => {
+    if (next.git_auto_push_enabled && !product.git_auto_push_enabled) {
+      const approved = window.confirm(
+        'Enable automatic GitHub publishing for ' + product.git_remote_repository +
+        '? Agents may create ai-ecosystem/* review branches and push only to this product’s tracked review branch. They cannot push to the default branch, force-push, delete branches, or merge pull requests.'
+      )
+      if (!approved) return
+    }
+    if (next.git_auto_draft_pr_enabled && !product.git_auto_draft_pr_enabled) {
+      const approved = window.confirm(
+        'Allow agents to open draft pull requests for ' + product.git_remote_repository +
+        ' after a successful push? Draft PRs target the repository default branch. Agents still cannot approve or merge them.'
+      )
+      if (!approved) return
+    }
+    setSavingGitPolicy(product.id)
+    setError('')
+    try {
+      await api.updateProductGitAutomation(product.id, next)
+      await onRefresh()
+      if (selectedProduct?.id === product.id) {
+        setSelectedProduct(await api.product(product.id))
+      }
+    } catch (issue) {
+      setError(issue instanceof Error ? issue.message : 'Could not update GitHub automation permissions.')
+    } finally {
+      setSavingGitPolicy('')
     }
   }
 
@@ -3228,6 +3262,42 @@ function ProductsPage ({
               {product.file_paths.slice(0, 5).map(path => <span key={path}><FileCode size={12} /> {path}</span>)}
               {product.file_count > 5 && <small>and {product.file_count - 5} more files</small>}
             </div>
+            {product.git_remote_repository && (
+              <div className='product-git-automation'>
+                <div className='product-git-remote'>
+                  <GitBranch size={13} />
+                  <span>{product.git_remote_repository} · {product.git_remote_branch || 'untracked branch'}</span>
+                </div>
+                <label>
+                  <input
+                    type='checkbox'
+                    checked={product.git_auto_push_enabled}
+                    disabled={savingGitPolicy === product.id}
+                    onChange={event => void updateGitAutomation(product, {
+                      git_auto_push_enabled: event.target.checked,
+                      git_auto_draft_pr_enabled: event.target.checked && product.git_auto_draft_pr_enabled
+                    })}
+                  />
+                  <span>Automatically publish feature branches</span>
+                </label>
+                <label className={!product.git_auto_push_enabled ? 'product-git-disabled' : ''}>
+                  <input
+                    type='checkbox'
+                    checked={product.git_auto_draft_pr_enabled}
+                    disabled={!product.git_auto_push_enabled || savingGitPolicy === product.id}
+                    onChange={event => void updateGitAutomation(product, {
+                      git_auto_push_enabled: product.git_auto_push_enabled,
+                      git_auto_draft_pr_enabled: event.target.checked
+                    })}
+                  />
+                  <span>Open draft PRs after publishing</span>
+                </label>
+                <small>
+                  Scope: this linked repository and ai-ecosystem/* branches only. Default-branch writes, force-pushes, reviews, merges and releases remain separately authorised.
+                </small>
+                {savingGitPolicy === product.id && <small>Saving permissions…</small>}
+              </div>
+            )}
             <div className='product-card-meta'>
               <span>Updated {new Date(product.updated_at).toLocaleString()}</span>
               <span>{product.run_id ? 'Linked to workflow run' : 'Workspace product'}</span>

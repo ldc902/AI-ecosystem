@@ -35,8 +35,11 @@ from app.resend_email import (
 )
 from app.github_publish import publish_workspace_product, supports_github_publish
 from app.github_git import (
+    autonomous_git_branch_name,
     clone_github_repository,
     create_github_branch,
+    github_workspace_auto_read_allowed,
+    github_workspace_auto_write_allowed,
     create_github_pull_request,
     get_github_commit_checks,
     github_read_matches_task,
@@ -749,9 +752,8 @@ class AgentOrchestrator:
                                 "Read operations include listing repositories and branches, inspecting repository permissions, reviewing pull requests, and checking CI. "
                                 "Remote operations include cloning a repository into a new workspace product, pulling tracked branch changes with a conflict-safe three-way merge, creating remote branches, pushing workspace changes to a named non-default branch, opening pull requests, submitting PR reviews, and merging a PR. "
                                 "The credential is sent only to https://api.github.com. Never ask the user to paste credentials. "
-                                "Every remote write requires a direct explicit request in the original user task; repository and branch names must be grounded in that task or the product's existing upstream. "
-                                "Direct pushes to a repository's default branch and force pushes are disabled. Pushes use fast-forward-only updates. "
-                                "Merging a PR, approving a PR, requesting changes, or publishing a branch must never be inferred from an implementation request."
+                                "Remote writes normally require a direct explicit request. An existing workspace product may instead carry an explicit, product-scoped automation grant: it permits reads from that exact tracked repository, creates only ai-ecosystem/* review branches from its tracked branch, pushes only to its tracked ai-ecosystem/* branch, and may open a draft PR against the repository default branch when separately enabled. "
+                                "The automation grant never applies to other repositories or arbitrary branches. Direct pushes to a default branch, force pushes, branch deletion, release publishing, PR reviews/approvals, and PR merges always require separate explicit authorisation. Pushes use fast-forward-only updates."
                             ),
                             "parameters": {
                                 "type": "object",
@@ -769,12 +771,12 @@ class AgentOrchestrator:
                                     "repository": {
                                         "type": "string",
                                         "pattern": "^[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}$",
-                                        "description": "Explicit owner/repository. For pull and push this may be omitted only when using the product's already tracked upstream.",
+                                        "description": "Explicit owner/repository. For a product-scoped automation grant, may be omitted when the product_id has an exact tracked upstream.",
                                     },
                                     "product_id": {
                                         "type": "string",
                                         "maxLength": 36,
-                                        "description": "Workspace product ID for pull or push; clone_repository creates a new product.",
+                                        "description": "Existing workspace product ID for remote operations and product-scoped automation; clone_repository creates a new product.",
                                     },
                                     "product_name": {
                                         "type": "string",
@@ -784,12 +786,12 @@ class AgentOrchestrator:
                                     "branch": {
                                         "type": "string",
                                         "maxLength": 180,
-                                        "description": "Branch to clone, pull, create, or push. Push must target a non-default branch.",
+                                        "description": "Branch to clone, pull, create, or push. For an opted-in product, omit on create_branch to generate its ai-ecosystem/* review branch; omit on push to use its tracked review branch. Direct default-branch writes are blocked.",
                                     },
                                     "source_branch": {
                                         "type": "string",
                                         "maxLength": 180,
-                                        "description": "Existing branch from which to create a new remote branch.",
+                                        "description": "Source branch for create_branch. Product automation defaults to the product's currently tracked branch and only creates the first review branch from that branch.",
                                     },
                                     "commit_message": {
                                         "type": "string",
@@ -1431,10 +1433,13 @@ class AgentOrchestrator:
                                             tracked_branch = str(product.git_remote_branch or "") if product else ""
                                             tracked_sha = str(product.git_remote_sha or "") if product else ""
                                             if product and not repository and operation in {
-                                                "pull", "push", "list_pull_requests",
-                                                "inspect_pull_request", "check_ci",
+                                                "inspect_repository", "list_branches", "pull", "push",
+                                                "create_branch", "list_pull_requests", "inspect_pull_request",
+                                                "create_pull_request", "check_ci",
                                             }:
                                                 repository = tracked_repository
+                                            if operation == "create_pull_request":
+                                                branch = branch or tracked_branch
                                             if operation in {"pull", "push"}:
                                                 repository = repository or tracked_repository
                                                 branch = branch or tracked_branch
@@ -1451,17 +1456,43 @@ class AgentOrchestrator:
                                                 "list_repositories", "inspect_repository", "list_branches",
                                                 "list_pull_requests", "inspect_pull_request", "check_ci",
                                             }
+                                            auto_read_authorized = github_workspace_auto_read_allowed(
+                                                product, operation, repository
+                                            )
+                                            auto_branch = branch or tracked_branch
+                                            if operation == "create_branch" and product is not None and product.git_auto_push_enabled:
+                                                branch = branch or autonomous_git_branch_name(product.name, run.id)
+                                                auto_branch = branch
+                                            auto_source_branch = (
+                                                str(arguments.get("source_branch") or tracked_branch).strip()
+                                            )
+                                            auto_draft = bool(arguments.get("draft", False))
+                                            auto_write_authorized = github_workspace_auto_write_allowed(
+                                                product,
+                                                operation,
+                                                repository,
+                                                branch=auto_branch,
+                                                source_branch=auto_source_branch,
+                                                draft=auto_draft,
+                                            )
+
                                             blocked_reason = None
-                                            if read_repository_operation and not github_read_matches_task(
-                                                explicit_text, operation, repository
+                                            if read_repository_operation and not (
+                                                github_read_matches_task(explicit_text, operation, repository)
+                                                or auto_read_authorized
                                             ):
                                                 blocked_reason = (
                                                     "Remote repository/account data was not accessed because the original user task "
-                                                    "did not explicitly request this read and name the exact repository where applicable."
+                                                    "did not explicitly request this read and no product-scoped GitHub automation grant applies."
                                                 )
-                                            elif mutating_operation and not github_write_matches_task(explicit_text, operation):
+                                            elif mutating_operation and not (
+                                                github_write_matches_task(explicit_text, operation)
+                                                or auto_write_authorized
+                                                or (operation == "pull" and auto_read_authorized)
+                                            ):
                                                 blocked_reason = (
-                                                    f"GitHub {operation} was not executed because the original user task does not directly authorise it. "
+                                                    f"GitHub {operation} was not executed because the original user task does not directly authorise it "
+                                                    "and no matching product-scoped GitHub automation grant applies. "
                                                     "No remote repository, branch, pull request, review, or merge was changed."
                                                 )
 
@@ -1479,9 +1510,9 @@ class AgentOrchestrator:
                                                     if operation in {
                                                         "clone_repository", "create_branch",
                                                         "create_pull_request", "submit_review", "merge_pull_request",
-                                                    } and normalized_repository.lower() not in explicit_lower:
-                                                        # An existing upstream may be reused only for product pull/push.
-                                                        raise ValueError("The target repository must be explicitly named in the original user task.")
+                                                    } and normalized_repository.lower() not in explicit_lower and not auto_write_authorized:
+                                                        # Product-scoped consent is bound to the exact upstream repository.
+                                                        raise ValueError("The target repository must be explicitly named in the original user task or match the product's enabled GitHub automation grant.")
                                                     repository = normalized_repository
 
                                                 audit_arguments = {
@@ -1583,11 +1614,13 @@ class AgentOrchestrator:
                                                     elif operation == "create_branch":
                                                         if not branch:
                                                             raise ValueError("Provide the exact remote branch name to create.")
-                                                        if branch not in explicit_text:
-                                                            raise ValueError("The new remote branch name must be explicitly specified by the user.")
+                                                        if branch not in explicit_text and not auto_write_authorized:
+                                                            raise ValueError("The new remote branch name must be explicitly specified by the user or covered by the product's automatic review-branch grant.")
                                                         source_branch = str(arguments.get("source_branch") or "").strip() or None
-                                                        if source_branch and source_branch not in explicit_text:
+                                                        if source_branch and source_branch not in explicit_text and not auto_write_authorized:
                                                             raise ValueError("The source branch must be explicitly named by the user.")
+                                                        if auto_write_authorized and source_branch is None:
+                                                            source_branch = tracked_branch
                                                         product_source_snapshot = None
                                                         if product is not None:
                                                             product_source_snapshot = await clone_github_repository(
@@ -1617,8 +1650,8 @@ class AgentOrchestrator:
                                                             str(github_provider.api_key or ""), repository
                                                         )).get("default_branch") or ""):
                                                             raise ValueError("Direct pushes to the repository's default branch are disabled. Create and push to a review branch instead.")
-                                                        if branch not in explicit_text:
-                                                            raise ValueError("The target branch must be explicitly named in the original user task.")
+                                                        if branch not in explicit_text and not auto_write_authorized:
+                                                            raise ValueError("The target branch must be explicitly named in the original user task or covered by the product's automatic review-branch grant.")
                                                         if not product.git_remote_sha or product.git_remote_base_files is None:
                                                             raise ValueError("This product has no fetched upstream baseline. Clone the repository or create a remote branch for the product first.")
                                                         push_result = await push_github_product(
@@ -1656,23 +1689,55 @@ class AgentOrchestrator:
                                                         head_branch = branch or tracked_branch
                                                         if not head_branch:
                                                             raise ValueError("Provide the source branch or a product with a tracked remote branch.")
-                                                        if head_branch not in explicit_text:
-                                                            raise ValueError("The source branch for the pull request must be named in the original user task.")
+                                                        if head_branch not in explicit_text and not auto_write_authorized:
+                                                            raise ValueError("The source branch for the pull request must be named in the original user task or covered by the product's automatic draft-PR grant.")
                                                         repository_info = await inspect_github_repository(
                                                             str(github_provider.api_key or ""), repository
                                                         )
                                                         base_branch = str(arguments.get("base_branch") or repository_info.get("default_branch") or "")
-                                                        if base_branch not in explicit_text and arguments.get("base_branch"):
+                                                        if (
+                                                            base_branch != str(repository_info.get("default_branch") or "")
+                                                            and base_branch not in explicit_text
+                                                            and arguments.get("base_branch")
+                                                            and not auto_write_authorized
+                                                        ):
                                                             raise ValueError("A non-default base branch must be explicitly named by the user.")
-                                                        pull_result = await create_github_pull_request(
-                                                            str(github_provider.api_key or ""),
-                                                            repository=repository,
-                                                            head=head_branch,
-                                                            base=base_branch,
-                                                            title=str(arguments.get("title") or f"Changes from {head_branch}"),
-                                                            body=str(arguments.get("body") or ""),
-                                                            draft=bool(arguments.get("draft", False)),
-                                                        )
+                                                        if auto_write_authorized and (
+                                                            not bool(arguments.get("draft", False))
+                                                            or base_branch != str(repository_info.get("default_branch") or "")
+                                                            or head_branch != tracked_branch
+                                                        ):
+                                                            raise ValueError("Automatic pull requests must be drafts from the product's tracked ai-ecosystem/* branch into the repository's default branch.")
+                                                        pull_result = None
+                                                        if auto_write_authorized:
+                                                            existing_prs = await list_github_pull_requests(
+                                                                str(github_provider.api_key or ""),
+                                                                repository,
+                                                                "open",
+                                                                50,
+                                                            )
+                                                            existing = next((
+                                                                item for item in existing_prs.get("pull_requests", [])
+                                                                if item.get("head") == head_branch
+                                                                and item.get("base") == base_branch
+                                                            ), None)
+                                                            if existing:
+                                                                pull_result = {
+                                                                    **existing,
+                                                                    "repository": repository,
+                                                                    "status": "already_exists",
+                                                                    "message": "An open pull request already exists for this tracked review branch.",
+                                                                }
+                                                        if pull_result is None:
+                                                            pull_result = await create_github_pull_request(
+                                                                str(github_provider.api_key or ""),
+                                                                repository=repository,
+                                                                head=head_branch,
+                                                                base=base_branch,
+                                                                title=str(arguments.get("title") or f"Changes from {head_branch}"),
+                                                                body=str(arguments.get("body") or ""),
+                                                                draft=bool(arguments.get("draft", False)),
+                                                            )
                                                         tool_result = pull_result
                                                     elif operation == "submit_review":
                                                         number = int(arguments.get("pull_request_number") or 0)

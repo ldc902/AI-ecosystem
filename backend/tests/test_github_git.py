@@ -9,7 +9,10 @@ from app.github_git import (
     supports_github_remote,
     _safe_snapshot,
     _three_way_merge,
+    autonomous_git_branch_name,
     github_read_matches_task,
+    github_workspace_auto_read_allowed,
+    github_workspace_auto_write_allowed,
     github_write_matches_task,
     pull_github_repository,
     push_github_product,
@@ -140,6 +143,101 @@ def test_github_reads_require_explicit_repository_or_account_discovery_intent():
         "list_pull_requests",
         "acme/other",
     )
+
+
+def test_product_scoped_github_automation_grants_only_review_branch_actions():
+    from types import SimpleNamespace
+
+    product = SimpleNamespace(
+        git_remote_repository="acme/widget",
+        git_remote_branch="ai-ecosystem/widget-12345678",
+        git_auto_push_enabled=True,
+        git_auto_draft_pr_enabled=True,
+    )
+
+    for operation in (
+        "inspect_repository", "list_branches", "pull",
+        "list_pull_requests", "inspect_pull_request", "check_ci",
+    ):
+        assert github_workspace_auto_read_allowed(product, operation, "acme/widget")
+    assert not github_workspace_auto_read_allowed(product, "list_repositories", None)
+    assert not github_workspace_auto_read_allowed(product, "inspect_repository", "other/widget")
+
+    assert github_workspace_auto_write_allowed(
+        product, "push", "acme/widget", branch="ai-ecosystem/widget-12345678"
+    )
+    initial_product = SimpleNamespace(
+        git_remote_repository="acme/widget",
+        git_remote_branch="main",
+        git_auto_push_enabled=True,
+        git_auto_draft_pr_enabled=False,
+    )
+    assert github_workspace_auto_write_allowed(
+        initial_product,
+        "create_branch",
+        "acme/widget",
+        branch="ai-ecosystem/widget-next-87654321",
+        source_branch="main",
+    )
+    assert not github_workspace_auto_write_allowed(
+        product,
+        "create_branch",
+        "acme/widget",
+        branch="ai-ecosystem/widget-next-87654321",
+        source_branch="ai-ecosystem/widget-12345678",
+    )
+    assert github_workspace_auto_write_allowed(
+        product,
+        "create_pull_request",
+        "acme/widget",
+        branch="ai-ecosystem/widget-12345678",
+        draft=True,
+    )
+
+    assert not github_workspace_auto_write_allowed(
+        product, "push", "acme/widget", branch="main"
+    )
+    assert not github_workspace_auto_write_allowed(
+        product, "push", "other/widget", branch="ai-ecosystem/widget-12345678"
+    )
+    assert not github_workspace_auto_write_allowed(
+        product, "push", "acme/widget", branch="ai-ecosystem/other-branch"
+    )
+    assert not github_workspace_auto_write_allowed(
+        product,
+        "create_branch",
+        "acme/widget",
+        branch="main",
+        source_branch="main",
+    )
+    assert not github_workspace_auto_write_allowed(
+        product,
+        "create_pull_request",
+        "acme/widget",
+        branch="ai-ecosystem/widget-12345678",
+        draft=False,
+    )
+    assert not github_workspace_auto_write_allowed(
+        product, "merge_pull_request", "acme/widget", branch="ai-ecosystem/widget-12345678"
+    )
+
+
+def test_product_scoped_github_automation_is_disabled_by_default_and_branch_names_are_safe():
+    from types import SimpleNamespace
+
+    product = SimpleNamespace(
+        git_remote_repository="acme/widget",
+        git_remote_branch="main",
+        git_auto_push_enabled=False,
+        git_auto_draft_pr_enabled=False,
+    )
+    assert not github_workspace_auto_read_allowed(product, "inspect_repository", "acme/widget")
+    assert not github_workspace_auto_write_allowed(
+        product, "push", "acme/widget", branch="ai-ecosystem/widget-12345678"
+    )
+    assert autonomous_git_branch_name("My New App", "run-abcdef12345678") == "ai-ecosystem/my-new-app-12345678"
+    with pytest.raises(ValueError):
+        autonomous_git_branch_name("My New App", "run-123")
 
 
 def test_github_write_intent_requires_a_direct_affirmative_action():

@@ -765,6 +765,86 @@ async def get_github_commit_checks(token: str, repository: str, commit_sha: str)
     }
 
 
+AUTONOMOUS_GIT_BRANCH_PREFIX = "ai-ecosystem/"
+
+
+def github_workspace_auto_read_allowed(
+    product: Any | None,
+    operation: str,
+    repository: str | None,
+) -> bool:
+    """Limit automatic remote reads to the exact repository linked to an opted-in product."""
+    if (
+        product is None
+        or not bool(getattr(product, "git_auto_push_enabled", False))
+        or not str(getattr(product, "git_remote_repository", "") or "")
+        or str(repository or "").strip().lower()
+        != str(getattr(product, "git_remote_repository", "") or "").strip().lower()
+    ):
+        return False
+    return operation in {
+        "inspect_repository", "list_branches", "pull",
+        "list_pull_requests", "inspect_pull_request", "check_ci",
+    }
+
+
+def github_workspace_auto_write_allowed(
+    product: Any | None,
+    operation: str,
+    repository: str | None,
+    *,
+    branch: str | None = None,
+    source_branch: str | None = None,
+    draft: bool = False,
+) -> bool:
+    """Permit only product-scoped review-branch publishing explicitly enabled in workspace settings."""
+    if (
+        product is None
+        or not bool(getattr(product, "git_auto_push_enabled", False))
+        or not str(getattr(product, "git_remote_repository", "") or "")
+        or str(repository or "").strip().lower()
+        != str(getattr(product, "git_remote_repository", "") or "").strip().lower()
+    ):
+        return False
+
+    tracked_branch = str(getattr(product, "git_remote_branch", "") or "").strip()
+    selected = str(branch or "").strip()
+    if operation == "create_branch":
+        source = str(source_branch or tracked_branch).strip()
+        return bool(
+            selected
+            and selected.startswith(AUTONOMOUS_GIT_BRANCH_PREFIX)
+            and selected != tracked_branch
+            and tracked_branch
+            and not tracked_branch.startswith(AUTONOMOUS_GIT_BRANCH_PREFIX)
+            and source == tracked_branch
+        )
+    if operation == "push":
+        return bool(
+            selected
+            and selected == tracked_branch
+            and selected.startswith(AUTONOMOUS_GIT_BRANCH_PREFIX)
+        )
+    if operation == "create_pull_request":
+        return bool(
+            bool(getattr(product, "git_auto_draft_pr_enabled", False))
+            and draft
+            and selected
+            and selected == tracked_branch
+            and selected.startswith(AUTONOMOUS_GIT_BRANCH_PREFIX)
+        )
+    return False
+
+
+def autonomous_git_branch_name(product_name: str, run_id: str) -> str:
+    """Create a deterministic, non-default review branch name for one workflow run."""
+    slug = re.sub(r"[^a-z0-9]+", "-", str(product_name or "").lower()).strip("-")[:48] or "product"
+    suffix = re.sub(r"[^a-z0-9]", "", str(run_id or "").lower())[-8:]
+    if len(suffix) < 6:
+        raise ValueError("A workflow run identifier is required to generate an autonomous Git branch.")
+    return f"{AUTONOMOUS_GIT_BRANCH_PREFIX}{slug}-{suffix}"
+
+
 def github_read_matches_task(query: str, operation: str, repository: str | None = None) -> bool:
     """Require explicit operation intent and exact target before reading remote data."""
     task = " ".join(str(query or "").lower().split())
