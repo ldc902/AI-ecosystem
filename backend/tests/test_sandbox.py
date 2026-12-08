@@ -67,9 +67,21 @@ def test_sandbox_runner_uses_only_fixed_commands(tmp_path):
     assert runner._command({"action": "node_run", "path": "main.js"}, tmp_path) == [
         "/usr/bin/node", str(tmp_path / "main.js")
     ]
+
+    (tmp_path / "package.json").write_text(
+        json.dumps({"scripts": {"build": "node build.js"}}),
+        encoding="utf-8",
+    )
     assert runner._command({"action": "npm_build"}, tmp_path) == [
-        "/usr/bin/npm", "run", "build", "--if-present"
+        "/usr/bin/npm", "run", "build", "--offline"
     ]
+
+    (tmp_path / "package.json").write_text(
+        json.dumps({"scripts": {"test": "node test.js"}}),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="build script"):
+        runner._command({"action": "npm_build"}, tmp_path)
 
     with pytest.raises(ValueError, match="Unsupported"):
         runner._command({"action": "bash", "path": "main.py"}, tmp_path)
