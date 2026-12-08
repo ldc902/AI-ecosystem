@@ -11,14 +11,13 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/* \
     && python -m pip install --no-cache-dir pytest \
     && adduser --disabled-password --gecos "" --uid 10001 sandbox \
-    && mkdir -p /jobs/inbox /jobs/processing /jobs/outbox /tmp/home \
+    && mkdir -p /jobs/inbox /jobs/processing /jobs/outbox \
     && chown -R root:10001 /jobs \
-    && chmod -R 0770 /jobs \
-    && chown -R 10001:10001 /tmp/home
+    && chmod -R 0770 /jobs
 
 COPY --chown=sandbox:sandbox runner.py /runner.py
 
-USER 0:0
+USER 0:10001
 WORKDIR /tmp
 
 ENTRYPOINT ["python", "/runner.py"]
