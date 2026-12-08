@@ -8,7 +8,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from app.llm import ResearchDecision
 from app.models import (
     Agent, AgentIntegrationAccess, AgentToolAction, Base,
-    IntegrationConnection, Provider, RunRecord, WorkspaceAsset, WorkspaceProduct,
+    IntegrationConnection, Provider, RunRecord, ServiceNotification, WorkspaceAsset, WorkspaceProduct,
 )
 from app.orchestrator import AgentOrchestrator
 from app.schemas import RunCreate, WorkflowConnection
@@ -1395,7 +1395,7 @@ def test_agent_publishes_workspace_product_to_explicit_github_repo_branch(monkey
             id="github-agent",
             name="Release engineer",
             role="Release engineer",
-            query="Push the completed workspace product to GitHub repository acme/widget, but do not open a pull request.",
+            query="Inspect this public GitHub repository: https://github.com/acme/widget. Please make a commit on the repository.",
             model="stub/test-model",
             system_prompt="You are a careful release engineer.",
             web_research_enabled=False,
@@ -1499,10 +1499,15 @@ def test_agent_publishes_workspace_product_to_explicit_github_repo_branch(monkey
             )
             assert run.status == "completed"
             assert "new branch" in run.result.lower()
-            assert any(
-                item["function"]["name"] == "publish_workspace_product_to_github"
-                for item in llm.tools
+            publisher_tool = next(
+                item for item in llm.tools
+                if item["function"]["name"] == "publish_workspace_product_to_github"
             )
+            publisher_description = publisher_tool["function"]["description"].lower()
+            assert "make a commit on/to" in publisher_description
+            assert "already authorizes this one commit" in publisher_description
+            assert "creates a workspace notification" in publisher_description
+            assert "sign in" in publisher_description
 
             action = await session.scalar(
                 select(AgentToolAction).where(
@@ -1759,3 +1764,588 @@ def test_agent_opens_pull_request_only_when_user_explicitly_requests_it(monkeypa
 
     asyncio.run(scenario())
 
+
+
+def test_agent_can_clone_github_repository_into_tracked_workspace_product(monkeypatch):
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        agent = Agent(
+            id="github-clone-agent",
+            name="Repository engineer",
+            role="Repository engineer",
+            query="Clone acme/widget from GitHub into a workspace product so I can work on it.",
+            model="stub/test-model",
+            system_prompt="You manage source repositories carefully.",
+            web_research_enabled=False,
+            max_research_searches=1,
+            research_instructions="",
+        )
+        provider = Provider(
+            id="github-provider",
+            provider_type="github",
+            name="GitHub repository access",
+            api_base="https://api.github.com",
+            api_key_encrypted="encrypted-github-key",
+            enabled=True,
+        )
+
+        class CloneLLM:
+            def __init__(self):
+                self.tools = []
+                self.turn = 0
+
+            async def complete_with_tools(self, **kwargs):
+                self.tools = kwargs["tools"]
+                if self.turn == 0:
+                    self.turn += 1
+                    call = {
+                        "id": "github-clone-call",
+                        "name": "github_repository_operation",
+                        "arguments": json.dumps({
+                            "operation": "clone_repository",
+                            "repository": "acme/widget",
+                            "branch": "main",
+                            "product_name": "Widget source",
+                        }),
+                    }
+                    return {
+                        "tool_calls": [call],
+                        "assistant_message": {
+                            "role": "assistant",
+                            "content": None,
+                            "tool_calls": [{
+                                "id": call["id"],
+                                "type": "function",
+                                "function": {
+                                    "name": call["name"],
+                                    "arguments": call["arguments"],
+                                },
+                            }],
+                        },
+                    }
+                return {
+                    "tool_calls": [],
+                    "content": "The acme/widget repository was cloned into the workspace and its upstream is tracked.",
+                    "assistant_message": {
+                        "role": "assistant",
+                        "content": "The acme/widget repository was cloned into the workspace and its upstream is tracked.",
+                    },
+                }
+
+        async def fake_clone(token, repository, branch):
+            assert token == "decrypted-github-key"
+            assert repository == "acme/widget"
+            assert branch == "main"
+            return {
+                "repository": repository,
+                "branch": "main",
+                "default_branch": "main",
+                "commit_sha": "a" * 40,
+                "tree_sha": "b" * 40,
+                "files": {
+                    "README.md": "# Widget\n",
+                    "src/main.py": "print('widget')\n",
+                },
+                "permissions": {"pull": True, "push": True},
+                "private": True,
+                "html_url": "https://github.com/acme/widget",
+            }
+
+        monkeypatch.setattr("app.orchestrator.decrypt_secret", lambda value: "decrypted-github-key")
+        monkeypatch.setattr("app.orchestrator.clone_github_repository", fake_clone)
+        llm = CloneLLM()
+
+        async with sessions() as session:
+            session.add_all([agent, provider])
+            await session.commit()
+            run = await AgentOrchestrator(llm).execute(
+                session,
+                RunCreate(agent_ids=["github-clone-agent"]),
+            )
+            assert run.status == "completed"
+            assert "cloned" in run.result.lower()
+            assert any(
+                item["function"]["name"] == "github_repository_operation"
+                for item in llm.tools
+            )
+
+            product = await session.scalar(
+                select(WorkspaceProduct).where(WorkspaceProduct.name == "Widget source")
+            )
+            assert product is not None
+            assert product.files["README.md"] == "# Widget\n"
+            assert product.git_remote_repository == "acme/widget"
+            assert product.git_remote_branch == "main"
+            assert product.git_remote_sha == "a" * 40
+            assert product.git_remote_base_files == product.files
+
+            action = await session.scalar(
+                select(AgentToolAction).where(
+                    AgentToolAction.operation_id == "clone_repository"
+                )
+            )
+            assert action is not None
+            assert action.status == "executed"
+            assert action.arguments["repository"] == "acme/widget"
+            assert "decrypted-github-key" not in json.dumps(action.arguments)
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+
+def test_agent_can_inspect_named_public_github_repository_without_saved_credential(monkeypatch):
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        agent = Agent(
+            id="public-github-agent",
+            name="Repository inspector",
+            role="Git repository inspector",
+            query="Inspect this public GitHub repository: https://github.com/acme/widget. Please make a commit on the repository.",
+            model="stub/test-model",
+            system_prompt="Inspect repository metadata without making changes.",
+            web_research_enabled=False,
+            max_research_searches=1,
+            research_instructions="",
+        )
+
+        class PublicGitHubLLM:
+            def __init__(self):
+                self.tools = []
+                self.received_context = []
+
+            async def complete_with_tools(self, **kwargs):
+                self.tools = kwargs["tools"]
+                self.received_context = list(kwargs.get("context") or [])
+                answer = (
+                    "The repository is public and its default branch is main. "
+                    "A commit could not be published because this run has no saved "
+                    "GitHub write credential."
+                )
+                return {
+                    "tool_calls": [],
+                    "content": answer,
+                    "assistant_message": {
+                        "role": "assistant",
+                        "content": answer,
+                    },
+                }
+
+        received_tokens = []
+
+        async def fake_inspect(token, repository):
+            received_tokens.append(token)
+            assert repository == "acme/widget"
+            return {
+                "repository": repository,
+                "private": False,
+                "archived": False,
+                "default_branch": "main",
+                "html_url": "https://github.com/acme/widget",
+                "description": "Public example repository",
+                "permissions": {},
+                "size_kb": 42,
+            }
+
+        monkeypatch.setattr("app.orchestrator.inspect_github_repository", fake_inspect)
+        llm = PublicGitHubLLM()
+
+        async with sessions() as session:
+            session.add(agent)
+            await session.commit()
+            run = await AgentOrchestrator(llm).execute(
+                session,
+                RunCreate(agent_ids=["public-github-agent"]),
+            )
+            assert run.status == "waiting_for_auth"
+            assert "public repository acme/widget was checked anonymously" in run.result
+            assert "No repository changes have been made." in run.result
+            assert received_tokens == [None]
+            assert llm.tools == []
+            assert llm.received_context == []
+            action = await session.scalar(
+                select(AgentToolAction).where(
+                    AgentToolAction.operation_id == "inspect_repository"
+                )
+            )
+            assert action is not None
+            assert action.status == "executed"
+            assert action.arguments["repository"] == "acme/widget"
+            assert action.arguments["product_id"] is None
+            assert action.path == "/repos/acme/widget"
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_tool_execution_failure_does_not_fall_back_to_text_only_model_call():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        agent = Agent(
+            id="tool-failure-agent",
+            name="Workspace inspector",
+            role="Repository inspector",
+            query="List the existing workspace products.",
+            model="stub/test-model",
+            system_prompt="Use available tools to inspect the workspace.",
+            web_research_enabled=False,
+            max_research_searches=1,
+            research_instructions="",
+        )
+
+        class FailingToolLLM:
+            def __init__(self):
+                self.turns = 0
+                self.text_fallback_calls = 0
+
+            async def complete_with_tools(self, **kwargs):
+                self.turns += 1
+                if self.turns == 1:
+                    call = {
+                        "id": "list-products",
+                        "name": "list_workspace_products",
+                        "arguments": json.dumps({"limit": 5}),
+                    }
+                    return {
+                        "tool_calls": [call],
+                        "assistant_message": {
+                            "role": "assistant",
+                            "content": None,
+                            "tool_calls": [{
+                                "id": call["id"],
+                                "type": "function",
+                                "function": {
+                                    "name": call["name"],
+                                    "arguments": call["arguments"],
+                                },
+                            }],
+                        },
+                    }
+                raise RuntimeError("provider rate limit after tool execution began")
+
+            async def complete(self, **kwargs):
+                self.text_fallback_calls += 1
+                raise AssertionError("A text-only fallback must not run after tool execution fails.")
+
+        llm = FailingToolLLM()
+        async with sessions() as session:
+            session.add(agent)
+            await session.commit()
+            run = await AgentOrchestrator(llm).execute(
+                session,
+                RunCreate(agent_ids=["tool-failure-agent"]),
+            )
+            assert run.status == "completed"
+            assert "tool-enabled model execution failed" in run.result
+            assert "provider rate limit" in run.result
+            assert llm.turns == 2
+            assert llm.text_fallback_calls == 0
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+
+def test_github_page_limit_accepts_100_from_provider_but_clamps_execution_to_50(monkeypatch):
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        agent = Agent(
+            id="github-page-limit-agent",
+            name="Repository inspector",
+            role="Git repository inspector",
+            query="List recent commits from the public GitHub repository acme/widget.",
+            model="stub/test-model",
+            system_prompt="Inspect public GitHub history without making changes.",
+            web_research_enabled=False,
+            max_research_searches=1,
+            research_instructions="",
+        )
+
+        class PageLimitLLM:
+            def __init__(self):
+                self.tools = []
+                self.turn = 0
+
+            async def complete_with_tools(self, **kwargs):
+                self.tools = kwargs["tools"]
+                if self.turn == 0:
+                    self.turn += 1
+                    call = {
+                        "id": "github-page-limit-call",
+                        "name": "github_repository_operation",
+                        "arguments": json.dumps({
+                            "operation": "list_commits",
+                            "repository": "acme/widget",
+                            "limit": 100,
+                        }),
+                    }
+                    return {
+                        "tool_calls": [call],
+                        "assistant_message": {
+                            "role": "assistant",
+                            "content": None,
+                            "tool_calls": [{
+                                "id": call["id"],
+                                "type": "function",
+                                "function": {
+                                    "name": call["name"],
+                                    "arguments": call["arguments"],
+                                },
+                            }],
+                        },
+                    }
+                return {
+                    "tool_calls": [],
+                    "content": "The latest commit history was inspected.",
+                    "assistant_message": {
+                        "role": "assistant",
+                        "content": "The latest commit history was inspected.",
+                    },
+                }
+
+        received_limits = []
+
+        async def fake_list_commits(token, repository, branch, limit):
+            assert token is None
+            assert repository == "acme/widget"
+            assert branch is None
+            received_limits.append(limit)
+            return {
+                "repository": repository,
+                "branch": "main",
+                "commits": [{
+                    "sha": "a" * 40,
+                    "message": "Example commit",
+                    "url": "https://github.com/acme/widget/commit/" + "a" * 40,
+                }],
+            }
+
+        monkeypatch.setattr("app.orchestrator.list_github_commits", fake_list_commits)
+        llm = PageLimitLLM()
+
+        async with sessions() as session:
+            session.add(agent)
+            await session.commit()
+            run = await AgentOrchestrator(llm).execute(
+                session,
+                RunCreate(agent_ids=["github-page-limit-agent"]),
+            )
+
+            assert run.status == "completed"
+            assert "history was inspected" in run.result
+            github_tool = next(
+                item for item in llm.tools
+                if item["function"]["name"] == "github_repository_operation"
+            )
+            limit_schema = github_tool["function"]["parameters"]["properties"]["limit"]
+            assert limit_schema["maximum"] == 100
+            assert received_limits == [50]
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_explicit_github_commit_waits_for_oauth_before_calling_model(monkeypatch):
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        agent = _create_agents()[0]
+        agent.query = (
+            "Inspect this public GitHub repository: "
+            "[https://github.com/ldc902/ai-business-ecosystem]"
+            "(https://github.com/ldc902/ai-business-ecosystem) "
+            "You should create a \"test commit\" in the README.md file of that repository."
+        )
+        async def fake_inspect(token, repository):
+            assert token is None
+            assert repository == "ldc902/ai-business-ecosystem"
+            return {
+                "repository": repository,
+                "private": False,
+                "archived": False,
+                "default_branch": "main",
+                "html_url": "https://github.com/ldc902/ai-business-ecosystem",
+                "description": "Public example repository",
+                "permissions": {},
+                "size_kb": 42,
+            }
+
+        monkeypatch.setattr("app.orchestrator.inspect_github_repository", fake_inspect)
+        llm = StubLLM()
+        async with sessions() as session:
+            session.add(agent)
+            await session.commit()
+
+            run = await AgentOrchestrator(llm).execute(
+                session,
+                RunCreate(agent_ids=[agent.id]),
+            )
+
+            assert run.status == "waiting_for_auth"
+            assert "paused before its first model response" in run.result
+            assert "No repository changes have been made." in run.result
+            assert llm.calls == []
+            notifications = list((await session.scalars(
+                select(ServiceNotification).where(
+                    ServiceNotification.run_id == run.id,
+                    ServiceNotification.service == "github",
+                )
+            )).all())
+            assert len(notifications) == 1
+            assert notifications[0].status == "active"
+            assert notifications[0].login_path == "/api/v1/auth/github/start"
+            assert run.steps == []
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_agent_can_commit_one_explicitly_named_github_file_without_product_grant(monkeypatch):
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        agent = Agent(
+            id="github-single-file-commit-agent",
+            name="Repository engineer",
+            role="Developer and tool executor",
+            query=(
+                "Inspect this public GitHub repository: "
+                "https://github.com/ldc902/ai-business-ecosystem "
+                "You should create a \"test commit\" in the README.md file of that repository."
+            ),
+            model="stub/test-model",
+            system_prompt="Make only the explicitly requested repository change.",
+            web_research_enabled=False,
+            max_research_searches=1,
+            research_instructions="",
+        )
+        provider = Provider(
+            id="github-provider",
+            provider_type="github",
+            name="GitHub repository access",
+            api_base="https://api.github.com",
+            api_key_encrypted="encrypted-github-key",
+            enabled=True,
+        )
+
+        class CommitFileLLM:
+            def __init__(self):
+                self.tools = []
+                self.turn = 0
+
+            async def complete_with_tools(self, **kwargs):
+                self.tools = kwargs["tools"]
+                if self.turn == 0:
+                    self.turn += 1
+                    call = {
+                        "id": "github-commit-file-call",
+                        "name": "github_repository_operation",
+                        "arguments": json.dumps({
+                            "operation": "commit_file",
+                            "repository": "ldc902/ai-business-ecosystem",
+                            "file_path": "README.md",
+                            "append_text": "## Test commit\nCreated by the AI Ecosystem test.",
+                            "commit_message": "Test commit: update README.md",
+                        }),
+                    }
+                    return {
+                        "tool_calls": [call],
+                        "assistant_message": {
+                            "role": "assistant",
+                            "content": None,
+                            "tool_calls": [{
+                                "id": call["id"],
+                                "type": "function",
+                                "function": {
+                                    "name": call["name"],
+                                    "arguments": call["arguments"],
+                                },
+                            }],
+                        },
+                    }
+                return {
+                    "tool_calls": [],
+                    "content": "The test commit was created on a new review branch.",
+                    "assistant_message": {
+                        "role": "assistant",
+                        "content": "The test commit was created on a new review branch.",
+                    },
+                }
+
+        calls = []
+
+        async def fake_commit(token, **kwargs):
+            assert token == "decrypted-github-key"
+            calls.append(kwargs)
+            return {
+                "repository": kwargs["repository"],
+                "path": kwargs["path"],
+                "branch": "ai-ecosystem/ai-business-ecosystem-test-12345678",
+                "commit_sha": "a" * 40,
+                "commit_url": "https://github.com/ldc902/ai-business-ecosystem/commit/" + "a" * 40,
+                "status": "committed",
+                "message": "Appended the test text to README.md on a new review branch.",
+            }
+
+        monkeypatch.setattr("app.orchestrator.decrypt_secret", lambda value: "decrypted-github-key")
+        monkeypatch.setattr("app.orchestrator.commit_github_file", fake_commit)
+        llm = CommitFileLLM()
+
+        async with sessions() as session:
+            session.add_all([agent, provider])
+            await session.commit()
+            run = await AgentOrchestrator(llm).execute(
+                session,
+                RunCreate(agent_ids=[agent.id]),
+            )
+
+            assert run.status == "completed"
+            assert "test commit was created" in run.result.lower()
+            assert calls == [{
+                "repository": "ldc902/ai-business-ecosystem",
+                "path": "README.md",
+                "append_text": "## Test commit\nCreated by the AI Ecosystem test.",
+                "commit_message": "Test commit: update README.md",
+                "run_id": run.id,
+            }]
+            github_tool = next(
+                item for item in llm.tools
+                if item["function"]["name"] == "github_repository_operation"
+            )
+            assert "commit_file" in github_tool["function"]["parameters"]["properties"]["operation"]["enum"]
+            assert "append_text" in github_tool["function"]["parameters"]["properties"]
+            action = await session.scalar(
+                select(AgentToolAction).where(
+                    AgentToolAction.run_id == run.id,
+                    AgentToolAction.operation_id == "commit_file",
+                )
+            )
+            assert action is not None
+            assert action.status == "executed"
+            assert action.arguments["repository"] == "ldc902/ai-business-ecosystem"
+            assert action.arguments["file_path"] == "README.md"
+
+        await engine.dispose()
+
+    asyncio.run(scenario())

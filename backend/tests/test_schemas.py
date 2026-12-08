@@ -1,7 +1,7 @@
 import pytest
 from pydantic import ValidationError
 
-from app.schemas import AgentCreate, AgentUpdate, IntegrationCreate, ProviderCreate, ProviderUpdate, RunCreate, WorkflowConnection, WorkflowDiagramOut, WorkflowDiagramUpdate
+from app.schemas import AgentCreate, AgentUpdate, IntegrationCreate, ProviderCreate, ProviderUpdate, RunCreate, WorkflowConnection, WorkflowDiagramOut, WorkflowDiagramUpdate, WorkspaceProductGitAutomationUpdate
 
 
 def test_agent_requires_provider_prefixed_model():
@@ -330,3 +330,22 @@ def test_integration_openapi_url_rejects_query_and_non_https_external_urls():
             base_url="https://api.example.com/v1",
             openapi_url="http://api.example.com/openapi.json",
         )
+
+
+def test_workspace_product_git_automation_requires_push_for_draft_prs():
+    with pytest.raises(ValidationError):
+        WorkspaceProductGitAutomationUpdate(
+            git_auto_push_enabled=False,
+            git_auto_draft_pr_enabled=True,
+        )
+
+    disabled = WorkspaceProductGitAutomationUpdate()
+    assert disabled.git_auto_push_enabled is False
+    assert disabled.git_auto_draft_pr_enabled is False
+
+    enabled = WorkspaceProductGitAutomationUpdate(
+        git_auto_push_enabled=True,
+        git_auto_draft_pr_enabled=True,
+    )
+    assert enabled.git_auto_push_enabled is True
+    assert enabled.git_auto_draft_pr_enabled is True

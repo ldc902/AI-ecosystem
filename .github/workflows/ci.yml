@@ -3,7 +3,7 @@ name: Build and test
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches: [main, feat/agent-git-knowledge]
   pull_request:
     branches: [main]
 
@@ -164,6 +164,149 @@ jobs:
                   time.sleep(0.5)
               else:
                   raise RuntimeError("Sandbox worker did not return the policy-test result.")
+
+              def run_sandbox_job(payload):
+                  job_id = str(uuid.uuid4())
+                  payload["id"] = job_id
+                  writer = (
+                      "from pathlib import Path; import json,sys; "
+                      "Path('/jobs/inbox', sys.argv[1]+'.json').write_text(sys.argv[2], encoding='utf-8')"
+                  )
+                  subprocess.run(
+                      ["docker", "exec", name, "python", "-c", writer, job_id, json.dumps(payload)],
+                      check=True,
+                  )
+                  reader = (
+                      "from pathlib import Path; import sys; "
+                      "p=Path('/jobs/outbox', sys.argv[1]+'.json'); "
+                      "print(p.read_text() if p.exists() else '')"
+                  )
+                  deadline = time.time() + 50
+                  while time.time() < deadline:
+                      result_text = subprocess.run(
+                          ["docker", "exec", name, "python", "-c", reader, job_id],
+                          capture_output=True,
+                          text=True,
+                          check=True,
+                      ).stdout.strip()
+                      if result_text:
+                          result = json.loads(result_text)
+                          if result.get("job_id") != job_id or result.get("action") != payload["action"]:
+                              raise RuntimeError("Sandbox Git job result metadata did not match.")
+                          if result.get("status") != "passed" or result.get("exit_code") != 0:
+                              raise RuntimeError("Sandbox Git operation failed: " + json.dumps(result))
+                          return result
+                      time.sleep(0.5)
+                  raise RuntimeError("Sandbox Git operation did not return a result.")
+
+              repository_id = str(uuid.uuid4())
+              product_files = {"README.md": "# Git smoke test\n"}
+              git_base = {
+                  "repository_id": repository_id,
+                  "files": product_files,
+                  "timeout_seconds": 25,
+              }
+              initialized = run_sandbox_job({**git_base, "action": "git_init"})
+              assert initialized.get("branch") == "main"
+              staged = run_sandbox_job({
+                  **git_base, "action": "git_add", "arguments": {"all": True}
+              })
+              assert "README.md" in staged.get("stdout", "")
+              committed = run_sandbox_job({
+                  **git_base, "action": "git_commit",
+                  "arguments": {"message": "Add Git sandbox smoke-test file"},
+              })
+              assert "Commit:" in committed.get("stdout", "")
+              created = run_sandbox_job({
+                  **git_base, "action": "git_branch_create",
+                  "arguments": {"branch": "feature/ci-git-smoke"},
+              })
+              switched = run_sandbox_job({
+                  **git_base, "action": "git_branch_switch",
+                  "arguments": {"branch": "feature/ci-git-smoke"},
+              })
+              assert switched.get("branch") == "feature/ci-git-smoke"
+              def run_git(action, arguments=None):
+                  payload = {**git_base, "files": product_files, "action": action}
+                  if arguments is not None:
+                      payload["arguments"] = arguments
+                  return run_sandbox_job(payload)
+
+              def sync_product_files(result):
+                  product_files.clear()
+                  product_files.update(result.get("files") or {})
+
+              status = run_git("git_status")
+              assert "feature/ci-git-smoke" in status.get("stdout", "")
+
+              # Local annotated tags, stash preservation and apply.
+              tagged = run_git("git_tag_create", {
+                  "tag": "v0.1.0", "message": "Initial Git sandbox smoke tag"
+              })
+              assert "v0.1.0" in tagged.get("stdout", "")
+              product_files["README.md"] = "# Git smoke test with a stashed edit\\n"
+              stashed = run_git("git_stash_push", {"message": "CI stash smoke test"})
+              sync_product_files(stashed)
+              stash_list = run_git("git_stash_list")
+              assert "stash@{0}" in stash_list.get("stdout", "")
+              applied = run_git("git_stash_apply", {"stash_ref": "stash@{0}"})
+              sync_product_files(applied)
+              assert "stashed edit" in product_files["README.md"]
+              run_git("git_add", {"paths": ["README.md"]})
+              committed_stash = run_git("git_commit", {
+                  "message": "Commit applied stash smoke test"
+              })
+              sync_product_files(committed_stash)
+
+              # Create a second line of history so rebase has a genuine replay.
+              run_git("git_branch_create", {"branch": "ci-base-updates"})
+              switched_base = run_git("git_branch_switch", {"branch": "ci-base-updates"})
+              sync_product_files(switched_base)
+              product_files["BASE.md"] = "# Base branch update\\n"
+              run_git("git_add", {"paths": ["BASE.md"]})
+              base_commit = run_git("git_commit", {"message": "Add base branch update"})
+              sync_product_files(base_commit)
+
+              switched_feature = run_git("git_branch_switch", {
+                  "branch": "feature/ci-git-smoke"
+              })
+              sync_product_files(switched_feature)
+              product_files["FEATURE.md"] = "# Feature branch change\\n"
+              run_git("git_add", {"paths": ["FEATURE.md"]})
+              feature_commit = run_git("git_commit", {
+                  "message": "Add feature branch change"
+              })
+              sync_product_files(feature_commit)
+              rebased = run_git("git_rebase", {"branch": "ci-base-updates"})
+              sync_product_files(rebased)
+              assert rebased.get("status") == "passed"
+              assert "BASE.md" in product_files and "FEATURE.md" in product_files
+
+              history = json.loads(run_git("git_log").get("stdout") or "[]")
+              replayed = next(
+                  item["sha"] for item in history
+                  if item.get("message") == "Add feature branch change"
+              )
+              switched_base_again = run_git("git_branch_switch", {
+                  "branch": "ci-base-updates"
+              })
+              sync_product_files(switched_base_again)
+              picked = run_git("git_cherry_pick", {"revision": replayed})
+              sync_product_files(picked)
+              assert "FEATURE.md" in product_files
+              reverted = run_git("git_revert", {"revision": replayed})
+              sync_product_files(reverted)
+              assert "FEATURE.md" not in product_files
+
+              tag_created = run_git("git_tag_create", {
+                  "tag": "v0.2.0", "message": "Completed Git sandbox smoke test"
+              })
+              assert "v0.2.0" in tag_created.get("stdout", "")
+              tags = run_git("git_tags")
+              assert "v0.1.0" in tags.get("stdout", "")
+              assert "v0.2.0" in tags.get("stdout", "")
+              shown = run_git("git_show", {"revision": "HEAD"})
+              assert "Revert" in shown.get("stdout", "")
           finally:
               subprocess.run(["docker", "rm", "-f", name], capture_output=True)
               subprocess.run(["docker", "volume", "rm", "-f", volume], capture_output=True)

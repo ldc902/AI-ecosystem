@@ -69,6 +69,75 @@ The built-in path is enabled only when the saved provider is the official OpenAI
 
 Current GPT Image models and parameters are based on the [OpenAI Images API reference](https://developers.openai.com/api/reference/resources/images/methods/generate) and [image generation guide](https://developers.openai.com/api/docs/guides/image-generation). An OpenAI API key is not implicitly created by the ecosystem; this native capability is available only when the workspace already has an eligible key saved. Animated GIF output requires access to the image model's GIF preview.
 
+### Git knowledge and local Git operations for every agent
+
+Every agent receives the shared Git workflow guide in its system instructions, regardless of specialist role. It covers repository inspection, clone/init, branch management, diffs, staging, commits, fetch/pull, merge versus rebase, conflict resolution, tags, and authorised publishing. It also teaches agents to protect pre-existing work, avoid destructive history changes, and check staged content for secrets.
+
+When the isolated sandbox is enabled, every agent receives the \`git_workspace_operation\` tool for real local Git CLI operations on a saved workspace product. Each product gets a persistent local \`.git\` repository in the \`sandbox_jobs\` Docker volume, shared among agents and retained across container rebuilds as long as that volume is preserved.
+
+Supported local operations include:
+
+- \`init\` — initialize a repository on the local \`main\` branch.
+- \`status\`, \`branches\`, \`log\`, and \`diff\` — inspect the working tree, branches, commit history, and staged/unstaged changes.
+- \`create_branch\` and \`switch_branch\` — manage local branches.
+- \`add\` and \`unstage\` — stage selected paths or all files and unstage selected paths.
+- \`commit\` — create a local commit from staged changes.
+- \`merge\` and \`merge_abort\` — merge local branches, inspect conflict-marked files, and resolve or abort merges.
+
+Changes from branch switches, merges, rebases, cherry-picks, reverts, and stash application are synchronized back into the workspace product's file bundle.
+
+The local Git tool also supports:
+
+- `show` to inspect a commit; `tags` and `tag_create` for local annotated tags.
+- `stash`, `stash_list`, and `stash_apply`; applying a stash keeps its stash entry so it is not silently dropped.
+- `merge`, `rebase`, and `cherry_pick`, with conflict-aware `*_continue` and `*_abort` operations.
+- `revert` to undo a commit through a new commit, with explicit continue/abort when a conflict occurs.
+
+**Routine local Git automation:** within a user-requested software implementation or fix task, agents may automatically initialize the product's local Git repository, create/switch to a feature branch, stage only the files they changed, and create a local commit after relevant checks pass. The user does not need to separately request each of those normal workflow steps. Explicit instructions such as “do not create a branch”, “stay on the current branch”, “do not stage”, or “leave changes uncommitted” always override automation. Agents must inspect diffs and avoid staging every file by default.
+
+**Advanced history operations**—merge, rebase, cherry-pick, revert, stash changes, and tag creation—still require a direct explicit user request. The runner deliberately does not expose branch/tag deletion, hard reset, clean, amend, force-push, arbitrary shell commands, or arbitrary filesystem access.
+
+The local tool can access only this application's saved workspace product repository. It has no network, host filesystem, mounted computer folders, personal files, or application credentials. The authenticated GitHub adapter is separate: private repository content is accessed only for a repository explicitly named by the task or already linked to a product with its GitHub automation grant. Account-wide repository discovery must always be explicitly requested. Remote writes normally require direct authorisation, except for the narrowly scoped product grants described below. Git runs through a fixed subcommand allowlist, never an arbitrary shell. Repositories are isolated under per-product unprivileged UIDs with process, CPU, memory, file-size, file-count, output, and execution-time limits. The sandbox has no network, host filesystem, application secrets, or Docker socket. Hooks and external diff/text-conversion helpers are disabled. Commits are blocked when staged files appear to contain common credentials or private keys.
+
+### Authenticated remote GitHub operations
+
+When the workspace has an enabled GitHub provider with a saved credential for the official \`https://api.github.com\` host, every agent also receives \`github_repository_operation\`. The saved key is used only by the backend and is never passed into the isolated Git sandbox.
+
+The remote tool supports:
+
+- List accessible repositories, inspect repository metadata and effective permissions, and list remote branches.
+- Clone a repository branch into a new workspace product. The product records its upstream repository, branch, last-fetched commit SHA, and base file snapshot.
+- Pull changes into an upstream-tracking product. Pull uses a three-way source-file merge against the last fetched snapshot. Non-overlapping local and remote edits are combined; same-file conflicts are reported without overwriting local work or advancing upstream tracking.
+- Create remote branches from an existing branch.
+- Push the current workspace product snapshot to its tracked remote branch using a new commit and a fast-forward-only ref update.
+- List and inspect pull requests, including changed files and available patches; inspect commit statuses and CI check runs.
+- Create pull requests, submit comment/approval/request-changes reviews, and merge an explicitly identified pull request. PR reviews and merges always require a direct user request.
+
+**Remote write protections:** remote writes normally require a direct request in the original user task. An exception is an explicit per-product GitHub automation grant that can be enabled in the Products dashboard. Enabling it requires an already-linked upstream, an enabled saved official GitHub credential, and confirmation in the UI. The first grant allows agents to inspect/pull that product's exact tracked repository, create one `ai-ecosystem/*` review branch from the tracked branch when the product is not already on a review branch, and push only to the product's tracked `ai-ecosystem/*` branch. Subsequent runs reuse that same review branch. A second separately confirmed setting allows opening **draft** pull requests from that review branch to the repository's default branch; open PRs are reused rather than duplicated. These grants do not permit account-wide discovery, other repositories, default-branch writes, force-pushes, branch/tag deletion, releases, PR reviews/approvals, or PR merges. Those actions still require direct authorisation. The runtime records remote Git operations in the run's tool-action audit.
+
+A cloned workspace product stores its upstream baseline in the database. Docker Compose applies the associated Alembic migration automatically at backend startup. The repository source importer currently supports up to 100 UTF-8 text files and 3 MB total; binary assets, symlinks, and submodules are not cloned into the text-file workspace product.
+
+**Local versus remote history:** the isolated local \`.git\` repository remains network-disabled. The remote push operation creates one GitHub commit from the current workspace product snapshot on the tracked branch; it does not transmit the full sequence of local \`.git\` commits. Pull synchronizes source files and upstream metadata rather than downloading every remote Git object into the sandbox. No local Git operation pretends it has fetched or pushed to a remote.
+
+### Product-scoped autonomous GitHub publishing
+
+A workspace administrator can enable GitHub automation for an individual linked product in the Products dashboard. Enabling the first setting requires a confirmation and an already-linked repository plus an enabled saved GitHub credential for the official API host. The grant is bound to that product's exact tracked repository; it does not grant account-wide repository discovery or access to another repository.
+
+- **Automatically publish feature branches:** agents may inspect/pull the linked product's tracked branch, create a branch under `ai-ecosystem/*` from that tracked branch when needed, and push only to the product's tracked review branch. Pushes remain fast-forward-only.
+- **Open draft PRs after publishing:** a second, separate confirmation allows agents to open a draft pull request from that tracked review branch into the repository's default branch. Agents check for an existing open PR first.
+
+These grants never permit default-branch pushes, force-pushes, branch/tag deletion, releases, pull-request reviews or approvals, or PR merging. Those remain separately authorised. Turning off automatic publishing also turns off automatic draft PR creation. Removing the saved GitHub credential prevents further remote operations even while the preference remains enabled.
+
+### GitHub credential permissions
+
+Use a GitHub fine-grained personal access token scoped only to the repositories the agents should access. Recommended permissions are:
+
+- **Metadata: read** and **Contents: read and write** for repository inspection, clone, pull, branch creation, and push.
+- **Pull requests: read and write** for PR listing, inspection, creation, reviews, and merging.
+- **Checks: read** and **Commit statuses: read** for CI/check inspection, where those permissions are available for the token type.
+
+The repository's own branch protection rules, organization policies, and token selection still apply. The ecosystem cannot elevate a token's scopes. If GitHub denies an operation, agents report the missing permission and continue with available read-only or local capabilities; they never ask for the credential itself. Without a saved eligible GitHub credential, agents continue using the local Git tool and workspace product tools.
+
 ### Native GitHub product publishing
 
 The workspace seeds a service-only `github` provider entry using the official `https://api.github.com` API host. When an enabled GitHub provider has a saved credential, every agent automatically receives `publish_workspace_product_to_github`. The agent can publish an existing workspace product to a repository only when the user explicitly names the exact `owner/repository` in the current request and asks to push, publish, or commit the product.

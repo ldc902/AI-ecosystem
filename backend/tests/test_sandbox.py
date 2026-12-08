@@ -7,7 +7,13 @@ from pathlib import Path
 import pytest
 
 from app.products import product_check_matches_task
-from app.sandbox import run_product_sandbox
+from app.sandbox import (
+    SUPPORTED_GIT_ACTIONS,
+    git_operation_matches_task,
+    git_stage_all_matches_task,
+    run_product_git_operation,
+    run_product_sandbox,
+)
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -238,3 +244,204 @@ def test_backend_rejects_untrusted_sandbox_result_metadata(tmp_path, monkeypatch
         assert list(outbox.iterdir()) == []
 
     asyncio.run(scenario())
+
+
+
+def test_git_operation_intent_automates_routine_local_work_only_for_coding_tasks():
+    coding_task = "Implement a search feature in this backend application and verify it with tests."
+    for action in ("git_init", "git_branch_create", "git_branch_switch", "git_add", "git_commit"):
+        assert git_operation_matches_task(coding_task, action), action
+
+    assert not git_operation_matches_task(
+        coding_task + " Do not create a new branch; stay on the current branch.",
+        "git_branch_create",
+    )
+    assert not git_operation_matches_task(
+        coding_task + " Leave all changes uncommitted.",
+        "git_commit",
+    )
+    assert not git_operation_matches_task(
+        coding_task + " Do not stage any files.",
+        "git_add",
+    )
+    assert not git_operation_matches_task(
+        "Explain how to build a website with Git.",
+        "git_commit",
+    )
+
+
+def test_git_advanced_history_operations_require_direct_authorisation():
+    coding_task = "Implement a search feature in this backend application."
+    advanced = (
+        "git_merge", "git_rebase", "git_cherry_pick", "git_revert",
+        "git_stash_push", "git_stash_apply", "git_tag_create",
+    )
+    for action in advanced:
+        assert not git_operation_matches_task(coding_task, action), action
+
+    assert git_operation_matches_task("Please merge the feature branch.", "git_merge")
+    assert git_operation_matches_task("Please rebase feature/search onto main.", "git_rebase")
+    assert git_operation_matches_task(
+        "Please cherry-pick commit abcdef0123456789.", "git_cherry_pick"
+    )
+    assert git_operation_matches_task(
+        "Please revert commit abcdef0123456789.", "git_revert"
+    )
+    assert git_operation_matches_task("Please stash the current changes.", "git_stash_push")
+    assert git_operation_matches_task("Please apply the stash.", "git_stash_apply")
+    assert git_operation_matches_task("Please stage all files in the product.", "git_add")
+    assert git_operation_matches_task("Please create tag v1.2.0.", "git_tag_create")
+    assert git_operation_matches_task(
+        "Please rebase feature/search onto main.", "git_rebase_continue"
+    )
+    assert git_operation_matches_task(
+        "Please cherry-pick commit abcdef0123456789.", "git_cherry_pick_continue"
+    )
+    assert git_operation_matches_task(
+        "Please revert commit abcdef0123456789.", "git_revert_continue"
+    )
+    assert not git_operation_matches_task(
+        "Do not rebase feature/search onto main.", "git_rebase"
+    )
+
+
+def test_git_read_only_inspection_is_available_automatically():
+    for action in (
+        "git_status", "git_branches", "git_log", "git_diff",
+        "git_show", "git_tags", "git_stash_list",
+    ):
+        assert git_operation_matches_task("Implement a feature.", action), action
+
+
+def test_git_stage_all_requires_an_explicit_user_request():
+    assert git_stage_all_matches_task("Please stage all files in this workspace.")
+    assert git_stage_all_matches_task("Add all changed files to Git.")
+    assert not git_stage_all_matches_task(
+        "Implement a feature and commit the changes after tests."
+    )
+    assert not git_stage_all_matches_task("Stage only src/main.py.")
+
+
+def test_git_runner_has_a_fixed_allowlist_and_secret_scanning(tmp_path):
+    assert runner.GIT_ACTIONS == SUPPORTED_GIT_ACTIONS
+    assert runner.GIT_ACTIONS == {
+        "git_init", "git_status", "git_branches", "git_branch_create",
+        "git_branch_switch", "git_add", "git_unstage", "git_commit",
+        "git_log", "git_diff", "git_show", "git_merge", "git_merge_abort",
+        "git_rebase", "git_rebase_continue", "git_rebase_abort",
+        "git_cherry_pick", "git_cherry_pick_continue", "git_cherry_pick_abort",
+        "git_revert", "git_revert_continue", "git_revert_abort",
+        "git_stash_push", "git_stash_list", "git_stash_apply",
+        "git_tags", "git_tag_create",
+    }
+    safe_file = tmp_path / "README.md"
+    safe_file.write_text("# Project\n", encoding="utf-8")
+    assert runner._git_secret_paths_or_contents(tmp_path, ["README.md"]) == []
+
+    unsafe_file = tmp_path / "config.txt"
+    unsafe_file.write_text("github_pat_" + ("A" * 28), encoding="utf-8")
+    assert runner._git_secret_paths_or_contents(tmp_path, ["config.txt"]) == ["config.txt"]
+
+    for blocked in (".env", ".git/config", "secrets.json", "private/id_rsa"):
+        with pytest.raises(ValueError):
+            runner._safe_relative_path(blocked)
+
+
+def test_git_revision_and_stash_inputs_reject_option_injection():
+    assert runner._validate_revision_input("a" * 40) == "a" * 40
+    assert runner._validate_revision_input("HEAD", allow_head=True) == "HEAD"
+    assert runner._validate_revision_input("HEAD~2", allow_head=True) == "HEAD~2"
+    assert runner._validate_stash_reference("stash@{0}") == "stash@{0}"
+
+    for revision in ("--help", "HEAD; rm -rf /", "../HEAD", "main", "HEAD~0"):
+        with pytest.raises(ValueError):
+            runner._validate_revision_input(revision, allow_head=True)
+    for stash_ref in ("--help", "stash@{0}; echo bad", "stash@{-1}", "stash@{abc}"):
+        with pytest.raises(ValueError):
+            runner._validate_stash_reference(stash_ref)
+
+
+def test_git_runner_collects_only_bounded_text_files(tmp_path):
+    (tmp_path / "README.md").write_text("# Repo\n", encoding="utf-8")
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "main.py").write_text("print('ok')\n", encoding="utf-8")
+    (tmp_path / ".git").mkdir()
+    (tmp_path / ".git" / "config").write_text("internal git metadata", encoding="utf-8")
+
+    files = runner._collect_git_files(tmp_path)
+    assert files == {
+        "README.md": "# Repo\n",
+        "src/main.py": "print('ok')\n",
+    }
+
+
+def test_backend_submits_a_bounded_persistent_git_job(tmp_path, monkeypatch):
+    async def scenario():
+        inbox = tmp_path / "inbox"
+        outbox = tmp_path / "outbox"
+        repositories = tmp_path / "repositories"
+        inbox.mkdir()
+        outbox.mkdir()
+        repositories.mkdir()
+
+        monkeypatch.setattr("app.sandbox.settings.sandbox_enabled", True)
+        monkeypatch.setattr("app.sandbox.settings.sandbox_jobs_path", str(tmp_path))
+        monkeypatch.setattr("app.sandbox.settings.sandbox_timeout_seconds", 1)
+
+        product_id = "12345678-1234-5678-1234-567812345678"
+        original_files = {"README.md": "# Git test\n", "app.py": "print('hello')\n"}
+
+        async def fake_worker():
+            for _ in range(100):
+                jobs = list(inbox.glob("*.json"))
+                if jobs:
+                    request = json.loads(jobs[0].read_text(encoding="utf-8"))
+                    assert request["repository_id"] == product_id
+                    assert request["action"] == "git_status"
+                    assert request["files"] == original_files
+                    assert request["arguments"]["branch"] == "main"
+                    (outbox / (request["id"] + ".json")).write_text(
+                        json.dumps({
+                            "job_id": request["id"],
+                            "action": request["action"],
+                            "status": "passed",
+                            "exit_code": 0,
+                            "stdout": "On branch main\nnothing to commit, working tree clean",
+                            "stderr": "",
+                            "branch": "main",
+                            "duration_ms": 10,
+                            "files": original_files,
+                        }),
+                        encoding="utf-8",
+                    )
+                    return
+                await asyncio.sleep(0.02)
+            raise AssertionError("Backend did not enqueue the Git job.")
+
+        worker = asyncio.create_task(fake_worker())
+        result = await run_product_git_operation(
+            original_files,
+            product_id,
+            "git_status",
+            {"branch": "main"},
+        )
+        await worker
+        assert result["status"] == "passed"
+        assert result["branch"] == "main"
+        assert result["files"] == original_files
+        assert list(inbox.iterdir()) == []
+        assert list(outbox.iterdir()) == []
+
+    asyncio.run(scenario())
+
+
+def test_git_sandbox_is_disabled_outside_the_containerized_runtime(monkeypatch):
+    monkeypatch.setattr("app.sandbox.settings.sandbox_enabled", False)
+    with pytest.raises(RuntimeError, match="disabled"):
+        asyncio.run(
+            run_product_git_operation(
+                {"README.md": "# Git"},
+                "12345678-1234-5678-1234-567812345678",
+                "git_init",
+            )
+        )

@@ -24,6 +24,7 @@ import {
   LayoutDashboard,
   LoaderCircle,
   LockKeyhole,
+  LogIn,
   Network,
   Plus,
   RefreshCw,
@@ -57,6 +58,7 @@ import {
   type WorkspaceAssetSummary,
   type Metrics,
   type Provider,
+  type ServiceNotification,
   type Run,
   type WorkflowConnection,
   type WorkflowDiagramUpdate
@@ -90,6 +92,12 @@ function Status ({ good, children }: { good: boolean; children: ReactNode }) {
       {children}
     </span>
   )
+}
+
+function formatRunStatus (status: string) {
+  return status === 'waiting_for_auth'
+    ? 'Waiting for GitHub sign-in'
+    : status.replace(/_/g, ' ')
 }
 function PageTitle ({
   eyebrow,
@@ -392,6 +400,7 @@ function App () {
   const [agents, setAgents] = useState<Agent[]>([])
   const [integrations, setIntegrations] = useState<IntegrationConnection[]>([])
   const [pendingToolActions, setPendingToolActions] = useState<ToolAction[]>([])
+  const [serviceNotifications, setServiceNotifications] = useState<ServiceNotification[]>([])
   const [products, setProducts] = useState<WorkspaceProductSummary[]>([])
   const [assets, setAssets] = useState<WorkspaceAssetSummary[]>([])
   const [workflowIds, setWorkflowIds] = useState<string[]>(() => {
@@ -423,11 +432,12 @@ function App () {
     else setLoading(true)
     setError('')
     try {
-      const [providerData, agentData, integrationData, pendingActions, productData, assetData, runData, metricData] = await Promise.all([
+      const [providerData, agentData, integrationData, pendingActions, notificationData, productData, assetData, runData, metricData] = await Promise.all([
         api.providers(),
         api.agents(),
         api.integrations(),
         api.pendingToolActions(),
+        api.serviceNotifications(),
         api.products(),
         api.assets(),
         api.runs(),
@@ -437,6 +447,7 @@ function App () {
       setAgents(agentData)
       setIntegrations(integrationData)
       setPendingToolActions(pendingActions)
+      setServiceNotifications(notificationData)
       setProducts(productData)
       setAssets(assetData)
       setRuns(runData)
@@ -456,6 +467,32 @@ function App () {
   useEffect(() => {
     void load()
   }, [load])
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search)
+    if (params.get("service_auth") !== "github") return
+    const status = params.get("status")
+    setNotice(
+      status === "connected"
+        ? "GitHub account connected. Retry the task that requested sign-in."
+        : status === "denied"
+          ? "GitHub sign-in was cancelled."
+          : "GitHub sign-in could not be completed. Check the OAuth app configuration and try again."
+    )
+    void load(true)
+    params.delete("service_auth")
+    params.delete("status")
+    const query = params.toString()
+    window.history.replaceState({}, "", window.location.pathname + (query ? "?" + query : "") + window.location.hash)
+  }, [load])
+
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      void api.serviceNotifications().then(setServiceNotifications).catch(() => {})
+    }, 12000)
+    return () => window.clearInterval(timer)
+  }, [])
+
   const configuredProviders = useMemo(
     () =>
       providers.filter(
@@ -706,6 +743,35 @@ function App () {
           </div>
         )}
 
+        {serviceNotifications.map(notification => (
+          <div className='alert alert-warning service-auth-alert' role='status' key={notification.id}>
+            <LockKeyhole size={17} />
+            <div className='service-auth-copy'>
+              <strong>{notification.title}</strong>
+              <span>{notification.message}</span>
+            </div>
+            {notification.service === "github" ? (
+              <button className='service-auth-action' onClick={() => window.location.assign(notification.login_path)}>
+                <LogIn size={14} /> Sign in to GitHub
+              </button>
+            ) : (
+              <button className='service-auth-action' onClick={() => setTab("integrations")}>
+                <LogIn size={14} /> Open service
+              </button>
+            )}
+            <button className='service-auth-dismiss' aria-label='Dismiss service notification' onClick={async () => {
+              try {
+                await api.dismissServiceNotification(notification.id)
+                setServiceNotifications(current => current.filter(item => item.id !== notification.id))
+              } catch (dismissError) {
+                setNotice(dismissError instanceof Error ? dismissError.message : "Could not dismiss notification.")
+              }
+            }}>
+              <X size={13} />
+            </button>
+          </div>
+        ))}
+
         <div
           className={
             'page-content ' +
@@ -773,7 +839,7 @@ function App () {
                     const created = await api.run(body)
                     await load(true)
                     setTab('runs')
-                    flash('Workflow ' + created.status + '.')
+                    flash('Workflow ' + formatRunStatus(created.status) + '.')
                   }}
                 />
               )}
@@ -937,7 +1003,7 @@ function Overview ({
                     </span>
                   </div>
                   <Status good={run.status === 'completed'}>
-                    {run.status}
+                    {formatRunStatus(run.status)}
                   </Status>
                 </div>
               ))}
@@ -3160,6 +3226,7 @@ function ProductsPage ({
   const [selectedProduct, setSelectedProduct] = useState<WorkspaceProductDetail | null>(null)
   const [loadingProduct, setLoadingProduct] = useState('')
   const [downloadingProduct, setDownloadingProduct] = useState('')
+  const [savingGitPolicy, setSavingGitPolicy] = useState('')
   const [error, setError] = useState('')
   const previewDocument = useMemo(
     () => selectedProduct ? buildSandboxedProductPreview(selectedProduct) : '',
@@ -3175,6 +3242,39 @@ function ProductsPage ({
       setError(issue instanceof Error ? issue.message : 'Could not open this product.')
     } finally {
       setLoadingProduct('')
+    }
+  }
+
+  const updateGitAutomation = async (
+    product: WorkspaceProductSummary,
+    next: { git_auto_push_enabled: boolean; git_auto_draft_pr_enabled: boolean }
+  ) => {
+    if (next.git_auto_push_enabled && !product.git_auto_push_enabled) {
+      const approved = window.confirm(
+        'Enable automatic GitHub publishing for ' + product.git_remote_repository +
+        '? Agents may create ai-ecosystem/* review branches and push only to this product’s tracked review branch. They cannot push to the default branch, force-push, delete branches, or merge pull requests.'
+      )
+      if (!approved) return
+    }
+    if (next.git_auto_draft_pr_enabled && !product.git_auto_draft_pr_enabled) {
+      const approved = window.confirm(
+        'Allow agents to open draft pull requests for ' + product.git_remote_repository +
+        ' after a successful push? Draft PRs target the repository default branch. Agents still cannot approve or merge them.'
+      )
+      if (!approved) return
+    }
+    setSavingGitPolicy(product.id)
+    setError('')
+    try {
+      await api.updateProductGitAutomation(product.id, next)
+      await onRefresh()
+      if (selectedProduct?.id === product.id) {
+        setSelectedProduct(await api.product(product.id))
+      }
+    } catch (issue) {
+      setError(issue instanceof Error ? issue.message : 'Could not update GitHub automation permissions.')
+    } finally {
+      setSavingGitPolicy('')
     }
   }
 
@@ -3228,6 +3328,42 @@ function ProductsPage ({
               {product.file_paths.slice(0, 5).map(path => <span key={path}><FileCode size={12} /> {path}</span>)}
               {product.file_count > 5 && <small>and {product.file_count - 5} more files</small>}
             </div>
+            {product.git_remote_repository && (
+              <div className='product-git-automation'>
+                <div className='product-git-remote'>
+                  <GitBranch size={13} />
+                  <span>{product.git_remote_repository} · {product.git_remote_branch || 'untracked branch'}</span>
+                </div>
+                <label>
+                  <input
+                    type='checkbox'
+                    checked={product.git_auto_push_enabled}
+                    disabled={savingGitPolicy === product.id}
+                    onChange={event => void updateGitAutomation(product, {
+                      git_auto_push_enabled: event.target.checked,
+                      git_auto_draft_pr_enabled: event.target.checked && product.git_auto_draft_pr_enabled
+                    })}
+                  />
+                  <span>Automatically publish feature branches</span>
+                </label>
+                <label className={!product.git_auto_push_enabled ? 'product-git-disabled' : ''}>
+                  <input
+                    type='checkbox'
+                    checked={product.git_auto_draft_pr_enabled}
+                    disabled={!product.git_auto_push_enabled || savingGitPolicy === product.id}
+                    onChange={event => void updateGitAutomation(product, {
+                      git_auto_push_enabled: product.git_auto_push_enabled,
+                      git_auto_draft_pr_enabled: event.target.checked
+                    })}
+                  />
+                  <span>Open draft PRs after publishing</span>
+                </label>
+                <small>
+                  Scope: this linked repository and ai-ecosystem/* branches only. Default-branch writes, force-pushes, reviews, merges and releases remain separately authorised.
+                </small>
+                {savingGitPolicy === product.id && <small>Saving permissions…</small>}
+              </div>
+            )}
             <div className='product-card-meta'>
               <span>Updated {new Date(product.updated_at).toLocaleString()}</span>
               <span>{product.run_id ? 'Linked to workflow run' : 'Workspace product'}</span>
@@ -3309,7 +3445,7 @@ function RunsPage ({ runs }: { runs: Run[] }) {
       <PageTitle
         eyebrow='EXECUTION LOG'
         title='Run history'
-        description='Inspect completed tasks, agent contributions, model choices, and execution timings.'
+        description='Inspect task results, sign-in pauses, agent contributions, model choices, and execution timings.'
       />
       {!runs.length ? (
         <Empty
@@ -3346,7 +3482,7 @@ function RunsPage ({ runs }: { runs: Run[] }) {
                       : run.strategy}
                   </span>
                   <Status good={run.status === 'completed'}>
-                    {run.status}
+                    {formatRunStatus(run.status)}
                   </Status>
                 </div>
               </button>
@@ -3360,7 +3496,7 @@ function RunsPage ({ runs }: { runs: Run[] }) {
                   <h2>Execution trace</h2>
                 </div>
                 <Status good={current.status === 'completed'}>
-                  {current.status}
+                  {formatRunStatus(current.status)}
                 </Status>
               </div>
               <div className='run-prompt'>

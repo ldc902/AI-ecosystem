@@ -38,6 +38,18 @@ export type IntegrationConnection = {
   last_connected_at: string | null;
 };
 
+export type ServiceNotification = {
+  id: string;
+  service: string;
+  run_id: string | null;
+  title: string;
+  message: string;
+  status: string;
+  login_path: string;
+  created_at: string;
+  resolved_at: string | null;
+};
+
 export type ToolAction = {
   id: string;
   run_id: string | null;
@@ -81,6 +93,11 @@ export type WorkspaceProductSummary = {
   created_by_agent_id: string | null;
   created_by_agent_name: string;
   run_id: string | null;
+  git_remote_repository: string | null;
+  git_remote_branch: string | null;
+  git_remote_sha: string | null;
+  git_auto_push_enabled: boolean;
+  git_auto_draft_pr_enabled: boolean;
   created_at: string;
   updated_at: string;
 };
@@ -228,6 +245,9 @@ export const api = {
     enabled: boolean;
   }) => request<IntegrationAccess>("/integrations/" + integrationId + "/agents/" + agentId, { method: "PUT", body: JSON.stringify(body) }),
   pendingToolActions: () => request<ToolAction[]>("/tool-actions/pending"),
+  serviceNotifications: () => request<ServiceNotification[]>("/service-notifications"),
+  dismissServiceNotification: (id: string) =>
+    request<ServiceNotification>("/service-notifications/" + encodeURIComponent(id) + "/dismiss", { method: "POST" }),
   decideToolAction: (id: string, approved: boolean, note = "") =>
     request<ToolAction>("/tool-actions/" + id + "/decision", { method: "POST", body: JSON.stringify({ approved, note }) }),
   agents: () => request<Agent[]>("/agents"),
@@ -261,6 +281,13 @@ export const api = {
   },
   products: () => request<WorkspaceProductSummary[]>("/products?limit=100"),
   product: (id: string) => request<WorkspaceProductDetail>("/products/" + encodeURIComponent(id)),
+  updateProductGitAutomation: (id: string, body: {
+    git_auto_push_enabled: boolean;
+    git_auto_draft_pr_enabled: boolean;
+  }) => request<WorkspaceProductSummary>(
+    "/products/" + encodeURIComponent(id) + "/git-automation",
+    { method: "PUT", body: JSON.stringify(body) }
+  ),
   downloadProductArchive: async (id: string): Promise<Blob> => {
     const headers = new Headers();
     const token = getAppKey();
