@@ -144,18 +144,19 @@ def mcp_tool_is_read_only(operation: dict[str, Any]) -> bool:
     annotations = operation.get("annotations") if isinstance(operation.get("annotations"), dict) else {}
     if annotations.get("destructiveHint") is True:
         return False
-    if annotations.get("readOnlyHint") is True:
-        return True
 
     name = str(operation.get("name") or "").lower()
+    description = str(operation.get("description") or "").lower()
     unsafe_terms = (
         "create", "update", "delete", "remove", "destroy", "write", "send",
         "publish", "upload", "post", "run", "execute", "generate", "deploy",
         "commit", "purchase", "pay", "transfer", "book", "schedule", "edit",
         "invite", "share", "add", "set", "insert", "submit", "reply",
     )
-    if any(term in name for term in unsafe_terms):
+    if any(re.search(r"\b" + re.escape(term) + r"\b", name) for term in unsafe_terms):
         return False
+    if annotations.get("readOnlyHint") is True:
+        return True
     return bool(re.match(
         r"^(get|list|search|find|fetch|read|query|lookup|describe|show|check|status|count|calculate|preview|inspect|navigate|open|visit|screenshot|discover)([_:. -]|$)",
         name,
