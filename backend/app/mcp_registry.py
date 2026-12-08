@@ -153,8 +153,17 @@ async def get_mcp_registry_server(server_name: str) -> dict[str, Any]:
     return item
 
 
-def resolve_remote_configuration(server: dict[str, Any]) -> tuple[str, dict[str, str]]:
-    """Resolve only public endpoints and non-secret defaults; never invent credentials."""
+def resolve_remote_configuration(
+    server: dict[str, Any],
+    provided_headers: dict[str, str] | None = None,
+    allow_missing_secrets: bool = False,
+) -> tuple[str, dict[str, str]]:
+    """Resolve a public endpoint, keeping supplied secrets separate from registry defaults."""
+    supplied = {
+        str(name).strip(): str(value)
+        for name, value in (provided_headers or {}).items()
+        if str(name).strip() and value is not None
+    }
     endpoint = str(server.get("endpoint") or "")
     variables = server.get("variables") or {}
     for name, definition in variables.items():
@@ -185,19 +194,28 @@ def resolve_remote_configuration(server: dict[str, Any]) -> tuple[str, dict[str,
         if not isinstance(item, dict):
             continue
         name = str(item.get("name") or "").strip()
-        value = item.get("default")
-        secret = bool(item.get("isSecret"))
-        if value is None:
-            if item.get("isRequired"):
-                kind = "secret credential" if secret else "required header"
-                raise ValueError(
-                    f"MCP server requires a {kind} named '{name}'. The agent cannot invent account credentials."
-                )
-            continue
-        if secret:
-            raise ValueError(f"MCP server header '{name}' is marked secret and has no approved credential source.")
         if not re.fullmatch(r"[A-Za-z0-9-]{1,100}", name) or name.lower() in reserved or name.lower().startswith("mcp-"):
             raise ValueError("MCP server declares an invalid or reserved HTTP header name.")
+        value = item.get("default")
+        secret = bool(item.get("isSecret"))
+        if secret:
+            supplied_value = supplied.get(name)
+            if supplied_value is not None:
+                headers[name] = supplied_value[:4096]
+                continue
+            if item.get("isRequired") and allow_missing_secrets:
+                continue
+            if item.get("isRequired"):
+                raise ValueError(
+                    f"MCP server requires a secret credential named '{name}'. The agent cannot invent account credentials."
+                )
+            continue
+        if value is None:
+            if item.get("isRequired"):
+                raise ValueError(
+                    f"MCP server requires a required header named '{name}'. No user configuration is available."
+                )
+            continue
         headers[name] = str(value)[:1000]
     return endpoint, headers
 
