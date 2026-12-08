@@ -32,6 +32,7 @@ from app.fal_video import (
 from app.resend_email import (
     is_recipient_explicitly_authorized, send_resend_email, supports_resend_email,
 )
+from app.github_publish import publish_workspace_product, supports_github_publish
 from app.products import (
     product_check_matches_task, validate_product_description,
     validate_product_files, validate_product_name,
@@ -144,7 +145,7 @@ class AgentOrchestrator:
         # even when this workflow's language model is hosted elsewhere.
         provider_types.add("openai")
         # A separately saved fal.ai key enables the native MP4 generation adapter.
-        provider_types.update({"fal", "fal_ai", "falai", "resend"})
+        provider_types.update({"fal", "fal_ai", "falai", "resend", "github"})
         provider_rows = list(
             (
                 await session.scalars(
@@ -178,6 +179,8 @@ class AgentOrchestrator:
         video_generation_enabled = supports_fal_video_generation(fal_provider)
         resend_provider = providers.get("resend")
         email_sending_enabled = supports_resend_email(resend_provider)
+        github_provider = providers.get("github")
+        github_publishing_enabled = supports_github_publish(github_provider)
 
         def summarize_input(
             actual_prompt: str,
@@ -719,6 +722,41 @@ class AgentOrchestrator:
                     public_api_connect_definition,
                     *product_tools,
                 ])
+                if github_publishing_enabled:
+                    available_tools.append({
+                        "type": "function",
+                        "function": {
+                            "name": "publish_workspace_product_to_github",
+                            "description": (
+                                "Publish an existing workspace product to a GitHub repository explicitly named in the user's current query. "
+                                "Creates one atomic commit on a new ai-ecosystem/* branch based on the repository's default branch; it never pushes to or overwrites main/default. "
+                                "Use only when the user explicitly asks to push, publish, or commit the product to GitHub and supplies an owner/repository name. "
+                                "Returns the commit URL and a compare URL for review or opening a pull request. "
+                                "The workspace's already-saved GitHub token is used only with api.github.com."
+                            ),
+                            "parameters": {
+                                "type": "object",
+                                "properties": {
+                                    "product_id": {
+                                        "type": "string",
+                                        "minLength": 1,
+                                        "maxLength": 36,
+                                    },
+                                    "repository": {
+                                        "type": "string",
+                                        "pattern": "^[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}$",
+                                    },
+                                    "commit_message": {
+                                        "type": "string",
+                                        "minLength": 1,
+                                        "maxLength": 500,
+                                    },
+                                },
+                                "required": ["product_id", "repository"],
+                                "additionalProperties": False,
+                            },
+                        },
+                    })
                 if image_generation_enabled:
                     available_tools.append({
                         "type": "function",
@@ -1134,7 +1172,129 @@ class AgentOrchestrator:
                                         if not isinstance(arguments, dict):
                                             raise ValueError("Tool arguments must be a JSON object.")
 
-                                        if tool_name == "send_workspace_email":
+                                        if tool_name == "publish_workspace_product_to_github":
+                                            explicit_publish_text = "\n".join(
+                                                part for part in (
+                                                    str(run.prompt or ""),
+                                                    str(agent.query or ""),
+                                                    str(agent.user_question or ""),
+                                                ) if part
+                                            )
+                                            publish_intent_allowed = mcp_write_matches_task(
+                                                explicit_publish_text,
+                                                {
+                                                    "name": "publish_product",
+                                                    "description": (
+                                                        "Publish push commit deploy a software product website application source repository "
+                                                        "or project to GitHub."
+                                                    ),
+                                                },
+                                            )
+                                            target_repository = str(arguments.get("repository") or "").strip()
+                                            repository_is_explicit = bool(
+                                                target_repository
+                                                and target_repository.lower() in explicit_publish_text.lower()
+                                            )
+                                            product_id = str(arguments.get("product_id") or "")
+                                            if not publish_intent_allowed:
+                                                tool_result = {
+                                                    "blocked": True,
+                                                    "message": "The current user query does not explicitly request publishing or pushing a product to GitHub. No repository changes were made.",
+                                                }
+                                                await record_product_action(
+                                                    tool_name,
+                                                    tool_name,
+                                                    {"product_id": product_id, "repository": target_repository},
+                                                    "blocked",
+                                                    json.dumps(tool_result, ensure_ascii=False),
+                                                    "GitHub publication was not explicitly requested.",
+                                                    integration_id="github-publisher",
+                                                    integration_name="GitHub repository publisher",
+                                                    path="/git/refs",
+                                                )
+                                            elif not repository_is_explicit:
+                                                tool_result = {
+                                                    "blocked": True,
+                                                    "message": "The repository must be named explicitly as owner/repository in the current user query. No repository changes were made.",
+                                                }
+                                                await record_product_action(
+                                                    tool_name,
+                                                    tool_name,
+                                                    {"product_id": product_id, "repository": target_repository},
+                                                    "blocked",
+                                                    json.dumps(tool_result, ensure_ascii=False),
+                                                    "The target repository was not explicitly named by the user.",
+                                                    integration_id="github-publisher",
+                                                    integration_name="GitHub repository publisher",
+                                                    path="/git/refs",
+                                                )
+                                            elif github_provider is None or not supports_github_publish(github_provider):
+                                                tool_result = {
+                                                    "error": "GitHub publishing is unavailable because the workspace has no eligible official GitHub credential."
+                                                }
+                                            else:
+                                                product = await session.get(WorkspaceProduct, product_id)
+                                                if product is None:
+                                                    raise ValueError("Workspace product was not found.")
+                                                product_files = validate_product_files(product.files or {})
+                                                try:
+                                                    publish_result = await publish_workspace_product(
+                                                        str(github_provider.api_key or ""),
+                                                        repository=target_repository,
+                                                        product_name=product.name,
+                                                        files=product_files,
+                                                        run_id=run.id,
+                                                        commit_message=arguments.get("commit_message"),
+                                                    )
+                                                    tool_result = {
+                                                        **publish_result,
+                                                        "message": (
+                                                            "The product was committed to a new GitHub branch. "
+                                                            "The repository's default branch was not modified. "
+                                                            "Use the compare URL to review the changes or open a pull request."
+                                                        ),
+                                                    }
+                                                    await record_product_action(
+                                                        tool_name,
+                                                        tool_name,
+                                                        {
+                                                            "product_id": product.id,
+                                                            "product_name": product.name,
+                                                            "repository": publish_result["repository"],
+                                                            "branch": publish_result["branch"],
+                                                            "file_count": publish_result["file_count"],
+                                                            "total_bytes": publish_result["total_bytes"],
+                                                        },
+                                                        "executed",
+                                                        json.dumps(tool_result, ensure_ascii=False),
+                                                        integration_id="github-publisher",
+                                                        integration_name="GitHub repository publisher",
+                                                        path=f"/repos/{publish_result['repository']}/git/refs",
+                                                    )
+                                                    research_notes.append(
+                                                        f"Published workspace product {product.name} to {publish_result['repository']} on branch {publish_result['branch']}."
+                                                    )
+                                                except Exception as publish_error:
+                                                    error_message = str(publish_error)[:1000]
+                                                    tool_result = {
+                                                        "error": error_message,
+                                                        "message": "GitHub publication failed; no successful publication is being claimed. Check the repository permission error and retry only after fixing the cause.",
+                                                    }
+                                                    await record_product_action(
+                                                        tool_name,
+                                                        tool_name,
+                                                        {
+                                                            "product_id": product.id,
+                                                            "repository": target_repository,
+                                                        },
+                                                        "failed",
+                                                        json.dumps(tool_result, ensure_ascii=False),
+                                                        error_message,
+                                                        integration_id="github-publisher",
+                                                        integration_name="GitHub repository publisher",
+                                                        path="/git/refs",
+                                                    )
+                                        elif tool_name == "send_workspace_email":
                                             # Authorise external email side effects only from original
                                             # user-authored text, never from fetched pages or upstream agents.
                                             explicit_user_email_text = "\n".join(
