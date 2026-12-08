@@ -185,9 +185,29 @@ async def _assert_safe_destination(base_url: str, allow_private_network: bool) -
 
 
 def _redact_text(value: str) -> str:
-    value = re.sub(r"(?i)(Bearer\s+)[A-Za-z0-9._~+/-]+=*", r"\1[REDACTED]", value)
-    value = re.sub(r"(?i)(api[_-]?key|access[_-]?token|secret)([\"']?\s*[:=]\s*[\"']?)[^\\s,\"']+", r"\1\2[REDACTED]", value)
+    value = re.sub(r"(?i)(Bearer\\s+)[A-Za-z0-9._~+/-]+=*", r"\\1[REDACTED]", value)
+    value = re.sub(
+        r"""(?i)(api[_-]?key|access[_-]?token|secret|password|authorization)(["']?\\s*[:=]\\s*["']?)[^\\s,"']+""",
+        r"\\1\\2[REDACTED]",
+        value,
+    )
     return value[:MAX_RESPONSE_BYTES]
+
+
+def _redact_payload(value: Any) -> Any:
+    if isinstance(value, dict):
+        cleaned = {}
+        for key, item in value.items():
+            if re.search(r"(?i)(api[_-]?key|access[_-]?token|secret|password|authorization)", str(key)):
+                cleaned[key] = "[REDACTED]"
+            else:
+                cleaned[key] = _redact_payload(item)
+        return cleaned
+    if isinstance(value, list):
+        return [_redact_payload(item) for item in value[:500]]
+    if isinstance(value, str):
+        return _redact_text(value)
+    return value
 
 
 async def execute_openapi_operation(
@@ -216,6 +236,8 @@ async def execute_openapi_operation(
 
     if re.search(r"\{[^{}]+\}", path):
         raise ValueError("One or more required path parameters were not supplied.")
+    if "body" in operation["required"] and "body" not in arguments:
+        raise ValueError("This API operation requires a JSON request body.")
     if "body" in arguments and not operation["has_json_body"]:
         raise ValueError("This API operation does not define a JSON request body.")
 
@@ -252,7 +274,7 @@ async def execute_openapi_operation(
             content_type = response.headers.get("content-type", "")
             if "json" in content_type.lower():
                 try:
-                    response_body: Any = json.loads(raw)
+                    response_body: Any = _redact_payload(json.loads(raw))
                 except json.JSONDecodeError:
                     response_body = _redact_text(raw)
             else:
