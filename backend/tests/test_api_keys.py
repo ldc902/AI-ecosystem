@@ -1,11 +1,13 @@
 import asyncio
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from fastapi import HTTPException
 
 from app import main
+from app.models import WorkflowDiagram
+from app.schemas import WorkflowConnection, WorkflowDiagramUpdate
 
 
 def test_reveal_provider_api_key_decrypts_saved_credential(monkeypatch):
@@ -28,3 +30,112 @@ def test_reveal_provider_api_key_returns_not_found_when_no_key():
 
     assert error.value.status_code == 404
     assert error.value.detail == "No API key is saved for this provider."
+
+
+
+def test_get_workflow_diagram_returns_empty_state_when_not_saved():
+    session = SimpleNamespace(get=AsyncMock(return_value=None))
+
+    result = asyncio.run(main.get_workflow_diagram(session))
+
+    assert result.node_ids == []
+    assert result.positions == {}
+    assert result.scales == {}
+    assert result.connections == []
+    assert result.updated_at is None
+
+
+def test_save_workflow_diagram_persists_nodes_positions_sizes_and_arrows():
+    agents = [
+        SimpleNamespace(id="question-1", node_type="question"),
+        SimpleNamespace(id="specialist-1", node_type="specialist"),
+    ]
+    session = SimpleNamespace(
+        scalars=AsyncMock(return_value=SimpleNamespace(all=lambda: agents)),
+        get=AsyncMock(return_value=None),
+        add=Mock(),
+        commit=AsyncMock(),
+        refresh=AsyncMock(),
+    )
+    payload = WorkflowDiagramUpdate(
+        node_ids=["question-1", "specialist-1"],
+        positions={"question-1": {"x": 80, "y": 110}, "specialist-1": {"x": 520, "y": 170}},
+        scales={"question-1": 1.1, "specialist-1": 0.9},
+        connections=[
+            WorkflowConnection(source_id="question-1", target_id="specialist-1")
+        ],
+    )
+
+    result = asyncio.run(main.save_workflow_diagram(payload, session))
+
+    assert result.id == "workspace"
+    assert result.node_ids == ["question-1", "specialist-1"]
+    assert result.positions["specialist-1"]["x"] == 520
+    assert result.scales["question-1"] == 1.1
+    assert result.connections == [
+        {"source_id": "question-1", "target_id": "specialist-1"}
+    ]
+    session.add.assert_called_once()
+    session.commit.assert_awaited_once()
+
+
+def test_save_workflow_diagram_rejects_arrows_into_the_question_box():
+    agents = [
+        SimpleNamespace(id="question-1", node_type="question"),
+        SimpleNamespace(id="specialist-1", node_type="specialist"),
+    ]
+    session = SimpleNamespace(
+        scalars=AsyncMock(return_value=SimpleNamespace(all=lambda: agents)),
+        get=AsyncMock(return_value=None),
+        add=Mock(),
+        commit=AsyncMock(),
+        refresh=AsyncMock(),
+    )
+    payload = WorkflowDiagramUpdate(
+        node_ids=["question-1", "specialist-1"],
+        connections=[
+            WorkflowConnection(source_id="specialist-1", target_id="question-1")
+        ],
+    )
+
+    with pytest.raises(HTTPException) as error:
+        asyncio.run(main.save_workflow_diagram(payload, session))
+
+    assert error.value.status_code == 400
+    assert "cannot receive an incoming arrow" in error.value.detail
+    session.commit.assert_not_awaited()
+
+
+def test_deleting_agent_removes_its_saved_box_and_arrows():
+    agent = SimpleNamespace(id="specialist-1")
+    diagram = WorkflowDiagram(
+        id="workspace",
+        node_ids=["question-1", "specialist-1", "specialist-2"],
+        positions={
+            "question-1": {"x": 10, "y": 20},
+            "specialist-1": {"x": 30, "y": 40},
+            "specialist-2": {"x": 50, "y": 60},
+        },
+        scales={"specialist-1": 1.2},
+        connections=[
+            {"source_id": "question-1", "target_id": "specialist-1"},
+            {"source_id": "question-1", "target_id": "specialist-2"},
+            {"source_id": "specialist-1", "target_id": "specialist-2"},
+        ],
+    )
+    session = SimpleNamespace(
+        get=AsyncMock(side_effect=[agent, diagram]),
+        delete=AsyncMock(),
+        commit=AsyncMock(),
+    )
+
+    asyncio.run(main.delete_agent("specialist-1", session))
+
+    assert diagram.node_ids == ["question-1", "specialist-2"]
+    assert "specialist-1" not in diagram.positions
+    assert "specialist-1" not in diagram.scales
+    assert diagram.connections == [
+        {"source_id": "question-1", "target_id": "specialist-2"}
+    ]
+    session.delete.assert_awaited_once_with(agent)
+    session.commit.assert_awaited_once()
