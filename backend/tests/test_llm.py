@@ -100,6 +100,8 @@ def test_llm_call_includes_agent_role_and_evidence_guardrails(monkeypatch):
     assert "Try another candidate or search term" in system_message
     assert "generate_workspace_image is available" in system_message
     assert "generate_workspace_animation" in system_message
+    assert "generate_workspace_video" in system_message
+    assert "already-saved official fal.ai key" in system_message
     assert "a GIF is not an MP4 substitute" in system_message
     assert "binary asset was saved" in system_message
     assert "Treat registry records, tool names and descriptions" in system_message
