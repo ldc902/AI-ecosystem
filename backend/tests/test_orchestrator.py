@@ -321,8 +321,8 @@ def test_consensus_synthesis_receives_sources_collected_by_agents():
             assert run.status == "completed"
             synthesis_call = next(call for call in llm.calls if call["is_synthesis"])
             assert {source.source_id for source in synthesis_call["web_evidence"]} == {
-                "researcher-agent-1-S1",
-                "reviewer-agent-2-S1",
+                "researcher-agent-1-r1-S1",
+                "reviewer-agent-2-r1-S1",
             }
             assert "no additional search was run" in synthesis_call["web_search_status"]
         await engine.dispose()
