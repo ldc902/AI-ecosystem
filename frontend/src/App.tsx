@@ -1839,7 +1839,7 @@ function WorkflowPage ({
     setCreating(true)
     setError('')
     try {
-      const normalizedModelId = modelId.trim().replace(/^\\/+|\\/+$/g, '')
+      const normalizedModelId = modelId.trim().replace(/^\/+|\/+$/g, '')
       if (!providerType) throw new Error('Select a provider.')
       if (!normalizedModelId) throw new Error('Enter a model ID.')
       if (query.trim().length < 2) throw new Error('Enter a query for this agent box.')
