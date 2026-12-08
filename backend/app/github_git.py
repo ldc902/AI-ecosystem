@@ -877,7 +877,7 @@ def github_read_matches_task(query: str, operation: str, repository: str | None 
     if not target:
         return False
     return bool(re.search(
-        r"(?<![a-z0-9_.-])" + re.escape(target) + r"(?=$|[\s.,;:!?])",
+        r"(?<![a-z0-9_.-])" + re.escape(target) + r"(?=$|[\s.,;:!?\]\)])",
         task,
     ))
 

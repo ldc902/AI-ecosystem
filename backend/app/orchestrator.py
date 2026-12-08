@@ -209,7 +209,7 @@ class AgentOrchestrator:
         github_remote_write_enabled = supports_github_remote(github_provider)
         github_remote_enabled = True  # Exact public-repository GET operations need no saved credential.
         github_token = (
-            github_token
+            str(github_provider.api_key or "")
             if github_remote_write_enabled and github_provider is not None
             else None
         )

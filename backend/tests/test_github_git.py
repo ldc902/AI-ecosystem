@@ -543,3 +543,18 @@ def test_anonymous_github_request_rejects_mutations_before_network_access():
             token=None,
             payload={"ref": "refs/heads/test", "sha": BASE_SHA},
         ))
+
+
+
+def test_github_read_intent_matches_markdown_repository_links():
+    query = (
+        'Inspect this project using Git: '
+        '"[https://github.com/ldc902/ai-business-ecosystem]'
+        '(https://github.com/ldc902/ai-business-ecosystem)".'
+    )
+
+    assert github_read_matches_task(
+        query,
+        "inspect_repository",
+        "ldc902/ai-business-ecosystem",
+    )
