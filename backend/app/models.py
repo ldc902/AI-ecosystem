@@ -28,6 +28,8 @@ class Agent(Base):
     description: Mapped[str] = mapped_column(String(500), default="")
     model: Mapped[str] = mapped_column(String(240))
     system_prompt: Mapped[str] = mapped_column(Text)
+    node_type: Mapped[str] = mapped_column(String(20), default="specialist", nullable=False)
+    user_question: Mapped[str | None] = mapped_column(Text, nullable=True)
     web_research_enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     max_research_searches: Mapped[int] = mapped_column(Integer, default=2, nullable=False)
     research_instructions: Mapped[str] = mapped_column(Text, default="", nullable=False)
