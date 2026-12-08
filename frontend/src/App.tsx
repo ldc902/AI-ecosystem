@@ -399,6 +399,7 @@ function WorkflowPage({ agents, providers, workflowIds, setWorkflowIds, onSaveKe
   useEffect(() => {
     setWorkflowIds(current => current.filter(id => agentById.has(id)));
     setNodePositions(current => Object.fromEntries(Object.entries(current).filter(([id]) => agentById.has(id))));
+    setNodeScales(current => Object.fromEntries(Object.entries(current).filter(([id]) => agentById.has(id))));
   }, [agentById]);
 
   useEffect(() => {
