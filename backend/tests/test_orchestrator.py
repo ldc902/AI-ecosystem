@@ -109,7 +109,7 @@ def _database():
     return engine, async_sessionmaker(engine, expire_on_commit=False)
 
 
-def test_workflow_executes_in_arrow_order_and_passes_prior_outputs():
+def test_workflow_executes_in_arrow_order_and_passes_answer_with_working_context():
     async def scenario():
         engine, sessions = _database()
         async with engine.begin() as connection:
