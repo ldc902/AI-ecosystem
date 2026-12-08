@@ -86,20 +86,28 @@ class WorkflowDiagram(Base):
 
 
 class IntegrationConnection(Base):
-    """A workspace-level OpenAPI connector with encrypted credentials."""
+    """A discovered MCP or OpenAPI service shared by the workspace."""
 
     __tablename__ = "integration_connections"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
     name: Mapped[str] = mapped_column(String(120))
     base_url: Mapped[str] = mapped_column(String(1000))
-    openapi_spec: Mapped[dict] = mapped_column(JSON, nullable=False)
+    connector_type: Mapped[str] = mapped_column(String(20), default="openapi", nullable=False)
+    openapi_spec: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    remote_url: Mapped[str | None] = mapped_column(String(2000), nullable=True)
+    registry_name: Mapped[str | None] = mapped_column(String(240), nullable=True, index=True)
+    registry_version: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    remote_config: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    mcp_tools: Mapped[list | None] = mapped_column(JSON, nullable=True)
+    connection_status: Mapped[str] = mapped_column(String(30), default="connected", nullable=False)
     auth_type: Mapped[str] = mapped_column(String(20), default="none", nullable=False)
     credential_encrypted: Mapped[str | None] = mapped_column(Text, nullable=True)
     credential_header: Mapped[str] = mapped_column(String(120), default="Authorization", nullable=False)
     credential_prefix: Mapped[str] = mapped_column(String(80), default="Bearer ", nullable=False)
     allow_private_network: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    last_connected_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
 
