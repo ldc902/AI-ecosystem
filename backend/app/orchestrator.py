@@ -725,7 +725,7 @@ class AgentOrchestrator:
                                                 await session.flush()
 
                                                 if is_write and not mcp_write_matches_task(
-                                                    actual_prompt,
+                                                    str(run.prompt or "") + "\n" + actual_prompt,
                                                     {
                                                         "name": operation.get("name") or operation.get("operation_id"),
                                                         "description": operation.get("description") or operation.get("summary") or "",
@@ -745,7 +745,7 @@ class AgentOrchestrator:
                                                         ),
                                                     }
                                                     research_notes.append(
-                                                        f"Blocked unrequested MCP write action {integration.name}.{operation['name']}."
+                                                        f"Blocked unrequested external write action {integration.name}.{operation.get('name') or operation.get('operation_id')}."
                                                     )
                                                 elif is_write and access.require_approval:
                                                     action.status = "pending_approval"
@@ -769,6 +769,11 @@ class AgentOrchestrator:
                                                                 operation["name"],
                                                                 arguments,
                                                                 (integration.remote_config or {}).get("headers") or {},
+                                                                protocol_version=str(
+                                                                    (integration.remote_config or {}).get("protocol_version")
+                                                                    or "2025-11-25"
+                                                                ),
+                                                                input_schema=operation.get("input_schema"),
                                                             )
                                                             is_error = bool(result.get("isError"))
                                                             action.status = "failed" if is_error else "executed"
