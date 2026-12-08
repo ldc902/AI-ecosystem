@@ -483,7 +483,7 @@ async def execute_openapi_operation(
             if is_media and 200 <= response.status_code < 300 and not truncated:
                 disposition = response.headers.get("content-disposition", "")
                 match = re.search(
-                    r"""filename\\*?=(?:UTF-8''|")?([^";]+)""",
+                    r"""filename\*?=(?:UTF-8''|")?([^";]+)""",
                     disposition,
                     re.IGNORECASE,
                 )
