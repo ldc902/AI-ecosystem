@@ -264,6 +264,17 @@ def test_github_write_intent_requires_a_direct_affirmative_action():
     assert github_write_matches_task(
         "Please make a commit to acme/widget.", "push"
     )
+    commit_task = (
+        "Inspect this public GitHub repository: "
+        "https://github.com/ldc902/ai-business-ecosystem "
+        "You should create a \"test commit\" in the README.md file of that repository."
+    )
+    assert github_write_matches_task(commit_task, "push")
+    assert github_write_matches_task(commit_task, "commit_file")
+    assert not github_write_matches_task(
+        "Inspect https://github.com/acme/widget. You should not create a test commit in README.md.",
+        "commit_file",
+    )
     assert github_write_matches_task(
         "Please create a pull request from feature/login in acme/widget.", "create_pull_request"
     )
