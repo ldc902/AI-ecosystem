@@ -79,10 +79,10 @@ def test_save_workflow_diagram_persists_nodes_positions_sizes_and_arrows():
     session.commit.assert_awaited_once()
 
 
-def test_save_workflow_diagram_rejects_arrows_into_the_question_box():
+def test_save_workflow_diagram_allows_any_panel_to_receive_an_incoming_arrow():
     agents = [
-        SimpleNamespace(id="question-1", node_type="question"),
-        SimpleNamespace(id="specialist-1", node_type="specialist"),
+        SimpleNamespace(id="agent-1"),
+        SimpleNamespace(id="agent-2"),
     ]
     session = SimpleNamespace(
         scalars=AsyncMock(return_value=SimpleNamespace(all=lambda: agents)),
@@ -92,18 +92,18 @@ def test_save_workflow_diagram_rejects_arrows_into_the_question_box():
         refresh=AsyncMock(),
     )
     payload = WorkflowDiagramUpdate(
-        node_ids=["question-1", "specialist-1"],
+        node_ids=["agent-1", "agent-2"],
         connections=[
-            WorkflowConnection(source_id="specialist-1", target_id="question-1")
+            WorkflowConnection(source_id="agent-2", target_id="agent-1")
         ],
     )
 
-    with pytest.raises(HTTPException) as error:
-        asyncio.run(main.save_workflow_diagram(payload, session))
+    result = asyncio.run(main.save_workflow_diagram(payload, session))
 
-    assert error.value.status_code == 400
-    assert "cannot receive an incoming arrow" in error.value.detail
-    session.commit.assert_not_awaited()
+    assert result.connections == [
+        {"source_id": "agent-2", "target_id": "agent-1"}
+    ]
+    session.commit.assert_awaited_once()
 
 
 def test_deleting_agent_removes_its_saved_box_and_arrows():
@@ -125,6 +125,12 @@ def test_deleting_agent_removes_its_saved_box_and_arrows():
     )
     session = SimpleNamespace(
         get=AsyncMock(side_effect=[agent, diagram]),
+        scalars=AsyncMock(
+            side_effect=[
+                SimpleNamespace(all=lambda: []),
+                SimpleNamespace(all=lambda: []),
+            ]
+        ),
         delete=AsyncMock(),
         commit=AsyncMock(),
     )
@@ -155,7 +161,7 @@ def test_get_workflow_diagram_returns_persisted_database_record():
     result = asyncio.run(main.get_workflow_diagram(session))
 
     assert result.node_ids == ["question-1", "specialist-1"]
-    assert result.positions["question-1"].x == 15
+    assert result.positions["question-1"]["x"] == 15
     assert result.scales["specialist-1"] == 1.3
     assert result.connections[0].target_id == "specialist-1"
 
