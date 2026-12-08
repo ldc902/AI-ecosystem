@@ -39,8 +39,7 @@ import {
   Eye,
   EyeOff,
   Copy,
-  Plug,
-  ShieldAlert
+  Plug
 } from 'lucide-react'
 import {
   api,
