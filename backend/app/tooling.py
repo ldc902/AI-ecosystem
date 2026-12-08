@@ -210,16 +210,18 @@ def mcp_write_matches_task(query: str, operation: dict[str, Any]) -> bool:
         "add": {"add", "insert"},
     }
     task_words_for_action = set(re.findall(r"[a-z0-9]+", task))
-    tool_name_words = set(re.findall(r"[a-z0-9]+", name))
+    tool_name_tokens = re.findall(r"[a-z0-9]+", name)
     tool_description_words = set(re.findall(r"[a-z0-9]+", description))
     all_action_words = set().union(*action_groups.values())
-    # Prefer the operation identifier when it names an action. Use prose only
-    # as a fallback for generic tool names, so a conflicting description cannot
-    # turn delete_email into a send-email operation.
+    # Operation identifiers conventionally begin with their action. Only that
+    # first action token classifies the operation: "delete_email" is delete,
+    # not send merely because "email" is its subject.
+    leading_action = next(
+        (word for word in tool_name_tokens if word in all_action_words),
+        None,
+    )
     tool_words_for_action = (
-        tool_name_words
-        if tool_name_words.intersection(all_action_words)
-        else tool_description_words
+        {leading_action} if leading_action else tool_description_words
     )
     task_actions = {
         group for group, verbs in action_groups.items()
