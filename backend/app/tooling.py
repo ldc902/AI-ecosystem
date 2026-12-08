@@ -1,0 +1,265 @@
+import asyncio
+import ipaddress
+import json
+import re
+import socket
+from typing import Any
+from urllib.parse import quote, urlsplit
+
+import httpx
+
+
+READ_METHODS = {"get", "head", "options"}
+HTTP_METHODS = {"get", "post", "put", "patch", "delete"}
+MAX_RESPONSE_BYTES = 48_000
+MAX_TOOL_DESCRIPTION = 1_200
+
+
+def validate_openapi_spec(spec: dict[str, Any]) -> list[dict[str, Any]]:
+    """Validate and flatten a bounded subset of OpenAPI 3.x operations."""
+    if not isinstance(spec, dict) or not str(spec.get("openapi", "")).startswith("3."):
+        raise ValueError("Provide a valid OpenAPI 3.x JSON document.")
+    paths = spec.get("paths")
+    if not isinstance(paths, dict) or not paths:
+        raise ValueError("The OpenAPI document must define at least one path.")
+
+    operations: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    for path, path_item in paths.items():
+        if not isinstance(path, str) or not path.startswith("/") or not isinstance(path_item, dict):
+            continue
+        for method, operation in path_item.items():
+            method = str(method).lower()
+            if method not in HTTP_METHODS or not isinstance(operation, dict) or operation.get("deprecated"):
+                continue
+            operation_id = str(operation.get("operationId") or f"{method}_{path.strip('/').replace('/', '_')}")
+            operation_id = operation_id.strip()
+            if not re.fullmatch(r"[A-Za-z0-9_.:-]{1,150}", operation_id):
+                raise ValueError(f"Invalid operationId for {method.upper()} {path}.")
+            if operation_id in seen_ids:
+                raise ValueError(f"OpenAPI operationId values must be unique: {operation_id}.")
+            seen_ids.add(operation_id)
+
+            properties: dict[str, Any] = {}
+            required: list[str] = []
+            parameter_locations: dict[str, str] = {}
+            for parameter in operation.get("parameters", []):
+                if not isinstance(parameter, dict) or "$ref" in parameter:
+                    continue
+                location = parameter.get("in")
+                name = parameter.get("name")
+                if location not in {"path", "query"} or not isinstance(name, str):
+                    continue
+                schema = parameter.get("schema") if isinstance(parameter.get("schema"), dict) else {"type": "string"}
+                properties[name] = {
+                    **{key: value for key, value in schema.items() if key in {"type", "enum", "format", "description", "minimum", "maximum", "items"}},
+                    "description": str(parameter.get("description") or f"{location} parameter")[:300],
+                }
+                parameter_locations[name] = location
+                if parameter.get("required") or location == "path":
+                    required.append(name)
+
+            request_body = operation.get("requestBody")
+            has_json_body = False
+            if isinstance(request_body, dict) and not request_body.get("$ref"):
+                content = request_body.get("content") or {}
+                has_json_body = any(
+                    media_type in content
+                    for media_type in ("application/json", "application/*+json")
+                )
+                if has_json_body:
+                    body_schema = (
+                        content.get("application/json", content.get("application/*+json", {})).get("schema", {})
+                    )
+                    body_description = str(request_body.get("description") or "JSON request body")
+                    properties["body"] = {
+                        "type": "object",
+                        "description": body_description[:300] + (
+                            ". Body schema: " + json.dumps(body_schema, ensure_ascii=True)[:700]
+                            if body_schema else ""
+                        ),
+                        "additionalProperties": True,
+                    }
+                    if request_body.get("required"):
+                        required.append("body")
+
+            summary = str(operation.get("summary") or operation.get("description") or operation_id)
+            operations.append({
+                "operation_id": operation_id,
+                "method": method.upper(),
+                "path": path,
+                "summary": summary[:MAX_TOOL_DESCRIPTION],
+                "description": str(operation.get("description") or "")[:MAX_TOOL_DESCRIPTION],
+                "properties": properties,
+                "required": sorted(set(required)),
+                "parameter_locations": parameter_locations,
+                "has_json_body": has_json_body,
+            })
+            if len(operations) > 200:
+                raise ValueError("An integration may expose at most 200 operations.")
+    if not operations:
+        raise ValueError("The OpenAPI document contains no supported GET, POST, PUT, PATCH, or DELETE operations.")
+    return operations
+
+
+def _tool_name(integration_id: str, operation_id: str) -> str:
+    suffix = re.sub(r"[^A-Za-z0-9_]", "_", operation_id)
+    prefix = "api_" + integration_id.replace("-", "")[:8] + "_"
+    return (prefix + suffix)[:64]
+
+
+def build_agent_tool_catalog(
+    integration: Any,
+    access: Any,
+) -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]]]:
+    """Return provider function definitions and their trusted operation metadata."""
+    tools: list[dict[str, Any]] = []
+    lookup: dict[str, dict[str, Any]] = {}
+    allowed = set(access.allowed_operations or [])
+    if not access.enabled or not integration.enabled or not allowed:
+        return tools, lookup
+
+    for operation in validate_openapi_spec(integration.openapi_spec):
+        if "*" not in allowed and operation["operation_id"] not in allowed:
+            continue
+        if operation["method"].lower() not in READ_METHODS and not access.allow_write:
+            continue
+        name = _tool_name(integration.id, operation["operation_id"])
+        description = operation["summary"]
+        if operation["description"]:
+            description += "\n" + operation["description"][:600]
+        description += f"\nConnected service: {integration.name}. HTTP {operation['method']} {operation['path']}."
+        tools.append({
+            "type": "function",
+            "function": {
+                "name": name,
+                "description": description[:MAX_TOOL_DESCRIPTION],
+                "parameters": {
+                    "type": "object",
+                    "properties": operation["properties"],
+                    "required": operation["required"],
+                    "additionalProperties": False,
+                },
+            },
+        })
+        lookup[name] = {
+            "integration": integration,
+            "access": access,
+            "operation": operation,
+        }
+    return tools, lookup
+
+
+async def _assert_safe_destination(base_url: str, allow_private_network: bool) -> None:
+    """Prevent accidental SSRF to local/private services unless explicitly opted in."""
+    parsed = urlsplit(base_url)
+    if parsed.scheme not in {"https", "http"} or not parsed.hostname:
+        raise ValueError("Integration URL must be an absolute HTTP or HTTPS URL.")
+    if parsed.username or parsed.password or parsed.query or parsed.fragment:
+        raise ValueError("Integration URL cannot contain credentials, query strings, or fragments.")
+    if parsed.scheme != "https" and not allow_private_network:
+        raise ValueError("External integrations must use HTTPS. Enable private-network access only for trusted internal services.")
+
+    host = parsed.hostname
+    try:
+        literal = ipaddress.ip_address(host)
+        addresses = [literal]
+    except ValueError:
+        try:
+            records = await asyncio.to_thread(
+                socket.getaddrinfo, host, parsed.port or (443 if parsed.scheme == "https" else 80),
+                type=socket.SOCK_STREAM,
+            )
+        except OSError as exc:
+            raise ValueError("Integration host could not be resolved.") from exc
+        addresses = []
+        for record in records:
+            try:
+                addresses.append(ipaddress.ip_address(record[4][0]))
+            except ValueError:
+                continue
+    if not addresses:
+        raise ValueError("Integration host did not resolve to an IP address.")
+    if not allow_private_network and any(not address.is_global for address in addresses):
+        raise ValueError("Integration host resolves to a private, local, or reserved network address. Private-network access must be explicitly enabled by the workspace administrator.")
+
+
+def _redact_text(value: str) -> str:
+    value = re.sub(r"(?i)(Bearer\s+)[A-Za-z0-9._~+/-]+=*", r"\1[REDACTED]", value)
+    value = re.sub(r"(?i)(api[_-]?key|access[_-]?token|secret)([\"']?\s*[:=]\s*[\"']?)[^\\s,\"']+", r"\1\2[REDACTED]", value)
+    return value[:MAX_RESPONSE_BYTES]
+
+
+async def execute_openapi_operation(
+    integration: Any,
+    operation: dict[str, Any],
+    arguments: dict[str, Any],
+    credential: str | None,
+) -> dict[str, Any]:
+    """Execute one pre-authorized OpenAPI operation with bounded network access."""
+    if not isinstance(arguments, dict):
+        raise ValueError("Tool arguments must be a JSON object.")
+    await _assert_safe_destination(integration.base_url, integration.allow_private_network)
+
+    path = operation["path"]
+    query: dict[str, Any] = {}
+    for name, location in operation["parameter_locations"].items():
+        if name not in arguments:
+            if name in operation["required"]:
+                raise ValueError(f"Missing required API parameter: {name}.")
+            continue
+        value = arguments[name]
+        if location == "path":
+            path = path.replace("{" + name + "}", quote(str(value), safe=""))
+        else:
+            query[name] = value
+
+    if re.search(r"\{[^{}]+\}", path):
+        raise ValueError("One or more required path parameters were not supplied.")
+    if "body" in arguments and not operation["has_json_body"]:
+        raise ValueError("This API operation does not define a JSON request body.")
+
+    base = urlsplit(integration.base_url)
+    base_path = base.path.rstrip("/")
+    final_url = f"{base.scheme}://{base.netloc}{base_path}/{path.lstrip('/')}"
+    headers = {"Accept": "application/json"}
+    if credential:
+        if integration.auth_type == "bearer":
+            headers["Authorization"] = "Bearer " + credential
+        elif integration.auth_type == "api_key":
+            header_name = str(integration.credential_header or "X-API-Key")
+            if not re.fullmatch(r"[A-Za-z0-9-]{1,100}", header_name):
+                raise ValueError("The configured API-key header name is invalid.")
+            headers[header_name] = str(integration.credential_prefix or "") + credential
+
+    body = arguments.get("body") if operation["has_json_body"] else None
+    timeout = httpx.Timeout(30.0, connect=8.0)
+    async with httpx.AsyncClient(timeout=timeout, follow_redirects=False) as client:
+        async with client.stream(
+            operation["method"],
+            final_url,
+            params=query,
+            json=body,
+            headers=headers,
+        ) as response:
+            collected = bytearray()
+            async for chunk in response.aiter_bytes():
+                collected.extend(chunk)
+                if len(collected) > MAX_RESPONSE_BYTES:
+                    collected = collected[:MAX_RESPONSE_BYTES]
+                    break
+            raw = bytes(collected).decode(response.encoding or "utf-8", errors="replace")
+            content_type = response.headers.get("content-type", "")
+            if "json" in content_type.lower():
+                try:
+                    response_body: Any = json.loads(raw)
+                except json.JSONDecodeError:
+                    response_body = _redact_text(raw)
+            else:
+                response_body = _redact_text(raw)
+            return {
+                "status_code": response.status_code,
+                "content_type": content_type[:120],
+                "body": response_body,
+                "truncated": len(collected) >= MAX_RESPONSE_BYTES,
+            }
