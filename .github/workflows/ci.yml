@@ -115,6 +115,11 @@ jobs:
           def test_project_code_runs_as_non_root():
               assert os.getuid() != 0
 
+          def test_project_code_cannot_escalate_to_root():
+              import pytest
+              with pytest.raises(OSError):
+                  os.setuid(0)
+
           def test_project_code_cannot_access_job_queue():
               with pytest.raises(PermissionError):
                   list(Path('/jobs').iterdir())
