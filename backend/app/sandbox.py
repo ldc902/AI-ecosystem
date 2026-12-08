@@ -188,6 +188,13 @@ def git_operation_matches_task(query: str, operation: str) -> bool:
     if operation in continuation_parent:
         return git_operation_matches_task(task, continuation_parent[operation])
 
+    # Explanatory requests describe Git; they are not requests to modify a repository.
+    if re.match(
+        r"^(?:please\s+)?(?:explain|describe|teach(?:\s+me)?|show\s+me\s+how|how\s+(?:do\s+i|to)|what\s+(?:is|are))\b",
+        task,
+    ):
+        return False
+
     # Automatic local Git is limited to the application's saved product repository.
     routine = {"git_init", "git_branch_create", "git_branch_switch", "git_add", "git_commit"}
     if operation not in routine:
