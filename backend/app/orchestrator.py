@@ -2,6 +2,7 @@ import asyncio
 import hashlib
 import json
 import time
+from email.utils import parseaddr
 from datetime import datetime, timezone
 from uuid import uuid4
 
@@ -1140,11 +1141,21 @@ class AgentOrchestrator:
                                                     "description": "Send an email message by electronic mail to the named recipient.",
                                                 },
                                             )
-                                            recipient_count = (
-                                                len(arguments.get("to") or [])
+                                            recipient_values = (
+                                                arguments.get("to")
                                                 if isinstance(arguments.get("to"), list)
-                                                else 1
+                                                else [arguments.get("to")]
                                             )
+                                            requested_recipients = [
+                                                parseaddr(str(value or ""))[1].strip().lower()
+                                                for value in recipient_values
+                                            ]
+                                            task_text_lower = task_for_email.lower()
+                                            recipient_is_explicit = bool(requested_recipients) and all(
+                                                address and address in task_text_lower
+                                                for address in requested_recipients
+                                            )
+                                            recipient_count = len(requested_recipients)
                                             if not email_intent_allowed:
                                                 tool_result = {
                                                     "blocked": True,
@@ -1160,6 +1171,31 @@ class AgentOrchestrator:
                                                     "blocked",
                                                     json.dumps(tool_result, ensure_ascii=False),
                                                     "Sending an email was not directly requested by the workflow query.",
+                                                    integration_id="resend-email-sender",
+                                                    integration_name="Resend email",
+                                                    path="/emails",
+                                                )
+                                            elif not recipient_is_explicit:
+                                                tool_result = {
+                                                    "blocked": True,
+                                                    "message": (
+                                                        "Email sending is limited to recipient addresses explicitly included in the current user query. "
+                                                        "No message was sent to a recipient inferred from external or upstream content."
+                                                    ),
+                                                }
+                                                await record_product_action(
+                                                    tool_name,
+                                                    tool_name,
+                                                    {
+                                                        "to": [
+                                                            address for address in requested_recipients
+                                                            if address
+                                                        ],
+                                                        "subject": str(arguments.get("subject") or "")[:200],
+                                                    },
+                                                    "blocked",
+                                                    json.dumps(tool_result, ensure_ascii=False),
+                                                    "One or more email recipients were not explicitly named in the current user query.",
                                                     integration_id="resend-email-sender",
                                                     integration_name="Resend email",
                                                     path="/emails",
