@@ -1426,17 +1426,6 @@ function WorkflowPage ({
                   .concat(validQuestionIds.slice(0, 1))
               : validIds
           const retainedSet = new Set(retainedIds)
-          const validIds = saved.node_ids.filter(id => agentById.has(id))
-          const validQuestionIds = validIds.filter(
-            id => agentById.get(id)?.node_type === 'question'
-          )
-          const retainedIds =
-            validQuestionIds.length > 1
-              ? validIds
-                  .filter(id => agentById.get(id)?.node_type !== 'question')
-                  .concat(validQuestionIds.slice(0, 1))
-              : validIds
-          const retainedSet = new Set(retainedIds)
           applyDiagram({
             node_ids: retainedIds,
             positions: Object.fromEntries(
