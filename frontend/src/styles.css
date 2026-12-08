@@ -1437,3 +1437,114 @@ input::placeholder, textarea::placeholder { color: #586881; }
 @media (max-width: 760px) {
   .product-preview iframe { min-height: 320px; }
 }
+
+
+/* Shared image, video and audio assets returned by autonomous agent tools. */
+.media-assets-summary {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+  margin-bottom: 22px;
+  padding: 16px;
+}
+.media-assets-summary > div {
+  display: grid;
+  gap: 4px;
+  padding: 8px 12px;
+  border-right: 1px solid rgba(138,160,199,.15);
+}
+.media-assets-summary > div:last-child { border-right: 0; }
+.media-assets-summary strong {
+  color: #e4edfc;
+  font: 600 24px/1.1 "DM Mono", monospace;
+}
+.media-assets-summary span {
+  color: #8fa2bf;
+  font-size: 10px;
+}
+.media-assets-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr));
+  gap: 14px;
+}
+.media-asset-card {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  padding: 16px;
+}
+.media-asset-heading {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.media-asset-icon {
+  display: grid;
+  place-items: center;
+  flex: 0 0 auto;
+  width: 38px;
+  height: 38px;
+  border: 1px solid rgba(126,158,221,.22);
+  border-radius: 10px;
+  color: #a8c2f4;
+  background: rgba(49,79,132,.17);
+}
+.media-asset-heading > div:last-child {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+.media-asset-heading strong {
+  color: #e3ebf9;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.media-asset-heading small {
+  color: #879bb9;
+  font: 9px "DM Mono", monospace;
+}
+.media-asset-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px 12px;
+  color: #8498b7;
+  font-size: 9px;
+}
+.media-asset-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.media-asset-preview {
+  display: grid;
+  place-items: center;
+  min-height: 90px;
+  padding: 10px;
+  border: 1px solid rgba(138,160,199,.14);
+  border-radius: 8px;
+  background: rgba(5,12,22,.35);
+}
+.media-asset-preview img,
+.media-asset-preview video {
+  display: block;
+  max-width: 100%;
+  max-height: 480px;
+  object-fit: contain;
+  border-radius: 5px;
+}
+.media-asset-preview audio {
+  display: block;
+  width: 100%;
+  max-width: 500px;
+}
+.media-asset-loading {
+  padding: 12px;
+  color: #91a5c5;
+  font-size: 10px;
+}
+@media (max-width: 760px) {
+  .media-assets-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .media-assets-summary > div:nth-child(2) { border-right: 0; }
+  .media-assets-summary > div:nth-child(3) { border-right: 1px solid rgba(138,160,199,.15); }
+}
