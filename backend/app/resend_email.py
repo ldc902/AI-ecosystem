@@ -47,7 +47,7 @@ def _safe_error(value: Any, api_key: str) -> str:
     if api_key:
         message = message.replace(api_key, "[REDACTED]")
     message = re.sub(
-        r"(?i)(re|rk|sk)-[A-Za-z0-9_-]{12,}|AIza[0-9A-Za-z_-]{20,}",
+        r"(?i)(?:re|rk|sk)[_-][A-Za-z0-9_-]{12,}|AIza[0-9A-Za-z_-]{20,}",
         "[REDACTED]",
         message,
     )
@@ -218,7 +218,7 @@ async def send_resend_email(
     if not email_id:
         raise RuntimeError("Resend accepted the request without returning an email ID; delivery could not be confirmed.")
     return {
-        "status": "sent",
+        "status": "accepted",
         "id": email_id[:180],
         "from": payload["from"],
         "to": recipients,
