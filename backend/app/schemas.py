@@ -278,6 +278,62 @@ class WorkflowConnection(BaseModel):
         return _clean_text(value, "Connection agent ID")
 
 
+class WorkflowDiagramPosition(BaseModel):
+    x: float = Field(ge=0, le=100000, allow_inf_nan=False)
+    y: float = Field(ge=0, le=100000, allow_inf_nan=False)
+
+
+class WorkflowDiagramUpdate(BaseModel):
+    node_ids: list[str] = Field(default_factory=list, max_length=12)
+    positions: dict[str, WorkflowDiagramPosition] = Field(default_factory=dict)
+    scales: dict[str, float] = Field(default_factory=dict)
+    connections: list[WorkflowConnection] = Field(default_factory=list, max_length=66)
+
+    @field_validator("node_ids")
+    @classmethod
+    def diagram_node_ids_are_unique_and_nonblank(cls, value: list[str]) -> list[str]:
+        cleaned = [_clean_text(item, "Diagram agent ID") for item in value]
+        if len(set(cleaned)) != len(cleaned):
+            raise ValueError("A box can only appear once in the saved diagram.")
+        return cleaned
+
+    @field_validator("scales")
+    @classmethod
+    def diagram_scales_are_bounded(cls, value: dict[str, float]) -> dict[str, float]:
+        for agent_id, scale in value.items():
+            if not agent_id.strip() or not isinstance(scale, (int, float)) or not 0.7 <= scale <= 1.5:
+                raise ValueError("Each diagram box scale must be between 0.7 and 1.5.")
+        return value
+
+    @model_validator(mode="after")
+    def validate_diagram_references(self):
+        selected = set(self.node_ids)
+        if not set(self.positions).issubset(selected):
+            raise ValueError("Every saved box position must belong to a box in the diagram.")
+        if not set(self.scales).issubset(selected):
+            raise ValueError("Every saved box size must belong to a box in the diagram.")
+        seen: set[tuple[str, str]] = set()
+        for connection in self.connections:
+            pair = (connection.source_id, connection.target_id)
+            if connection.source_id not in selected or connection.target_id not in selected:
+                raise ValueError("Every saved arrow must connect boxes in the diagram.")
+            if connection.source_id == connection.target_id:
+                raise ValueError("A box cannot connect to itself.")
+            if pair in seen:
+                raise ValueError("Duplicate arrows are not allowed.")
+            seen.add(pair)
+        return self
+
+
+class WorkflowDiagramOut(BaseModel):
+    node_ids: list[str]
+    positions: dict[str, WorkflowDiagramPosition]
+    scales: dict[str, float]
+    connections: list[WorkflowConnection]
+    updated_at: datetime | None = None
+    model_config = ConfigDict(from_attributes=True)
+
+
 class RunCreate(BaseModel):
     agent_ids: list[str] = Field(min_length=1, max_length=12)
     # None preserves compatibility with older clients that sent an ordered chain.
