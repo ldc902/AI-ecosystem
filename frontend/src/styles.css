@@ -866,49 +866,33 @@ input::placeholder, textarea::placeholder { color: #586881; }
 }
 
 
-/* Per-agent node zoom controls. */
-.workflow-node-zoom {
-  display: inline-flex;
-  flex: 0 0 auto;
-  align-items: center;
-  gap: 4px;
-  margin-left: auto;
-  padding: 3px;
-  border: 1px solid rgba(137,158,199,.17);
-  border-radius: 7px;
-  background: rgba(5,12,23,.55);
-}
-.workflow-node-zoom > span {
-  min-width: 35px;
-  color: #aab9d6;
-  font: 9px "DM Mono", monospace;
-  text-align: center;
-}
-.workflow-zoom-button {
+/* Bottom-right corner handle resizes each workflow node. */
+.workflow-node-resize-grip {
+  position: absolute;
+  right: 8px;
+  bottom: 8px;
   width: 25px;
   height: 25px;
-  display: inline-grid;
-  place-items: center;
-  padding: 0;
-  color: #bdcaff;
-  border: 1px solid transparent;
+  z-index: 4;
+  border: 1px solid rgba(144,169,230,.36);
   border-radius: 5px;
-  background: transparent;
-  cursor: pointer;
+  background:
+    linear-gradient(135deg, transparent 0 52%, rgba(162,185,241,.82) 53% 57%, transparent 58%),
+    linear-gradient(135deg, transparent 0 67%, rgba(162,185,241,.62) 68% 72%, transparent 73%),
+    linear-gradient(135deg, transparent 0 82%, rgba(162,185,241,.46) 83% 87%, transparent 88%),
+    rgba(9,17,31,.86);
+  cursor: nwse-resize;
+  touch-action: none;
+  user-select: none;
 }
-.workflow-zoom-button:hover:not(:disabled) {
-  color: #fff;
-  border-color: rgba(132,159,237,.28);
-  background: rgba(102,130,216,.18);
+.workflow-node-resize-grip:hover,
+.workflow-node-resize-grip:focus-visible {
+  border-color: rgba(177,199,255,.82);
+  background-color: rgba(49,72,124,.92);
+  outline: none;
+  box-shadow: 0 0 0 2px rgba(111,143,255,.18);
 }
-.workflow-zoom-button:disabled { opacity: .32; cursor: not-allowed; }
+.workflow-node-resize-grip:active { cursor: nwse-resize; }
 @media (max-width: 760px) {
-  .workflow-node-zoom { gap: 2px; }
-  .workflow-zoom-button { width: 23px; height: 23px; }
+  .workflow-node-resize-grip { width: 27px; height: 27px; right: 7px; bottom: 7px; }
 }
-
-
-/* Keep the node header controls usable at narrower zoom levels. */
-.workflow-node-top { flex-wrap: wrap; }
-.workflow-node-type { flex-basis: 130px; }
-.workflow-node-zoom { margin-left: auto; }
