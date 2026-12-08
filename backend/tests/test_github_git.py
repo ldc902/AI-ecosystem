@@ -14,6 +14,7 @@ from app.github_git import (
     _safe_snapshot,
     _three_way_merge,
     autonomous_git_branch_name,
+    commit_github_file,
     github_read_matches_task,
     github_workspace_auto_read_allowed,
     github_workspace_auto_write_allowed,
@@ -653,3 +654,84 @@ def test_public_github_commit_history_and_changed_files_are_read_only(monkeypatc
     assert detail["sha"] == BASE_SHA
     assert detail["changed_files"][0]["filename"] == "src/widget.py"
     assert detail["stats"]["additions"] == 2
+
+
+def test_commit_github_file_appends_on_generated_review_branch_without_touching_default(monkeypatch):
+    calls = []
+    file_sha = "e" * 40
+    original = "# Widget\n"
+
+    class FakeClient:
+        def __init__(self, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+    async def fake_request(client, method, path, *, token, payload=None, accepted_statuses=None):
+        assert token == "github-secret-token"
+        calls.append({"method": method, "path": path, "payload": payload})
+        if method == "GET" and path == "/repos/acme/widget":
+            return {
+                "default_branch": "main",
+                "archived": False,
+                "permissions": {"push": True},
+            }
+        if method == "GET" and path == "/repos/acme/widget/git/ref/heads/main":
+            return {"object": {"sha": BASE_SHA}}
+        if method == "POST" and path == "/repos/acme/widget/git/refs":
+            return {"ref": "refs/heads/ai-ecosystem/widget-test-commit-12345678"}
+        if method == "GET" and path == (
+            "/repos/acme/widget/contents/README.md?ref=ai-ecosystem/widget-test-commit-12345678"
+        ):
+            return {
+                "type": "file",
+                "sha": file_sha,
+                "encoding": "base64",
+                "content": base64.b64encode(original.encode()).decode("ascii"),
+            }
+        if method == "PUT" and path == "/repos/acme/widget/contents/README.md":
+            return {
+                "content": {"path": "README.md", "sha": "f" * 40},
+                "commit": {
+                    "sha": NEW_COMMIT_SHA,
+                    "html_url": "https://github.com/acme/widget/commit/" + NEW_COMMIT_SHA,
+                },
+            }
+        raise AssertionError("Unexpected GitHub request: " + method + " " + path)
+
+    monkeypatch.setattr("app.github_git.httpx.AsyncClient", FakeClient)
+    monkeypatch.setattr("app.github_git._request", fake_request)
+
+    result = asyncio.run(commit_github_file(
+        "github-secret-token",
+        repository="acme/widget",
+        path="README.md",
+        append_text="## Test commit\nCreated by AI Ecosystem.",
+        commit_message="Test commit: update README.md",
+        run_id="run-12345678",
+    ))
+
+    assert result["status"] == "committed"
+    assert result["commit_sha"] == NEW_COMMIT_SHA
+    assert result["branch"] == "ai-ecosystem/widget-test-commit-12345678"
+    assert result["path"] == "README.md"
+    create_ref = next(item for item in calls if item["method"] == "POST")
+    assert create_ref["payload"] == {
+        "ref": "refs/heads/ai-ecosystem/widget-test-commit-12345678",
+        "sha": BASE_SHA,
+    }
+    put_file = next(item for item in calls if item["method"] == "PUT")
+    assert put_file["payload"]["branch"] == result["branch"]
+    assert put_file["payload"]["sha"] == file_sha
+    assert base64.b64decode(put_file["payload"]["content"]).decode() == (
+        "# Widget\n\n## Test commit\nCreated by AI Ecosystem.\n"
+    )
+    assert not any(
+        item["method"] in {"PATCH", "PUT"} and item["path"].endswith("/refs/heads/main")
+        for item in calls
+    )
+
