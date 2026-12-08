@@ -371,7 +371,10 @@ function WorkflowPage({ agents, providers, workflowIds, setWorkflowIds, onSaveKe
   const diagramPositions = workflowAgents.map((agent, index) => positionFor(agent.id, index));
   const maxDiagramX = diagramPositions.reduce((value, point) => Math.max(value, point.x + DIAGRAM_NODE_WIDTH + 180), 0);
   const maxDiagramY = diagramPositions.reduce((value, point) => Math.max(value, point.y + 540), 0);
-  const diagramSize = { width: Math.max(1500, maxDiagramX + 80), height: Math.max(820, maxDiagramY + 80) };
+  const diagramSize = {
+    width: workflowAgents.length ? Math.max(1500, maxDiagramX + 80) : "100%",
+    height: Math.max(820, maxDiagramY + 80),
+  };
   const rootNode = workflowAgents[0];
   const hasValidRoot = rootNode?.node_type === "question" && !!rootNode.user_question?.trim();
   const workflowReady = hasValidRoot && workflowAgents.every(isReady);
