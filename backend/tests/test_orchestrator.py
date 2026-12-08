@@ -133,13 +133,20 @@ def test_workflow_executes_in_arrow_order_and_passes_prior_outputs():
                 "Researcher",
             ]
             assert llm.calls[0]["context"] == []
-            assert llm.calls[1]["context"] == [
-                ("User question", "Answer from User question")
-            ]
-            assert llm.calls[2]["context"] == [
-                ("User question", "Answer from User question"),
-                ("Reviewer", "Answer from Reviewer"),
-            ]
+            first_handoff = llm.calls[1]["context"]
+            assert len(first_handoff) == 1
+            assert first_handoff[0][0] == "User question"
+            assert "## Answer produced by this cell" in first_handoff[0][1]
+            assert "Answer from User question" in first_handoff[0][1]
+            assert "## Working context used by this cell" in first_handoff[0][1]
+            assert "Assess the battery recycling market." in first_handoff[0][1]
+
+            second_handoff = llm.calls[2]["context"]
+            assert len(second_handoff) == 1
+            assert second_handoff[0][0] == "Reviewer"
+            assert "Answer from Reviewer" in second_handoff[0][1]
+            assert "Answer from User question" in second_handoff[0][1]
+            assert "Assess the battery recycling market." in second_handoff[0][1]
             assert len(run.steps) == 3
         await engine.dispose()
 
@@ -252,6 +259,12 @@ def test_each_specialist_runs_its_own_search_and_receives_its_own_sources():
             assert searcher.queries[1][1] == "Reviewer-agent-2-R1"
             assert "Specialist research focus: Technical research" in searcher.queries[0][0]
             assert [len(call["web_evidence"]) for call in llm.calls] == [0, 1, 1]
+            reviewer_handoff = llm.calls[2]["context"][0][1]
+            assert "Answer from Researcher" in reviewer_handoff
+            assert "Researcher-agent-1-R1-S1" in reviewer_handoff
+            assert "https://example.org/researcher-agent-1-r1" in reviewer_handoff
+            assert "Evidence retrieved for Researcher-agent-1-R1." in reviewer_handoff
+            assert "### Search queries" in reviewer_handoff
             researcher_step = next(step for step in run.steps if step.agent_name == "Researcher")
             assert "https://example.org/researcher-agent-1-r1" in researcher_step.input_summary
             assert "Prior context from: User question" in researcher_step.input_summary
