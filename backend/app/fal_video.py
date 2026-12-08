@@ -179,8 +179,6 @@ async def generate_fal_video(
     timeout = httpx.Timeout(25.0, connect=8.0)
     status_interval = 4.0
     max_polls = max(1, int(max_wait_seconds // status_interval))
-    owner, app, *_ = FAL_VIDEO_MODEL_PATH.split("/")
-
     try:
         async with httpx.AsyncClient(timeout=timeout, follow_redirects=False) as client:
             submission = await _request_json(
@@ -196,8 +194,11 @@ async def generate_fal_video(
             except (ValueError, AttributeError) as exc:
                 raise RuntimeError("fal.ai did not return a valid queue request ID.") from exc
 
-            status_url = f"{FAL_QUEUE_BASE_URL}/{owner}/{app}/requests/{request_id}/status"
-            result_url = f"{FAL_QUEUE_BASE_URL}/{owner}/{app}/requests/{request_id}"
+            # Queue status and result URLs preserve the complete model path.
+            # Never use returned URLs because they are untrusted remote data
+            # and must not be sent an API-key authorization header.
+            status_url = f"{FAL_QUEUE_BASE_URL}/{FAL_VIDEO_MODEL_PATH}/requests/{request_id}/status"
+            result_url = f"{FAL_QUEUE_BASE_URL}/{FAL_VIDEO_MODEL_PATH}/requests/{request_id}"
             status = str(submission.get("status") or "IN_QUEUE").upper()
 
             for attempt in range(max_polls):
