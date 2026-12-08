@@ -233,6 +233,62 @@ class AgentOrchestrator:
             else None
         )
 
+        # Stop explicit GitHub write requests before any agent/model turn when OAuth is missing.
+        # The notification is shown in the UI, and the run stays pending until the user signs in
+        # and retries the task. This prevents the LLM from returning a misleading credential refusal.
+        if not github_remote_write_enabled:
+            original_user_text = "\n".join(
+                part for part in (
+                    str(run.prompt or ""),
+                    *(str(agent.query or "") for agent in agents),
+                    *(str(agent.user_question or "") for agent in agents),
+                ) if part
+            )
+            github_url_match = re.search(
+                r"https?://(?:www\.)?github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)(?:\.git)?(?:[/\s?#]|$)",
+                original_user_text,
+                re.IGNORECASE,
+            )
+            if github_url_match:
+                github_write_requested = any(
+                    github_write_matches_task(original_user_text, operation)
+                    for operation in (
+                        "clone_repository", "pull", "create_branch", "push",
+                        "create_pull_request", "submit_review", "merge_pull_request",
+                    )
+                )
+                if github_write_requested:
+                    existing_notification = await session.scalar(
+                        select(ServiceNotification).where(
+                            ServiceNotification.service == "github",
+                            ServiceNotification.run_id == run.id,
+                            ServiceNotification.status == "active",
+                        ).limit(1)
+                    )
+                    if existing_notification is None:
+                        session.add(ServiceNotification(
+                            id=str(uuid4()),
+                            run_id=run.id,
+                            service="github",
+                            title="Sign in to GitHub",
+                            message=(
+                                "This task is paused before the agent starts because GitHub sign-in is required. "
+                                "Use this notification to sign in, then run the same task again."
+                            ),
+                            status="active",
+                            login_path="/api/v1/auth/github/start",
+                        ))
+                    run.status = "waiting_for_auth"
+                    run.result = (
+                        "I have paused this task before starting the agent because GitHub sign-in is required. "
+                        "Click the Sign in to GitHub button in the notification, approve access on GitHub, "
+                        "then run the same task again. No repository changes have been made."
+                    )
+                    run.completed_at = datetime.now(timezone.utc)
+                    await session.commit()
+                    await session.refresh(run, attribute_names=["steps"])
+                    return run
+
         def summarize_input(
             actual_prompt: str,
             context: list[tuple[str, str]] | None,
