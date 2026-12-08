@@ -368,12 +368,10 @@ function WorkflowPage({ agents, providers, workflowIds, setWorkflowIds, onSaveKe
   const workflowAgents = workflowIds.map(id => agentById.get(id)).filter((agent): agent is Agent => !!agent);
   const positionFor = (agentId: string, index: number): DiagramPosition =>
     nodePositions[agentId] ?? { x: DIAGRAM_START_X + index * DIAGRAM_STEP_X, y: DIAGRAM_START_Y };
-  const diagramSize = useMemo(() => {
-    const positions = workflowAgents.map((agent, index) => positionFor(agent.id, index));
-    const maxX = positions.reduce((value, point) => Math.max(value, point.x + DIAGRAM_NODE_WIDTH + 180), 0);
-    const maxY = positions.reduce((value, point) => Math.max(value, point.y + 540), 0);
-    return { width: Math.max(1500, maxX + 80), height: Math.max(820, maxY + 80) };
-  }, [workflowAgents, nodePositions]);
+  const diagramPositions = workflowAgents.map((agent, index) => positionFor(agent.id, index));
+  const maxDiagramX = diagramPositions.reduce((value, point) => Math.max(value, point.x + DIAGRAM_NODE_WIDTH + 180), 0);
+  const maxDiagramY = diagramPositions.reduce((value, point) => Math.max(value, point.y + 540), 0);
+  const diagramSize = { width: Math.max(1500, maxDiagramX + 80), height: Math.max(820, maxDiagramY + 80) };
   const rootNode = workflowAgents[0];
   const hasValidRoot = rootNode?.node_type === "question" && !!rootNode.user_question?.trim();
   const workflowReady = hasValidRoot && workflowAgents.every(isReady);
@@ -603,7 +601,7 @@ function WorkflowPage({ agents, providers, workflowIds, setWorkflowIds, onSaveKe
     <PageTitle
       eyebrow="VISUAL AGENT BUILDER"
       title="Agent workflow"
-      description="Create specialist boxes, drag them onto the canvas, and connect their work with arrows."
+      description="Arrange agent nodes on a freeform grid and connect them with execution arrows."
       action={<button className="button button-primary" onClick={() => openNew("question")}><Plus size={16} /> New agent</button>}
     />
 
