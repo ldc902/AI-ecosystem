@@ -11,7 +11,7 @@ from app.config import settings
 from app.llm import LLMService, ProviderRuntime
 from app.models import (
     Agent, AgentExecution, AgentIntegrationAccess, AgentToolAction,
-    IntegrationConnection, Provider, RunRecord, WorkspaceProduct,
+    IntegrationConnection, Provider, RunRecord, WorkspaceAsset, WorkspaceProduct,
 )
 from app.schemas import RunCreate
 from app.security import decrypt_secret
@@ -19,6 +19,7 @@ from app.tooling import (
     build_agent_tool_catalog, execute_openapi_operation,
     mcp_tool_is_read_only, mcp_write_matches_task, validate_openapi_spec,
 )
+from app.media_assets import extract_mcp_media_assets
 from app.products import (
     validate_product_description, validate_product_files, validate_product_name,
 )
@@ -1045,6 +1046,33 @@ class AgentOrchestrator:
                                                                 ),
                                                                 input_schema=operation.get("input_schema"),
                                                             )
+                                                            if not result.get("isError"):
+                                                                result, media_payloads = extract_mcp_media_assets(result)
+                                                                saved_assets = []
+                                                                for media in media_payloads:
+                                                                    asset = WorkspaceAsset(
+                                                                        id=str(uuid4()),
+                                                                        name=media["name"],
+                                                                        mime_type=media["mime_type"],
+                                                                        data=media["data"],
+                                                                        source_url=None,
+                                                                        size_bytes=media["size_bytes"],
+                                                                        run_id=run.id,
+                                                                        agent_id=agent.id,
+                                                                        agent_name=agent.name,
+                                                                        integration_name=integration.name,
+                                                                    )
+                                                                    session.add(asset)
+                                                                    saved_assets.append({
+                                                                        "id": asset.id,
+                                                                        "name": asset.name,
+                                                                        "mime_type": asset.mime_type,
+                                                                        "size_bytes": asset.size_bytes,
+                                                                        "endpoint": f"/api/v1/assets/{asset.id}/content",
+                                                                    })
+                                                                if saved_assets:
+                                                                    await session.flush()
+                                                                    result["saved_assets"] = saved_assets
                                                             is_error = bool(result.get("isError"))
                                                             action.status = "failed" if is_error else "executed"
                                                             action.result = json.dumps(
@@ -1054,7 +1082,7 @@ class AgentOrchestrator:
                                                                 action.error = "MCP server reported that the tool call failed."
                                                             tool_result = result
                                                             research_notes.append(
-                                                                f"Called MCP tool {integration.name}.{operation['name']} ({action.status})."
+                                                                f"Called MCP tool {integration.name}.{operation['name']} ({action.status}); saved {len(result.get('saved_assets', []))} media asset(s)."
                                                             )
                                                         else:
                                                             credential = decrypt_secret(integration.credential_encrypted)
