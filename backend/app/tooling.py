@@ -153,7 +153,8 @@ def mcp_tool_is_read_only(operation: dict[str, Any]) -> bool:
         "commit", "purchase", "pay", "transfer", "book", "schedule", "edit",
         "invite", "share", "add", "set", "insert", "submit", "reply",
     )
-    if any(re.search(r"\b" + re.escape(term) + r"\b", name) for term in unsafe_terms):
+    name_words = set(re.findall(r"[a-z0-9]+", name))
+    if name_words.intersection(unsafe_terms):
         return False
     if annotations.get("readOnlyHint") is True:
         return True
