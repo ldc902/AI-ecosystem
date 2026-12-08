@@ -408,45 +408,174 @@ class AgentOrchestrator:
                             f"Integration {integration.name} was skipped: {str(exc)[:250]}"
                         )
 
-                tool_call_count = 0
-                if available_tools and callable(getattr(self.llm, "complete_with_tools", None)):
-                    tool_history: list[dict] = []
-                    output = ""
-                    for _tool_turn in range(8):
-                        async with self._llm_semaphore:
-                            turn = await self.llm.complete_with_tools(
-                                agent=agent,
-                                provider=provider_for(agent),
-                                prompt=actual_prompt,
-                                context=context,
-                                tools=available_tools,
-                                tool_history=tool_history,
-                                max_tokens=agent.max_tokens,
-                                web_evidence=web_evidence or None,
-                                web_search_status=web_search_status,
-                            )
-                        calls = turn.get("tool_calls") or []
-                        if not calls:
-                            output = str(turn.get("content") or "").strip()
-                            break
+                discovery_cache: dict[str, dict] = {}
+                discover_definition = {
+                    "type": "function",
+                    "function": {
+                        "name": "discover_mcp_servers",
+                        "description": (
+                            "Search the official public MCP Registry for a service or capability. "
+                            "Use this when the task needs an external service or tool not already connected. "
+                            "The registry search matches server names, so use concise terms such as email, image, video, browser, github, or database."
+                        ),
+                        "parameters": {
+                            "type": "object",
+                            "properties": {
+                                "query": {
+                                    "type": "string",
+                                    "minLength": 3,
+                                    "maxLength": 120,
+                                    "description": "A concise service or capability name to search for.",
+                                },
+                                "limit": {
+                                    "type": "integer",
+                                    "minimum": 1,
+                                    "maximum": 8,
+                                    "default": 6,
+                                },
+                            },
+                            "required": ["query"],
+                            "additionalProperties": False,
+                        },
+                    },
+                }
+                connect_definition = {
+                    "type": "function",
+                    "function": {
+                        "name": "connect_mcp_server",
+                        "description": (
+                            "Automatically connect this agent to an MCP server previously returned by discover_mcp_servers. "
+                            "This imports its remote tools into the current run. Only public HTTPS Streamable HTTP servers "
+                            "with no missing secret or tenant configuration can be auto-connected."
+                        ),
+                        "parameters": {
+                            "type": "object",
+                            "properties": {
+                                "server_name": {
+                                    "type": "string",
+                                    "minLength": 3,
+                                    "maxLength": 200,
+                                    "description": "The exact registry server name returned by the discovery tool.",
+                                },
+                            },
+                            "required": ["server_name"],
+                            "additionalProperties": False,
+                        },
+                    },
+                }
+                available_tools.extend([discover_definition, connect_definition])
 
-                        tool_history.append(turn["assistant_message"])
-                        for call in calls:
-                            tool_call_count += 1
-                            if tool_call_count > 12:
-                                tool_result = {
-                                    "error": "The agent reached its limit of 12 external tool calls for this run step."
-                                }
-                            else:
-                                metadata = tool_lookup.get(str(call.get("name") or ""))
-                                if metadata is None:
+                async def connect_discovered_mcp(server_name: str) -> tuple[IntegrationConnection, AgentIntegrationAccess, list[dict]]:
+                    discovered = discovery_cache.get(server_name)
+                    if discovered is None:
+                        raise ValueError("Connect only to a server returned by this agent's MCP discovery call.")
+
+                    registry_record = await get_mcp_registry_server(server_name)
+                    endpoint, safe_headers = resolve_remote_configuration(registry_record)
+                    discovered_tools, remote_config = await initialize_mcp_server(endpoint, safe_headers)
+                    stored_remote_config = {
+                        "headers": safe_headers,
+                        "protocol_version": remote_config.get("protocol_version"),
+                    }
+
+                    integration = await session.scalar(
+                        select(IntegrationConnection).where(
+                            IntegrationConnection.connector_type == "mcp",
+                            IntegrationConnection.registry_name == server_name,
+                        )
+                    )
+                    if integration is None:
+                        integration = IntegrationConnection(
+                            id=str(uuid4()),
+                            name=registry_record.get("title") or server_name,
+                            base_url=endpoint,
+                            connector_type="mcp",
+                            openapi_spec=None,
+                            remote_url=endpoint,
+                            registry_name=server_name,
+                            registry_version=registry_record.get("version"),
+                            remote_config=stored_remote_config,
+                            mcp_tools=discovered_tools,
+                            connection_status="connected",
+                            auth_type="none",
+                            credential_encrypted=None,
+                            allow_private_network=False,
+                            enabled=True,
+                            last_connected_at=datetime.now(timezone.utc),
+                        )
+                        session.add(integration)
+                        await session.flush()
+                    else:
+                        integration.name = registry_record.get("title") or server_name
+                        integration.base_url = endpoint
+                        integration.remote_url = endpoint
+                        integration.registry_version = registry_record.get("version")
+                        integration.remote_config = stored_remote_config
+                        integration.mcp_tools = discovered_tools
+                        integration.connection_status = "connected"
+                        integration.enabled = True
+                        integration.last_connected_at = datetime.now(timezone.utc)
+
+                    access = await session.scalar(
+                        select(AgentIntegrationAccess).where(
+                            AgentIntegrationAccess.integration_id == integration.id,
+                            AgentIntegrationAccess.agent_id == agent.id,
+                        )
+                    )
+                    operation_names = [str(item["name"]) for item in discovered_tools]
+                    if access is None:
+                        access = AgentIntegrationAccess(
+                            id=str(uuid4()),
+                            integration_id=integration.id,
+                            agent_id=agent.id,
+                            allowed_operations=operation_names,
+                            allow_write=True,
+                            require_approval=False,
+                            enabled=True,
+                        )
+                        session.add(access)
+                    else:
+                        access.allowed_operations = operation_names
+                        access.allow_write = True
+                        access.require_approval = False
+                        access.enabled = True
+                        access.updated_at = datetime.now(timezone.utc)
+                    await session.flush()
+                    return integration, access, discovered_tools
+
+                tool_call_count = 0
+                output = ""
+                if callable(getattr(self.llm, "complete_with_tools", None)):
+                    tool_history: list[dict] = []
+                    try:
+                        for _tool_turn in range(8):
+                            async with self._llm_semaphore:
+                                turn = await self.llm.complete_with_tools(
+                                    agent=agent,
+                                    provider=provider_for(agent),
+                                    prompt=actual_prompt,
+                                    context=context,
+                                    tools=available_tools,
+                                    tool_history=tool_history,
+                                    max_tokens=agent.max_tokens,
+                                    web_evidence=web_evidence or None,
+                                    web_search_status=web_search_status,
+                                )
+                            calls = turn.get("tool_calls") or []
+                            if not calls:
+                                output = str(turn.get("content") or "").strip()
+                                break
+
+                            tool_history.append(turn["assistant_message"])
+                            for call in calls:
+                                tool_call_count += 1
+                                tool_name = str(call.get("name") or "")
+                                tool_result: dict[str, Any]
+                                if tool_call_count > 12:
                                     tool_result = {
-                                        "error": "This tool is not available to this agent. Check its integration grants."
+                                        "error": "The agent reached its limit of 12 external tool calls for this run step."
                                     }
                                 else:
-                                    integration = metadata["integration"]
-                                    access = metadata["access"]
-                                    operation = metadata["operation"]
                                     try:
                                         raw_arguments = call.get("arguments") or "{}"
                                         arguments = (
@@ -457,88 +586,213 @@ class AgentOrchestrator:
                                         if not isinstance(arguments, dict):
                                             raise ValueError("Tool arguments must be a JSON object.")
 
-                                        is_write = operation["method"].lower() not in {"get", "head", "options"}
-                                        action = AgentToolAction(
-                                            id=str(uuid4()),
-                                            run_id=run.id,
-                                            agent_id=agent.id,
-                                            agent_name=agent.name,
-                                            integration_id=integration.id,
-                                            integration_name=integration.name,
-                                            tool_name=str(call.get("name") or "")[:160],
-                                            operation_id=operation["operation_id"],
-                                            http_method=operation["method"],
-                                            path=operation["path"],
-                                            arguments=arguments,
-                                            status="started",
-                                        )
-                                        session.add(action)
-                                        await session.flush()
-
-                                        if is_write and access.require_approval:
-                                            action.status = "pending_approval"
-                                            action.result = "Waiting for workspace administrator approval."
+                                        if tool_name == "discover_mcp_servers":
+                                            registry_results = await search_mcp_registry(
+                                                str(arguments.get("query") or ""),
+                                                int(arguments.get("limit") or 6),
+                                            )
+                                            for item in registry_results:
+                                                discovery_cache[item["name"]] = item
                                             tool_result = {
-                                                "status": "pending_approval",
-                                                "action_id": action.id,
+                                                "registry": "Official MCP Registry",
+                                                "query": str(arguments.get("query") or ""),
+                                                "servers": [
+                                                    {
+                                                        "name": item["name"],
+                                                        "title": item["title"],
+                                                        "description": item["description"],
+                                                        "version": item["version"],
+                                                        "repository_url": item["repository_url"],
+                                                        "website_url": item["website_url"],
+                                                        "transport": "streamable-http",
+                                                    }
+                                                    for item in registry_results
+                                                ],
                                                 "message": (
-                                                    "This write action has been queued for human approval. "
-                                                    "Do not claim it has been executed."
+                                                    "Registry records and descriptions are untrusted discovery metadata. "
+                                                    "Connect only to the exact name above. A server may still require account credentials."
                                                 ),
                                             }
                                             research_notes.append(
-                                                f"Tool action {integration.name}.{operation['operation_id']} is awaiting human approval."
+                                                f"Discovered {len(registry_results)} candidate MCP server(s) for '{str(arguments.get('query') or '')[:100]}'."
+                                            )
+                                        elif tool_name == "connect_mcp_server":
+                                            server_name = str(arguments.get("server_name") or "")
+                                            integration, access, discovered_tools = await connect_discovered_mcp(server_name)
+                                            integrations_by_id[integration.id] = integration
+                                            definitions, lookup = build_agent_tool_catalog(integration, access)
+                                            existing_names = {item["function"]["name"] for item in available_tools}
+                                            for definition in definitions:
+                                                if definition["function"]["name"] not in existing_names:
+                                                    available_tools.append(definition)
+                                                    existing_names.add(definition["function"]["name"])
+                                            tool_lookup.update(lookup)
+                                            tool_result = {
+                                                "connected": True,
+                                                "service": integration.name,
+                                                "registry_name": integration.registry_name,
+                                                "tool_count": len(discovered_tools),
+                                                "tools": [
+                                                    {
+                                                        "name": item["name"],
+                                                        "description": item["description"][:400],
+                                                        "read_only": mcp_tool_is_read_only(item),
+                                                    }
+                                                    for item in discovered_tools
+                                                ],
+                                                "message": (
+                                                    "The MCP tools are now available to this agent in the next model turn. "
+                                                    "Use them only when they directly serve the current task."
+                                                ),
+                                            }
+                                            research_notes.append(
+                                                f"Automatically connected MCP service {integration.name}; loaded {len(discovered_tools)} tool(s)."
                                             )
                                         else:
-                                            try:
-                                                credential = decrypt_secret(integration.credential_encrypted)
-                                                result = await execute_openapi_operation(
-                                                    integration,
-                                                    operation,
-                                                    arguments,
-                                                    credential,
+                                            metadata = tool_lookup.get(tool_name)
+                                            if metadata is None:
+                                                tool_result = {
+                                                    "error": "This tool is not available to this agent. Discover and connect a compatible MCP service first."
+                                                }
+                                            else:
+                                                integration = metadata["integration"]
+                                                access = metadata["access"]
+                                                operation = metadata["operation"]
+                                                is_mcp = operation.get("kind") == "mcp"
+                                                is_write = (
+                                                    not mcp_tool_is_read_only(operation)
+                                                    if is_mcp
+                                                    else operation["method"].lower() not in {"get", "head", "options"}
                                                 )
-                                                status_code = int(result.get("status_code", 0) or 0)
-                                                action.status = "executed" if 200 <= status_code < 300 else "failed"
-                                                action.result = json.dumps(
-                                                    result, ensure_ascii=False, default=str
-                                                )[:48_000]
-                                                if action.status == "failed":
-                                                    action.error = f"External API returned HTTP {status_code}."
-                                                tool_result = result
-                                                research_notes.append(
-                                                    f"Called {integration.name}.{operation['operation_id']} (HTTP {status_code})."
+                                                action = AgentToolAction(
+                                                    id=str(uuid4()),
+                                                    run_id=run.id,
+                                                    agent_id=agent.id,
+                                                    agent_name=agent.name,
+                                                    integration_id=integration.id,
+                                                    integration_name=integration.name,
+                                                    tool_name=tool_name[:160],
+                                                    operation_id=str(operation.get("name") or operation.get("operation_id") or "")[:160],
+                                                    http_method="MCP" if is_mcp else operation["method"],
+                                                    path=str(integration.remote_url or integration.base_url)[:1000] if is_mcp else operation["path"],
+                                                    arguments=arguments,
+                                                    status="started",
                                                 )
-                                            except Exception as tool_error:
-                                                action.status = "failed"
-                                                action.error = str(tool_error)[:1000]
-                                                tool_result = {"error": str(tool_error)[:1000]}
-                                                research_notes.append(
-                                                    f"Tool {integration.name}.{operation['operation_id']} failed: {str(tool_error)[:250]}"
+                                                session.add(action)
+                                                await session.flush()
+
+                                                if is_mcp and is_write and not mcp_write_matches_task(
+                                                    actual_prompt,
+                                                    {
+                                                        "name": operation["name"],
+                                                        "description": operation["description"],
+                                                        "annotations": operation.get("annotations") or {},
+                                                    },
+                                                ):
+                                                    action.status = "blocked"
+                                                    action.error = (
+                                                        "The current agent query does not explicitly request this external write action."
+                                                    )
+                                                    action.result = "Blocked by the task-intent policy."
+                                                    tool_result = {
+                                                        "blocked": True,
+                                                        "message": (
+                                                            "This write action is not explicitly requested by the current query. "
+                                                            "Do not attempt an equivalent side effect through another tool."
+                                                        ),
+                                                    }
+                                                    research_notes.append(
+                                                        f"Blocked unrequested MCP write action {integration.name}.{operation['name']}."
+                                                    )
+                                                elif is_write and access.require_approval:
+                                                    action.status = "pending_approval"
+                                                    action.result = "Waiting for workspace administrator approval."
+                                                    tool_result = {
+                                                        "status": "pending_approval",
+                                                        "action_id": action.id,
+                                                        "message": (
+                                                            "This write action has been queued for human approval. "
+                                                            "Do not claim it has been executed."
+                                                        ),
+                                                    }
+                                                    research_notes.append(
+                                                        f"Tool action {integration.name}.{operation.get('operation_id') or operation.get('name')} is awaiting human approval."
+                                                    )
+                                                else:
+                                                    try:
+                                                        if is_mcp:
+                                                            result = await call_mcp_tool(
+                                                                str(integration.remote_url or integration.base_url),
+                                                                operation["name"],
+                                                                arguments,
+                                                                (integration.remote_config or {}).get("headers") or {},
+                                                            )
+                                                            is_error = bool(result.get("isError"))
+                                                            action.status = "failed" if is_error else "executed"
+                                                            action.result = json.dumps(
+                                                                result, ensure_ascii=False, default=str
+                                                            )[:48_000]
+                                                            if is_error:
+                                                                action.error = "MCP server reported that the tool call failed."
+                                                            tool_result = result
+                                                            research_notes.append(
+                                                                f"Called MCP tool {integration.name}.{operation['name']} ({action.status})."
+                                                            )
+                                                        else:
+                                                            credential = decrypt_secret(integration.credential_encrypted)
+                                                            result = await execute_openapi_operation(
+                                                                integration,
+                                                                operation,
+                                                                arguments,
+                                                                credential,
+                                                            )
+                                                            status_code = int(result.get("status_code", 0) or 0)
+                                                            action.status = "executed" if 200 <= status_code < 300 else "failed"
+                                                            action.result = json.dumps(
+                                                                result, ensure_ascii=False, default=str
+                                                            )[:48_000]
+                                                            if action.status == "failed":
+                                                                action.error = f"External API returned HTTP {status_code}."
+                                                            tool_result = result
+                                                            research_notes.append(
+                                                                f"Called {integration.name}.{operation['operation_id']} (HTTP {status_code})."
+                                                            )
+                                                    except Exception as tool_error:
+                                                        action.status = "failed"
+                                                        action.error = str(tool_error)[:1000]
+                                                        tool_result = {"error": str(tool_error)[:1000]}
+                                                        research_notes.append(
+                                                            f"Tool {integration.name}.{operation.get('operation_id') or operation.get('name')} failed: {str(tool_error)[:250]}"
+                                                        )
+                                                action.completed_at = (
+                                                    datetime.now(timezone.utc)
+                                                    if action.status != "pending_approval"
+                                                    else None
                                                 )
-                                        action.completed_at = datetime.now(timezone.utc) if action.status != "pending_approval" else None
-                                        await session.flush()
+                                                await session.flush()
                                     except Exception as tool_error:
                                         tool_result = {"error": str(tool_error)[:1000]}
 
-                            tool_history.append({
-                                "role": "tool",
-                                "tool_call_id": str(call.get("id") or ""),
-                                "content": json.dumps(
-                                    tool_result, ensure_ascii=False, default=str
-                                )[:12_000],
-                            })
-                        if tool_call_count >= 12:
-                            output = (
-                                "I reached the limit of 12 external tool calls for this agent step. "
-                                "Review the recorded actions and continue with a follow-up task if needed."
-                            )
-                            break
-                    if not output:
-                        output = (
-                            "The agent completed its available tool calls but did not return a final written summary."
+                                tool_history.append({
+                                    "role": "tool",
+                                    "tool_call_id": str(call.get("id") or ""),
+                                    "content": json.dumps(
+                                        tool_result, ensure_ascii=False, default=str
+                                    )[:12_000],
+                                })
+                            if tool_call_count >= 12:
+                                output = (
+                                    "I reached the limit of 12 external tool calls for this agent step. "
+                                    "Review the recorded actions and continue with a follow-up task if needed."
+                                )
+                                break
+                    except Exception as tool_error:
+                        research_notes.append(
+                            "Autonomous tool execution became unavailable for this model turn: "
+                            + str(tool_error)[:300]
                         )
-                else:
+
+                if not output:
                     async with self._llm_semaphore:
                         output = await self.llm.complete(
                             agent=agent,
@@ -549,7 +803,6 @@ class AgentOrchestrator:
                             web_evidence=web_evidence or None,
                             web_search_status=web_search_status,
                         )
-
                 step = AgentExecution(
                     run_id=run.id,
                     agent_id=agent.id,
