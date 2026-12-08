@@ -1401,3 +1401,39 @@ input::placeholder, textarea::placeholder { color: #586881; }
   .products-summary-stat strong { font-size: 20px; }
   .products-summary-stat span { font-size: 9px; }
 }
+
+.product-preview {
+  display: grid;
+  gap: 8px;
+  margin: 15px 0 18px;
+  padding: 12px;
+  border: 1px solid rgba(138,160,199,.16);
+  border-radius: 9px;
+  background: rgba(5,12,22,.28);
+}
+.product-preview-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.product-preview-heading strong {
+  color: #c7d7ef;
+  font-size: 10px;
+}
+.product-preview-heading span {
+  color: #8398b9;
+  font-size: 9px;
+}
+.product-preview iframe {
+  display: block;
+  width: 100%;
+  min-height: 420px;
+  border: 1px solid rgba(138,160,199,.18);
+  border-radius: 7px;
+  background: #fff;
+}
+@media (max-width: 760px) {
+  .product-preview iframe { min-height: 320px; }
+}
