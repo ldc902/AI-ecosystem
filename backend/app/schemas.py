@@ -135,6 +135,9 @@ class AgentCreate(BaseModel):
     description: str = Field(default="", max_length=500)
     model: str = Field(min_length=3, max_length=240)
     system_prompt: str = Field(min_length=8, max_length=12000)
+    web_research_enabled: bool = True
+    max_research_searches: int = Field(default=2, ge=1, le=4)
+    research_instructions: str = Field(default="", max_length=2000)
     enabled: bool = True
 
     @field_validator("name", "role")
@@ -157,6 +160,11 @@ class AgentCreate(BaseModel):
     def prompt_is_not_blank(cls, value: str) -> str:
         return _clean_text(value, "System prompt", 8)
 
+    @field_validator("research_instructions")
+    @classmethod
+    def clean_research_instructions(cls, value: str) -> str:
+        return value.strip()
+
 
 class AgentUpdate(BaseModel):
     name: str | None = Field(default=None, min_length=2, max_length=120)
@@ -164,6 +172,9 @@ class AgentUpdate(BaseModel):
     description: str | None = Field(default=None, max_length=500)
     model: str | None = Field(default=None, min_length=3, max_length=240)
     system_prompt: str | None = Field(default=None, min_length=8, max_length=12000)
+    web_research_enabled: bool | None = None
+    max_research_searches: int | None = Field(default=None, ge=1, le=4)
+    research_instructions: str | None = Field(default=None, max_length=2000)
     enabled: bool | None = None
 
     @field_validator("name", "role")
@@ -186,9 +197,14 @@ class AgentUpdate(BaseModel):
     def prompt_is_not_blank(cls, value: str | None) -> str | None:
         return _clean_text(value, "System prompt", 8) if value is not None else None
 
+    @field_validator("research_instructions")
+    @classmethod
+    def clean_research_instructions(cls, value: str | None) -> str | None:
+        return value.strip() if value is not None else None
+
     @model_validator(mode="after")
     def reject_null_for_required_fields(self):
-        for field_name in ("name", "role", "description", "model", "system_prompt", "enabled"):
+        for field_name in ("name", "role", "description", "model", "system_prompt", "web_research_enabled", "max_research_searches", "research_instructions", "enabled"):
             if field_name in self.model_fields_set and getattr(self, field_name) is None:
                 raise ValueError(f"{field_name} cannot be null.")
         return self
@@ -201,6 +217,9 @@ class AgentOut(BaseModel):
     description: str
     model: str
     system_prompt: str
+    web_research_enabled: bool
+    max_research_searches: int
+    research_instructions: str
     enabled: bool
     created_at: datetime
     model_config = ConfigDict(from_attributes=True)
