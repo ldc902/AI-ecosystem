@@ -8,6 +8,50 @@ export type Provider = {
   created_at: string;
 };
 
+
+export type IntegrationAccess = {
+  id: string;
+  agent_id: string;
+  agent_name: string;
+  allowed_operations: string[];
+  allow_write: boolean;
+  require_approval: boolean;
+  enabled: boolean;
+};
+
+export type IntegrationConnection = {
+  id: string;
+  name: string;
+  base_url: string;
+  auth_type: "none" | "bearer" | "api_key";
+  allow_private_network: boolean;
+  enabled: boolean;
+  has_credential: boolean;
+  operation_ids: string[];
+  accesses: IntegrationAccess[];
+  created_at: string;
+};
+
+export type ToolAction = {
+  id: string;
+  run_id: string | null;
+  agent_id: string | null;
+  agent_name: string;
+  integration_id: string;
+  integration_name: string;
+  tool_name: string;
+  operation_id: string;
+  http_method: string;
+  path: string;
+  arguments: Record<string, unknown>;
+  status: string;
+  result: string | null;
+  error: string | null;
+  approval_note: string | null;
+  created_at: string;
+  completed_at: string | null;
+};
+
 export type Agent = {
   id: string;
   name: string;
@@ -126,6 +170,28 @@ export const api = {
   createProvider: (body: { name: string; api_base?: string | null; api_key?: string }) =>
     request<Provider>("/providers", { method: "POST", body: JSON.stringify(body) }),
   deleteProvider: (id: string) => request<void>("/providers/" + id, { method: "DELETE" }),
+
+  integrations: () => request<IntegrationConnection[]>("/integrations"),
+  createIntegration: (body: {
+    name: string;
+    base_url: string;
+    openapi_spec: Record<string, unknown>;
+    auth_type: "none" | "bearer" | "api_key";
+    credential?: string;
+    credential_header?: string;
+    credential_prefix?: string;
+    allow_private_network?: boolean;
+  }) => request<IntegrationConnection>("/integrations", { method: "POST", body: JSON.stringify(body) }),
+  deleteIntegration: (id: string) => request<void>("/integrations/" + id, { method: "DELETE" }),
+  setIntegrationAccess: (integrationId: string, agentId: string, body: {
+    allowed_operations: string[];
+    allow_write: boolean;
+    require_approval: boolean;
+    enabled: boolean;
+  }) => request<IntegrationAccess>("/integrations/" + integrationId + "/agents/" + agentId, { method: "PUT", body: JSON.stringify(body) }),
+  pendingToolActions: () => request<ToolAction[]>("/tool-actions/pending"),
+  decideToolAction: (id: string, approved: boolean, note = "") =>
+    request<ToolAction>("/tool-actions/" + id + "/decision", { method: "POST", body: JSON.stringify({ approved, note }) }),
   agents: () => request<Agent[]>("/agents"),
   workflowDiagram: () => request<WorkflowDiagram>("/workflow/diagram"),
   saveWorkflowDiagram: (body: WorkflowDiagramUpdate, keepalive = false) =>
