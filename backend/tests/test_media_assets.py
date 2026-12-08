@@ -329,6 +329,7 @@ def test_media_url_import_ignores_redirects_and_oversized_downloads(monkeypatch)
     monkeypatch.setattr("app.media_assets.httpx.AsyncClient", FakeClient)
     monkeypatch.setattr("app.media_assets._assert_safe_destination", allow_public_url)
     monkeypatch.setattr("app.media_assets.MAX_MEDIA_ASSET_BYTES", 10)
+    monkeypatch.setattr("app.media_assets.MAX_MEDIA_VIDEO_BYTES", 10)
 
     result, assets = asyncio.run(download_mcp_media_assets({
         "image_url": "https://cdn.example.com/redirect.png",
@@ -345,3 +346,61 @@ def test_media_url_import_ignores_redirects_and_oversized_downloads(monkeypatch)
     assert "https://cdn.example.com/redirect.png" not in result["image_url"]
     assert "https://cdn.example.com/html-disguised.png" not in result["audio_url"]
     assert "omitted after bounded import attempt" in result["audio_url"]
+
+def test_media_video_import_has_a_separate_64mb_limit(monkeypatch):
+    from app import media_assets
+
+    calls = []
+
+    class FakeResponse:
+        status_code = 200
+        headers = {"content-type": "video/mp4", "content-length": "12"}
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        async def aiter_bytes(self):
+            yield b"video-bytes!"
+
+    class FakeClient:
+        def __init__(self, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        def stream(self, method, url, headers=None):
+            calls.append((method, url, headers))
+            return FakeResponse()
+
+    async def allow_public_url(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr("app.media_assets.httpx.AsyncClient", FakeClient)
+    monkeypatch.setattr("app.media_assets._assert_safe_destination", allow_public_url)
+    monkeypatch.setattr(media_assets, "MAX_MEDIA_VIDEO_BYTES", 64)
+    monkeypatch.setattr(media_assets, "MAX_MEDIA_ASSET_BYTES", 4)
+
+    result, assets = asyncio.run(download_mcp_media_assets({
+        "video": {
+            "url": "https://v3b.fal.media/files/generated.mp4",
+            "content_type": "video/mp4",
+            "file_name": "kling-output.mp4",
+            "file_size": 12,
+        }
+    }))
+
+    assert len(assets) == 1
+    assert assets[0]["mime_type"] == "video/mp4"
+    assert assets[0]["name"] == "kling-output.mp4"
+    assert assets[0]["data"] == b"video-bytes!"
+    assert result["video"]["url"] == "[saved media asset: kling-output.mp4]"
+    assert calls[0][0] == "GET"
+    assert calls[0][2] == {"Accept": "image/*, video/*, audio/*"}
+
