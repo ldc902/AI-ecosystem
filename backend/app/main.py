@@ -547,17 +547,34 @@ def integration_output(
             "require_approval": access.require_approval,
             "enabled": access.enabled,
         })
+    if integration.connector_type == "mcp":
+        operation_ids = [
+            str(item.get("name") or "")
+            for item in (integration.mcp_tools or [])
+            if isinstance(item, dict) and item.get("name")
+        ]
+    else:
+        operation_ids = (
+            [item["operation_id"] for item in validate_openapi_spec(integration.openapi_spec)]
+            if integration.openapi_spec else []
+        )
     return IntegrationOut(
         id=integration.id,
         name=integration.name,
         base_url=integration.base_url,
+        connector_type=integration.connector_type,
+        remote_url=integration.remote_url,
+        registry_name=integration.registry_name,
+        registry_version=integration.registry_version,
+        connection_status=integration.connection_status,
         auth_type=integration.auth_type,
         allow_private_network=integration.allow_private_network,
         enabled=integration.enabled,
         has_credential=bool(integration.credential_encrypted),
-        operation_ids=[item["operation_id"] for item in validate_openapi_spec(integration.openapi_spec)],
+        operation_ids=operation_ids,
         accesses=access_views,
         created_at=integration.created_at,
+        last_connected_at=integration.last_connected_at,
     )
 
 
