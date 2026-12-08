@@ -1,7 +1,12 @@
+import asyncio
 import io
 import zipfile
 
 import pytest
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+from app import main
+from app.models import Base, WorkspaceProduct
 
 from app.products import (
     MAX_PRODUCT_FILE_BYTES,
@@ -96,3 +101,51 @@ def test_product_archive_contains_validated_project_files():
 def test_product_archive_rejects_path_traversal_before_packaging():
     with pytest.raises(ValueError, match="\\.\\."):
         build_product_archive("Demo", {"../secret.txt": "secret"})
+
+
+
+def test_workspace_product_api_lists_reads_and_downloads_saved_source():
+    async def scenario():
+        engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+        sessions = async_sessionmaker(engine, expire_on_commit=False)
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        async with sessions() as session:
+            session.add(
+                WorkspaceProduct(
+                    id="product-test-1",
+                    name="Demo website",
+                    description="A demo website source bundle.",
+                    files={
+                        "index.html": "<h1>Hello</h1>",
+                        "src/app.js": "console.log('hello');",
+                    },
+                    created_by_agent_id="agent-test-1",
+                    created_by_agent_name="Web builder",
+                    run_id=None,
+                )
+            )
+            await session.commit()
+
+            listed = await main.list_workspace_products(session=session)
+            assert len(listed) == 1
+            assert listed[0].id == "product-test-1"
+            assert listed[0].file_count == 2
+
+            detail = await main.get_workspace_product("product-test-1", session=session)
+            assert detail.files["index.html"] == "<h1>Hello</h1>"
+            assert detail.files["src/app.js"] == "console.log('hello');"
+
+            response = await main.download_workspace_product("product-test-1", session=session)
+            archive_content = bytearray()
+            async for chunk in response.body_iterator:
+                archive_content.extend(chunk.encode() if isinstance(chunk, str) else chunk)
+
+            with zipfile.ZipFile(io.BytesIO(bytes(archive_content))) as archive:
+                assert archive.read("index.html").decode() == "<h1>Hello</h1>"
+                assert archive.read("src/app.js").decode() == "console.log('hello');"
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
