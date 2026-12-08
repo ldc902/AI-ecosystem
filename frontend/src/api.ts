@@ -15,6 +15,9 @@ export type Agent = {
   description: string;
   model: string;
   system_prompt: string;
+  web_research_enabled: boolean;
+  max_research_searches: number;
+  research_instructions: string;
   enabled: boolean;
   created_at: string;
 };
