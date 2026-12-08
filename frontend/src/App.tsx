@@ -2547,10 +2547,11 @@ function WorkflowPage ({
                       <span>Output · {agent.max_tokens.toLocaleString()} tokens</span>
                       <span>
                         {agent.web_research_enabled
-                          ? 'Search · up to ' +
-                            agent.max_research_searches +
-                            'x'
-                          : 'Search disabled'}
+                          ? 'Allow search · on'
+                          : 'Allow search · off'}
+                      </span>
+                      <span>
+                        Maximum searches · {agent.max_research_searches}
                       </span>
                     </div>
                     <div className='workflow-user-question'>
