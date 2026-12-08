@@ -441,11 +441,8 @@ class IntegrationCreate(BaseModel):
             raise ValueError("OpenAPI URL must be a valid HTTP or HTTPS URL.") from exc
         if parsed.scheme not in {"https", "http"} or not parsed.hostname:
             raise ValueError("OpenAPI URL must be an absolute HTTP or HTTPS URL.")
-        if parsed.username or parsed.password or parsed.query and any(
-            part.lower().startswith(("api_key=", "token=", "access_token="))
-            for part in parsed.query.split("&")
-        ):
-            raise ValueError("Do not put credentials in the OpenAPI URL.")
+        if parsed.username or parsed.password or parsed.query or parsed.fragment:
+            raise ValueError("OpenAPI URL cannot contain credentials, query strings, or fragments.")
         return cleaned
 
     @field_validator("credential")
