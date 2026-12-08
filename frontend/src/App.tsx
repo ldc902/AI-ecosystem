@@ -1092,7 +1092,6 @@ function WorkflowPage ({
   onRun: (body: {
     agent_ids: string[]
     connections: WorkflowConnection[]
-    max_tokens: number
   }) => Promise<void>
 }) {
   const [formOpen, setFormOpen] = useState(false)
@@ -1640,6 +1639,7 @@ function WorkflowPage ({
     setWebResearchEnabled(true)
     setMaxResearchSearches(2)
     setResearchInstructions('')
+    setMaxTokens(1200)
     setError('')
     setFormOpen(true)
   }
@@ -1657,6 +1657,7 @@ function WorkflowPage ({
     setWebResearchEnabled(agent.web_research_enabled ?? true)
     setMaxResearchSearches(agent.max_research_searches ?? 2)
     setResearchInstructions(agent.research_instructions ?? '')
+    setMaxTokens(agent.max_tokens ?? 1200)
     setError('')
     setFormOpen(true)
   }
@@ -1910,6 +1911,9 @@ function WorkflowPage ({
       const normalizedModelId = modelId.trim().replace(/^\/+|\/+$/g, '')
       if (!providerType) throw new Error('Select a provider.')
       if (!normalizedModelId) throw new Error('Enter a model ID.')
+      if (!Number.isInteger(maxTokens) || maxTokens < 128 || maxTokens > 4096) {
+        throw new Error('Maximum output tokens must be an integer from 128 to 4096.')
+      }
       if (
         normalizedModelId
           .toLowerCase()
@@ -1944,6 +1948,7 @@ function WorkflowPage ({
         description,
         model,
         system_prompt: systemPrompt,
+        max_tokens: maxTokens,
         node_type: nodeType,
         user_question: nodeType === 'question' ? userQuestion.trim() : null,
         web_research_enabled: webResearchEnabled,
@@ -2047,8 +2052,7 @@ function WorkflowPage ({
     try {
       await onRun({
         agent_ids: workflowIds,
-        connections: workflowConnections,
-        max_tokens: maxTokens
+        connections: workflowConnections
       })
     } catch (issue) {
       setCanvasError(
@@ -2276,6 +2280,22 @@ function WorkflowPage ({
                 onChange={event => setDescription(event.target.value)}
                 placeholder='What this agent is responsible for'
               />
+            </div>
+            <div>
+              <label className='field-label'>Maximum output tokens</label>
+              <input
+                type='number'
+                required
+                min={128}
+                max={4096}
+                step={1}
+                value={maxTokens}
+                onChange={event => setMaxTokens(Number(event.target.value))}
+              />
+              <small>
+                Maximum tokens this agent may generate in its response (128–4,096).
+                Input and inherited context tokens are separate.
+              </small>
             </div>
             {nodeType === 'question' && (
               <div className='span-two'>
@@ -2703,6 +2723,7 @@ function WorkflowPage ({
                         {providerFor(agent)?.name ?? agent.model.split('/')[0]}
                       </span>
                       <code>{agent.model.split('/').slice(1).join('/')}</code>
+                      <span>Output · {agent.max_tokens.toLocaleString()} tokens</span>
                       <span>
                         {agent.web_research_enabled
                           ? 'Search · up to ' +
@@ -2752,18 +2773,7 @@ function WorkflowPage ({
                   ' · drag an output dot to another specialist, or click an arrow to remove it'}
           </small>
           <div className='workflow-run-footer'>
-            <div>
-              <label className='field-label'>Maximum output tokens</label>
-              <select
-                value={maxTokens}
-                onChange={event => setMaxTokens(Number(event.target.value))}
-              >
-                <option value={512}>512</option>
-                <option value={1200}>1,200</option>
-                <option value={2048}>2,048</option>
-                <option value={4096}>4,096</option>
-              </select>
-            </div>
+            <small>Each box uses its own saved maximum output-token setting.</small>
             <button
               type='button'
               className='button button-primary run-button'
