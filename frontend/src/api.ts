@@ -13,11 +13,10 @@ export type Agent = {
   name: string;
   role: string;
   description: string;
+  query: string;
   model: string;
   system_prompt: string;
   max_tokens: number;
-  node_type: "question" | "specialist";
-  user_question: string | null;
   web_research_enabled: boolean;
   max_research_searches: number;
   research_instructions: string;
