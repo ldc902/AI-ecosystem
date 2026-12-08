@@ -72,20 +72,6 @@ export type WorkspaceAssetSummary = {
   source_url: string | null;
 };
 
-export type WorkspaceAssetSummary = {
-  id: string;
-  name: string;
-  mime_type: string;
-  size_bytes: number;
-  run_id: string | null;
-  agent_id: string | null;
-  agent_name: string;
-  integration_name: string;
-  created_at: string;
-  has_binary: boolean;
-  source_url: string | null;
-};
-
 export type WorkspaceProductSummary = {
   id: string;
   name: string;
@@ -255,24 +241,6 @@ export const api = {
   deleteAgent: (id: string) => request<void>("/agents/" + id, { method: "DELETE" }),
   runs: () => request<Run[]>("/runs?limit=40"),
   runToolActions: (runId: string) => request<ToolAction[]>("/runs/" + runId + "/tool-actions"),
-  assets: () => request<WorkspaceAssetSummary[]>("/assets?limit=200"),
-  assetContent: async (id: string): Promise<Blob> => {
-    const headers = new Headers();
-    const token = getAppKey();
-    if (token) headers.set("Authorization", "Bearer " + token);
-    const response = await fetch("/api/v1/assets/" + encodeURIComponent(id) + "/content", { headers });
-    if (!response.ok) {
-      let message = "Could not load the media asset (" + response.status + ").";
-      try {
-        const body = await response.json();
-        if (typeof body?.detail === "string") message = body.detail;
-      } catch {
-        // Retain the HTTP status error for non-JSON responses.
-      }
-      throw new Error(message);
-    }
-    return response.blob();
-  },
   assets: () => request<WorkspaceAssetSummary[]>("/assets?limit=200"),
   assetContent: async (id: string): Promise<Blob> => {
     const headers = new Headers();
