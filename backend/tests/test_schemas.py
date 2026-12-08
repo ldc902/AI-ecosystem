@@ -103,63 +103,41 @@ def test_agent_research_search_budget_is_bounded():
         AgentUpdate(max_research_searches=0)
 
 
-def test_question_and_specialist_node_fields_are_separate():
-    question = AgentCreate(
-        name="Question source",
-        role="Task starter",
+def test_all_agent_boxes_share_query_and_research_fields():
+    source_box = AgentCreate(
+        name="Market researcher",
+        role="Market analysis",
+        query="Investigate the energy market.",
         model="openai/gpt-4.1-mini",
-        system_prompt="You are a careful task starter.",
-        node_type="question",
-        user_question="Investigate the energy market.",
+        system_prompt="You are a careful market researcher.",
         research_instructions="Prefer official statistics.",
+        max_research_searches=3,
     )
-    assert question.node_type == "question"
-    assert question.user_question == "Investigate the energy market."
-
-    specialist = AgentCreate(
-        name="Market analyst",
-        role="Market research",
+    target_box = AgentCreate(
+        name="Market reviewer",
+        role="Critical review",
+        query="Challenge the findings and identify missing evidence.",
         model="openai/gpt-4.1-mini",
-        system_prompt="You are a careful market analyst.",
+        system_prompt="You are a careful reviewer.",
+        research_instructions="Check independent primary sources.",
     )
-    assert specialist.node_type == "specialist"
-    assert specialist.user_question is None
-    assert specialist.research_instructions == ""
+
+    assert source_box.query == "Investigate the energy market."
+    assert source_box.research_instructions == "Prefer official statistics."
+    assert target_box.query.startswith("Challenge the findings")
+    assert target_box.research_instructions == "Check independent primary sources."
 
 
-def test_question_node_requires_a_user_question_and_specialist_cannot_have_one():
-    with pytest.raises(ValidationError):
-        AgentCreate(
-            name="Question source",
-            role="Task starter",
-            model="openai/gpt-4.1-mini",
-            system_prompt="You are a careful task starter.",
-            node_type="question",
-        )
-    with pytest.raises(ValidationError):
-        AgentCreate(
-            name="Specialist",
-            role="Research",
-            model="openai/gpt-4.1-mini",
-            system_prompt="You are a careful researcher.",
-            node_type="specialist",
-            user_question="This is not allowed here.",
-        )
-
-
-def test_partial_updates_cannot_add_question_only_fields_to_specialists():
-    with pytest.raises(ValidationError):
-        AgentUpdate(user_question="A question without a question node type.")
-    with pytest.raises(ValidationError):
-        AgentUpdate(research_instructions="Prefer primary sources.")
-
-    question_update = AgentUpdate(
-        node_type="question",
-        user_question="Assess the market.",
-        research_instructions="Prefer official statistics.",
+def test_query_and_research_instructions_can_be_updated_on_any_agent_box():
+    update = AgentUpdate(
+        query="Assess the market from a regulatory perspective.",
+        research_instructions="Prioritize official regulator publications.",
     )
-    assert question_update.node_type == "question"
-    assert question_update.user_question == "Assess the market."
+
+    assert update.query == "Assess the market from a regulatory perspective."
+    assert update.research_instructions == "Prioritize official regulator publications."
+    assert AgentUpdate(query="A replacement task.").query == "A replacement task."
+
 
 def test_update_rejects_null_for_required_database_fields():
     with pytest.raises(ValidationError):
