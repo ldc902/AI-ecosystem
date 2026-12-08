@@ -376,11 +376,12 @@ function WorkflowPage({ agents, providers, workflowIds, setWorkflowIds, onSaveKe
         );
       }
       const legacyIds = JSON.parse(window.localStorage.getItem("ai-ecosystem-workflow") ?? "[]");
-      return Array.isArray(legacyIds)
-        ? legacyIds.filter((id): id is string => typeof id === "string").slice(1, 12)
-            .map((id, index, rest) => ({ source_id: rest[index - 1] ?? "", target_id: id }))
-            .filter(edge => !!edge.source_id)
-        : [];
+      if (!Array.isArray(legacyIds)) return [];
+      const oldOrder = legacyIds.filter((id): id is string => typeof id === "string").slice(0, 12);
+      return oldOrder.slice(1).map((target_id, index) => ({
+        source_id: oldOrder[index],
+        target_id,
+      }));
     } catch { return []; }
   });
   const [connectionDraft, setConnectionDraft] = useState<{ sourceId: string; x: number; y: number } | null>(null);
@@ -850,7 +851,7 @@ function WorkflowPage({ agents, providers, workflowIds, setWorkflowIds, onSaveKe
       <div className="panel-heading"><div><div className="eyebrow">{editingId ? "EDIT WORKFLOW BOX" : "CREATE WORKFLOW BOX"}</div><h2>{editingId ? "Edit agent" : "Create an agent box"}</h2></div><button type="button" className="icon-button" onClick={closeForm} aria-label="Close agent form"><X size={17} /></button></div>
       {!editingId && <div className="node-type-picker">
         <button type="button" className={nodeType === "question" ? "node-type-option selected" : "node-type-option"} onClick={() => setNodeType("question")}><strong>Question / start box</strong><small>Contains the user question. It starts the workflow and cannot receive an arrow.</small></button>
-        <button type="button" className={nodeType === "specialist" ? "node-type-option selected" : "node-type-option"} onClick={() => setNodeType("specialist")}><strong>Specialist box</strong><small>Can receive work from a previous box and pass its result to the next one.</small></button>
+        <button type="button" className={nodeType === "specialist" ? "node-type-option selected" : "node-type-option"} onClick={() => setNodeType("specialist")}><strong>Specialist box</strong><small>Can receive answer + context from several boxes, then pass it to other specialists.</small></button>
       </div>}
       {editingId && <div className="workflow-type-note">{nodeType === "question" ? "Question / start box · cannot be placed after an arrow" : "Specialist box · can be placed before or after an arrow"}</div>}
       <div className="form-grid">
@@ -1002,6 +1003,9 @@ function WorkflowPage({ agents, providers, workflowIds, setWorkflowIds, onSaveKe
             })}
           </div>
         </div>
+        <small className={graphError ? "workflow-graph-status workflow-graph-warning" : "workflow-graph-status"}>
+          {graphError || (workflowConnections.length + " manual arrow" + (workflowConnections.length === 1 ? "" : "s") + " · drag an output dot to another specialist, or click an arrow to remove it")}
+        </small>
         <div className="workflow-run-footer">
           <div><label className="field-label">Maximum output tokens</label><select value={maxTokens} onChange={event => setMaxTokens(Number(event.target.value))}><option value={512}>512</option><option value={1200}>1,200</option><option value={2048}>2,048</option><option value={4096}>4,096</option></select></div>
           <button type="button" className="button button-primary run-button" disabled={running || !workflowReady} onClick={() => void launchWorkflow()}>{running ? <><LoaderCircle className="spin" size={17} /> Running workflow…</> : <><Zap size={17} /> Run workflow <ArrowRight size={16} /></>}</button>
