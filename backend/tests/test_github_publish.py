@@ -87,7 +87,7 @@ def test_publish_product_creates_one_commit_on_a_new_branch(monkeypatch):
             if url.endswith("/git/commits"):
                 return FakeResponse(201, {"sha": COMMIT_SHA})
             if url.endswith("/git/refs"):
-                return FakeResponse(201, {"ref": "refs/heads/ai-ecosystem/widget-run123456"})
+                return FakeResponse(201, {"ref": "refs/heads/ai-ecosystem/widget-run12345"})
             raise AssertionError("Unexpected GitHub API request: " + url)
 
     monkeypatch.setattr("app.github_publish.httpx.AsyncClient", FakeClient)
@@ -118,7 +118,7 @@ def test_publish_product_creates_one_commit_on_a_new_branch(monkeypatch):
     assert next(item for item in calls if item["url"].endswith("/git/commits"))["json"]["parents"] == [BASE_SHA]
     ref_call = next(item for item in calls if item["url"].endswith("/git/refs"))
     assert ref_call["json"] == {
-        "ref": "refs/heads/ai-ecosystem/widget-run123456",
+        "ref": "refs/heads/ai-ecosystem/widget-run12345",
         "sha": COMMIT_SHA,
     }
     assert "/git/refs/heads/main" not in [item["url"] for item in calls]
