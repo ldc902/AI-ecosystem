@@ -2,6 +2,7 @@ import asyncio
 import base64
 import ipaddress
 import json
+import mimetypes
 import re
 import socket
 from typing import Any
@@ -491,6 +492,10 @@ async def execute_openapi_operation(
         ) as response:
             content_type = response.headers.get("content-type", "")
             normalized_content_type = content_type.split(";", 1)[0].strip().lower()
+            if normalized_content_type in {"", "application/octet-stream", "binary/octet-stream"}:
+                guessed_type, _ = mimetypes.guess_type(urlsplit(final_url).path)
+                if guessed_type:
+                    normalized_content_type = guessed_type.lower()
             is_media = normalized_content_type.startswith(("image/", "video/", "audio/"))
             response_limit = MAX_OPENAPI_MEDIA_BYTES if is_media else MAX_RESPONSE_BYTES
             collected = bytearray()
