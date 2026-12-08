@@ -9,7 +9,10 @@ WORKDIR /app
 RUN apt-get update \
     && apt-get install -y --no-install-recommends build-essential \
     && rm -rf /var/lib/apt/lists/* \
-    && adduser --disabled-password --gecos "" --uid 10001 app
+    && adduser --disabled-password --gecos "" --uid 10001 app \
+    && mkdir -p /sandbox_jobs/inbox /sandbox_jobs/processing /sandbox_jobs/outbox \
+    && chown -R app:app /sandbox_jobs \
+    && chmod -R 0770 /sandbox_jobs
 
 COPY requirements.txt .
 RUN python -m pip install --upgrade pip \
