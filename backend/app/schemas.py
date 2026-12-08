@@ -135,6 +135,7 @@ class AgentCreate(BaseModel):
     description: str = Field(default="", max_length=500)
     model: str = Field(min_length=3, max_length=240)
     system_prompt: str = Field(min_length=8, max_length=12000)
+    max_tokens: int = Field(default=1200, ge=128, le=4096)
     node_type: Literal["question", "specialist"] = "specialist"
     user_question: str | None = Field(default=None, max_length=20000)
     web_research_enabled: bool = True
@@ -186,6 +187,7 @@ class AgentUpdate(BaseModel):
     description: str | None = Field(default=None, max_length=500)
     model: str | None = Field(default=None, min_length=3, max_length=240)
     system_prompt: str | None = Field(default=None, min_length=8, max_length=12000)
+    max_tokens: int | None = Field(default=None, ge=128, le=4096)
     node_type: Literal["question", "specialist"] | None = None
     user_question: str | None = Field(default=None, max_length=20000)
     web_research_enabled: bool | None = None
@@ -245,7 +247,7 @@ class AgentUpdate(BaseModel):
 
     @model_validator(mode="after")
     def reject_null_for_required_fields(self):
-        for field_name in ("name", "role", "description", "model", "system_prompt", "node_type", "web_research_enabled", "max_research_searches", "research_instructions", "enabled"):
+        for field_name in ("name", "role", "description", "model", "system_prompt", "max_tokens", "node_type", "web_research_enabled", "max_research_searches", "research_instructions", "enabled"):
             if field_name in self.model_fields_set and getattr(self, field_name) is None:
                 raise ValueError(f"{field_name} cannot be null.")
         return self
@@ -258,6 +260,7 @@ class AgentOut(BaseModel):
     description: str
     model: str
     system_prompt: str
+    max_tokens: int
     node_type: str
     user_question: str | None
     web_research_enabled: bool
