@@ -13,6 +13,9 @@ class Settings(BaseSettings):
     database_url: str = "sqlite+aiosqlite:///./ecosystem.db"
     ollama_base_url: str = "http://localhost:11434"
     cors_origins: str = "http://localhost:5173,http://localhost:8080"
+    sandbox_enabled: bool = False
+    sandbox_jobs_path: str = "/sandbox_jobs"
+    sandbox_timeout_seconds: int = 35
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 
