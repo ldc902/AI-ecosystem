@@ -2940,7 +2940,7 @@ function IntegrationsPage ({
 
 function resolveProductAssetPath (htmlPath: string, reference: string) {
   const raw = reference.trim().split(/[?#]/, 1)[0]
-  if (!raw || raw.startsWith('/') || raw.startsWith('\\\\') || /^[a-z][a-z0-9+.-]*:/i.test(raw))
+  if (!raw || raw.startsWith('/') || raw.startsWith('\\') || /^[a-z][a-z0-9+.-]*:/i.test(raw))
     return null
   let decoded = raw
   try { decoded = decodeURIComponent(raw) } catch { return null }
@@ -2963,36 +2963,36 @@ function buildSandboxedProductPreview (product: WorkspaceProductDetail) {
     ? 'index.html'
     : files['index.htm'] !== undefined
       ? 'index.htm'
-      : Object.keys(files).find(path => /\\.html?$/i.test(path)) ?? ''
+      : Object.keys(files).find(path => /\.html?$/i.test(path)) ?? ''
   if (!htmlPath) return ''
 
   let html = files[htmlPath] ?? ''
   html = html.replace(
-    /<script\\b([^>]*?)\\bsrc\\s*=\\s*(["'])(.*?)\\2([^>]*)>\\s*<\\/script\\s*>/gis,
+    /<script\b([^>]*?)\bsrc\s*=\s*(["'])(.*?)\2([^>]*)>\s*<\/script\s*>/gis,
     (_match, before: string, _quote: string, reference: string, after: string) => {
       const assetPath = resolveProductAssetPath(htmlPath, reference)
       const source = assetPath ? files[assetPath] : undefined
       if (source === undefined) return '<!-- external or missing script omitted from sandboxed preview -->'
-      const safeSource = source.replace(/<\\/script/gi, '<\\\\/script')
+      const safeSource = source.replace(/<\/script/gi, '<\\/script')
       return '<script' + before + after + '>' + safeSource + '</script>'
     }
   )
   html = html.replace(
-    /<link\\b([^>]*?)\\bhref\\s*=\\s*(["'])(.*?)\\2([^>]*)>/gis,
+    /<link\b([^>]*?)\bhref\s*=\s*(["'])(.*?)\2([^>]*)>/gis,
     (match, before: string, _quote: string, reference: string, after: string) => {
       const attrs = before + ' ' + after
-      if (!/\\brel\\s*=\\s*(["'])[^"']*stylesheet[^"']*\\1/i.test(attrs)) return match
+      if (!/\brel\s*=\s*(["'])[^"']*stylesheet[^"']*\1/i.test(attrs)) return match
       const assetPath = resolveProductAssetPath(htmlPath, reference)
       const source = assetPath ? files[assetPath] : undefined
       if (source === undefined) return '<!-- external or missing stylesheet omitted from sandboxed preview -->'
-      return '<style>' + source.replace(/<\\/style/gi, '<\\\\/style') + '</style>'
+      return '<style>' + source.replace(/<\/style/gi, '<\\/style') + '</style>'
     }
   )
 
   const policy = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"
   const securityMeta = '<meta http-equiv="Content-Security-Policy" content="' + policy + '"><meta name="referrer" content="no-referrer">'
-  if (/<head\\b[^>]*>/i.test(html))
-    html = html.replace(/<head\\b[^>]*>/i, match => match + securityMeta)
+  if (/<head\b[^>]*>/i.test(html))
+    html = html.replace(/<head\b[^>]*>/i, match => match + securityMeta)
   else
     html = '<!doctype html><html><head>' + securityMeta + '</head><body>' + html + '</body></html>'
   return html
