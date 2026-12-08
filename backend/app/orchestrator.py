@@ -475,8 +475,8 @@ class AgentOrchestrator:
             if len(terminal_outputs) == 1:
                 final_result = terminal_outputs[0][1]
             elif terminal_outputs:
-                final_result = "\\n\\n".join(
-                    f"## {name}\\n{content}"
+                final_result = "\n\n".join(
+                    f"## {name}\n{content}"
                     for name, content in terminal_outputs
                 )
             else:
