@@ -39,9 +39,15 @@ This release can automatically use public, unauthenticated MCP services for task
 
 An agent cannot create or infer a private API key, OAuth consent, tenant ID, subscription, mailbox identity, payment authority, or user account. When a service requires one of these and no authorised credential source already exists, the agent must report the missing requirement rather than pretend the service was connected. Arbitrary websites that have no supported API/MCP endpoint also require a browser automation capability; that is not included yet.
 
+### Internal product workspace
+
+Agents also have native `create_or_update_workspace_product`, `list_workspace_products`, and `read_workspace_product_file` tools. When an existing query asks for a website, app, game, dashboard, script, or other software product, the agent can create or revise a persistent multi-file source bundle inside this workspace without a GitHub account or manually configured file service. Product files are available to every agent for later collaboration, and the Products dashboard provides source previews and ZIP downloads.
+
+Product bundles are limited to 100 files, 300 KB per file, and 3 MB total. Paths are relative and traversal-safe; environment files, private keys, common credential files, dependency caches, and Git internals are blocked. Bundles are stored as source text and can be revised in later queries. They are not executed, built, tested, or deployed automatically in this release.
+
 ### Remaining work toward a fully self-sufficient ecosystem
 
-The current autonomous connector layer does not yet provide a credential broker for OAuth and account enrolment, a persistent coding workspace with terminal/files/Git/build tools, full browser/computer automation for arbitrary authenticated websites, or end-to-end media asset storage and preview. These require additional runtime capabilities, not per-agent configuration screens.
+The current autonomous connector layer does not yet provide a credential broker for OAuth and account enrolment, an isolated code execution sandbox with terminal/build/test/debug/Git tools, full browser/computer automation for arbitrary authenticated websites, or end-to-end media generation asset storage and preview. These require additional runtime capabilities, not per-agent configuration screens.
 
 ## Enable automatic web research
 
