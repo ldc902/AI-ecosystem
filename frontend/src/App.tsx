@@ -38,13 +38,17 @@ import {
   Zap,
   Eye,
   EyeOff,
-  Copy
+  Copy,
+  Plug,
+  ShieldAlert
 } from 'lucide-react'
 import {
   api,
   getAppKey,
   saveAppKey,
   type Agent,
+  type IntegrationConnection,
+  type ToolAction,
   type Metrics,
   type Provider,
   type Run,
@@ -52,7 +56,7 @@ import {
   type WorkflowDiagramUpdate
 } from './api'
 
-type Tab = 'overview' | 'providers' | 'workflow' | 'runs'
+type Tab = 'overview' | 'providers' | 'integrations' | 'workflow' | 'runs'
 type DiagramPosition = { x: number; y: number }
 const DIAGRAM_NODE_WIDTH = 360
 const DIAGRAM_NODE_ANCHOR_Y = 170
@@ -373,6 +377,8 @@ function App () {
   const [tab, setTab] = useState<Tab>('overview')
   const [providers, setProviders] = useState<Provider[]>([])
   const [agents, setAgents] = useState<Agent[]>([])
+  const [integrations, setIntegrations] = useState<IntegrationConnection[]>([])
+  const [pendingToolActions, setPendingToolActions] = useState<ToolAction[]>([])
   const [workflowIds, setWorkflowIds] = useState<string[]>(() => {
     try {
       const saved = JSON.parse(
@@ -402,14 +408,18 @@ function App () {
     else setLoading(true)
     setError('')
     try {
-      const [providerData, agentData, runData, metricData] = await Promise.all([
+      const [providerData, agentData, integrationData, pendingActions, runData, metricData] = await Promise.all([
         api.providers(),
         api.agents(),
+        api.integrations(),
+        api.pendingToolActions(),
         api.runs(),
         api.metrics()
       ])
       setProviders(providerData)
       setAgents(agentData)
+      setIntegrations(integrationData)
+      setPendingToolActions(pendingActions)
       setRuns(runData)
       setMetrics(metricData)
     } catch (loadError) {
@@ -501,6 +511,12 @@ function App () {
       label: 'Providers',
       icon: Boxes,
       count: providers.length
+    },
+    {
+      id: 'integrations' as const,
+      label: 'Integrations & tools',
+      icon: Plug,
+      count: integrations.length
     },
     {
       id: 'workflow' as const,
@@ -689,6 +705,17 @@ function App () {
                   onCreated={async () => {
                     await load(true)
                     flash('Provider added.')
+                  }}
+                />
+              )}
+              {tab === 'integrations' && (
+                <IntegrationsPage
+                  integrations={integrations}
+                  agents={agents}
+                  pendingActions={pendingToolActions}
+                  onRefresh={async () => {
+                    await load(true)
+                    flash('Integration settings updated.')
                   }}
                 />
               )}
