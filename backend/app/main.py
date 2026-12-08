@@ -716,6 +716,30 @@ async def set_agent_integration_access(
         access.require_approval = payload.require_approval
         access.enabled = payload.enabled
         access.updated_at = datetime.now(timezone.utc)
+
+    allowed_operations = set(payload.allowed_operations)
+    pending_actions = list((await session.scalars(
+        select(AgentToolAction).where(
+            AgentToolAction.integration_id == integration_id,
+            AgentToolAction.agent_id == agent_id,
+            AgentToolAction.status == "pending_approval",
+        )
+    )).all())
+    for action in pending_actions:
+        still_allowed = (
+            payload.enabled
+            and payload.allow_write
+            and payload.require_approval
+            and (
+                "*" in allowed_operations
+                or action.operation_id in allowed_operations
+            )
+        )
+        if not still_allowed:
+            action.status = "revoked"
+            action.error = "Agent integration permissions changed before approval."
+            action.completed_at = datetime.now(timezone.utc)
+
     await session.commit()
     await session.refresh(access)
     return access
