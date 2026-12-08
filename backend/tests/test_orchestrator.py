@@ -12,9 +12,8 @@ from app.web_research import WebResearchResult, WebSource
 
 
 class StubLLM:
-    def __init__(self, fail_synthesis: bool = False):
+    def __init__(self):
         self.calls = []
-        self.fail_synthesis = fail_synthesis
 
     async def complete(
         self,
@@ -31,96 +30,12 @@ class StubLLM:
             {
                 "agent": agent.name,
                 "context": context or [],
-                "is_synthesis": system_prompt_override is not None,
+                "prompt": prompt,
                 "web_evidence": web_evidence or [],
                 "web_search_status": web_search_status,
             }
         )
-        if self.fail_synthesis and system_prompt_override is not None:
-            raise RuntimeError("Synthesis provider failed.")
         return f"Answer from {agent.name}"
-
-
-def _create_agents():
-    return [
-        Agent(
-            id="agent-1",
-            name="Researcher",
-            role="Research",
-            model="stub/research-model",
-            system_prompt="You are a careful researcher.",
-            max_research_searches=2,
-            research_instructions="Prioritize official technical sources.",
-            created_at=datetime(2025, 1, 1, tzinfo=timezone.utc),
-        ),
-        Agent(
-            id="agent-2",
-            name="Reviewer",
-            role="Review",
-            model="stub/review-model",
-            system_prompt="You are a critical reviewer.",
-            max_research_searches=2,
-            research_instructions="Look for independent corroboration.",
-            created_at=datetime(2025, 1, 2, tzinfo=timezone.utc),
-        ),
-    ]
-
-
-def _database():
-    engine = create_async_engine("sqlite+aiosqlite:///:memory:")
-    return engine, async_sessionmaker(engine, expire_on_commit=False)
-
-
-def test_sequential_passes_previous_outputs_as_context():
-    async def scenario():
-        engine, sessions = _database()
-        async with engine.begin() as connection:
-            await connection.run_sync(Base.metadata.create_all)
-
-        llm = StubLLM()
-        async with sessions() as session:
-            session.add_all(_create_agents())
-            await session.commit()
-            run = await AgentOrchestrator(llm).execute(
-                session,
-                RunCreate(prompt="Review the proposal", strategy="sequential", agent_ids=["agent-1", "agent-2"], web_search=False),
-            )
-            assert run.status == "completed"
-            assert run.result == "Answer from Reviewer"
-            assert llm.calls[1]["context"] == [("Researcher", "Answer from Researcher")]
-            assert len(run.steps) == 2
-            reviewer_step = next(step for step in run.steps if step.agent_name == "Reviewer")
-            assert "Prior context from: Researcher" in reviewer_step.input_summary
-        await engine.dispose()
-
-    asyncio.run(scenario())
-
-
-
-def test_parallel_agents_do_not_receive_each_others_outputs():
-    async def scenario():
-        engine, sessions = _database()
-        async with engine.begin() as connection:
-            await connection.run_sync(Base.metadata.create_all)
-
-        llm = StubLLM()
-        async with sessions() as session:
-            session.add_all(_create_agents())
-            await session.commit()
-            run = await AgentOrchestrator(llm).execute(
-                session,
-                RunCreate(
-                    prompt="Compare the proposal",
-                    strategy="parallel",
-                    agent_ids=["agent-1", "agent-2"],
-                    web_search=False,
-                ),
-            )
-            assert run.status == "completed"
-            assert [call["context"] for call in llm.calls] == [[], []]
-        await engine.dispose()
-
-    asyncio.run(scenario())
 
 
 class StubWebSearch:
@@ -149,7 +64,168 @@ class StubWebSearch:
         )
 
 
-def test_each_agent_runs_a_role_focused_search_and_receives_its_sources():
+def _create_agents():
+    return [
+        Agent(
+            id="question-1",
+            name="User question",
+            role="Task starter",
+            node_type="question",
+            user_question="Assess the battery recycling market.",
+            model="stub/question-model",
+            system_prompt="You are a careful research lead.",
+            web_research_enabled=False,
+            created_at=datetime(2025, 1, 1, tzinfo=timezone.utc),
+        ),
+        Agent(
+            id="agent-1",
+            name="Researcher",
+            role="Technical research",
+            node_type="specialist",
+            model="stub/research-model",
+            system_prompt="You are a careful researcher.",
+            max_research_searches=2,
+            research_instructions="",
+            created_at=datetime(2025, 1, 2, tzinfo=timezone.utc),
+        ),
+        Agent(
+            id="agent-2",
+            name="Reviewer",
+            role="Critical review",
+            node_type="specialist",
+            model="stub/review-model",
+            system_prompt="You are a critical reviewer.",
+            max_research_searches=1,
+            research_instructions="",
+            created_at=datetime(2025, 1, 3, tzinfo=timezone.utc),
+        ),
+    ]
+
+
+def _database():
+    engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+    return engine, async_sessionmaker(engine, expire_on_commit=False)
+
+
+def test_workflow_executes_in_arrow_order_and_passes_prior_outputs():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        llm = StubLLM()
+        async with sessions() as session:
+            session.add_all(_create_agents())
+            await session.commit()
+            run = await AgentOrchestrator(llm).execute(
+                session,
+                RunCreate(agent_ids=["question-1", "agent-2", "agent-1"]),
+            )
+            assert run.status == "completed"
+            assert run.prompt == "Assess the battery recycling market."
+            assert run.strategy == "workflow"
+            assert run.result == "Answer from Researcher"
+            assert [call["agent"] for call in llm.calls] == [
+                "User question",
+                "Reviewer",
+                "Researcher",
+            ]
+            assert llm.calls[0]["context"] == []
+            assert llm.calls[1]["context"] == [
+                ("User question", "Answer from User question")
+            ]
+            assert llm.calls[2]["context"] == [
+                ("User question", "Answer from User question"),
+                ("Reviewer", "Answer from Reviewer"),
+            ]
+            assert len(run.steps) == 3
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_workflow_requires_question_node_first():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        async with sessions() as session:
+            session.add_all(_create_agents())
+            await session.commit()
+            try:
+                await AgentOrchestrator(StubLLM()).execute(
+                    session,
+                    RunCreate(agent_ids=["agent-1", "question-1"]),
+                )
+            except ValueError as exc:
+                assert "start with a question node" in str(exc)
+            else:
+                raise AssertionError("A specialist must not be allowed to start the workflow.")
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_question_node_cannot_be_placed_after_an_arrow():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        async with sessions() as session:
+            session.add_all(_create_agents())
+            await session.commit()
+            try:
+                await AgentOrchestrator(StubLLM()).execute(
+                    session,
+                    RunCreate(agent_ids=["question-1", "agent-1", "question-1"]),
+                )
+            except ValueError as exc:
+                assert "only appear once" in str(exc)
+            else:
+                raise AssertionError("Duplicate workflow nodes must be rejected.")
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_question_node_cannot_be_selected_as_a_downstream_node():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        async with sessions() as session:
+            agents = _create_agents()
+            agents.append(
+                Agent(
+                    id="question-2",
+                    name="Second question",
+                    role="Task starter",
+                    node_type="question",
+                    user_question="A second question",
+                    model="stub/question-model",
+                    system_prompt="You are a careful research lead.",
+                )
+            )
+            session.add_all(agents)
+            await session.commit()
+            try:
+                await AgentOrchestrator(StubLLM()).execute(
+                    session,
+                    RunCreate(agent_ids=["question-1", "question-2"]),
+                )
+            except ValueError as exc:
+                assert "cannot be placed after an arrow" in str(exc)
+            else:
+                raise AssertionError("A question node must not receive an incoming arrow.")
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_each_specialist_runs_its_own_search_and_receives_its_own_sources():
     async def scenario():
         engine, sessions = _database()
         async with engine.begin() as connection:
@@ -162,30 +238,47 @@ def test_each_agent_runs_a_role_focused_search_and_receives_its_sources():
             await session.commit()
             run = await AgentOrchestrator(llm, web_searcher=searcher).execute(
                 session,
-                RunCreate(
-                    prompt="Compare battery recycling technologies",
-                    strategy="parallel",
-                    agent_ids=["agent-1", "agent-2"],
-                    web_search=True,
-                ),
+                RunCreate(agent_ids=["question-1", "agent-1", "agent-2"]),
             )
             assert run.status == "completed"
+            # The starting question box has search disabled in its own profile.
             assert len(searcher.queries) == 2
             assert searcher.queries[0][1] == "Researcher-agent-1-R1"
             assert searcher.queries[1][1] == "Reviewer-agent-2-R1"
-            assert "Specialist research focus: Research" in searcher.queries[0][0]
-            assert "Specialist research focus: Review" in searcher.queries[1][0]
-            assert [call["web_evidence"][0].source_id for call in llm.calls] == [
-                "researcher-agent-1-r1-S1",
-                "reviewer-agent-2-r1-S1",
-            ]
+            assert "Specialist research focus: Technical research" in searcher.queries[0][0]
+            assert [len(call["web_evidence"]) for call in llm.calls] == [0, 1, 1]
             researcher_step = next(step for step in run.steps if step.agent_name == "Researcher")
-            assert "https://example.org/researcher" in researcher_step.input_summary
-            assert "retrieving 1 distinct source" in researcher_step.input_summary
+            assert "https://example.org/researcher-agent-1-r1" in researcher_step.input_summary
+            assert "Prior context from: User question" in researcher_step.input_summary
         await engine.dispose()
 
     asyncio.run(scenario())
 
+
+def test_each_agent_obeys_its_individual_search_setting():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        agents = _create_agents()
+        agents[1].web_research_enabled = False
+        llm = StubLLM()
+        searcher = StubWebSearch()
+        async with sessions() as session:
+            session.add_all(agents)
+            await session.commit()
+            run = await AgentOrchestrator(llm, web_searcher=searcher).execute(
+                session,
+                RunCreate(agent_ids=["question-1", "agent-1", "agent-2"]),
+            )
+            assert run.status == "completed"
+            assert len(searcher.queries) == 1
+            researcher_step = next(step for step in run.steps if step.agent_name == "Researcher")
+            assert "disabled in this agent's individual profile" in researcher_step.input_summary
+        await engine.dispose()
+
+    asyncio.run(scenario())
 
 
 def test_each_agent_runs_its_own_bounded_research_loop():
@@ -209,19 +302,12 @@ def test_each_agent_runs_its_own_bounded_research_loop():
                 {
                     "agent": agent.name,
                     "history": history,
-                    "instructions": agent.research_instructions,
                     "evidence_count": len(web_evidence or []),
                 }
             )
-            if history:
-                return ResearchDecision(
-                    query=f"{agent.role} independent corroborating evidence",
-                    rationale="Add independent corroboration.",
-                    stop=False,
-                )
             return ResearchDecision(
-                query=f"{agent.role} official battery recycling evidence",
-                rationale="Establish specialist baseline evidence.",
+                query=f"{agent.role} focused corroborating evidence",
+                rationale="Add independent corroboration.",
                 stop=False,
             )
 
@@ -230,21 +316,17 @@ def test_each_agent_runs_its_own_bounded_research_loop():
         async with engine.begin() as connection:
             await connection.run_sync(Base.metadata.create_all)
 
+        agents = _create_agents()
+        agents[1].max_research_searches = 2
+        agents[2].max_research_searches = 1
         llm = SelfDirectedLLM()
         searcher = StubWebSearch()
         async with sessions() as session:
-            agents = _create_agents()
-            agents[1].max_research_searches = 1
             session.add_all(agents)
             await session.commit()
             run = await AgentOrchestrator(llm, web_searcher=searcher).execute(
                 session,
-                RunCreate(
-                    prompt="Compare battery recycling technologies",
-                    strategy="parallel",
-                    agent_ids=["agent-1", "agent-2"],
-                    web_search=True,
-                ),
+                RunCreate(agent_ids=["question-1", "agent-1", "agent-2"]),
             )
             assert run.status == "completed"
             assert len(searcher.queries) == 3
@@ -255,159 +337,44 @@ def test_each_agent_runs_its_own_bounded_research_loop():
                 "Reviewer",
             ]
             assert llm.plans[1]["history"] == [
-                "Research official battery recycling evidence"
+                "Technical research focused corroborating evidence"
             ]
             assert llm.plans[1]["evidence_count"] == 1
-            assert "official technical sources" in llm.plans[0]["instructions"]
-            researcher_call = next(call for call in llm.calls if call["agent"] == "Researcher")
-            reviewer_call = next(call for call in llm.calls if call["agent"] == "Reviewer")
-            assert len(researcher_call["web_evidence"]) == 2
-            assert len(reviewer_call["web_evidence"]) == 1
         await engine.dispose()
 
     asyncio.run(scenario())
 
 
-def test_agent_can_disable_its_own_web_research_profile():
+def test_starting_question_failure_stops_downstream_agents():
+    class FailingQuestionLLM(StubLLM):
+        async def complete(self, agent, **kwargs):
+            self.calls.append({"agent": agent.name})
+            if agent.node_type == "question":
+                raise RuntimeError("Starter failed.")
+            return "Unexpected downstream output"
+
     async def scenario():
         engine, sessions = _database()
         async with engine.begin() as connection:
             await connection.run_sync(Base.metadata.create_all)
 
-        llm = StubLLM()
-        searcher = StubWebSearch()
-        async with sessions() as session:
-            agents = _create_agents()
-            agents[0].web_research_enabled = False
-            session.add_all(agents)
-            await session.commit()
-            run = await AgentOrchestrator(llm, web_searcher=searcher).execute(
-                session,
-                RunCreate(
-                    prompt="Compare battery recycling technologies",
-                    strategy="parallel",
-                    agent_ids=["agent-1", "agent-2"],
-                    web_search=True,
-                ),
-            )
-            assert run.status == "completed"
-            assert len(searcher.queries) == 1
-            researcher_step = next(step for step in run.steps if step.agent_name == "Researcher")
-            assert "disabled in this agent's individual profile" in researcher_step.input_summary
-        await engine.dispose()
-
-    asyncio.run(scenario())
-
-def test_consensus_synthesis_receives_sources_collected_by_agents():
-    async def scenario():
-        engine, sessions = _database()
-        async with engine.begin() as connection:
-            await connection.run_sync(Base.metadata.create_all)
-
-        llm = StubLLM()
-        searcher = StubWebSearch()
-        async with sessions() as session:
-            session.add_all(_create_agents())
-            await session.commit()
-            run = await AgentOrchestrator(llm, web_searcher=searcher).execute(
-                session,
-                RunCreate(
-                    prompt="Compare battery recycling technologies",
-                    strategy="consensus",
-                    agent_ids=["agent-1", "agent-2"],
-                    web_search=True,
-                ),
-            )
-            assert run.status == "completed"
-            synthesis_call = next(call for call in llm.calls if call["is_synthesis"])
-            assert {source.source_id for source in synthesis_call["web_evidence"]} == {
-                "researcher-agent-1-r1-S1",
-                "reviewer-agent-2-r1-S1",
-            }
-            assert "no additional search was run" in synthesis_call["web_search_status"]
-        await engine.dispose()
-
-    asyncio.run(scenario())
-
-
-def test_web_search_can_be_disabled_for_a_run():
-    async def scenario():
-        engine, sessions = _database()
-        async with engine.begin() as connection:
-            await connection.run_sync(Base.metadata.create_all)
-
-        llm = StubLLM()
-        searcher = StubWebSearch()
-        async with sessions() as session:
-            session.add_all(_create_agents())
-            await session.commit()
-            run = await AgentOrchestrator(llm, web_searcher=searcher).execute(
-                session,
-                RunCreate(
-                    prompt="Compare battery recycling technologies",
-                    strategy="parallel",
-                    agent_ids=["agent-1", "agent-2"],
-                    web_search=False,
-                ),
-            )
-            assert run.status == "completed"
-            assert searcher.queries == []
-            assert all(not call["web_evidence"] for call in llm.calls)
-        await engine.dispose()
-
-    asyncio.run(scenario())
-
-def test_requested_agent_order_is_preserved_for_sequential_runs():
-    async def scenario():
-        engine, sessions = _database()
-        async with engine.begin() as connection:
-            await connection.run_sync(Base.metadata.create_all)
-
-        llm = StubLLM()
+        llm = FailingQuestionLLM()
         async with sessions() as session:
             session.add_all(_create_agents())
             await session.commit()
             run = await AgentOrchestrator(llm).execute(
                 session,
-                RunCreate(
-                    prompt="Review the proposal",
-                    strategy="sequential",
-                    agent_ids=["agent-2", "agent-1"],
-                    web_search=False,
-                ),
+                RunCreate(agent_ids=["question-1", "agent-1"]),
             )
-            assert [call["agent"] for call in llm.calls] == ["Reviewer", "Researcher"]
-            assert run.result == "Answer from Researcher"
+            assert run.status == "failed"
+            assert run.result is None
+            assert [call["agent"] for call in llm.calls] == ["User question"]
         await engine.dispose()
 
     asyncio.run(scenario())
 
 
-def test_consensus_keeps_independent_answers_if_synthesis_fails():
-    async def scenario():
-        engine, sessions = _database()
-        async with engine.begin() as connection:
-            await connection.run_sync(Base.metadata.create_all)
-
-        llm = StubLLM(fail_synthesis=True)
-        async with sessions() as session:
-            session.add_all(_create_agents())
-            await session.commit()
-            run = await AgentOrchestrator(llm).execute(
-                session,
-                RunCreate(prompt="Compare the options", strategy="consensus", agent_ids=["agent-1", "agent-2"], web_search=False),
-            )
-            assert run.status == "partial"
-            assert "Answer from Researcher" in run.result
-            assert "Answer from Reviewer" in run.result
-            assert llm.calls[-1]["context"] == [("Researcher", "Answer from Researcher"), ("Reviewer", "Answer from Reviewer")]
-            assert any(step.status == "failed" for step in run.steps)
-        await engine.dispose()
-
-    asyncio.run(scenario())
-
-
-def test_cancelled_run_is_marked_terminal_instead_of_stuck_running():
+def test_cancelled_workflow_is_marked_terminal_instead_of_stuck_running():
     async def scenario():
         engine, sessions = _database()
         async with engine.begin() as connection:
@@ -428,7 +395,7 @@ def test_cancelled_run_is_marked_terminal_instead_of_stuck_running():
             task = asyncio.create_task(
                 AgentOrchestrator(llm).execute(
                     session,
-                    RunCreate(prompt="Do a slow task", strategy="parallel", agent_ids=["agent-1"], web_search=False),
+                    RunCreate(agent_ids=["question-1"]),
                 )
             )
             await llm.started.wait()
