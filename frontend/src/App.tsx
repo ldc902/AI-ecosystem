@@ -3095,10 +3095,30 @@ function IntegrationsPage ({
 function RunsPage ({ runs }: { runs: Run[] }) {
   const [selectedId, setSelectedId] = useState(runs[0]?.id ?? '')
   const current = runs.find(run => run.id === selectedId) ?? runs[0]
+  const [toolActions, setToolActions] = useState<ToolAction[]>([])
+  const [toolActionError, setToolActionError] = useState('')
   useEffect(() => {
     if (!runs.some(run => run.id === selectedId))
       setSelectedId(runs[0]?.id ?? '')
   }, [runs, selectedId])
+  useEffect(() => {
+    let active = true
+    setToolActions([])
+    setToolActionError('')
+    if (current?.id) {
+      api.runToolActions(current.id)
+        .then(actions => {
+          if (active) setToolActions(actions)
+        })
+        .catch(issue => {
+          if (active)
+            setToolActionError(
+              issue instanceof Error ? issue.message : 'Could not load tool action history.'
+            )
+        })
+    }
+    return () => { active = false }
+  }, [current?.id])
   return (
     <>
       <PageTitle
@@ -3209,6 +3229,29 @@ function RunsPage ({ runs }: { runs: Run[] }) {
                   </div>
                 </div>
               ))}
+              {toolActionError && <div className='inline-error'>{toolActionError}</div>}
+              {toolActions.length > 0 && (
+                <>
+                  <div className='trace-heading'>EXTERNAL TOOL ACTIONS ({toolActions.length})</div>
+                  <div className='run-tool-actions'>
+                    {toolActions.map(action => (
+                      <details className='run-tool-action' key={action.id}>
+                        <summary>
+                          <strong>{action.integration_name} · {action.operation_id}</strong>
+                          <span>{action.agent_name} · {action.http_method} {action.path}</span>
+                          <Status good={action.status === 'executed'}>{action.status.replace('_', ' ')}</Status>
+                        </summary>
+                        <div className='run-tool-action-detail'>
+                          <small>Arguments</small>
+                          <pre>{JSON.stringify(action.arguments, null, 2)}</pre>
+                          {action.result && <><small>Result</small><pre>{action.result}</pre></>}
+                          {action.error && <p className='trace-error'>{action.error}</p>}
+                        </div>
+                      </details>
+                    ))}
+                  </div>
+                </>
+              )}
               {current.result && (
                 <div className='final-result'>
                   <div className='eyebrow'>FINAL RESULT</div>
