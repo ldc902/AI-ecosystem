@@ -801,8 +801,6 @@ input::placeholder, textarea::placeholder { color: #586881; }
 .workflow-user-question span, .workflow-node-foot { color: #8ca99e; font-size: 9px; line-height: 1.45; }
 .workflow-node-foot { display: flex; justify-content: space-between; gap: 10px; margin-top: 14px; }
 .workflow-node-foot span:last-child { color: #9bbbe9; }
-.workflow-missing-root { position: absolute; top: 28px; left: 28px; width: 320px; display: grid; gap: 7px; padding: 14px 16px; color: #e0c48c; border: 1px solid rgba(213,172,102,.25); border-radius: 9px; background: rgba(30,24,15,.9); font-size: 11px; }
-.workflow-missing-root span { color: #ad9b7a; font-size: 10px; line-height: 1.5; }
 .workflow-run-footer { display: flex; align-items: end; justify-content: space-between; gap: 16px; margin-top: 16px; }
 .workflow-run-footer > div { min-width: 120px; }
 .workflow-run-footer select { width: 130px; }
