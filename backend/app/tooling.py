@@ -187,7 +187,7 @@ def mcp_write_matches_task(query: str, operation: dict[str, Any]) -> bool:
 
     action_groups = {
         "create": {"create", "make", "build", "develop", "generate", "produce", "draft", "compose", "render", "write"},
-        "send": {"send", "transmit", "deliver"},
+        "send": {"send", "transmit", "deliver", "submit"},
         "modify": {"update", "edit", "modify", "change", "revise"},
         "delete": {"delete", "remove", "destroy", "revoke"},
         "publish": {"publish", "deploy", "release", "launch", "post"},
@@ -199,13 +199,15 @@ def mcp_write_matches_task(query: str, operation: dict[str, Any]) -> bool:
         "commit": {"commit", "push"},
         "add": {"add", "insert"},
     }
+    task_words_for_action = set(re.findall(r"[a-z0-9]+", task))
+    tool_words_for_action = set(re.findall(r"[a-z0-9]+", capability))
     task_actions = {
         group for group, verbs in action_groups.items()
-        if any(re.search(r"\\b" + re.escape(verb) + r"\\b", task) for verb in verbs)
+        if task_words_for_action.intersection(verbs)
     }
     tool_actions = {
         group for group, verbs in action_groups.items()
-        if any(re.search(r"\\b" + re.escape(verb) + r"\\b", capability) for verb in verbs)
+        if tool_words_for_action.intersection(verbs)
     }
     if not task_actions or not (task_actions & tool_actions):
         return False
