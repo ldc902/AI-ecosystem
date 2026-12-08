@@ -1002,13 +1002,17 @@ def github_write_matches_task(query: str, operation: str) -> bool:
         "clone_repository": r"\bclone\b",
         "pull": r"\b(?:pull|fetch|sync)\b.{0,70}\b(?:github|remote|repository|repo|branch|changes|latest|updates|origin)\b|\b(?:github|remote|repository|repo|branch)\b.{0,70}\b(?:pull|fetch|sync)\b",
         "create_branch": r"\b(?:create|make|start)\b.{0,70}\bbranch\b",
-        "push": r"\b(?:push|commit|publish)\b.{0,100}\b(?:github|remote|repository|repo|branch|origin)\b|\b(?:github|remote|repository|repo|branch|origin)\b.{0,100}\b(?:push|commit|publish)\b",
+        "push": r"\b(?:push|commit|publish)\b",
         "create_pull_request": r"\b(?:create|open|submit|raise)\b.{0,50}\b(?:pull request|pr)\b|\b(?:pull request|pr)\b.{0,50}\b(?:create|open|submit|raise)\b",
         "merge_pull_request": r"\bmerge\b.{0,60}\b(?:pull request|pr)\b",
         "submit_review": r"\b(?:submit|post|leave|write|comment)\b.{0,50}\b(?:review|review comment|approval|request changes|pr|pull request)\b|\bapprove\b.{0,50}\b(?:pr|pull request)\b|\brequest changes\b.{0,50}\b(?:pr|pull request)\b",
     }
     pattern = patterns.get(operation)
     if pattern is None:
+        return False
+    if operation == "push" and not re.search(
+        r"\b(?:github|remote|repository|repo|branch|origin)\b", task
+    ):
         return False
     match = re.search(pattern, task)
     if not match:
