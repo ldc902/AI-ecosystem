@@ -716,7 +716,7 @@ def test_agent_generates_image_with_workspace_openai_key_and_saves_shared_asset(
             id="image-agent",
             name="Image creator",
             role="Visual designer",
-            query="Create a logo for a battery recycling company.",
+            query="Create a logo and an animated GIF loop for a battery recycling company.",
             model="stub/test-model",
             system_prompt="You are a designer.",
             web_research_enabled=False,
@@ -741,19 +741,32 @@ def test_agent_generates_image_with_workspace_openai_key_and_saves_shared_asset(
                 self.tools = kwargs["tools"]
                 if self.turn == 0:
                     self.turn += 1
-                    call = {
-                        "id": "image-call-1",
-                        "name": "generate_workspace_image",
-                        "arguments": json.dumps({
-                            "prompt": "A simple modern green battery recycling logo.",
-                            "size": "1024x1024",
-                            "quality": "high",
-                            "output_format": "png",
-                            "count": 1,
-                        }),
-                    }
+                    calls = [
+                        {
+                            "id": "image-call-1",
+                            "name": "generate_workspace_image",
+                            "arguments": json.dumps({
+                                "prompt": "A simple modern green battery recycling logo.",
+                                "size": "1024x1024",
+                                "quality": "high",
+                                "output_format": "png",
+                                "count": 1,
+                            }),
+                        },
+                        {
+                            "id": "animation-call-1",
+                            "name": "generate_workspace_animation",
+                            "arguments": json.dumps({
+                                "prompt": "A short seamless animated GIF loop of a battery icon becoming a green leaf.",
+                                "size": "1024x1024",
+                                "quality": "high",
+                                "frame_count": 8,
+                                "frame_duration_ms": 120,
+                            }),
+                        },
+                    ]
                     return {
-                        "tool_calls": [call],
+                        "tool_calls": calls,
                         "assistant_message": {
                             "role": "assistant",
                             "content": None,
@@ -764,22 +777,33 @@ def test_agent_generates_image_with_workspace_openai_key_and_saves_shared_asset(
                                     "name": call["name"],
                                     "arguments": call["arguments"],
                                 },
-                            }],
+                            } for call in calls],
                         },
                     }
                 return {
                     "tool_calls": [],
-                    "content": "The logo was generated and saved to the shared Assets collection.",
+                    "content": "The logo and animated GIF were generated and saved to the shared Assets collection.",
                     "assistant_message": {
                         "role": "assistant",
-                        "content": "The logo was generated and saved to the shared Assets collection.",
+                        "content": "The logo and animated GIF were generated and saved to the shared Assets collection.",
                     },
                 }
 
         image_bytes = b"\x89PNG\r\n\x1a\nsmall-test-image"
+        gif_bytes = b"GIF89a" + b"small-test-animation"
 
         async def fake_generate(api_key, prompt, **kwargs):
             assert api_key == "decrypted-openai-key"
+            if kwargs.get("output_format") == "gif":
+                assert "animated GIF loop" in prompt
+                return [{
+                    "name": "battery-loop.gif",
+                    "mime_type": "image/gif",
+                    "data": gif_bytes,
+                    "size_bytes": len(gif_bytes),
+                    "revised_prompt": "A refined battery animation.",
+                    "model": "gpt-image-2.6-flare",
+                }]
             assert "battery recycling logo" in prompt
             return [{
                 "name": "battery-logo.png",
@@ -803,27 +827,31 @@ def test_agent_generates_image_with_workspace_openai_key_and_saves_shared_asset(
             )
             assert run.status == "completed"
             assert "generated and saved" in run.result.lower()
-            assert any(
-                item["function"]["name"] == "generate_workspace_image"
-                for item in llm.tools
-            )
+            tool_names = {item["function"]["name"] for item in llm.tools}
+            assert "generate_workspace_image" in tool_names
+            assert "generate_workspace_animation" in tool_names
 
-            saved_asset = await session.scalar(select(WorkspaceAsset))
-            assert saved_asset is not None
-            assert saved_asset.name == "battery-logo.png"
-            assert saved_asset.mime_type == "image/png"
-            assert saved_asset.data == image_bytes
-            assert saved_asset.agent_name == "Image creator"
-            assert saved_asset.integration_name == "OpenAI GPT Image"
+            saved_assets = list((await session.scalars(select(WorkspaceAsset))).all())
+            assert len(saved_assets) == 2
+            asset_by_type = {item.mime_type: item for item in saved_assets}
+            assert asset_by_type["image/png"].name == "battery-logo.png"
+            assert asset_by_type["image/png"].data == image_bytes
+            assert asset_by_type["image/gif"].name == "battery-loop.gif"
+            assert asset_by_type["image/gif"].data == gif_bytes
+            assert all(item.agent_name == "Image creator" for item in saved_assets)
+            assert all(item.integration_name == "OpenAI GPT Image" for item in saved_assets)
 
-            action = await session.scalar(
+            actions = list((await session.scalars(
                 select(AgentToolAction).where(
-                    AgentToolAction.operation_id == "generate_workspace_image"
+                    AgentToolAction.operation_id.in_([
+                        "generate_workspace_image",
+                        "generate_workspace_animation",
+                    ])
                 )
-            )
-            assert action is not None
-            assert action.status == "executed"
-            assert action.integration_name == "OpenAI GPT Image"
+            )).all())
+            assert len(actions) == 2
+            assert all(item.status == "executed" for item in actions)
+            assert all(item.integration_name == "OpenAI GPT Image" for item in actions)
 
         await engine.dispose()
 
