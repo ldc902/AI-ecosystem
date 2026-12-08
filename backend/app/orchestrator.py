@@ -828,8 +828,8 @@ class AgentOrchestrator:
                                                 {
                                                     "name": "create_or_update_product",
                                                     "description": (
-                                                        "Create or modify a software product project, website, web application, "
-                                                        "app, source code, files, scripts or documentation."
+                                                        "Create or modify a software product, website, web page, landing page, web application, "
+                                                        "mobile app, game, dashboard, API, utility, source code, files, scripts or documentation."
                                                     ),
                                                 },
                                             )
