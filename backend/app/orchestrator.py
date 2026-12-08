@@ -1903,9 +1903,15 @@ class AgentOrchestrator:
                                             }
                                             if credential_required and not github_remote_write_enabled:
                                                 await notify_service_auth_required("github", "Sign in to GitHub",
-                                                    "This task needs an authenticated GitHub account. Sign in with GitHub, then retry the task. Public repository inspection remains available without signing in.",
+                                                    "This workflow is paused at its GitHub operation. Sign in using this notification; the same run will continue automatically.",
                                                     "/api/v1/auth/github/start")
-                                                raise RuntimeError("GitHub sign-in is required. A service notification was created with a Sign in to GitHub action. Explicitly named public repositories can still be inspected read-only.")
+                                                raise ServiceAuthPause(
+                                                    "github",
+                                                    "Sign in to GitHub",
+                                                    "This workflow is paused at its GitHub operation. Sign in using this notification; the same run will continue automatically.",
+                                                    "/api/v1/auth/github/start",
+                                                    build_pause_state(calls[call_index:]),
+                                                )
                                             auto_read_authorized = github_workspace_auto_read_allowed(
                                                 product, operation, repository
                                             )
@@ -2288,8 +2294,15 @@ class AgentOrchestrator:
                                                     auth_required = github_authentication_failed(github_error)
                                                     if auth_required:
                                                         await notify_service_auth_required("github", "Sign in to GitHub again",
-                                                            "GitHub rejected the saved sign-in. Reconnect your GitHub account, then retry the task.",
+                                                            "GitHub rejected the saved sign-in. Reconnect your GitHub account; this workflow will continue automatically.",
                                                             "/api/v1/auth/github/start")
+                                                        raise ServiceAuthPause(
+                                                            "github",
+                                                            "Sign in to GitHub again",
+                                                            "GitHub rejected the saved sign-in. Reconnect your GitHub account; this workflow will continue automatically.",
+                                                            "/api/v1/auth/github/start",
+                                                            build_pause_state(calls[call_index:]),
+                                                        )
                                                     tool_result = {
                                                         "error": error_message,
                                                         "authentication_required": auth_required,
@@ -2570,13 +2583,15 @@ class AgentOrchestrator:
                                                 )
                                             elif github_provider is None or not supports_github_publish(github_provider):
                                                 await notify_service_auth_required("github", "Sign in to GitHub",
-                                                    "Publishing this workspace product requires your GitHub account. Sign in with GitHub, then retry the publishing task.",
+                                                    "Publishing this workspace product requires your GitHub account. Sign in with GitHub; this workflow will continue automatically.",
                                                     "/api/v1/auth/github/start")
-                                                tool_result = {
-                                                    "error": "GitHub sign-in is required. A service notification was created; sign in with GitHub and retry.",
-                                                    "authentication_required": True,
-                                                    "message": "Sign in to GitHub using the service notification, then retry this task.",
-                                                }
+                                                raise ServiceAuthPause(
+                                                    "github",
+                                                    "Sign in to GitHub",
+                                                    "Publishing this workspace product requires your GitHub account. Sign in with GitHub; this workflow will continue automatically.",
+                                                    "/api/v1/auth/github/start",
+                                                    build_pause_state(calls[call_index:]),
+                                                )
                                             else:
                                                 product = await session.get(WorkspaceProduct, product_id)
                                                 if product is None:
@@ -2672,8 +2687,15 @@ class AgentOrchestrator:
                                                     auth_required = github_authentication_failed(publish_error)
                                                     if auth_required:
                                                         await notify_service_auth_required("github", "Sign in to GitHub again",
-                                                            "GitHub rejected the saved sign-in. Reconnect your GitHub account, then retry publishing.",
+                                                            "GitHub rejected the saved sign-in. Reconnect your GitHub account; this workflow will continue automatically.",
                                                             "/api/v1/auth/github/start")
+                                                        raise ServiceAuthPause(
+                                                            "github",
+                                                            "Sign in to GitHub again",
+                                                            "GitHub rejected the saved sign-in. Reconnect your GitHub account; this workflow will continue automatically.",
+                                                            "/api/v1/auth/github/start",
+                                                            build_pause_state(calls[call_index:]),
+                                                        )
                                                     tool_result = {
                                                         "error": error_message,
                                                         "authentication_required": auth_required,
@@ -3702,25 +3724,47 @@ class AgentOrchestrator:
                                                             action.result = json.dumps(
                                                                 result, ensure_ascii=False, default=str
                                                             )[:48_000]
+                                                            if status_code == 401:
+                                                                action.status = "waiting_for_auth"
+                                                                action.error = "The connected service requires authentication."
+                                                                action.completed_at = None
+                                                                await notify_service_auth_required("integration:" + integration.id,
+                                                                    "Reconnect " + integration.name,
+                                                                    integration.name + " needs updated credentials. Reconnect it from Autonomous tools; this workflow will continue automatically.",
+                                                                    "/?tab=integrations")
+                                                                raise ServiceAuthPause(
+                                                                    "integration:" + integration.id,
+                                                                    "Reconnect " + integration.name,
+                                                                    integration.name + " needs updated credentials. Reconnect it from Autonomous tools; this workflow will continue automatically.",
+                                                                    "/?tab=integrations",
+                                                                    build_pause_state(calls[call_index:]),
+                                                                )
                                                             if action.status == "failed":
                                                                 action.error = f"External API returned HTTP {status_code}."
-                                                                if status_code == 401:
-                                                                    await notify_service_auth_required("integration:" + integration.id,
-                                                                        "Sign in to " + integration.name,
-                                                                        integration.name + " requires an authenticated session or refreshed credentials. Open Autonomous tools, reconnect this service, and retry the task.",
-                                                                        "/?tab=integrations")
                                                             tool_result = result
                                                             research_notes.append(
                                                                 f"Called {integration.name}.{operation['operation_id']} (HTTP {status_code}); saved {len(saved_assets)} media asset(s)."
                                                             )
+                                                    except ServiceAuthPause:
+                                                        raise
                                                     except Exception as tool_error:
+                                                        if "401" in str(tool_error) or "unauthorized" in str(tool_error).lower() or "authentication required" in str(tool_error).lower():
+                                                            action.status = "waiting_for_auth"
+                                                            action.error = "The connected service requires authentication."
+                                                            action.completed_at = None
+                                                            await notify_service_auth_required("integration:" + integration.id,
+                                                                "Reconnect " + integration.name,
+                                                                integration.name + " rejected its saved authentication. Reconnect it from Autonomous tools; this workflow will continue automatically.",
+                                                                "/?tab=integrations")
+                                                            raise ServiceAuthPause(
+                                                                "integration:" + integration.id,
+                                                                "Reconnect " + integration.name,
+                                                                integration.name + " rejected its saved authentication. Reconnect it from Autonomous tools; this workflow will continue automatically.",
+                                                                "/?tab=integrations",
+                                                                build_pause_state(calls[call_index:]),
+                                                            )
                                                         action.status = "failed"
                                                         action.error = str(tool_error)[:1000]
-                                                        if "401" in str(tool_error) or "unauthorized" in str(tool_error).lower():
-                                                            await notify_service_auth_required("integration:" + integration.id,
-                                                                "Sign in to " + integration.name,
-                                                                integration.name + " rejected its saved authentication. Open Autonomous tools, reconnect this service, and retry the task.",
-                                                                "/?tab=integrations")
                                                         tool_result = {"error": str(tool_error)[:1000]}
                                                         research_notes.append(
                                                             f"Tool {integration.name}.{operation.get('operation_id') or operation.get('name')} failed: {str(tool_error)[:250]}"
@@ -3731,6 +3775,8 @@ class AgentOrchestrator:
                                                     else None
                                                 )
                                                 await session.flush()
+                                    except ServiceAuthPause:
+                                        raise
                                     except Exception as tool_error:
                                         tool_result = {"error": str(tool_error)[:1000]}
 
@@ -3759,6 +3805,8 @@ class AgentOrchestrator:
                                     "The agent reached the maximum of 8 tool-enabled model turns without "
                                     "producing a final answer. No text-only fallback was attempted."
                                 )
+                    except ServiceAuthPause:
+                        raise
                     except Exception as tool_error:
                         tool_execution_failed = True
                         tool_execution_error = str(tool_error)[:300]
@@ -3824,6 +3872,8 @@ class AgentOrchestrator:
                     web_queries,
                     research_notes,
                 )
+            except ServiceAuthPause:
+                raise
             except Exception as exc:
                 step = AgentExecution(
                     run_id=run.id,
