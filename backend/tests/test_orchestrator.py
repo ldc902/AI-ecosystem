@@ -2222,6 +2222,80 @@ def test_explicit_github_commit_waits_for_oauth_before_calling_model(monkeypatch
     asyncio.run(scenario())
 
 
+def test_github_oauth_preflight_resumes_the_original_run_without_resubmission(monkeypatch):
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        agent = _create_agents()[0]
+        agent.query = (
+            "Inspect this public GitHub repository: "
+            "https://github.com/ldc902/ai-business-ecosystem "
+            "Create a test commit in README.md."
+        )
+
+        inspected = []
+
+        async def fake_inspect(token, repository):
+            assert token is None
+            inspected.append(repository)
+            return {
+                "repository": repository,
+                "private": False,
+                "archived": False,
+                "default_branch": "main",
+                "html_url": "https://github.com/" + repository,
+                "description": "Public example repository",
+                "permissions": {},
+                "size_kb": 42,
+            }
+
+        monkeypatch.setattr("app.orchestrator.inspect_github_repository", fake_inspect)
+        monkeypatch.setattr("app.orchestrator.decrypt_secret", lambda _value: "new-github-token")
+        llm = StubLLM()
+        orchestrator = AgentOrchestrator(llm)
+
+        async with sessions() as session:
+            session.add(agent)
+            await session.commit()
+            paused = await orchestrator.execute(session, RunCreate(agent_ids=[agent.id]))
+            assert paused.status == "waiting_for_connection"
+            assert llm.calls == []
+            assert inspected == ["ldc902/ai-business-ecosystem"]
+            assert paused.completed_at is None
+
+            notification = await session.scalar(
+                select(ServiceNotification).where(ServiceNotification.run_id == paused.id)
+            )
+            assert notification is not None
+            notification.status = "resolved"
+            notification.resolved_at = datetime.now(timezone.utc)
+            session.add(Provider(
+                id="github-provider-preflight-resume",
+                provider_type="github",
+                name="GitHub repository access",
+                api_base="https://api.github.com",
+                api_key_encrypted="encrypted-new-token",
+                enabled=True,
+            ))
+            await session.commit()
+            original_run_id = paused.id
+
+        resumed = await orchestrator.resume_waiting_run(original_run_id, sessions)
+        assert resumed is not None
+        assert resumed.id == original_run_id
+        assert resumed.status == "completed"
+        assert len(resumed.steps) == 1
+        assert resumed.steps[0].agent_id == agent.id
+        assert len(llm.calls) == 1
+        assert inspected == ["ldc902/ai-business-ecosystem"]
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
 def test_paused_github_run_resumes_the_same_step_without_replaying_completed_agents(monkeypatch):
     async def scenario():
         engine, sessions = _database()
