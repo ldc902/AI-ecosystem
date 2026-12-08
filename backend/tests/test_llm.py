@@ -97,7 +97,7 @@ def test_llm_call_includes_agent_role_and_evidence_guardrails(monkeypatch):
     assert "use discover_public_apis" in system_message
     assert "connect_public_api" in system_message
     assert "shared with all agents" in system_message
-    assert "try another suitable registry candidate or search term" in system_message
+    assert "Try another candidate or search term" in system_message
     assert "generate_workspace_image is available" in system_message
     assert "generate_workspace_animation" in system_message
     assert "a GIF is not an MP4 substitute" in system_message
