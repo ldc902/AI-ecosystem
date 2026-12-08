@@ -23,6 +23,11 @@ export type IntegrationConnection = {
   id: string;
   name: string;
   base_url: string;
+  connector_type: "openapi" | "mcp";
+  remote_url: string | null;
+  registry_name: string | null;
+  registry_version: string | null;
+  connection_status: string;
   auth_type: "none" | "bearer" | "api_key";
   allow_private_network: boolean;
   enabled: boolean;
@@ -30,6 +35,7 @@ export type IntegrationConnection = {
   operation_ids: string[];
   accesses: IntegrationAccess[];
   created_at: string;
+  last_connected_at: string | null;
 };
 
 export type ToolAction = {
