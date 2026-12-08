@@ -154,7 +154,8 @@ def mcp_tool_is_read_only(operation: dict[str, Any]) -> bool:
         "invite", "share", "add", "set", "insert", "submit", "reply",
     )
     name_words = set(re.findall(r"[a-z0-9]+", name))
-    if name_words.intersection(unsafe_terms):
+    description_words = set(re.findall(r"[a-z0-9]+", description))
+    if name_words.intersection(unsafe_terms) or description_words.intersection(unsafe_terms):
         return False
     if annotations.get("readOnlyHint") is True:
         return True
@@ -200,7 +201,17 @@ def mcp_write_matches_task(query: str, operation: dict[str, Any]) -> bool:
         "add": {"add", "insert"},
     }
     task_words_for_action = set(re.findall(r"[a-z0-9]+", task))
-    tool_words_for_action = set(re.findall(r"[a-z0-9]+", capability))
+    tool_name_words = set(re.findall(r"[a-z0-9]+", name))
+    tool_description_words = set(re.findall(r"[a-z0-9]+", description))
+    all_action_words = set().union(*action_groups.values())
+    # Prefer the operation identifier when it names an action. Use prose only
+    # as a fallback for generic tool names, so a conflicting description cannot
+    # turn delete_email into a send-email operation.
+    tool_words_for_action = (
+        tool_name_words
+        if tool_name_words.intersection(all_action_words)
+        else tool_description_words
+    )
     task_actions = {
         group for group, verbs in action_groups.items()
         if task_words_for_action.intersection(verbs)
