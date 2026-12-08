@@ -836,7 +836,7 @@ input::placeholder, textarea::placeholder { color: #586881; }
 @media (max-width: 760px) {
   .page-content.page-content-workflow { padding: 18px 12px 28px; }
   .workflow-canvas-viewport { height: 70vh; min-height: 500px; }
-  .workflow-diagram-node { width: 310px; padding: 16px; }
+  .workflow-diagram-node { width: 360px; padding: 16px; }
   .workflow-board-actions { gap: 7px; }
   .workflow-board-actions .button { padding: 7px 9px; }
   .workflow-run-footer { align-items: stretch; flex-direction: column; }
