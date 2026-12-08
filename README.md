@@ -53,6 +53,14 @@ A dedicated `sandbox` service is built by Docker Compose for project checks. It 
 
 Agents can request only predefined checks: Python compile, pytest, an individual Python script, Node syntax check, an individual Node script, or an offline npm build. Arbitrary shell commands and package downloads are not exposed. The sandbox does not deploy or publish applications; it returns an execution result and bounded logs to the agent, which can revise the saved product and run another check.
 
+### Native OpenAI image creation
+
+When an OpenAI provider with an API key for the official OpenAI API is already configured in this workspace, every agent automatically receives the `generate_workspace_image` tool during workflow execution. The agent can generate an image in response to the existing query without adding a connector, creating an account link, or configuring a per-agent permission. The runtime sends the prompt only to `https://api.openai.com/v1/images/generations`, using a currently supported GPT Image model, then validates and stores the returned PNG, WebP, or JPEG binary in the shared Assets collection. The generated asset is available to all agents and appears in the Assets dashboard; each generation is included in the run's tool-action audit.
+
+The built-in path is enabled only when the saved provider is the official OpenAI provider, is enabled, has a saved API key, and points to the official `api.openai.com` host. It is intentionally not enabled for custom OpenAI-compatible gateways, so the OpenAI credential is never sent to a different provider. If this native path is unavailable or the provider account cannot access an image model, the agent can discover and try suitable alternative MCP image services. The runtime bounds prompt length, image count, response size, and per-image bytes.
+
+Current GPT Image models and parameters are based on the [OpenAI Images API reference](https://developers.openai.com/api/reference/resources/images/methods/generate) and [image generation guide](https://developers.openai.com/api/docs/guides/image-generation). An OpenAI API key is not implicitly created by the ecosystem; this native capability is available only when the workspace already has an eligible key saved.
+
 ### Shared media Assets
 
 Remote MCP tools can return binary image, video, or audio content, or signed HTTPS media URLs. The runtime extracts supported base64 media blocks and media-only download links from tool results, validates public DNS destinations, refuses redirects, does not forward service credentials to media hosts, applies per-call size and count limits, and saves the binary files in the shared workspace instead of placing large encoded blobs or temporary signed URLs into the model context. The Assets dashboard displays the media type, size, generating agent, and connected service, with image/video/audio previews and downloads. The API exposes `GET /api/v1/assets` and `GET /api/v1/assets/{id}/content`.
