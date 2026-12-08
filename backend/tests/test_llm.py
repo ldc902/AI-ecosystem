@@ -71,7 +71,12 @@ def test_git_workflow_knowledge_is_injected_for_every_agent_role():
         assert "git diff --cached" in system_message
         assert "git pull --ff-only" in system_message
         assert "git merge --abort" in system_message
-        assert "Never infer permission to publish, open a PR" in system_message
+        assert "Never infer remote-write permission from a generic coding or inspection request." in system_message
+        assert "make a commit on the repository” counts" in system_message
+        assert "do not ask for a second confirmation" in system_message
+        assert "do not misstate this as missing user authorization" in system_message
+        assert "list_workspace_products" in system_message
+        assert "no publishable workspace product is available" in system_message
         assert "Respect instructions not to create or switch branches" in system_message
         assert "not an arbitrary shell." in system_message
         assert "When `git_workspace_operation` is present" in system_message

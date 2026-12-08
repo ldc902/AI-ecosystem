@@ -222,6 +222,11 @@ class AgentOrchestrator:
         github_publishing_enabled = supports_github_publish(github_provider)
         github_remote_write_enabled = supports_github_remote(github_provider)
         github_remote_enabled = True  # Exact public-repository GET operations need no saved credential.
+        github_write_credential_note = (
+            "An eligible workspace GitHub write credential is already configured for this run and will be supplied securely by the backend; do not ask for a PAT or a second credential/permission confirmation. "
+            if github_remote_write_enabled
+            else "No eligible workspace GitHub write credential is enabled for this run. Public read-only inspection still works; do not ask for a PAT or claim the user has not authorized the action. Report this exact credential blocker only if a requested write is attempted. "
+        )
         github_token = (
             str(github_provider.api_key or "")
             if github_remote_write_enabled and github_provider is not None
@@ -769,6 +774,8 @@ class AgentOrchestrator:
                             "description": (
                                 "Inspect explicitly named public repositories with read-only GitHub API requests; these reads work without a saved GitHub credential. Read tools include repository metadata, branches, recent commits, commit changed files, pull requests, and CI checks. Private repositories and account-wide repository discovery require an enabled saved GitHub credential. "
                                 "Remote writes—including creating branches, pushing, opening pull requests, submitting reviews, and merging—require an enabled saved GitHub credential and the task-specific authorization checks below. "
+                                "A direct request such as “make a commit on/to this named repository” is explicit authorization for the requested commit; it does not need a second confirmation. "
+                                f"{github_write_credential_note}"
                                 "Any saved credential is sent only to https://api.github.com. Never ask the user to paste credentials. "
                                 "Remote writes normally require a direct explicit request. An existing workspace product may instead carry an explicit, product-scoped automation grant: it permits reads from that exact tracked repository, creates only ai-ecosystem/* review branches from its tracked branch, pushes only to its tracked ai-ecosystem/* branch, and may open a draft PR against the repository default branch when separately enabled. "
                                 "The automation grant never applies to other repositories or arbitrary branches. Direct pushes to a default branch, force pushes, branch deletion, release publishing, PR reviews/approvals, and PR merges always require separate explicit authorisation. Pushes use fast-forward-only updates."
@@ -968,7 +975,9 @@ class AgentOrchestrator:
                             "description": (
                                 "Publish an existing workspace product to a GitHub repository explicitly named in the user's current query. "
                                 "Creates one atomic commit on a new ai-ecosystem/* branch based on the repository's default branch; it never pushes to or overwrites main/default. "
-                                "Use only when the user explicitly asks to push, publish, or commit the product to GitHub and supplies an owner/repository name. "
+                                "Use when the user explicitly asks to push, publish, or make a commit on/to the exact GitHub repository named in the current query. That direct request already authorizes this one commit; no second confirmation or PAT request is needed. "
+                                "First locate an existing matching workspace product with list_workspace_products, and publish only its actual source files; never invent changes or create an empty commit. "
+                                "This tool appears only when an eligible workspace GitHub credential is already configured and supplied securely by the backend. "
                                 "Returns the commit URL and a compare URL for review or opening a pull request. "
                                 "The workspace's already-saved GitHub token is used only with api.github.com."
                             ),

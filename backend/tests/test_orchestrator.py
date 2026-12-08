@@ -1395,7 +1395,7 @@ def test_agent_publishes_workspace_product_to_explicit_github_repo_branch(monkey
             id="github-agent",
             name="Release engineer",
             role="Release engineer",
-            query="Push the completed workspace product to GitHub repository acme/widget, but do not open a pull request.",
+            query="Inspect this public GitHub repository: https://github.com/acme/widget. Please make a commit on the repository.",
             model="stub/test-model",
             system_prompt="You are a careful release engineer.",
             web_research_enabled=False,
@@ -1499,10 +1499,14 @@ def test_agent_publishes_workspace_product_to_explicit_github_repo_branch(monkey
             )
             assert run.status == "completed"
             assert "new branch" in run.result.lower()
-            assert any(
-                item["function"]["name"] == "publish_workspace_product_to_github"
-                for item in llm.tools
+            publisher_tool = next(
+                item for item in llm.tools
+                if item["function"]["name"] == "publish_workspace_product_to_github"
             )
+            publisher_description = publisher_tool["function"]["description"].lower()
+            assert "make a commit on/to" in publisher_description
+            assert "already authorizes this one commit" in publisher_description
+            assert "workspace github credential is already configured" in publisher_description
 
             action = await session.scalar(
                 select(AgentToolAction).where(
@@ -1989,6 +1993,9 @@ def test_agent_can_inspect_named_public_github_repository_without_saved_credenti
             assert github_tool["function"]["parameters"]["properties"]["product_id"]["type"] == [
                 "string", "null"
             ]
+            github_description = github_tool["function"]["description"].lower()
+            assert "no eligible workspace github write credential is enabled" in github_description
+            assert "do not ask for a pat" in github_description
             action = await session.scalar(
                 select(AgentToolAction).where(
                     AgentToolAction.operation_id == "inspect_repository"
