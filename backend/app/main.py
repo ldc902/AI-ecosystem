@@ -1032,12 +1032,6 @@ async def reconnect_integration_credential(
     integration.auth_type = payload.auth_type
     integration.credential_header = payload.credential_header
     integration.credential_prefix = payload.credential_prefix
-    if integration.connector_type == "mcp":
-        remote_config = dict(integration.remote_config or {})
-        headers = dict(remote_config.get("headers") or {})
-        headers[payload.credential_header] = payload.credential_prefix + payload.credential
-        remote_config["headers"] = headers
-        integration.remote_config = remote_config
     integration.connection_status = "connected"
     integration.enabled = True
     integration.last_connected_at = datetime.now(timezone.utc)

@@ -418,10 +418,10 @@ class AgentOrchestrator:
                         "The workflow is paused before its first agent step because GitHub sign-in is required. "
                         "It will continue automatically after authorization."
                         + read_note
-                        + " Click the Sign in to GitHub button in the notification, approve access on GitHub, "
-                        "then run the same task again. No repository changes have been made."
+                        + " Click the Sign in to GitHub button in the notification and approve access on GitHub. "
+                        "No repository changes have been made yet."
                     )
-                    run.completed_at = datetime.now(timezone.utc)
+                    run.completed_at = None
                     await session.commit()
                     await session.refresh(run, attribute_names=["steps"])
                     return run
@@ -3628,7 +3628,13 @@ class AgentOrchestrator:
                                                                 str(integration.remote_url or integration.base_url),
                                                                 operation["name"],
                                                                 arguments,
-                                                                (integration.remote_config or {}).get("headers") or {},
+                                                                {
+                                                                    **((integration.remote_config or {}).get("headers") or {}),
+                                                                    **({
+                                                                        integration.credential_header:
+                                                                            str(integration.credential_prefix or "") + str(decrypt_secret(integration.credential_encrypted))
+                                                                    } if integration.credential_encrypted else {}),
+                                                                },
                                                                 protocol_version=str(
                                                                     (integration.remote_config or {}).get("protocol_version")
                                                                     or "2025-11-25"
