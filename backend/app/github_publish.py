@@ -193,12 +193,15 @@ async def publish_workspace_product(
         raise ValueError("A workflow run ID is required for the publication branch.")
     if not isinstance(create_pull_request, bool):
         raise ValueError("create_pull_request must be a boolean.")
-    clean_pr_title = (pull_request_title or f"Publish {product_name.strip()}").strip()
-    clean_pr_body = str(pull_request_body or "").strip()
-    if not clean_pr_title or len(clean_pr_title) > 500:
-        raise ValueError("Pull request titles must be 1–500 characters.")
-    if len(clean_pr_body) > 50_000:
-        raise ValueError("Pull request descriptions must be no longer than 50,000 characters.")
+    clean_pr_title = ""
+    clean_pr_body = ""
+    if create_pull_request:
+        clean_pr_title = (pull_request_title or f"Publish {product_name.strip()}").strip()
+        clean_pr_body = str(pull_request_body or "").strip()
+        if not clean_pr_title or len(clean_pr_title) > 500:
+            raise ValueError("Pull request titles must be 1–500 characters.")
+        if len(clean_pr_body) > 50_000:
+            raise ValueError("Pull request descriptions must be no longer than 50,000 characters.")
 
     timeout = httpx.Timeout(25.0, connect=8.0)
     owner_path = quote(owner, safe="")
@@ -320,8 +323,16 @@ async def publish_workspace_product(
                 pull_request_url = str(
                     pull_request_document.get("html_url") or ""
                 ).strip()
-                if not pull_request_number or not pull_request_url.startswith("https://github.com/"):
-                    raise RuntimeError("GitHub created the pull request without returning a valid URL.")
+                parsed_pull_request_url = urlsplit(pull_request_url)
+                if (
+                    not pull_request_number
+                    or parsed_pull_request_url.scheme != "https"
+                    or parsed_pull_request_url.hostname != "github.com"
+                    or parsed_pull_request_url.username
+                    or parsed_pull_request_url.password
+                    or parsed_pull_request_url.port not in (None, 443)
+                ):
+                    raise RuntimeError("GitHub created the pull request without returning a valid official URL.")
                 pull_request = {
                     "status": "created",
                     "number": int(pull_request_number),
