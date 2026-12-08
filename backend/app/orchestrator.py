@@ -793,9 +793,11 @@ class AgentOrchestrator:
                                         "description": "Explicit owner/repository. For a product-scoped automation grant, may be omitted when the product_id has an exact tracked upstream.",
                                     },
                                     "product_id": {
-                                        "type": "string",
+                                        # Providers may emit explicit null for an optional product scope.
+                                        # The executor normalizes null/empty to no linked workspace product.
+                                        "type": ["string", "null"],
                                         "maxLength": 36,
-                                        "description": "Existing workspace product ID for remote operations and product-scoped automation; clone_repository creates a new product.",
+                                        "description": "Optional existing workspace product ID for product-scoped remote operations; omit or set null for a directly named public repository. clone_repository creates a new product.",
                                     },
                                     "product_name": {
                                         "type": "string",

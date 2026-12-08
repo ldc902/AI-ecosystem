@@ -1926,6 +1926,7 @@ def test_agent_can_inspect_named_public_github_repository_without_saved_credenti
                         "arguments": json.dumps({
                             "operation": "inspect_repository",
                             "repository": "acme/widget",
+                            "product_id": None,
                         }),
                     }
                     return {
@@ -1981,10 +1982,13 @@ def test_agent_can_inspect_named_public_github_repository_without_saved_credenti
             assert run.status == "completed"
             assert "default branch is main" in run.result
             assert received_tokens == [None]
-            assert any(
-                item["function"]["name"] == "github_repository_operation"
-                for item in llm.tools
+            github_tool = next(
+                item for item in llm.tools
+                if item["function"]["name"] == "github_repository_operation"
             )
+            assert github_tool["function"]["parameters"]["properties"]["product_id"]["type"] == [
+                "string", "null"
+            ]
             action = await session.scalar(
                 select(AgentToolAction).where(
                     AgentToolAction.operation_id == "inspect_repository"
@@ -1993,6 +1997,7 @@ def test_agent_can_inspect_named_public_github_repository_without_saved_credenti
             assert action is not None
             assert action.status == "executed"
             assert action.arguments["repository"] == "acme/widget"
+            assert action.arguments["product_id"] is None
 
         await engine.dispose()
 
