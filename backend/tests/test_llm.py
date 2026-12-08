@@ -264,3 +264,145 @@ def test_tpm_limit_retries_once_with_a_smaller_completion_budget(monkeypatch):
     assert calls[0]["messages"] == calls[1]["messages"]
     assert calls[0]["num_retries"] == calls[1]["num_retries"] == 0
 
+
+def test_tpm_limit_keeps_agent_output_cap_and_trims_evidence_context(monkeypatch):
+    calls = []
+
+    async def fake_acompletion(**kwargs):
+        calls.append(kwargs)
+        if len(calls) == 1:
+            raise RuntimeError(
+                "GroqException on tokens per minute (TPM): "
+                "Limit 8000, Requested 8828"
+            )
+        return SimpleNamespace(
+            choices=[
+                SimpleNamespace(message=SimpleNamespace(content="Answer within configured cap"))
+            ]
+        )
+
+    monkeypatch.setattr("app.llm.acompletion", fake_acompletion)
+    agent = Agent(
+        id="agent-groq",
+        name="Question",
+        role="Task starter",
+        model="groq/openai/gpt-oss-120b",
+        system_prompt="You are a careful task starter.",
+    )
+    provider = ProviderRuntime(
+        provider_type="groq",
+        api_base="https://api.groq.com/openai/v1",
+        api_key="test-key",
+        enabled=True,
+    )
+    sources = [
+        WebSource(
+            source_id=f"researcher-S{index}",
+            title=f"Report {index}",
+            url=f"https://example.org/report-{index}",
+            content=(f"Evidence from report {index}. " * 5000),
+        )
+        for index in range(1, 6)
+    ]
+
+    result = asyncio.run(
+        LLMService().complete(
+            agent=agent,
+            provider=provider,
+            prompt="What is an agent?",
+            max_tokens=198,
+            web_evidence=sources,
+            web_search_status="Retrieved five source pages.",
+        )
+    )
+
+    assert result == "Answer within configured cap"
+    assert len(calls) == 2
+    assert calls[0]["max_tokens"] == calls[1]["max_tokens"] == 198
+    original_user_message = calls[0]["messages"][1]["content"]
+    retried_user_message = calls[1]["messages"][1]["content"]
+    assert len(retried_user_message) < len(original_user_message)
+    assert "What is an agent?" in retried_user_message
+    assert "https://example.org/report-1" in retried_user_message
+    assert calls[0]["messages"][0] == calls[1]["messages"][0]
+    assert calls[0]["num_retries"] == calls[1]["num_retries"] == 0
+
+
+def test_tpm_input_budget_reduction_is_derived_from_provider_error():
+    from app.llm import _reduced_context_budget_for_tpm
+
+    reduced = _reduced_context_budget_for_tpm(
+        RuntimeError(
+            "GroqException on tokens per minute (TPM): "
+            "Limit 8000, Requested 8828"
+        ),
+        30000,
+    )
+
+    assert reduced is not None
+    assert 2048 <= reduced < 30000
+
+
+def test_tpm_limit_during_research_planning_retries_with_less_context(monkeypatch):
+    calls = []
+
+    async def fake_acompletion(**kwargs):
+        calls.append(kwargs)
+        if len(calls) == 1:
+            raise RuntimeError(
+                "GroqException on tokens per minute (TPM): "
+                "Limit 8000, Requested 8828"
+            )
+        return SimpleNamespace(
+            choices=[
+                SimpleNamespace(
+                    message=SimpleNamespace(
+                        content='{"query":"","rationale":"Evidence is sufficient","stop":true}'
+                    )
+                )
+            ]
+        )
+
+    monkeypatch.setattr("app.llm.acompletion", fake_acompletion)
+    agent = Agent(
+        id="agent-planner",
+        name="Researcher",
+        role="Evidence analyst",
+        model="groq/openai/gpt-oss-120b",
+        system_prompt="You are a careful researcher.",
+        research_instructions="Prefer primary sources.",
+    )
+    provider = ProviderRuntime(
+        provider_type="groq",
+        api_base="https://api.groq.com/openai/v1",
+        api_key="test-key",
+        enabled=True,
+    )
+    sources = [
+        WebSource(
+            source_id=f"researcher-S{index}",
+            title=f"Report {index}",
+            url=f"https://example.org/report-{index}",
+            content=(f"Evidence from report {index}. " * 5000),
+        )
+        for index in range(1, 6)
+    ]
+
+    decision = asyncio.run(
+        LLMService().plan_research(
+            agent=agent,
+            provider=provider,
+            prompt="What is an agent?",
+            web_evidence=sources,
+            max_tokens=198,
+        )
+    )
+
+    assert decision.stop is True
+    assert len(calls) == 2
+    assert calls[0]["max_tokens"] == calls[1]["max_tokens"] == 198
+    assert len(calls[1]["messages"][1]["content"]) < len(
+        calls[0]["messages"][1]["content"]
+    )
+    assert "What is an agent?" in calls[1]["messages"][1]["content"]
+
