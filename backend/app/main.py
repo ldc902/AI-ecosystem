@@ -333,6 +333,11 @@ async def update_agent(
         raise HTTPException(status_code=404, detail="Agent not found.")
 
     changes = payload.model_dump(exclude_unset=True)
+    # Keep the two workflow box types mutually exclusive even for direct API
+    # updates that switch an existing question box into a specialist box.
+    if changes.get("node_type") == "specialist":
+        changes.setdefault("user_question", None)
+        changes.setdefault("research_instructions", "")
     if "model" in changes:
         await require_provider_for_model(changes["model"], session)
     for field, value in changes.items():
