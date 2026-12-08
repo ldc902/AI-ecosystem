@@ -577,7 +577,98 @@ function WorkflowPage({ agents, providers, workflowIds, setWorkflowIds, onSaveKe
       setWorkflowIds([agentId, ...workflowIds]);
       return;
     }
+    // Specialists are added unconnected; the user draws every arrow manually.
     setWorkflowIds([...workflowIds, agentId]);
+  };
+
+  const removeFromWorkflow = (agentId: string) => {
+    setWorkflowIds(current => current.filter(id => id !== agentId));
+    setWorkflowConnections(current => current.filter(edge =>
+      edge.source_id !== agentId && edge.target_id !== agentId
+    ));
+  };
+
+  const connectNodes = (sourceId: string, targetId: string) => {
+    if (sourceId === targetId) {
+      setCanvasError("A box cannot connect to itself.");
+      return;
+    }
+    const source = agentById.get(sourceId);
+    const target = agentById.get(targetId);
+    if (!source || !target || !workflowIds.includes(sourceId) || !workflowIds.includes(targetId)) return;
+    if (target.node_type === "question") {
+      setCanvasError("The question / start box cannot receive an incoming arrow.");
+      return;
+    }
+    if (workflowConnections.some(edge => edge.source_id === sourceId && edge.target_id === targetId)) {
+      setCanvasError("Those boxes are already connected.");
+      return;
+    }
+    // Adding source → target would form a cycle when target can already reach source.
+    const outgoing = new Map<string, string[]>();
+    workflowConnections.forEach(edge => {
+      const current = outgoing.get(edge.source_id) ?? [];
+      current.push(edge.target_id);
+      outgoing.set(edge.source_id, current);
+    });
+    const pending = [targetId];
+    const visited = new Set<string>();
+    while (pending.length) {
+      const current = pending.pop()!;
+      if (current === sourceId) {
+        setCanvasError("That arrow would create a loop. Choose a different target.");
+        return;
+      }
+      if (visited.has(current)) continue;
+      visited.add(current);
+      pending.push(...(outgoing.get(current) ?? []));
+    }
+    setCanvasError("");
+    setWorkflowConnections(current => [...current, { source_id: sourceId, target_id: targetId }]);
+  };
+
+  const startConnection = (event: ReactPointerEvent<HTMLButtonElement>, sourceId: string) => {
+    if (event.button !== 0 || !boardRef.current) return;
+    event.preventDefault();
+    event.stopPropagation();
+    activeConnection.current = { sourceId, pointerId: event.pointerId };
+    const bounds = boardRef.current.getBoundingClientRect();
+    setConnectionDraft({ sourceId, x: event.clientX - bounds.left, y: event.clientY - bounds.top });
+    setCanvasError("");
+  };
+
+  const moveConnection = (event: ReactPointerEvent<HTMLDivElement>) => {
+    const active = activeConnection.current;
+    if (!active || active.pointerId !== event.pointerId || !boardRef.current) return;
+    const bounds = boardRef.current.getBoundingClientRect();
+    setConnectionDraft({
+      sourceId: active.sourceId,
+      x: event.clientX - bounds.left,
+      y: event.clientY - bounds.top,
+    });
+  };
+
+  const finishConnection = (event: ReactPointerEvent<HTMLDivElement>) => {
+    const active = activeConnection.current;
+    if (!active || active.pointerId !== event.pointerId) return;
+    const target = (event.target as HTMLElement).closest("[data-connection-target]") as HTMLElement | null;
+    const targetId = target?.getAttribute("data-connection-target");
+    if (targetId) connectNodes(active.sourceId, targetId);
+    activeConnection.current = null;
+    setConnectionDraft(null);
+  };
+
+  const cancelConnection = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (activeConnection.current?.pointerId === event.pointerId) {
+      activeConnection.current = null;
+      setConnectionDraft(null);
+    }
+  };
+
+  const removeConnection = (sourceId: string, targetId: string) => {
+    setWorkflowConnections(current => current.filter(edge =>
+      !(edge.source_id === sourceId && edge.target_id === targetId)
+    ));
   };
 
   const handleDragStart = (event: DragEvent<HTMLElement>, agentId: string) => {
@@ -707,16 +798,20 @@ function WorkflowPage({ agents, providers, workflowIds, setWorkflowIds, onSaveKe
   const launchWorkflow = async () => {
     setCanvasError("");
     if (!hasValidRoot) {
-      setCanvasError("Add a question node as the first box in the workflow.");
+      setCanvasError("Add one valid question / start box to the diagram.");
+      return;
+    }
+    if (graphError) {
+      setCanvasError(graphError);
       return;
     }
     if (!workflowReady) {
-      setCanvasError("One or more workflow agents are paused or their providers need configuration.");
+      setCanvasError("One or more workflow boxes are paused or their providers need configuration.");
       return;
     }
     setRunning(true);
     try {
-      await onRun({ agent_ids: workflowIds, max_tokens: maxTokens });
+      await onRun({ agent_ids: workflowIds, connections: workflowConnections, max_tokens: maxTokens });
     } catch (issue) {
       setCanvasError(issue instanceof Error ? issue.message : "The workflow could not be started.");
     } finally {
