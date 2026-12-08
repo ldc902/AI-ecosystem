@@ -311,7 +311,8 @@ class AgentOrchestrator:
                     phase=phase,
                     status="failed",
                     input_summary=summarize_input(
-                        actual_prompt, context, web_evidence, web_search_status, web_queries
+                        actual_prompt, context, web_evidence, web_search_status, web_queries,
+                        research_notes,
                     ),
                     error=str(exc)[:500],
                     duration_ms=int((time.perf_counter() - started) * 1000),
