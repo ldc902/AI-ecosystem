@@ -560,4 +560,79 @@ def test_length_limited_empty_groq_response_explains_how_to_fix_it(monkeypatch):
     else:
         raise AssertionError("Expected a clear error for an empty length-limited response")
 
+def test_tpm_rate_limit_parser_accepts_millisecond_cooldowns():
+    from app.llm import _retry_after_seconds_for_rate_limit
+
+    error = RuntimeError(
+        "RateLimitError: Rate limit reached for model on tokens per minute "
+        "(TPM): Limit 8000, Used 884, Requested 7234. "
+        "Please try again in 885ms."
+    )
+
+    assert _retry_after_seconds_for_rate_limit(error) == 0.885
+
+
+def test_tpm_retries_after_millisecond_cooldown_then_trims_context(monkeypatch):
+    calls = []
+    cooldowns = []
+    error = RuntimeError(
+        "RateLimitError: Rate limit reached for model on tokens per minute "
+        "(TPM): Limit 8000, Used 884, Requested 7234. "
+        "Please try again in 885ms."
+    )
+
+    async def fake_sleep(seconds):
+        cooldowns.append(seconds)
+
+    async def fake_acompletion(**kwargs):
+        calls.append(kwargs)
+        if len(calls) < 3:
+            raise error
+        return SimpleNamespace(
+            choices=[
+                SimpleNamespace(
+                    message=SimpleNamespace(content="Answer after context reduction")
+                )
+            ]
+        )
+
+    monkeypatch.setattr("app.llm.acompletion", fake_acompletion)
+    monkeypatch.setattr("app.llm.asyncio.sleep", fake_sleep)
+
+    agent = Agent(
+        id="agent-groq",
+        name="Analysis",
+        role="Evidence analyst",
+        model="groq/openai/gpt-oss-120b",
+        system_prompt="You are a careful analyst.",
+    )
+    provider = ProviderRuntime(
+        provider_type="groq",
+        api_base="https://api.groq.com/openai/v1",
+        api_key="test-key",
+        enabled=True,
+    )
+    inherited_context = [
+        ("test1", "Prior answer and research context. " * 900)
+    ]
+
+    result = asyncio.run(
+        LLMService().complete(
+            agent=agent,
+            provider=provider,
+            prompt="Analyze the prior answer.",
+            context=inherited_context,
+            max_tokens=376,
+        )
+    )
+
+    assert result == "Answer after context reduction"
+    assert len(calls) == 3
+    assert cooldowns == [1.885]
+    original_user_message = calls[0]["messages"][1]["content"]
+    assert calls[1]["messages"][1]["content"] == original_user_message
+    retried_user_message = calls[2]["messages"][1]["content"]
+    assert len(retried_user_message) < len(original_user_message)
+    assert "Analyze the prior answer." in retried_user_message
+    assert calls[0]["max_tokens"] == calls[1]["max_tokens"] == calls[2]["max_tokens"] == 376
 
