@@ -192,24 +192,35 @@ def _has_auth_parameter(parameters: Any) -> bool:
     return False
 
 
-def _schema_has_credential_property(schema: Any, depth: int = 0) -> bool:
+def _schema_has_credential_property(
+    schema: Any,
+    spec: dict[str, Any],
+    depth: int = 0,
+) -> bool:
     if depth > 12 or not isinstance(schema, dict):
         return False
+    if "$ref" in schema:
+        reference = str(schema.get("$ref") or "")
+        resolved = _resolve_local_reference(reference, spec)
+        if resolved is None or not reference.startswith("#/components/schemas/"):
+            return True
+        schema = resolved
+
     properties = schema.get("properties")
     if isinstance(properties, dict):
         for name, child in properties.items():
             if SENSITIVE_PARAMETER_NAMES.search(str(name)):
                 return True
-            if _schema_has_credential_property(child, depth + 1):
+            if _schema_has_credential_property(child, spec, depth + 1):
                 return True
     for field in ("items", "additionalProperties"):
         child = schema.get(field)
-        if isinstance(child, dict) and _schema_has_credential_property(child, depth + 1):
+        if isinstance(child, dict) and _schema_has_credential_property(child, spec, depth + 1):
             return True
     for field in ("allOf", "oneOf", "anyOf"):
         children = schema.get(field)
         if isinstance(children, list) and any(
-            _schema_has_credential_property(child, depth + 1)
+            _schema_has_credential_property(child, spec, depth + 1)
             for child in children
         ):
             return True
