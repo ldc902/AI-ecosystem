@@ -7,7 +7,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from app.llm import ResearchDecision
 from app.models import Agent, Base, RunRecord
 from app.orchestrator import AgentOrchestrator
-from app.schemas import RunCreate
+from app.schemas import RunCreate, WorkflowConnection
 from app.web_research import WebResearchResult, WebSource
 
 
@@ -432,6 +432,121 @@ def test_cancelled_workflow_is_marked_terminal_instead_of_stuck_running():
             assert run is not None
             assert run.status == "cancelled"
             assert run.completed_at is not None
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+
+def test_one_source_fans_out_answer_and_context_to_multiple_specialists():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        llm = StubLLM()
+        async with sessions() as session:
+            session.add_all(_create_agents())
+            await session.commit()
+            run = await AgentOrchestrator(llm).execute(
+                session,
+                RunCreate(
+                    agent_ids=["question-1", "agent-1", "agent-2"],
+                    connections=[
+                        WorkflowConnection(source_id="question-1", target_id="agent-1"),
+                        WorkflowConnection(source_id="question-1", target_id="agent-2"),
+                    ],
+                ),
+            )
+            assert run.status == "completed"
+            assert len(llm.calls) == 3
+            assert llm.calls[1]["agent"] == "Researcher"
+            assert llm.calls[2]["agent"] == "Reviewer"
+            for call in llm.calls[1:]:
+                assert len(call["context"]) == 1
+                assert call["context"][0][0] == "User question"
+                assert "Answer from User question" in call["context"][0][1]
+                assert "## Working context used by this cell" in call["context"][0][1]
+            assert "Answer from Researcher" in run.result
+            assert "Answer from Reviewer" in run.result
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_specialist_can_merge_context_from_multiple_incoming_arrows():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        agents = _create_agents()
+        agents.append(
+            Agent(
+                id="agent-3",
+                name="Synthesis",
+                role="Synthesis",
+                node_type="specialist",
+                model="stub/synthesis-model",
+                system_prompt="Synthesize the incoming work.",
+                web_research_enabled=False,
+                research_instructions="",
+                created_at=datetime(2025, 1, 4, tzinfo=timezone.utc),
+            )
+        )
+        llm = StubLLM()
+        async with sessions() as session:
+            session.add_all(agents)
+            await session.commit()
+            run = await AgentOrchestrator(llm).execute(
+                session,
+                RunCreate(
+                    agent_ids=["question-1", "agent-1", "agent-2", "agent-3"],
+                    connections=[
+                        WorkflowConnection(source_id="question-1", target_id="agent-1"),
+                        WorkflowConnection(source_id="question-1", target_id="agent-2"),
+                        WorkflowConnection(source_id="agent-1", target_id="agent-3"),
+                        WorkflowConnection(source_id="agent-2", target_id="agent-3"),
+                    ],
+                ),
+            )
+            assert run.status == "completed"
+            synthesis_call = next(call for call in llm.calls if call["agent"] == "Synthesis")
+            assert [name for name, _ in synthesis_call["context"]] == ["Researcher", "Reviewer"]
+            for _, context in synthesis_call["context"]:
+                assert "Answer from User question" in context
+                assert "## Working context used by this cell" in context
+            assert run.result == "Answer from Synthesis"
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_workflow_rejects_cycles_in_manual_arrows():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        async with sessions() as session:
+            session.add_all(_create_agents())
+            await session.commit()
+            try:
+                await AgentOrchestrator(StubLLM()).execute(
+                    session,
+                    RunCreate(
+                        agent_ids=["question-1", "agent-1", "agent-2"],
+                        connections=[
+                            WorkflowConnection(source_id="question-1", target_id="agent-1"),
+                            WorkflowConnection(source_id="agent-1", target_id="agent-2"),
+                            WorkflowConnection(source_id="agent-2", target_id="agent-1"),
+                        ],
+                    ),
+                )
+            except ValueError as exc:
+                assert "cycle" in str(exc)
+            else:
+                raise AssertionError("Workflow arrows must not be allowed to form a cycle.")
         await engine.dispose()
 
     asyncio.run(scenario())
