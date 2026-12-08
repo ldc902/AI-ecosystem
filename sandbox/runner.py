@@ -173,7 +173,6 @@ async def _execute_job_as_current_user(job: dict) -> dict:
             stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
-            start_new_session=True,
         )
         stdout_task = asyncio.create_task(_read_limited(process.stdout))
         stderr_task = asyncio.create_task(_read_limited(process.stderr))
