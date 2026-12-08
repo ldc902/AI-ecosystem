@@ -1118,7 +1118,8 @@ def github_write_matches_task(query: str, operation: str) -> bool:
         "clone_repository": r"\bclone\b",
         "pull": r"\b(?:pull|fetch|sync)\b.{0,70}\b(?:github|remote|repository|repo|branch|changes|latest|updates|origin)\b|\b(?:github|remote|repository|repo|branch)\b.{0,70}\b(?:pull|fetch|sync)\b",
         "create_branch": r"\b(?:create|make|start)\b.{0,70}\bbranch\b",
-        "push": r"\b(?:push|commit|publish)\b",
+        "push": r"\b(?:push|commit|publish)\b|\b(?:create|make|add|write)\s+(?:a\s+)?["']?(?:test\s+)?commit\b",
+        "commit_file": r"\b(?:push|commit|publish)\b|\b(?:create|make|add|write)\s+(?:a\s+)?["']?(?:test\s+)?commit\b",
         "create_pull_request": r"\b(?:create|open|submit|raise)\b.{0,50}\b(?:pull request|pr)\b|\b(?:pull request|pr)\b.{0,50}\b(?:create|open|submit|raise)\b",
         "merge_pull_request": r"\bmerge\b.{0,60}\b(?:pull request|pr)\b",
         "submit_review": r"\b(?:submit|post|leave|write|comment)\b.{0,50}\b(?:review|review comment|approval|request changes|pr|pull request)\b|\bapprove\b.{0,50}\b(?:pr|pull request)\b|\brequest changes\b.{0,50}\b(?:pr|pull request)\b",
@@ -1130,7 +1131,7 @@ def github_write_matches_task(query: str, operation: str) -> bool:
         r"\b(?:to|into|on|for)\s+[a-z0-9][a-z0-9_.-]*/[a-z0-9][a-z0-9_-]*(?!\.(?:py|js|ts|tsx|jsx|json|md|txt|ya?ml|toml|html|css|sh|ps1|go|rs|java|c|cpp|h|sql)\b)\b",
         task,
     )
-    if operation == "push" and not re.search(
+    if operation in {"push", "commit_file"} and not re.search(
         r"\b(?:github|remote|repository|repo|branch|origin)\b", task
     ) and not repository_reference:
         return False
@@ -1151,7 +1152,9 @@ def github_write_matches_task(query: str, operation: str) -> bool:
     continuation_prefix = re.search(
         r"(?:^|[.!?;])\s*(?:please\s+)?$|"
         r"\b(?:and then|then|also|next|after that)\s+(?:please\s+)?$|"
-        r"\b(?:please|kindly)\s+(?:make|create|add)\s+(?:a\s+)?$",
+        r"\b(?:please|kindly)\s+(?:make|create|add)\s+(?:a\s+)?$|"
+        r"\byou\s+should\s+(?:please\s+)?$|"
+        r"\byou\s+must\s+(?:please\s+)?$",
         before,
     )
     if not direct_prefix and not continuation_prefix:
