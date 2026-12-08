@@ -1964,27 +1964,12 @@ def test_agent_can_inspect_named_public_github_repository_without_saved_credenti
                 session,
                 RunCreate(agent_ids=["public-github-agent"]),
             )
-            assert run.status == "completed"
-            assert "default branch is main" in run.result
-            assert "no saved GitHub write credential" in run.result
+            assert run.status == "waiting_for_auth"
+            assert "public repository acme/widget was checked anonymously" in run.result
+            assert "No repository changes have been made." in run.result
             assert received_tokens == [None]
-            preflight_context = "\n".join(
-                contribution for _, contribution in llm.received_context
-            )
-            assert '"default_branch": "main"' in preflight_context
-            assert '"public": true' in preflight_context
-            assert '"matching_workspace_products": []' in preflight_context
-            assert '"write_credential_available": false' in preflight_context
-            github_tool = next(
-                item for item in llm.tools
-                if item["function"]["name"] == "github_repository_operation"
-            )
-            assert github_tool["function"]["parameters"]["properties"]["product_id"]["type"] == [
-                "string", "null"
-            ]
-            github_description = github_tool["function"]["description"].lower()
-            assert "no eligible workspace github write credential is enabled" in github_description
-            assert "do not ask for a pat" in github_description
+            assert llm.tools == []
+            assert llm.received_context == []
             action = await session.scalar(
                 select(AgentToolAction).where(
                     AgentToolAction.operation_id == "inspect_repository"
@@ -2176,7 +2161,7 @@ def test_github_page_limit_accepts_100_from_provider_but_clamps_execution_to_50(
     asyncio.run(scenario())
 
 
-def test_explicit_github_commit_waits_for_oauth_before_calling_model():
+def test_explicit_github_commit_waits_for_oauth_before_calling_model(monkeypatch):
     async def scenario():
         engine, sessions = _database()
         async with engine.begin() as connection:
@@ -2188,6 +2173,21 @@ def test_explicit_github_commit_waits_for_oauth_before_calling_model():
             "https://github.com/ldc902/ai-business-ecosystem "
             "Please make a commit on the repository."
         )
+        async def fake_inspect(token, repository):
+            assert token is None
+            assert repository == "ldc902/ai-business-ecosystem"
+            return {
+                "repository": repository,
+                "private": False,
+                "archived": False,
+                "default_branch": "main",
+                "html_url": "https://github.com/ldc902/ai-business-ecosystem",
+                "description": "Public example repository",
+                "permissions": {},
+                "size_kb": 42,
+            }
+
+        monkeypatch.setattr("app.orchestrator.inspect_github_repository", fake_inspect)
         llm = StubLLM()
         async with sessions() as session:
             session.add(agent)
