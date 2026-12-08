@@ -26,6 +26,7 @@ class Agent(Base):
     name: Mapped[str] = mapped_column(String(120))
     role: Mapped[str] = mapped_column(String(120))
     description: Mapped[str] = mapped_column(String(500), default="")
+    query: Mapped[str] = mapped_column(Text, default="", server_default="", nullable=False)
     model: Mapped[str] = mapped_column(String(240))
     system_prompt: Mapped[str] = mapped_column(Text)
     max_tokens: Mapped[int] = mapped_column(Integer, default=1200, server_default="1200", nullable=False)
