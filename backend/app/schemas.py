@@ -1,6 +1,6 @@
 import re
 from datetime import datetime
-from typing import Literal
+from typing import Any, Literal
 from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -393,3 +393,125 @@ class RunOut(BaseModel):
     completed_at: datetime | None
     steps: list[AgentExecutionOut] = Field(default_factory=list)
     model_config = ConfigDict(from_attributes=True)
+
+
+
+class IntegrationCreate(BaseModel):
+    name: str = Field(min_length=2, max_length=120)
+    base_url: str = Field(min_length=8, max_length=1000)
+    openapi_spec: dict[str, Any]
+    auth_type: Literal["none", "bearer", "api_key"] = "none"
+    credential: str | None = Field(default=None, max_length=4096)
+    credential_header: str = Field(default="Authorization", min_length=1, max_length=120)
+    credential_prefix: str = Field(default="Bearer ", max_length=80)
+    allow_private_network: bool = False
+    enabled: bool = True
+
+    @field_validator("name")
+    @classmethod
+    def integration_name_not_blank(cls, value: str) -> str:
+        return _clean_text(value, "Integration name", 2)
+
+    @field_validator("base_url")
+    @classmethod
+    def validate_integration_url(cls, value: str) -> str:
+        cleaned = value.strip().rstrip("/")
+        try:
+            parsed = urlsplit(cleaned)
+            _ = parsed.port
+        except ValueError as exc:
+            raise ValueError("Integration base URL must be a valid HTTP or HTTPS URL.") from exc
+        if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+            raise ValueError("Integration base URL must be an absolute HTTP or HTTPS URL.")
+        if parsed.username or parsed.password or parsed.query or parsed.fragment:
+            raise ValueError("Integration base URL cannot contain credentials, query strings, or fragments.")
+        return cleaned
+
+    @field_validator("credential")
+    @classmethod
+    def credential_not_blank(cls, value: str | None) -> str | None:
+        return _validate_api_key(value)
+
+    @field_validator("credential_header")
+    @classmethod
+    def credential_header_safe(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not re.fullmatch(r"[A-Za-z0-9-]{1,100}", cleaned):
+            raise ValueError("Credential header must contain only letters, numbers, and hyphens.")
+        return cleaned
+
+    @model_validator(mode="after")
+    def validate_auth_and_openapi(self):
+        if self.auth_type != "none" and not self.credential:
+            raise ValueError("A credential is required for the selected authentication type.")
+        if not self.allow_private_network and urlsplit(self.base_url).scheme != "https":
+            raise ValueError("External integrations must use HTTPS. Enable private-network access only for a trusted internal service.")
+        if len(str(self.openapi_spec)) > 2_000_000:
+            raise ValueError("OpenAPI document must be no larger than 2 MB.")
+        return self
+
+
+class IntegrationOut(BaseModel):
+    id: str
+    name: str
+    base_url: str
+    auth_type: str
+    allow_private_network: bool
+    enabled: bool
+    has_credential: bool
+    operation_ids: list[str]
+    created_at: datetime
+
+
+class AgentIntegrationAccessUpsert(BaseModel):
+    allowed_operations: list[str] = Field(default_factory=list, max_length=200)
+    allow_write: bool = False
+    require_approval: bool = True
+    enabled: bool = True
+
+    @field_validator("allowed_operations")
+    @classmethod
+    def operation_ids_unique_and_safe(cls, value: list[str]) -> list[str]:
+        cleaned = [_clean_text(item, "Operation ID", 1) for item in value]
+        if len(set(cleaned)) != len(cleaned):
+            raise ValueError("Operation IDs must be unique.")
+        if any(len(item) > 150 for item in cleaned):
+            raise ValueError("Operation IDs cannot exceed 150 characters.")
+        return cleaned
+
+
+class AgentIntegrationAccessOut(BaseModel):
+    id: str
+    agent_id: str
+    integration_id: str
+    allowed_operations: list[str]
+    allow_write: bool
+    require_approval: bool
+    enabled: bool
+    model_config = ConfigDict(from_attributes=True)
+
+
+class ToolActionOut(BaseModel):
+    id: str
+    run_id: str | None
+    agent_id: str | None
+    agent_name: str
+    integration_id: str
+    integration_name: str
+    tool_name: str
+    operation_id: str
+    http_method: str
+    path: str
+    arguments: dict[str, Any]
+    status: str
+    result: str | None
+    error: str | None
+    approval_note: str | None
+    created_at: datetime
+    completed_at: datetime | None
+    model_config = ConfigDict(from_attributes=True)
+
+
+class ToolActionDecision(BaseModel):
+    approved: bool
+    note: str = Field(default="", max_length=1000)
