@@ -2300,14 +2300,14 @@ function WorkflowPage ({
                   <defs>
                     <marker
                       id='workflow-arrowhead'
-                      markerWidth='12'
-                      markerHeight='12'
-                      refX='9'
-                      refY='6'
+                      markerWidth='16'
+                      markerHeight='16'
+                      refX='13'
+                      refY='8'
                       orient='auto'
                       markerUnits='userSpaceOnUse'
                     >
-                      <path d='M 1 1 L 10 6 L 1 11 z' fill='#a7baff' />
+                      <path d='M 1 1 L 14 8 L 1 15 z' fill='#d5e1ff' />
                     </marker>
                   </defs>
                   {workflowConnections.map(edge => {
@@ -2325,12 +2325,18 @@ function WorkflowPage ({
                     const sourceIsLeftOfTarget =
                       from.x + (DIAGRAM_NODE_WIDTH * fromScale) / 2 <=
                       to.x + (DIAGRAM_NODE_WIDTH * toScale) / 2
+                    const sourceName =
+                      agentById.get(edge.source_id)?.name ?? 'Source'
+                    const targetName =
+                      agentById.get(edge.target_id)?.name ?? 'Target'
                     const startX = sourceIsLeftOfTarget
                       ? from.x + DIAGRAM_NODE_WIDTH * fromScale
                       : from.x
+                    // Stop the connector before the target panel so its arrowhead
+                    // remains visible above the canvas layer instead of hiding under the card.
                     const endX = sourceIsLeftOfTarget
-                      ? to.x
-                      : to.x + DIAGRAM_NODE_WIDTH * toScale
+                      ? to.x - 16
+                      : to.x + DIAGRAM_NODE_WIDTH * toScale + 16
                     const startY = from.y + DIAGRAM_NODE_ANCHOR_Y * fromScale
                     const endY = to.y + DIAGRAM_NODE_ANCHOR_Y * toScale
                     const direction = endX >= startX ? 1 : -1
@@ -2342,6 +2348,7 @@ function WorkflowPage ({
                     } ${endY}, ${endX} ${endY}`
                     return (
                       <g key={edge.source_id + '→' + edge.target_id}>
+                        <title>{`${sourceName} sends answer + context to ${targetName}`}</title>
                         <path
                           d={pathData}
                           fill='none'
@@ -2385,7 +2392,7 @@ function WorkflowPage ({
                           className='workflow-connector-label'
                           pointerEvents='none'
                         >
-                          ANSWER + CONTEXT
+                          {sourceName} → {targetName}
                         </text>
                       </g>
                     )
