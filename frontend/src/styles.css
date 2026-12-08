@@ -880,3 +880,52 @@ input::placeholder, textarea::placeholder { color: #586881; }
 @media (max-width: 760px) {
   .workflow-node-resize-grip { width: 27px; height: 27px; right: 7px; bottom: 7px; }
 }
+
+
+/* Manual graph connections: drag output dots onto specialist input dots. */
+.workflow-connection-port {
+  position: absolute;
+  top: 159px;
+  z-index: 5;
+  width: 22px;
+  height: 22px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 1px solid rgba(154,180,241,.72);
+  border-radius: 50%;
+  background: #13223b;
+  box-shadow: 0 0 0 4px rgba(20,34,56,.78), 0 0 14px rgba(118,151,233,.2);
+  cursor: crosshair;
+  touch-action: none;
+  user-select: none;
+}
+.workflow-port-input { left: -11px; border-color: rgba(104,207,170,.82); background: #15372f; }
+.workflow-port-output { right: -11px; }
+.workflow-connection-port span {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #c8d6ff;
+}
+.workflow-port-input span { background: #8be0be; }
+.workflow-connection-port:hover,
+.workflow-connection-port:focus-visible {
+  outline: none;
+  transform: scale(1.16);
+  box-shadow: 0 0 0 5px rgba(67,102,171,.28), 0 0 18px rgba(139,175,255,.48);
+}
+.workflow-graph-status {
+  display: block;
+  margin-top: 11px;
+  color: #8fa9d0;
+  font-size: 10px;
+  line-height: 1.5;
+}
+.workflow-graph-warning { color: #d7b77a; }
+.workflow-connectors path[role="button"] { pointer-events: stroke; cursor: pointer; }
+@media (max-width: 760px) {
+  .workflow-connection-port { top: 157px; width: 24px; height: 24px; }
+  .workflow-port-input { left: -12px; }
+  .workflow-port-output { right: -12px; }
+}
