@@ -1096,9 +1096,7 @@ function WorkflowPage ({
 }) {
   const [formOpen, setFormOpen] = useState(false)
   const [editingId, setEditingId] = useState<string | null>(null)
-  const [nodeType, setNodeType] = useState<'question' | 'specialist'>(
-    'question'
-  )
+  const [query, setQuery] = useState('')
   const [name, setName] = useState('')
   const [role, setRole] = useState('')
   const [description, setDescription] = useState('')
@@ -1106,7 +1104,6 @@ function WorkflowPage ({
     providers[0]?.provider_type ?? ''
   )
   const [modelId, setModelId] = useState('')
-  const [userQuestion, setUserQuestion] = useState('')
   const [systemPrompt, setSystemPrompt] = useState('')
   const [webResearchEnabled, setWebResearchEnabled] = useState(true)
   const [maxResearchSearches, setMaxResearchSearches] = useState(2)
@@ -1284,18 +1281,8 @@ function WorkflowPage ({
     width: workflowAgents.length ? Math.max(1500, maxDiagramX + 80) : '100%',
     height: Math.max(820, maxDiagramY + 80)
   }
-  const rootNodes = workflowAgents.filter(
-    agent => agent.node_type === 'question'
-  )
-  const rootNode = rootNodes.length === 1 ? rootNodes[0] : undefined
-  const hasValidRoot = !!rootNode && !!rootNode.user_question?.trim()
   const graphError = (() => {
-    if (!workflowAgents.length)
-      return 'Add a question / start box, then connect specialist boxes with arrows.'
-    if (!rootNode || rootNodes.length !== 1)
-      return 'Add exactly one question / start box to the diagram.'
-    if (!rootNode.user_question?.trim())
-      return 'The question / start box needs a user question.'
+    if (!workflowAgents.length) return 'Add at least one agent box to the diagram.'
     const selected = new Set(workflowAgents.map(agent => agent.id))
     const outgoing = new Map<string, string[]>(
       workflowAgents.map(agent => [agent.id, []] as const)
@@ -1309,8 +1296,6 @@ function WorkflowPage ({
         return 'An arrow points to a box that is no longer on the diagram.'
       if (edge.source_id === edge.target_id)
         return 'A box cannot connect to itself.'
-      if (agentById.get(edge.target_id)?.node_type === 'question')
-        return 'The question / start box cannot receive an incoming arrow.'
       const key = edge.source_id + '→' + edge.target_id
       if (uniqueEdges.has(key)) return 'Duplicate arrows are not allowed.'
       uniqueEdges.add(key)
@@ -1332,25 +1317,11 @@ function WorkflowPage ({
     }
     if (visitedCount !== workflowAgents.length)
       return 'Arrows cannot form a loop. Remove an arrow to break the cycle.'
-    const reached = new Set<string>([rootNode.id])
-    const pending = [rootNode.id]
-    while (pending.length) {
-      const current = pending.pop()!
-      for (const target of outgoing.get(current) ?? []) {
-        if (!reached.has(target)) {
-          reached.add(target)
-          pending.push(target)
-        }
-      }
-    }
-    if (reached.size !== workflowAgents.length)
-      return 'Connect every specialist to the question / start box. One source can connect to multiple specialists.'
     return ''
   })()
   const workflowReady =
     diagramLoaded &&
     diagramSyncState === 'saved' &&
-    hasValidRoot &&
     !graphError &&
     workflowAgents.every(isReady)
 
@@ -1414,16 +1385,9 @@ function WorkflowPage ({
         if (cancelled) return
 
         if (saved.updated_at) {
-          const validIds = saved.node_ids.filter(id => agentById.has(id))
-          const validQuestionIds = validIds.filter(
-            id => agentById.get(id)?.node_type === 'question'
-          )
-          const retainedIds =
-            validQuestionIds.length > 1
-              ? validIds
-                  .filter(id => agentById.get(id)?.node_type !== 'question')
-                  .concat(validQuestionIds.slice(0, 1))
-              : validIds
+          const retainedIds = saved.node_ids
+            .filter(id => agentById.has(id))
+            .slice(0, 12)
           const retainedSet = new Set(retainedIds)
           applyDiagram({
             node_ids: retainedIds,
@@ -1438,23 +1402,13 @@ function WorkflowPage ({
             connections: saved.connections.filter(
               edge =>
                 retainedSet.has(edge.source_id) &&
-                retainedSet.has(edge.target_id) &&
-                agentById.get(edge.target_id)?.node_type !== 'question'
+                retainedSet.has(edge.target_id)
             )
           })
         } else {
-          const legacyIds = workflowIds
+          const retainedIds = workflowIds
             .filter(id => agentById.has(id))
             .slice(0, 12)
-          const questionIds = legacyIds.filter(
-            id => agentById.get(id)?.node_type === 'question'
-          )
-          const retainedIds =
-            questionIds.length > 1
-              ? legacyIds
-                  .filter(id => agentById.get(id)?.node_type !== 'question')
-                  .concat(questionIds.slice(0, 1))
-              : legacyIds
           const retainedSet = new Set(retainedIds)
           const legacyDiagram: WorkflowDiagramUpdate = {
             node_ids: retainedIds,
@@ -1469,8 +1423,7 @@ function WorkflowPage ({
             connections: workflowConnections.filter(
               edge =>
                 retainedSet.has(edge.source_id) &&
-                retainedSet.has(edge.target_id) &&
-                agentById.get(edge.target_id)?.node_type !== 'question'
+                retainedSet.has(edge.target_id)
             )
           }
           if (
@@ -1621,9 +1574,8 @@ function WorkflowPage ({
       activeNodeResize.current = null
   }
 
-  const openNew = (type: 'question' | 'specialist' = 'question') => {
+  const openNew = () => {
     setEditingId(null)
-    setNodeType(type)
     setName('')
     setRole('')
     setDescription('')
@@ -1634,7 +1586,7 @@ function WorkflowPage ({
         ''
     )
     setModelId('')
-    setUserQuestion('')
+    setQuery('')
     setSystemPrompt('')
     setWebResearchEnabled(true)
     setMaxResearchSearches(2)
@@ -1645,14 +1597,13 @@ function WorkflowPage ({
   }
   const openEdit = (agent: Agent) => {
     setEditingId(agent.id)
-    setNodeType(agent.node_type ?? 'specialist')
     setName(agent.name)
     setRole(agent.role)
     setDescription(agent.description)
     const [prefix, ...parts] = agent.model.split('/')
     setProviderType(prefix)
     setModelId(parts.join('/'))
-    setUserQuestion(agent.user_question ?? '')
+    setQuery(agent.query ?? '')
     setSystemPrompt(agent.system_prompt)
     setWebResearchEnabled(agent.web_research_enabled ?? true)
     setMaxResearchSearches(agent.max_research_searches ?? 2)
@@ -1685,23 +1636,9 @@ function WorkflowPage ({
     }
     if (workflowIds.includes(agentId)) return
     if (workflowIds.length >= 12) {
-      setCanvasError(
-        'A workflow can contain at most 12 boxes, including its question/start box.'
-      )
+      setCanvasError('A workflow can contain at most 12 agent boxes.')
       return
     }
-    if (agent.node_type === 'question') {
-      const existingQuestion = workflowIds
-        .map(id => agentById.get(id))
-        .find(item => item?.node_type === 'question')
-      if (existingQuestion) {
-        setCanvasError('A workflow can have only one question node.')
-        return
-      }
-      setWorkflowIds([agentId, ...workflowIds])
-      return
-    }
-    // Specialists are added unconnected; the user draws every arrow manually.
     setWorkflowIds([...workflowIds, agentId])
   }
 
@@ -1728,12 +1665,6 @@ function WorkflowPage ({
       !workflowIds.includes(targetId)
     )
       return
-    if (target.node_type === 'question') {
-      setCanvasError(
-        'The question / start box cannot receive an incoming arrow.'
-      )
-      return
-    }
     if (
       workflowConnections.some(
         edge => edge.source_id === sourceId && edge.target_id === targetId
@@ -1908,9 +1839,10 @@ function WorkflowPage ({
     setCreating(true)
     setError('')
     try {
-      const normalizedModelId = modelId.trim().replace(/^\/+|\/+$/g, '')
+      const normalizedModelId = modelId.trim().replace(/^\\/+|\\/+$/g, '')
       if (!providerType) throw new Error('Select a provider.')
       if (!normalizedModelId) throw new Error('Enter a model ID.')
+      if (query.trim().length < 2) throw new Error('Enter a query for this agent box.')
       if (!Number.isInteger(maxTokens) || maxTokens < 128 || maxTokens > 4096) {
         throw new Error('Maximum output tokens must be an integer from 128 to 4096.')
       }
@@ -1923,22 +1855,8 @@ function WorkflowPage ({
           'Enter only the model ID, without repeating the provider prefix.'
         )
       }
-      if (nodeType === 'question' && userQuestion.trim().length < 2) {
-        throw new Error('Enter the user question for the starting node.')
-      }
-      const currentHasQuestion = workflowIds.some(
-        id => agentById.get(id)?.node_type === 'question'
-      )
-      const addingWillIncreaseWorkflow =
-        nodeType === 'specialist' || !currentHasQuestion
-      if (
-        !editingId &&
-        addingWillIncreaseWorkflow &&
-        workflowIds.length >= 12
-      ) {
-        throw new Error(
-          'A workflow can contain at most 12 boxes, including its question/start box.'
-        )
+      if (!editingId && workflowIds.length >= 12) {
+        throw new Error('A workflow can contain at most 12 agent boxes.')
       }
       const model = providerType + '/' + normalizedModelId
       const existingAgent = editingId ? agentById.get(editingId) : undefined
@@ -1946,15 +1864,13 @@ function WorkflowPage ({
         name,
         role,
         description,
+        query: query.trim(),
         model,
         system_prompt: systemPrompt,
         max_tokens: maxTokens,
-        node_type: nodeType,
-        user_question: nodeType === 'question' ? userQuestion.trim() : null,
         web_research_enabled: webResearchEnabled,
         max_research_searches: maxResearchSearches,
-        research_instructions:
-          nodeType === 'question' ? researchInstructions.trim() : '',
+        research_instructions: researchInstructions.trim(),
         enabled: existingAgent?.enabled ?? true
       }
       const saved = editingId
@@ -1963,28 +1879,9 @@ function WorkflowPage ({
       closeForm()
       await onChanged()
       if (!editingId) {
-        if (nodeType === 'question') {
-          const previousQuestion = workflowAgents.find(
-            agent => agent.node_type === 'question'
-          )
-          if (previousQuestion) {
-            setWorkflowConnections(current =>
-              current.filter(
-                edge =>
-                  edge.source_id !== previousQuestion.id &&
-                  edge.target_id !== previousQuestion.id
-              )
-            )
-          }
-          setWorkflowIds(current => [
-            saved.id,
-            ...current.filter(id => agentById.get(id)?.node_type !== 'question')
-          ])
-        } else {
-          setWorkflowIds(current =>
-            current.includes(saved.id) ? current : [...current, saved.id]
-          )
-        }
+        setWorkflowIds(current =>
+          current.includes(saved.id) ? current : [...current, saved.id]
+        )
       }
       const selectedProvider = providers.find(
         item => item.provider_type === providerType
@@ -2001,28 +1898,10 @@ function WorkflowPage ({
       }
     } catch (issue) {
       setError(
-        issue instanceof Error ? issue.message : 'Could not save the agent.'
+        issue instanceof Error ? issue.message : 'Could not save this agent box.'
       )
     } finally {
       setCreating(false)
-    }
-  }
-
-  const submitProviderKey = async (event: FormEvent) => {
-    event.preventDefault()
-    if (!keyDialogProvider || !providerKey.trim()) return
-    setSavingProviderKey(true)
-    setProviderKeyError('')
-    try {
-      await onSaveKey(keyDialogProvider.id, providerKey.trim())
-      setKeyDialogProvider(null)
-      setProviderKey('')
-    } catch (issue) {
-      setProviderKeyError(
-        issue instanceof Error ? issue.message : 'Could not save API key.'
-      )
-    } finally {
-      setSavingProviderKey(false)
     }
   }
 
@@ -2032,10 +1911,6 @@ function WorkflowPage ({
       setCanvasError(
         'Wait until the diagram has finished saving to the database before running it.'
       )
-      return
-    }
-    if (!hasValidRoot) {
-      setCanvasError('Add one valid question / start box to the diagram.')
       return
     }
     if (graphError) {
