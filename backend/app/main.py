@@ -448,6 +448,23 @@ async def delete_agent(agent_id: str, session: AsyncSession = Depends(get_sessio
             if edge.get("source_id") != agent_id and edge.get("target_id") != agent_id
         ]
         diagram.updated_at = datetime.now(timezone.utc)
+    grants = list((await session.scalars(
+        select(AgentIntegrationAccess).where(
+            AgentIntegrationAccess.agent_id == agent_id
+        )
+    )).all())
+    for grant in grants:
+        await session.delete(grant)
+    pending_actions = list((await session.scalars(
+        select(AgentToolAction).where(
+            AgentToolAction.agent_id == agent_id,
+            AgentToolAction.status == "pending_approval",
+        )
+    )).all())
+    for action in pending_actions:
+        action.status = "revoked"
+        action.error = "Agent was deleted before this action was approved."
+        action.completed_at = datetime.now(timezone.utc)
     await session.delete(agent)
     await session.commit()
     return Response(status_code=204)
@@ -620,6 +637,16 @@ async def delete_integration(
     )).all())
     for access in accesses:
         await session.delete(access)
+    pending_actions = list((await session.scalars(
+        select(AgentToolAction).where(
+            AgentToolAction.integration_id == integration_id,
+            AgentToolAction.status == "pending_approval",
+        )
+    )).all())
+    for action in pending_actions:
+        action.status = "revoked"
+        action.error = "Integration was deleted before this action was approved."
+        action.completed_at = datetime.now(timezone.utc)
     await session.delete(integration)
     await session.commit()
     return Response(status_code=204)
@@ -728,6 +755,14 @@ async def decide_tool_action(
         await session.refresh(action)
         return action
 
+    async def revoke_pending_action(reason: str):
+        action.status = "revoked"
+        action.error = reason[:1000]
+        action.completed_at = datetime.now(timezone.utc)
+        await session.commit()
+        await session.refresh(action)
+        return action
+
     integration = await session.get(IntegrationConnection, action.integration_id)
     access = await session.scalar(
         select(AgentIntegrationAccess).where(
@@ -736,11 +771,11 @@ async def decide_tool_action(
         )
     )
     if integration is None or not integration.enabled:
-        raise HTTPException(status_code=409, detail="The integration is no longer enabled.")
+        return await revoke_pending_action("Integration is no longer enabled.")
     if access is None or not access.enabled or not access.allow_write:
-        raise HTTPException(status_code=403, detail="The agent no longer has write access to this integration.")
+        return await revoke_pending_action("The agent's write access has been revoked.")
     if not access.require_approval:
-        raise HTTPException(status_code=409, detail="This action's approval policy has changed. Re-run the agent task.")
+        return await revoke_pending_action("The integration approval policy changed after this action was requested.")
 
     operation = next(
         (
@@ -752,10 +787,10 @@ async def decide_tool_action(
         None,
     )
     if operation is None:
-        raise HTTPException(status_code=409, detail="The API operation has changed since this action was requested.")
+        return await revoke_pending_action("The API operation changed after this action was requested.")
     allowed = set(access.allowed_operations or [])
     if "*" not in allowed and action.operation_id not in allowed:
-        raise HTTPException(status_code=403, detail="This operation is no longer authorized for the agent.")
+        return await revoke_pending_action("This operation is no longer authorized for the agent.")
 
     try:
         credential = decrypt_secret(integration.credential_encrypted)
@@ -766,8 +801,11 @@ async def decide_tool_action(
             credential,
         )
         import json
-        action.result = json.dumps(result, ensure_ascii=False)[:48_000]
-        action.status = "executed"
+        action.result = json.dumps(result, ensure_ascii=False, default=str)[:48_000]
+        status_code = int(result.get("status_code", 0) or 0)
+        action.status = "executed" if 200 <= status_code < 400 else "failed"
+        if action.status == "failed":
+            action.error = f"External API returned HTTP {status_code}."
     except Exception as exc:
         action.error = str(exc)[:1000]
         action.status = "failed"
