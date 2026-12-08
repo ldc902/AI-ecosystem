@@ -197,7 +197,7 @@ def mcp_write_matches_task(query: str, operation: dict[str, Any]) -> bool:
 
     action_groups = {
         "create": {"create", "make", "build", "develop", "implement", "design", "prototype", "generate", "produce", "draft", "compose", "render", "illustrate", "write"},
-        "send": {"send", "email", "transmit", "deliver", "submit"},
+        "send": {"send", "transmit", "deliver", "submit"},
         "modify": {"update", "edit", "modify", "change", "revise"},
         "delete": {"delete", "remove", "destroy", "revoke"},
         "publish": {"publish", "deploy", "release", "launch", "post"},
@@ -227,6 +227,8 @@ def mcp_write_matches_task(query: str, operation: dict[str, Any]) -> bool:
         group for group, verbs in action_groups.items()
         if task_words_for_action.intersection(verbs)
     }
+    if is_email_imperative:
+        task_actions.add("send")
     tool_actions = {
         group for group, verbs in action_groups.items()
         if tool_words_for_action.intersection(verbs)
