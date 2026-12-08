@@ -838,7 +838,7 @@ input::placeholder, textarea::placeholder { color: #586881; }
 }
 
 
-/* Either side of every agent box can start or receive an arrow. */
+/* Left ports are input-only drop targets; right ports start outgoing arrows only. */
 .workflow-connection-port {
   position: absolute;
   top: 159px;
@@ -856,8 +856,8 @@ input::placeholder, textarea::placeholder { color: #586881; }
   touch-action: none;
   user-select: none;
 }
-.workflow-port-input { left: -11px; }
-.workflow-port-output { right: -11px; }
+.workflow-port-input { left: -11px; cursor: copy; }
+.workflow-port-output { right: -11px; cursor: crosshair; }
 .workflow-connection-port span {
   width: 7px;
   height: 7px;
