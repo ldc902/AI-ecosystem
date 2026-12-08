@@ -496,6 +496,8 @@ class IntegrationOut(BaseModel):
     registry_version: str | None = None
     connection_status: str = "connected"
     auth_type: str
+    credential_header: str = "Authorization"
+    credential_prefix: str = "Bearer "
     allow_private_network: bool
     enabled: bool
     has_credential: bool

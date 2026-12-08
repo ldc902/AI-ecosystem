@@ -928,6 +928,8 @@ def integration_output(
         registry_version=integration.registry_version,
         connection_status=integration.connection_status,
         auth_type=integration.auth_type,
+        credential_header=integration.credential_header,
+        credential_prefix=integration.credential_prefix,
         allow_private_network=integration.allow_private_network,
         enabled=integration.enabled,
         has_credential=bool(integration.credential_encrypted),
@@ -1025,9 +1027,17 @@ async def reconnect_integration_credential(
         integration.credential_encrypted = encrypt_secret(payload.credential)
     except RuntimeError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
+    if not re.fullmatch(r"[A-Za-z0-9-]{1,100}", payload.credential_header):
+        raise HTTPException(status_code=422, detail="The credential header name is invalid.")
     integration.auth_type = payload.auth_type
     integration.credential_header = payload.credential_header
     integration.credential_prefix = payload.credential_prefix
+    if integration.connector_type == "mcp":
+        remote_config = dict(integration.remote_config or {})
+        headers = dict(remote_config.get("headers") or {})
+        headers[payload.credential_header] = payload.credential_prefix + payload.credential
+        remote_config["headers"] = headers
+        integration.remote_config = remote_config
     integration.connection_status = "connected"
     integration.enabled = True
     integration.last_connected_at = datetime.now(timezone.utc)

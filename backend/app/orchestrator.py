@@ -279,7 +279,7 @@ class AgentOrchestrator:
 
         # Stop explicit GitHub write requests before any agent/model turn when OAuth is missing.
         # An explicitly requested public read may still run as a deterministic, anonymous pre-check.
-        if not github_remote_write_enabled:
+        if not github_remote_write_enabled and resume_run_id is None:
             original_user_text = "\n".join(
                 part for part in (
                     str(run.prompt or ""),
@@ -3665,6 +3665,24 @@ class AgentOrchestrator:
                                                                     await session.flush()
                                                                     result["saved_assets"] = saved_assets
                                                             is_error = bool(result.get("isError"))
+                                                            if is_error and any(
+                                                                marker in json.dumps(result, ensure_ascii=False).lower()
+                                                                for marker in ("401", "unauthorized", "authentication required")
+                                                            ):
+                                                                action.status = "waiting_for_auth"
+                                                                action.error = "The connected MCP service requires authentication."
+                                                                action.completed_at = None
+                                                                await notify_service_auth_required("integration:" + integration.id,
+                                                                    "Reconnect " + integration.name,
+                                                                    integration.name + " needs updated credentials. Reconnect it from Autonomous tools; this workflow will continue automatically.",
+                                                                    "/?tab=integrations")
+                                                                raise ServiceAuthPause(
+                                                                    "integration:" + integration.id,
+                                                                    "Reconnect " + integration.name,
+                                                                    integration.name + " needs updated credentials. Reconnect it from Autonomous tools; this workflow will continue automatically.",
+                                                                    "/?tab=integrations",
+                                                                    build_pause_state(calls[call_index:]),
+                                                                )
                                                             action.status = "failed" if is_error else "executed"
                                                             action.result = json.dumps(
                                                                 result, ensure_ascii=False, default=str

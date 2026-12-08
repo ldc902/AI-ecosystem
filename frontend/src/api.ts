@@ -29,6 +29,8 @@ export type IntegrationConnection = {
   registry_version: string | null;
   connection_status: string;
   auth_type: "none" | "bearer" | "api_key";
+  credential_header: string;
+  credential_prefix: string;
   allow_private_network: boolean;
   enabled: boolean;
   has_credential: boolean;
