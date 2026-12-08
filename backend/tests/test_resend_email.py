@@ -98,7 +98,7 @@ def test_send_email_uses_verified_sender_and_idempotency_key(monkeypatch):
         "text": "The requested project is ready.",
         "html": "<p>The requested project is ready.</p>",
     }
-    assert result["status"] == "sent"
+    assert result["status"] == "accepted"
     assert result["id"] == "email_12345"
     assert result["from"] == "AI Ecosystem <agents@example.com>"
 
@@ -170,7 +170,11 @@ def test_invalid_email_request_is_rejected_before_network(kwargs, monkeypatch):
 def test_resend_error_redacts_authorization_secret():
     from app.resend_email import _safe_error
 
-    message = _safe_error("Authorization: Bearer another-private-token", "resend-secret")
+    message = _safe_error(
+        "Authorization: Bearer another-private-token; leaked key re_abcdefghijklmnopqrstuvwx",
+        "resend-secret",
+    )
     assert "another-private-token" not in message
+    assert "re_abcdefghijklmnopqrstuvwx" not in message
     assert "resend-secret" not in message
     assert "[REDACTED]" in message
