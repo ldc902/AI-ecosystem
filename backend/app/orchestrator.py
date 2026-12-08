@@ -492,7 +492,7 @@ class AgentOrchestrator:
                                                     credential,
                                                 )
                                                 status_code = int(result.get("status_code", 0) or 0)
-                                                action.status = "executed" if 200 <= status_code < 400 else "failed"
+                                                action.status = "executed" if 200 <= status_code < 300 else "failed"
                                                 action.result = json.dumps(
                                                     result, ensure_ascii=False, default=str
                                                 )[:48_000]
