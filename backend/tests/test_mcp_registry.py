@@ -359,6 +359,10 @@ def test_mcp_tool_catalog_and_task_intent_gate():
     }
     assert mcp_write_matches_task("Create an image of a red bicycle.", image_operation)
     assert not mcp_write_matches_task("Create an image of a red bicycle.", unrelated_operation)
+    assert not mcp_tool_is_read_only({
+        "name": "create_image",
+        "annotations": {"readOnlyHint": True},
+    })
 
 
 
@@ -420,3 +424,62 @@ def test_modern_mcp_tool_call_includes_required_headers_and_schema_parameters(mo
     assert headers["Mcp-Name"] == "send_email"
     assert headers["Mcp-Param-Region"] == "eu-west-1"
     assert result["content"][0]["text"] == "sent"
+
+
+
+def test_registry_search_splits_multi_capability_queries_and_ranks_matching_names(monkeypatch):
+    requested_terms = []
+
+    class FakeResponse:
+        def __init__(self, records):
+            self.records = records
+            self.status_code = 200
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        async def aiter_bytes(self):
+            yield json.dumps({"servers": self.records}).encode()
+
+    class FakeClient:
+        def __init__(self, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        def stream(self, method, url, params=None, headers=None):
+            term = params["search"]
+            requested_terms.append(term)
+            if term == "image":
+                return FakeResponse([
+                    _registry_record(name="com.example/image-tools"),
+                    _registry_record(name="com.example/image-video-suite"),
+                ])
+            if term == "video":
+                return FakeResponse([
+                    _registry_record(name="com.example/video-tools"),
+                    _registry_record(name="com.example/image-video-suite"),
+                ])
+            raise AssertionError("Unexpected search term: " + term)
+
+    async def allow_destination(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr(mcp_registry.httpx, "AsyncClient", FakeClient)
+    monkeypatch.setattr(mcp_registry, "_assert_safe_destination", allow_destination)
+
+    results = asyncio.run(mcp_registry.search_mcp_registry("create image and video", limit=5))
+
+    assert requested_terms == ["image", "video"]
+    assert [item["name"] for item in results] == [
+        "com.example/image-video-suite",
+        "com.example/image-tools",
+        "com.example/video-tools",
+    ]
