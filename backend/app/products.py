@@ -94,3 +94,28 @@ def build_product_archive(name: str, files: dict[str, str]) -> bytes:
         for path, content in sorted(safe_files.items()):
             archive.writestr(path, content)
     return buffer.getvalue()
+
+
+
+def product_check_matches_task(query: str) -> bool:
+    """Require an explicit software task before spending sandbox resources."""
+    task = " ".join(str(query or "").lower().split())
+    if not task:
+        return False
+    if re.search(
+        r"\b(don't|do not|never|without|avoid)\b.{0,80}\b(build|test|check|run|compile|execute|debug)\b",
+        task,
+    ):
+        return False
+    action_terms = {
+        "create", "build", "develop", "implement", "design", "write",
+        "test", "check", "validate", "verify", "run", "compile", "debug",
+        "execute", "prototype",
+    }
+    product_terms = {
+        "product", "project", "code", "app", "application", "website",
+        "webpage", "site", "game", "dashboard", "api", "script", "software",
+        "program", "prototype", "tool",
+    }
+    words = set(re.findall(r"[a-z0-9]+", task))
+    return bool(words.intersection(action_terms) and words.intersection(product_terms))
