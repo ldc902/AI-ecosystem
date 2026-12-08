@@ -277,7 +277,7 @@ class AgentOrchestrator:
                                     previous_queries=list(web_queries),
                                     web_evidence=list(web_evidence),
                                     context=context,
-                                    max_tokens=512,
+                                    max_tokens=min(512, agent.max_tokens),
                                 )
                             decision_rationale = " ".join(
                                 str(getattr(decision, "rationale", "") or "").split()
@@ -370,7 +370,7 @@ class AgentOrchestrator:
                         provider=provider_for(agent),
                         prompt=actual_prompt,
                         context=context,
-                        max_tokens=request.max_tokens,
+                        max_tokens=agent.max_tokens,
                         web_evidence=web_evidence or None,
                         web_search_status=web_search_status,
                     )
