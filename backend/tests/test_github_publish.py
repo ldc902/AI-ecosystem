@@ -104,7 +104,7 @@ def test_publish_product_creates_one_commit_on_a_new_branch(monkeypatch):
 
     assert result["repository"] == "acme/widget"
     assert result["default_branch"] == "main"
-    assert result["branch"] == "ai-ecosystem/widget-run123456"
+    assert result["branch"] == "ai-ecosystem/widget-run12345"
     assert result["commit_sha"] == COMMIT_SHA
     assert result["file_count"] == 2
     assert result["status"] == "published"
