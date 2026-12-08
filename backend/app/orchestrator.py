@@ -1205,7 +1205,7 @@ class AgentOrchestrator:
                                 "First locate an existing matching workspace product with list_workspace_products, and publish only its actual source files; never invent changes or create an empty commit. "
                                 "This tool remains available when GitHub is not connected; in that case it creates a workspace notification prompting the owner to sign in. "
                                 "Returns the commit URL and a compare URL for review or opening a pull request. "
-                                "After sign-in, the encrypted OAuth session is used only with api.github.com. Retry the task after authorization."
+                                "After sign-in, the encrypted OAuth session is used only with api.github.com. The paused workflow resumes automatically; do not ask the user to submit the task again."
                             ),
                             "parameters": {
                                 "type": "object",
@@ -1785,7 +1785,7 @@ class AgentOrchestrator:
                         await notify_service_auth_required(
                             "github",
                             "Sign in to GitHub",
-                            "This task explicitly requests a change to a GitHub repository. Sign in using this notification, then retry the task. Public repository inspection remains available without signing in.",
+                            "This task explicitly requests a change to a GitHub repository. Sign in using this notification. The paused workflow resumes automatically after authorization. Public repository inspection remains available without signing in.",
                             "/api/v1/auth/github/start",
                         )
                     if github_read_matches_task(
@@ -1829,7 +1829,7 @@ class AgentOrchestrator:
                                         "GitHub write capability",
                                         "No eligible saved workspace GitHub write credential is enabled. An in-app "
                                         "Sign in to GitHub notification has been created for this task. Direct the "
-                                        "user to click its Sign in to GitHub button, then retry after authorization. "
+                                        "user to click its Sign in to GitHub button. The original workflow will continue automatically after authorization. "
                                         "Do not ask the user to paste a PAT or claim that a commit was made. "
                                         "The public read above succeeded anonymously.",
                                     ))
