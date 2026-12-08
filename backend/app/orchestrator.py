@@ -21,8 +21,10 @@ from app.tooling import (
 )
 from app.media_assets import extract_mcp_media_assets, download_mcp_media_assets
 from app.products import (
-    validate_product_description, validate_product_files, validate_product_name,
+    product_check_matches_task, validate_product_description,
+    validate_product_files, validate_product_name,
 )
+from app.sandbox import run_product_sandbox
 from app.mcp_registry import (
     call_mcp_tool, get_mcp_registry_server, initialize_mcp_server,
     resolve_remote_configuration, search_mcp_registry,
@@ -599,6 +601,38 @@ class AgentOrchestrator:
                             },
                         },
                     },
+                    {
+                        "type": "function",
+                        "function": {
+                            "name": "run_workspace_product_check",
+                            "description": (
+                                "Build, compile, test, or run a saved product using a separate network-disabled sandbox. "
+                                "Supported actions are python_compile, python_tests, python_run, node_check, node_run, and npm_build. "
+                                "No arbitrary shell commands, package downloads, network access, or host files are available. "
+                                "Use this after creating a project when the current query asks you to build, test, or verify it. "
+                                "A passed result is required before claiming that the corresponding check passed."
+                            ),
+                            "parameters": {
+                                "type": "object",
+                                "properties": {
+                                    "product_id": {"type": "string"},
+                                    "action": {
+                                        "type": "string",
+                                        "enum": [
+                                            "python_compile", "python_tests", "python_run",
+                                            "node_check", "node_run", "npm_build",
+                                        ],
+                                    },
+                                    "path": {
+                                        "type": "string",
+                                        "description": "Required for python_run, node_check, and node_run; relative path of the script.",
+                                    },
+                                },
+                                "required": ["product_id", "action"],
+                                "additionalProperties": False,
+                            },
+                        },
+                    },
                 ]
                 available_tools.extend([discover_definition, connect_definition, *product_tools])
 
@@ -853,6 +887,84 @@ class AgentOrchestrator:
                                             research_notes.append(
                                                 f"Listed {len(assets)} shared {media_type} media asset(s)."
                                             )
+                                        elif tool_name == "run_workspace_product_check":
+                                            product_id = str(arguments.get("product_id") or "")
+                                            check_action = str(arguments.get("action") or "")
+                                            entry_path = arguments.get("path")
+                                            task_for_check = str(run.prompt or "") + "\n" + actual_prompt
+                                            if not product_check_matches_task(task_for_check):
+                                                tool_result = {
+                                                    "blocked": True,
+                                                    "message": (
+                                                        "The current query does not explicitly ask to build, test, run, or verify a software product. "
+                                                        "No code was executed."
+                                                    ),
+                                                }
+                                                await record_product_action(
+                                                    tool_name,
+                                                    check_action or "product_check",
+                                                    {
+                                                        "product_id": product_id,
+                                                        "action": check_action,
+                                                        "path": entry_path,
+                                                    },
+                                                    "blocked",
+                                                    json.dumps(tool_result, ensure_ascii=False),
+                                                    "Product check was not requested by the workflow query.",
+                                                )
+                                            else:
+                                                product = await session.get(WorkspaceProduct, product_id)
+                                                if product is None:
+                                                    raise ValueError("Workspace product was not found.")
+                                                product_files = validate_product_files(product.files or {})
+                                                try:
+                                                    check_result = await run_product_sandbox(
+                                                        product_files,
+                                                        check_action,
+                                                        str(entry_path) if entry_path is not None else None,
+                                                    )
+                                                except Exception as check_error:
+                                                    check_result = {
+                                                        "status": "unavailable",
+                                                        "exit_code": None,
+                                                        "stdout": "",
+                                                        "stderr": str(check_error)[:1000],
+                                                        "duration_ms": 0,
+                                                        "action": check_action,
+                                                    }
+                                                tool_result = {
+                                                    "product_id": product.id,
+                                                    "product_name": product.name,
+                                                    **check_result,
+                                                    "execution_environment": (
+                                                        "separate network-disabled container; "
+                                                        "no host filesystem, secrets, or external network access"
+                                                    ),
+                                                }
+                                                action_status = (
+                                                    "executed"
+                                                    if check_result.get("status") == "passed"
+                                                    else "failed"
+                                                )
+                                                await record_product_action(
+                                                    tool_name,
+                                                    check_action,
+                                                    {
+                                                        "product_id": product.id,
+                                                        "action": check_action,
+                                                        "path": entry_path,
+                                                    },
+                                                    action_status,
+                                                    json.dumps(tool_result, ensure_ascii=False, default=str),
+                                                    (
+                                                        str(check_result.get("stderr") or "")[:1000]
+                                                        if action_status == "failed" else None
+                                                    ),
+                                                )
+                                                research_notes.append(
+                                                    f"Sandbox {check_action} for '{product.name}' returned "
+                                                    f"{check_result.get('status')}."
+                                                )
                                         elif tool_name == "read_workspace_product_file":
                                             product_id = str(arguments.get("product_id") or "")
                                             file_path = str(arguments.get("path") or "")
