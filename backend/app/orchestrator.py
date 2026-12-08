@@ -1416,11 +1416,26 @@ class AgentOrchestrator:
                     original_user_text,
                     re.IGNORECASE,
                 )
+                github_write_requested = False
                 if github_url_match:
                     repository_name = (
                         github_url_match.group(2).removesuffix(".git").rstrip(".,;:!?)]}")
                     )
                     public_repository = github_url_match.group(1) + "/" + repository_name
+                    github_write_requested = any(
+                        github_write_matches_task(original_user_text, operation)
+                        for operation in (
+                            "clone_repository", "pull", "create_branch", "push",
+                            "create_pull_request", "submit_review", "merge_pull_request",
+                        )
+                    )
+                    if github_write_requested and not github_remote_write_enabled:
+                        await notify_service_auth_required(
+                            "github",
+                            "Sign in to GitHub",
+                            "This task explicitly requests a change to a GitHub repository. Sign in using this notification, then retry the task. Public repository inspection remains available without signing in.",
+                            "/api/v1/auth/github/start",
+                        )
                     if github_read_matches_task(
                         original_user_text, "inspect_repository", public_repository
                     ):
@@ -1457,12 +1472,22 @@ class AgentOrchestrator:
                                 json.dumps(preflight_summary, ensure_ascii=False, default=str),
                             ))
                             if not github_remote_write_enabled:
-                                context.append((
-                                    "GitHub write capability",
-                                    "No eligible saved workspace GitHub write credential is enabled for this run. "
-                                    "The public read above succeeded anonymously. Do not claim the repository "
-                                    "inspection failed; do not attempt a remote write or ask for a PAT.",
-                                ))
+                                if github_write_requested:
+                                    context.append((
+                                        "GitHub write capability",
+                                        "No eligible saved workspace GitHub write credential is enabled. An in-app "
+                                        "Sign in to GitHub notification has been created for this task. Direct the "
+                                        "user to click its Sign in to GitHub button, then retry after authorization. "
+                                        "Do not ask the user to paste a PAT or claim that a commit was made. "
+                                        "The public read above succeeded anonymously.",
+                                    ))
+                                else:
+                                    context.append((
+                                        "GitHub write capability",
+                                        "No eligible saved workspace GitHub write credential is enabled for this run. "
+                                        "The public read above succeeded anonymously. Do not claim the repository "
+                                        "inspection failed; do not attempt a remote write or ask for a PAT.",
+                                    ))
                             await record_product_action(
                                 "github_repository_operation",
                                 "inspect_repository",
