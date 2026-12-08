@@ -2797,6 +2797,7 @@ function IntegrationsPage ({
   const [credentialPrefix, setCredentialPrefix] = useState('')
   const [allowPrivateNetwork, setAllowPrivateNetwork] = useState(false)
   const [openApiText, setOpenApiText] = useState('')
+  const [openApiUrl, setOpenApiUrl] = useState('')
   const [adding, setAdding] = useState(false)
   const [busyAction, setBusyAction] = useState('')
   const [busyAccess, setBusyAccess] = useState('')
@@ -2807,16 +2808,22 @@ function IntegrationsPage ({
     setAdding(true)
     setError('')
     try {
-      let openapi: Record<string, unknown>
-      try {
-        openapi = JSON.parse(openApiText)
-      } catch {
-        throw new Error('The OpenAPI document must be valid JSON.')
+      let openapi: Record<string, unknown> | undefined
+      if (!openApiUrl.trim()) {
+        try {
+          openapi = JSON.parse(openApiText)
+        } catch {
+          throw new Error('Provide a valid OpenAPI JSON document or a hosted OpenAPI URL.')
+        }
+      }
+      if (openApiUrl.trim() && openApiText.trim()) {
+        throw new Error('Use either an OpenAPI URL or pasted JSON, not both.')
       }
       await api.createIntegration({
         name,
         base_url: baseUrl,
         openapi_spec: openapi,
+        openapi_url: openApiUrl.trim() || undefined,
         auth_type: authType,
         credential: credential.trim() || undefined,
         credential_header: credentialHeader.trim() || 'X-API-Key',
@@ -2827,6 +2834,7 @@ function IntegrationsPage ({
       setBaseUrl('')
       setCredential('')
       setOpenApiText('')
+      setOpenApiUrl('')
       setAllowPrivateNetwork(false)
       await onRefresh()
     } catch (issue) {
@@ -2950,16 +2958,28 @@ function IntegrationsPage ({
               <small>Only enable this for trusted internal services. It permits HTTP and non-public network addresses.</small>
             </div>
             <div className='span-two'>
+              <label className='field-label'>Hosted OpenAPI 3.x JSON URL (optional)</label>
+              <input
+                type='url'
+                value={openApiUrl}
+                onChange={event => setOpenApiUrl(event.target.value)}
+                placeholder='https://api.example.com/openapi.json'
+              />
+              <small>The backend fetches and validates the document. The URL must be publicly accessible over HTTPS unless private-network access is enabled. Redirects are not followed.</small>
+            </div>
+            <div className='span-two integration-spec-divider'>
+              <span>OR PASTE THE OPENAPI JSON DOCUMENT</span>
+            </div>
+            <div className='span-two'>
               <label className='field-label'>OpenAPI 3.x document (JSON)</label>
               <textarea
-                required
                 rows={12}
                 value={openApiText}
                 onChange={event => setOpenApiText(event.target.value)}
                 placeholder={'Paste the service OpenAPI JSON here. Example:\n{\n  "openapi": "3.0.3",\n  "info": { "title": "Example API", "version": "1.0.0" },\n  "paths": { "/items": { "get": { "operationId": "listItems", "summary": "List items" } } }\n}'}
                 spellCheck={false}
               />
-              <small>Up to 200 operations per integration. Supported methods: GET, POST, PUT, PATCH, DELETE. API write operations can be configured to require approval.</small>
+              <small>Provide a URL or paste the JSON, not both. Up to 200 operations are supported: GET, POST, PUT, PATCH, DELETE. Write operations are approval-gated by default.</small>
             </div>
           </div>
           {error && <div className='inline-error'>{error}</div>}
