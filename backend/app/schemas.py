@@ -545,3 +545,21 @@ class ToolActionOut(BaseModel):
 class ToolActionDecision(BaseModel):
     approved: bool
     note: str = Field(default="", max_length=1000)
+
+
+
+class WorkspaceProductSummaryOut(BaseModel):
+    id: str
+    name: str
+    description: str
+    file_count: int
+    file_paths: list[str]
+    created_by_agent_id: str | None
+    created_by_agent_name: str
+    run_id: str | None
+    created_at: datetime
+    updated_at: datetime
+
+
+class WorkspaceProductDetailOut(WorkspaceProductSummaryOut):
+    files: dict[str, str]
