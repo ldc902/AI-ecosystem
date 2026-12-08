@@ -1,0 +1,84 @@
+import io
+import re
+import zipfile
+from typing import Any
+
+
+MAX_PRODUCT_FILES = 100
+MAX_PRODUCT_FILE_BYTES = 300_000
+MAX_PRODUCT_TOTAL_BYTES = 3_000_000
+MAX_PRODUCT_NAME = 160
+MAX_PRODUCT_DESCRIPTION = 2_000
+
+
+def validate_product_files(files: Any) -> dict[str, str]:
+    """Validate a bounded source tree before it is stored or packaged."""
+    if not isinstance(files, dict):
+        raise ValueError("Product files must be a JSON object mapping relative paths to text content.")
+    if not files:
+        raise ValueError("A product must contain at least one file.")
+    if len(files) > MAX_PRODUCT_FILES:
+        raise ValueError(f"A product can contain at most {MAX_PRODUCT_FILES} files.")
+
+    result: dict[str, str] = {}
+    total_bytes = 0
+    for raw_path, raw_content in files.items():
+        if not isinstance(raw_path, str) or not isinstance(raw_content, str):
+            raise ValueError("Every product file must have a string path and string content.")
+        path = raw_path.strip()
+        if not path or len(path) > 240 or "\x00" in path or "\\" in path:
+            raise ValueError("Product file paths must be safe relative POSIX paths.")
+        if path.startswith("/") or path.startswith("~"):
+            raise ValueError("Absolute paths are not allowed in a product.")
+        parts = path.split("/")
+        if any(part in {"", ".", ".."} for part in parts):
+            raise ValueError("Product paths cannot contain empty, '.' or '..' segments.")
+        if any(part.startswith(".") and part not in {".well-known"} for part in parts):
+            if parts[-1] == ".env" or parts[-1].startswith(".env."):
+                raise ValueError("Environment files and secrets must not be stored in a product bundle.")
+        lowered = path.lower()
+        basename = parts[-1].lower()
+        if basename in {"id_rsa", "id_ed25519", "credentials.json", "secrets.json"}:
+            raise ValueError("Private credentials and secret files are not allowed in product bundles.")
+        if basename.startswith(".env") or re.search(r"(?:^|[._-])(private[_-]?key|credentials?|secrets?)(?:[._-]|$)", basename):
+            raise ValueError("Private credentials and secret files are not allowed in product bundles.")
+        if lowered.endswith((".pem", ".key", ".p12", ".pfx", ".keystore")):
+            raise ValueError("Private key and certificate files are not allowed in product bundles.")
+
+        encoded = raw_content.encode("utf-8")
+        if len(encoded) > MAX_PRODUCT_FILE_BYTES:
+            raise ValueError(f"File '{path}' exceeds the {MAX_PRODUCT_FILE_BYTES}-byte limit.")
+        total_bytes += len(encoded)
+        if total_bytes > MAX_PRODUCT_TOTAL_BYTES:
+            raise ValueError(f"A product source bundle cannot exceed {MAX_PRODUCT_TOTAL_BYTES} bytes.")
+        if path in result:
+            raise ValueError(f"Duplicate product file path: {path}.")
+        result[path] = raw_content
+
+    return result
+
+
+def validate_product_name(value: str) -> str:
+    cleaned = " ".join(str(value or "").split())
+    if not cleaned or len(cleaned) > MAX_PRODUCT_NAME:
+        raise ValueError(f"Product names must contain 1 to {MAX_PRODUCT_NAME} characters.")
+    if any(ord(char) < 32 for char in cleaned):
+        raise ValueError("Product names cannot contain control characters.")
+    return cleaned
+
+
+def validate_product_description(value: str | None) -> str:
+    cleaned = str(value or "").strip()
+    if len(cleaned) > MAX_PRODUCT_DESCRIPTION:
+        raise ValueError(f"Product descriptions cannot exceed {MAX_PRODUCT_DESCRIPTION} characters.")
+    return cleaned
+
+
+def build_product_archive(name: str, files: dict[str, str]) -> bytes:
+    """Build an in-memory ZIP after applying the same path and size policy as storage."""
+    safe_files = validate_product_files(files)
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        for path, content in sorted(safe_files.items()):
+            archive.writestr(path, content)
+    return buffer.getvalue()
