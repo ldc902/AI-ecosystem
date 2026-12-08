@@ -108,9 +108,9 @@ def product_check_matches_task(query: str) -> bool:
     ):
         return False
     action_terms = {
-        "create", "build", "develop", "implement", "design", "write",
-        "test", "check", "validate", "verify", "run", "compile", "debug",
-        "execute", "prototype",
+        "create", "make", "build", "develop", "implement", "design",
+        "write", "generate", "produce", "test", "check", "validate", "verify",
+        "run", "compile", "debug", "execute", "prototype",
     }
     product_terms = {
         "product", "project", "code", "app", "application", "website",
