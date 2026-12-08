@@ -213,3 +213,54 @@ def test_web_search_status_without_sources_is_not_labelled_as_evidence():
     assert "## Web research status" in content
     assert "Web search was disabled for this run." in content
     assert "## Retrieved web evidence" not in content
+
+
+def test_tpm_limit_retries_once_with_a_smaller_completion_budget(monkeypatch):
+    calls = []
+
+    async def fake_acompletion(**kwargs):
+        calls.append(kwargs)
+        if len(calls) == 1:
+            raise RuntimeError(
+                "GroqException on tokens per minute (TPM): "
+                "Limit 8000, Requested 8339"
+            )
+        return SimpleNamespace(
+            choices=[
+                SimpleNamespace(message=SimpleNamespace(content="Shorter but complete answer"))
+            ]
+        )
+
+    monkeypatch.setattr("app.llm.acompletion", fake_acompletion)
+    agent = Agent(
+        id="agent-groq",
+        name="Researcher",
+        role="Evidence analyst",
+        description="Separates verified facts from assumptions.",
+        model="groq/openai/gpt-oss-120b",
+        system_prompt="You are a careful researcher.",
+    )
+    provider = ProviderRuntime(
+        provider_type="groq",
+        api_base="https://api.groq.com/openai/v1",
+        api_key="test-key",
+        enabled=True,
+    )
+
+    result = asyncio.run(
+        LLMService().complete(
+            agent=agent,
+            provider=provider,
+            prompt="Review these findings.",
+            max_tokens=1200,
+        )
+    )
+
+    assert result == "Shorter but complete answer"
+    assert len(calls) == 2
+    assert calls[0]["max_tokens"] == 1200
+    # 339 excess tokens plus a 160-token safety margin are subtracted.
+    assert calls[1]["max_tokens"] == 701
+    assert calls[0]["messages"] == calls[1]["messages"]
+    assert calls[0]["num_retries"] == calls[1]["num_retries"] == 0
+
