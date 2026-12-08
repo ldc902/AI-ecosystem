@@ -185,7 +185,7 @@ def mcp_write_matches_task(query: str, operation: dict[str, Any]) -> bool:
         "generate", "produce", "draft", "compose", "render", "illustrate", "send",
         "write", "upload", "publish", "deploy", "update", "edit", "delete",
         "remove", "submit", "share", "schedule", "book", "purchase", "buy", "pay",
-        "transfer", "commit", "add", "set", "post", "run", "execute",
+        "transfer", "commit", "push", "add", "set", "post", "run", "execute",
     }
     has_action_verb = any(
         re.search(r"\b" + re.escape(verb) + r"\b", task)
