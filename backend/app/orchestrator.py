@@ -19,7 +19,7 @@ from app.tooling import (
     build_agent_tool_catalog, execute_openapi_operation,
     mcp_tool_is_read_only, mcp_write_matches_task, validate_openapi_spec,
 )
-from app.media_assets import extract_mcp_media_assets
+from app.media_assets import extract_mcp_media_assets, download_mcp_media_assets
 from app.products import (
     validate_product_description, validate_product_files, validate_product_name,
 )
@@ -1048,6 +1048,8 @@ class AgentOrchestrator:
                                                             )
                                                             if not result.get("isError"):
                                                                 result, media_payloads = extract_mcp_media_assets(result)
+                                                                result, linked_media = await download_mcp_media_assets(result)
+                                                                media_payloads.extend(linked_media)
                                                                 saved_assets = []
                                                                 for media in media_payloads:
                                                                     asset = WorkspaceAsset(
