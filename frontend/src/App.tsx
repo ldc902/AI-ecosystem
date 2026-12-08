@@ -639,7 +639,7 @@ function WorkflowPage({ agents, providers, workflowIds, setWorkflowIds, onSaveKe
           <div><label className="field-label">Maximum output tokens</label><select value={maxTokens} onChange={event => setMaxTokens(Number(event.target.value))}><option value={512}>512</option><option value={1200}>1,200</option><option value={2048}>2,048</option><option value={4096}>4,096</option></select></div>
           <button type="button" className="button button-primary run-button" disabled={running || !workflowReady} onClick={() => void launchWorkflow()}>{running ? <><LoaderCircle className="spin" size={17} /> Running workflow…</> : <><Zap size={17} /> Run workflow <ArrowRight size={16} /></>}</button>
         </div>
-        <small className="privacy-note"><ShieldCheck size={13} /> Each box uses its own search setting and research budget.</small>
+        <small className="privacy-note"><ShieldCheck size={13} /> Each box has its own search budget. Retrieved sources travel with the answer-and-context handoff to downstream agents.</small>
       </section>
 
       <aside className="panel workflow-library">
