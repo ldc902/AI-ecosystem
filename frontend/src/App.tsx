@@ -42,7 +42,8 @@ import {
   Plug,
   Package,
   Download,
-  FileCode
+  FileCode,
+  Images
 } from 'lucide-react'
 import {
   api,
@@ -53,6 +54,7 @@ import {
   type ToolAction,
   type WorkspaceProductSummary,
   type WorkspaceProductDetail,
+  type WorkspaceAssetSummary,
   type Metrics,
   type Provider,
   type Run,
@@ -60,7 +62,7 @@ import {
   type WorkflowDiagramUpdate
 } from './api'
 
-type Tab = 'overview' | 'providers' | 'integrations' | 'products' | 'workflow' | 'runs'
+type Tab = 'overview' | 'providers' | 'integrations' | 'products' | 'assets' | 'workflow' | 'runs'
 type DiagramPosition = { x: number; y: number }
 const DIAGRAM_NODE_WIDTH = 360
 const DIAGRAM_NODE_ANCHOR_Y = 170
@@ -384,6 +386,7 @@ function App () {
   const [integrations, setIntegrations] = useState<IntegrationConnection[]>([])
   const [pendingToolActions, setPendingToolActions] = useState<ToolAction[]>([])
   const [products, setProducts] = useState<WorkspaceProductSummary[]>([])
+  const [assets, setAssets] = useState<WorkspaceAssetSummary[]>([])
   const [workflowIds, setWorkflowIds] = useState<string[]>(() => {
     try {
       const saved = JSON.parse(
@@ -413,12 +416,13 @@ function App () {
     else setLoading(true)
     setError('')
     try {
-      const [providerData, agentData, integrationData, pendingActions, productData, runData, metricData] = await Promise.all([
+      const [providerData, agentData, integrationData, pendingActions, productData, assetData, runData, metricData] = await Promise.all([
         api.providers(),
         api.agents(),
         api.integrations(),
         api.pendingToolActions(),
         api.products(),
+        api.assets(),
         api.runs(),
         api.metrics()
       ])
@@ -427,6 +431,7 @@ function App () {
       setIntegrations(integrationData)
       setPendingToolActions(pendingActions)
       setProducts(productData)
+      setAssets(assetData)
       setRuns(runData)
       setMetrics(metricData)
     } catch (loadError) {
@@ -530,6 +535,12 @@ function App () {
       label: 'Products',
       icon: Package,
       count: products.length
+    },
+    {
+      id: 'assets' as const,
+      label: 'Assets',
+      icon: Images,
+      count: assets.length
     },
     {
       id: 'workflow' as const,
@@ -734,6 +745,9 @@ function App () {
               )}
               {tab === 'products' && (
                 <ProductsPage products={products} onRefresh={() => load(true)} />
+              )}
+              {tab === 'assets' && (
+                <AssetsPage assets={assets} onRefresh={() => load(true)} />
               )}
               {tab === 'workflow' && (
                 <WorkflowPage
@@ -2996,6 +3010,134 @@ function buildSandboxedProductPreview (product: WorkspaceProductDetail) {
   else
     html = '<!doctype html><html><head>' + securityMeta + '</head><body>' + html + '</body></html>'
   return html
+}
+
+function AssetCard ({ asset }: { asset: WorkspaceAssetSummary }) {
+  const [expanded, setExpanded] = useState(false)
+  const [contentUrl, setContentUrl] = useState('')
+  const [loading, setLoading] = useState(false)
+  const [error, setError] = useState('')
+
+  useEffect(() => {
+    if (!expanded || !asset.has_binary) return
+    let active = true
+    let objectUrl = ''
+    setLoading(true)
+    setError('')
+    api.assetContent(asset.id)
+      .then(blob => {
+        if (!active) return
+        objectUrl = URL.createObjectURL(blob)
+        setContentUrl(objectUrl)
+      })
+      .catch(issue => {
+        if (active)
+          setError(issue instanceof Error ? issue.message : 'Could not load media content.')
+      })
+      .finally(() => {
+        if (active) setLoading(false)
+      })
+    return () => {
+      active = false
+      if (objectUrl) URL.revokeObjectURL(objectUrl)
+      setContentUrl('')
+    }
+  }, [expanded, asset.id, asset.has_binary])
+
+  const sizeLabel = asset.size_bytes < 1024 * 1024
+    ? Math.max(1, Math.round(asset.size_bytes / 1024)) + ' KB'
+    : (asset.size_bytes / (1024 * 1024)).toFixed(1) + ' MB'
+  const isImage = asset.mime_type.startsWith('image/')
+  const isVideo = asset.mime_type.startsWith('video/')
+  const isAudio = asset.mime_type.startsWith('audio/')
+
+  return (
+    <article className='panel media-asset-card'>
+      <div className='media-asset-heading'>
+        <div className='media-asset-icon'><Images size={18} /></div>
+        <div>
+          <strong>{asset.name}</strong>
+          <small>{asset.mime_type} · {sizeLabel}</small>
+        </div>
+      </div>
+      <div className='media-asset-meta'>
+        <span>{asset.agent_name}</span>
+        <span>{asset.integration_name}</span>
+        <span>{new Date(asset.created_at).toLocaleString()}</span>
+      </div>
+      <div className='media-asset-actions'>
+        <button
+          type='button'
+          className='button button-secondary button-small'
+          disabled={!asset.has_binary || loading}
+          onClick={() => setExpanded(value => !value)}
+        >
+          {loading ? <LoaderCircle size={14} className='spin' /> : <Images size={14} />}
+          {expanded ? 'Hide preview' : 'Preview'}
+        </button>
+        {contentUrl && (
+          <a className='button button-primary button-small' href={contentUrl} download={asset.name}>
+            <Download size={14} /> Download
+          </a>
+        )}
+      </div>
+      {error && <div className='inline-error'>{error}</div>}
+      {expanded && loading && <div className='media-asset-loading'>Loading saved media…</div>}
+      {expanded && contentUrl && (
+        <div className='media-asset-preview'>
+          {isImage && <img src={contentUrl} alt={asset.name} />}
+          {isVideo && <video src={contentUrl} controls preload='metadata' />}
+          {isAudio && <audio src={contentUrl} controls preload='metadata' />}
+          {!isImage && !isVideo && !isAudio && (
+            <a href={contentUrl} download={asset.name}>Download generated file</a>
+          )}
+        </div>
+      )}
+    </article>
+  )
+}
+
+function AssetsPage ({
+  assets,
+  onRefresh
+}: {
+  assets: WorkspaceAssetSummary[]
+  onRefresh: () => Promise<void>
+}) {
+  const imageCount = assets.filter(asset => asset.mime_type.startsWith('image/')).length
+  const videoCount = assets.filter(asset => asset.mime_type.startsWith('video/')).length
+  const audioCount = assets.filter(asset => asset.mime_type.startsWith('audio/')).length
+  return (
+    <>
+      <PageTitle
+        eyebrow='AGENT-GENERATED MEDIA'
+        title='Assets'
+        description='Images, videos and audio files saved automatically when connected agent tools return binary media. Assets are shared across agents and remain available after the run.'
+        action={
+          <button type='button' className='button button-secondary' onClick={() => void onRefresh()}>
+            <RefreshCw size={14} /> Refresh assets
+          </button>
+        }
+      />
+      <section className='panel media-assets-summary'>
+        <div><strong>{assets.length}</strong><span>saved assets</span></div>
+        <div><strong>{imageCount}</strong><span>images</span></div>
+        <div><strong>{videoCount}</strong><span>videos</span></div>
+        <div><strong>{audioCount}</strong><span>audio files</span></div>
+      </section>
+      {assets.length ? (
+        <section className='media-assets-grid'>
+          {assets.map(asset => <AssetCard key={asset.id} asset={asset} />)}
+        </section>
+      ) : (
+        <Empty
+          icon={<Images size={23} />}
+          title='No generated media assets yet'
+          detail='When an agent uses a connected image, video or audio tool that returns binary media, the result is saved here automatically for the whole ecosystem.'
+        />
+      )}
+    </>
+  )
 }
 
 function ProductsPage ({
