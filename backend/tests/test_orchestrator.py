@@ -358,6 +358,7 @@ def test_each_agent_runs_its_own_bounded_research_loop():
                     "agent": agent.name,
                     "history": history,
                     "evidence_count": len(web_evidence or []),
+                    "max_tokens": max_tokens,
                 }
             )
             return ResearchDecision(
@@ -376,6 +377,8 @@ def test_each_agent_runs_its_own_bounded_research_loop():
         agents[2].web_research_enabled = True
         agents[1].max_research_searches = 2
         agents[2].max_research_searches = 1
+        agents[1].max_tokens = 256
+        agents[2].max_tokens = 1024
         llm = SelfDirectedLLM()
         searcher = StubWebSearch()
         async with sessions() as session:
@@ -393,6 +396,7 @@ def test_each_agent_runs_its_own_bounded_research_loop():
                 "Researcher",
                 "Reviewer",
             ]
+            assert [plan["max_tokens"] for plan in llm.plans] == [256, 256, 512]
             assert llm.plans[1]["history"] == [
                 "Technical research focused corroborating evidence 1"
             ]
