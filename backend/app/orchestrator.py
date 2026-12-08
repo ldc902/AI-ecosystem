@@ -748,8 +748,10 @@ class AgentOrchestrator:
                             f"Integration {integration.name} was skipped: {str(exc)[:250]}"
                         )
 
-                discovery_cache: dict[str, dict] = {}
-                public_api_discovery_cache: dict[str, dict] = {}
+                discovery_cache: dict[str, dict] = dict((resume_state or {}).get("discovery_cache") or {})
+                public_api_discovery_cache: dict[str, dict] = dict(
+                    (resume_state or {}).get("public_api_discovery_cache") or {}
+                )
                 discover_definition = {
                     "type": "function",
                     "function": {
@@ -1424,25 +1426,152 @@ class AgentOrchestrator:
                         },
                     })
 
-                async def connect_discovered_mcp(server_name: str) -> tuple[IntegrationConnection, AgentIntegrationAccess, list[dict]]:
+                async def connect_discovered_mcp(
+                    server_name: str,
+                    pending_calls: list[dict],
+                ) -> tuple[IntegrationConnection, AgentIntegrationAccess, list[dict]]:
                     discovered = discovery_cache.get(server_name)
                     if discovered is None:
                         raise ValueError("Connect only to a server returned by this agent's MCP discovery call.")
 
                     registry_record = await get_mcp_registry_server(server_name)
-                    endpoint, safe_headers = resolve_remote_configuration(registry_record)
-                    discovered_tools, remote_config = await initialize_mcp_server(endpoint, safe_headers)
-                    stored_remote_config = {
-                        "headers": safe_headers,
-                        "protocol_version": remote_config.get("protocol_version"),
-                    }
-
                     integration = await session.scalar(
                         select(IntegrationConnection).where(
                             IntegrationConnection.connector_type == "mcp",
                             IntegrationConnection.registry_name == server_name,
                         )
                     )
+
+                    credential_headers: dict[str, str] = {}
+                    if integration is not None and integration.credential_encrypted:
+                        saved_credential = decrypt_secret(integration.credential_encrypted)
+                        if saved_credential:
+                            credential_headers[integration.credential_header] = (
+                                str(integration.credential_prefix or "") + saved_credential
+                            )
+
+                    endpoint, safe_headers = resolve_remote_configuration(
+                        registry_record,
+                        provided_headers=credential_headers,
+                        allow_missing_secrets=True,
+                    )
+                    required_secret_headers = [
+                        item for item in (registry_record.get("headers") or [])
+                        if isinstance(item, dict)
+                        and item.get("isRequired")
+                        and item.get("isSecret")
+                        and not credential_headers.get(str(item.get("name") or "").strip())
+                    ]
+                    if len(required_secret_headers) > 1:
+                        raise ValueError(
+                            "This MCP server requires multiple secret headers. Connect it manually with its provider-specific setup before asking the agent to use it."
+                        )
+
+                    async def pause_for_plugin_auth(header_name: str, prefix: str, reason: str) -> None:
+                        nonlocal integration
+                        stored_headers = {
+                            name: value for name, value in safe_headers.items()
+                            if name.lower() != header_name.lower()
+                        }
+                        stored_remote_config = {"headers": stored_headers, "protocol_version": None}
+                        if integration is None:
+                            integration = IntegrationConnection(
+                                id=str(uuid4()),
+                                name=str(registry_record.get("title") or server_name)[:120],
+                                base_url=endpoint,
+                                connector_type="mcp",
+                                openapi_spec=None,
+                                remote_url=endpoint,
+                                registry_name=server_name,
+                                registry_version=str(registry_record.get("version") or "")[:80],
+                                remote_config=stored_remote_config,
+                                mcp_tools=[],
+                                connection_status="needs_auth",
+                                auth_type="api_key" if header_name.lower() != "authorization" else "bearer",
+                                credential_encrypted=None,
+                                credential_header=header_name,
+                                credential_prefix=prefix,
+                                allow_private_network=False,
+                                enabled=True,
+                            )
+                            session.add(integration)
+                            await session.flush()
+                        else:
+                            integration.base_url = endpoint
+                            integration.remote_url = endpoint
+                            integration.registry_version = str(registry_record.get("version") or "")[:80]
+                            integration.remote_config = stored_remote_config
+                            integration.connection_status = "needs_auth"
+                            integration.enabled = True
+                            integration.credential_header = header_name
+                            integration.credential_prefix = prefix
+                            integration.auth_type = (
+                                "api_key" if header_name.lower() != "authorization" else "bearer"
+                            )
+                            integration.updated_at = datetime.now(timezone.utc)
+                            await session.flush()
+
+                        service = "integration:" + integration.id
+                        title = "Connect " + integration.name
+                        message = (
+                            f"{integration.name} requires an authenticated connection. "
+                            "Open Autonomous tools, enter its credential under Reconnect credentials, "
+                            "and save it. This workflow will then continue automatically."
+                        )
+                        await notify_service_auth_required(
+                            service, title, message, "/?tab=integrations"
+                        )
+                        raise ServiceAuthPause(
+                            service,
+                            title,
+                            message,
+                            "/?tab=integrations",
+                            build_pause_state(pending_calls),
+                        )
+
+                    if required_secret_headers:
+                        header_name = str(required_secret_headers[0].get("name") or "Authorization").strip()
+                        prefix = "Bearer " if header_name.lower() == "authorization" else ""
+                        await pause_for_plugin_auth(
+                            header_name,
+                            prefix,
+                            "The MCP Registry requires a secret connection header.",
+                        )
+
+                    try:
+                        discovered_tools, remote_config = await initialize_mcp_server(endpoint, safe_headers)
+                    except Exception as connection_error:
+                        diagnostic = str(connection_error).lower()
+                        if any(marker in diagnostic for marker in ("http 401", "http 403", "unauthorized", "authentication required")):
+                            header_name = (
+                                integration.credential_header
+                                if integration is not None else "Authorization"
+                            )
+                            prefix = (
+                                integration.credential_prefix
+                                if integration is not None else "Bearer "
+                            )
+                            await pause_for_plugin_auth(
+                                header_name,
+                                prefix,
+                                "The MCP server rejected the current authentication.",
+                            )
+                        raise
+
+                    credential_header = (
+                        integration.credential_header.lower()
+                        if integration is not None and integration.credential_encrypted
+                        else None
+                    )
+                    stored_headers = {
+                        name: value for name, value in safe_headers.items()
+                        if credential_header is None or name.lower() != credential_header
+                    }
+                    stored_remote_config = {
+                        "headers": stored_headers,
+                        "protocol_version": remote_config.get("protocol_version"),
+                    }
+
                     if integration is None:
                         integration = IntegrationConnection(
                             id=str(uuid4()),
@@ -1778,6 +1907,8 @@ class AgentOrchestrator:
                         "web_queries": list(web_queries),
                         "research_notes": list(research_notes),
                         "web_search_status": web_search_status,
+                        "discovery_cache": dict(discovery_cache),
+                        "public_api_discovery_cache": dict(public_api_discovery_cache),
                         "tool_history": list(tool_history),
                         "pending_tool_calls": list(pending_calls),
                         "pending_tool_calls_counted": 1 if pending_calls else 0,
@@ -3521,7 +3652,9 @@ class AgentOrchestrator:
                                                 )
                                         elif tool_name == "connect_mcp_server":
                                             server_name = str(arguments.get("server_name") or "")
-                                            integration, access, discovered_tools = await connect_discovered_mcp(server_name)
+                                            integration, access, discovered_tools = await connect_discovered_mcp(
+                                                server_name, calls[call_index:]
+                                            )
                                             integrations_by_id[integration.id] = integration
                                             definitions, lookup = build_agent_tool_catalog(integration, access)
                                             existing_names = {item["function"]["name"] for item in available_tools}
