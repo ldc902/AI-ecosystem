@@ -268,6 +268,7 @@ def test_each_agent_obeys_its_individual_search_setting():
 
         agents = _create_agents()
         agents[1].web_research_enabled = False
+        agents[2].web_research_enabled = True
         llm = StubLLM()
         searcher = StubWebSearch()
         async with sessions() as session:
@@ -322,6 +323,8 @@ def test_each_agent_runs_its_own_bounded_research_loop():
             await connection.run_sync(Base.metadata.create_all)
 
         agents = _create_agents()
+        agents[1].web_research_enabled = True
+        agents[2].web_research_enabled = True
         agents[1].max_research_searches = 2
         agents[2].max_research_searches = 1
         llm = SelfDirectedLLM()
