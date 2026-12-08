@@ -249,6 +249,8 @@ def build_agent_tool_catalog(
                     "name": operation_id,
                     "description": str(operation.get("description") or "")[:1200],
                     "annotations": operation.get("annotations") or {},
+                    "input_schema": schema,
+                    "header_parameters": operation.get("header_parameters") or [],
                 },
             }
         return tools, lookup
