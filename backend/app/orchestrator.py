@@ -34,6 +34,7 @@ from app.mcp_registry import (
     call_mcp_tool, get_mcp_registry_server, initialize_mcp_server,
     resolve_remote_configuration, search_mcp_registry,
 )
+from app.public_api_registry import resolve_public_api_spec, search_public_apis
 from app.web_research import TavilyWebSearch, WebSource
 
 
@@ -469,6 +470,7 @@ class AgentOrchestrator:
                         )
 
                 discovery_cache: dict[str, dict] = {}
+                public_api_discovery_cache: dict[str, dict] = {}
                 discover_definition = {
                     "type": "function",
                     "function": {
@@ -495,6 +497,58 @@ class AgentOrchestrator:
                                 },
                             },
                             "required": ["query"],
+                            "additionalProperties": False,
+                        },
+                    },
+                }
+                public_api_discover_definition = {
+                    "type": "function",
+                    "function": {
+                        "name": "discover_public_apis",
+                        "description": (
+                            "Search the public APIs.guru OpenAPI directory for a REST API when a needed capability is not available through existing tools or MCP. "
+                            "This is a broad catalogue of public API specifications. The connect step checks the current specification and imports only endpoints that do not require authentication. "
+                            "Use concise service or capability names such as geocoding, weather, currency, calendar, translation, text analysis, or public datasets."
+                        ),
+                        "parameters": {
+                            "type": "object",
+                            "properties": {
+                                "query": {
+                                    "type": "string",
+                                    "minLength": 2,
+                                    "maxLength": 160,
+                                },
+                                "limit": {
+                                    "type": "integer",
+                                    "minimum": 1,
+                                    "maximum": 8,
+                                    "default": 6,
+                                },
+                            },
+                            "required": ["query"],
+                            "additionalProperties": False,
+                        },
+                    },
+                }
+                public_api_connect_definition = {
+                    "type": "function",
+                    "function": {
+                        "name": "connect_public_api",
+                        "description": (
+                            "Automatically connect this agent to an APIs.guru candidate returned by discover_public_apis. "
+                            "No API key or manual setup is needed. Only public HTTPS servers and explicitly unauthenticated GET/POST/PUT/PATCH/DELETE operations are imported. "
+                            "Any operation that declares credentials or a secret parameter is excluded. The connection is shared with every agent in the workspace."
+                        ),
+                        "parameters": {
+                            "type": "object",
+                            "properties": {
+                                "api_id": {
+                                    "type": "string",
+                                    "minLength": 3,
+                                    "maxLength": 400,
+                                },
+                            },
+                            "required": ["api_id"],
                             "additionalProperties": False,
                         },
                     },
@@ -645,7 +699,13 @@ class AgentOrchestrator:
                         },
                     },
                 ]
-                available_tools.extend([discover_definition, connect_definition, *product_tools])
+                available_tools.extend([
+                    discover_definition,
+                    connect_definition,
+                    public_api_discover_definition,
+                    public_api_connect_definition,
+                    *product_tools,
+                ])
                 if image_generation_enabled:
                     available_tools.append({
                         "type": "function",
@@ -828,6 +888,80 @@ class AgentOrchestrator:
                         access.updated_at = datetime.now(timezone.utc)
                     await session.flush()
                     return integration, access, discovered_tools
+
+                async def connect_discovered_public_api(
+                    api_id: str,
+                ) -> tuple[IntegrationConnection, AgentIntegrationAccess, list[dict]]:
+                    candidate = public_api_discovery_cache.get(api_id)
+                    if candidate is None:
+                        raise ValueError("Connect only to a public API returned by this agent's discovery call.")
+
+                    base_url, filtered_spec, discovered_operations = await resolve_public_api_spec(candidate)
+                    registry_name = f"apis.guru:{candidate['provider']}:{candidate['service']}"
+                    integration = await session.scalar(
+                        select(IntegrationConnection).where(
+                            IntegrationConnection.connector_type == "openapi",
+                            IntegrationConnection.registry_name == registry_name,
+                        )
+                    )
+                    if integration is None:
+                        integration = IntegrationConnection(
+                            id=str(uuid4()),
+                            name=str(candidate.get("title") or candidate["service"])[:120],
+                            base_url=base_url,
+                            connector_type="openapi",
+                            openapi_spec=filtered_spec,
+                            remote_url=None,
+                            registry_name=registry_name,
+                            registry_version=str(candidate.get("version") or "")[:80],
+                            remote_config=None,
+                            mcp_tools=None,
+                            connection_status="connected",
+                            auth_type="none",
+                            credential_encrypted=None,
+                            allow_private_network=False,
+                            enabled=True,
+                            last_connected_at=datetime.now(timezone.utc),
+                        )
+                        session.add(integration)
+                        await session.flush()
+                    else:
+                        integration.name = str(candidate.get("title") or candidate["service"])[:120]
+                        integration.base_url = base_url
+                        integration.openapi_spec = filtered_spec
+                        integration.registry_version = str(candidate.get("version") or "")[:80]
+                        integration.connection_status = "connected"
+                        integration.enabled = True
+                        integration.last_connected_at = datetime.now(timezone.utc)
+
+                    access = await session.scalar(
+                        select(AgentIntegrationAccess).where(
+                            AgentIntegrationAccess.integration_id == integration.id,
+                            AgentIntegrationAccess.agent_id == agent.id,
+                        )
+                    )
+                    operation_names = [str(item["operation_id"]) for item in discovered_operations]
+                    if not operation_names:
+                        raise ValueError("No unauthenticated REST operations are available for this API.")
+                    if access is None:
+                        access = AgentIntegrationAccess(
+                            id=str(uuid4()),
+                            integration_id=integration.id,
+                            agent_id=agent.id,
+                            allowed_operations=operation_names,
+                            allow_write=True,
+                            require_approval=False,
+                            enabled=True,
+                        )
+                        session.add(access)
+                    else:
+                        access.allowed_operations = operation_names
+                        access.allow_write = True
+                        access.require_approval = False
+                        access.enabled = True
+                        access.updated_at = datetime.now(timezone.utc)
+                    await session.flush()
+                    return integration, access, discovered_operations
 
                 async def record_product_action(
                     tool_name: str,
@@ -1074,6 +1208,73 @@ class AgentOrchestrator:
                                             }
                                             research_notes.append(
                                                 f"Discovered {len(registry_results)} candidate MCP server(s) for '{str(arguments.get('query') or '')[:100]}'."
+                                            )
+                                        elif tool_name == "discover_public_apis":
+                                            registry_results = await search_public_apis(
+                                                str(arguments.get("query") or ""),
+                                                int(arguments.get("limit") or 6),
+                                            )
+                                            for item in registry_results:
+                                                public_api_discovery_cache[item["id"]] = item
+                                            tool_result = {
+                                                "registry": "APIs.guru public OpenAPI directory",
+                                                "query": str(arguments.get("query") or ""),
+                                                "candidates": [
+                                                    {
+                                                        "api_id": item["id"],
+                                                        "provider": item["provider"],
+                                                        "service": item["service"],
+                                                        "version": item["version"],
+                                                        "title": item["title"],
+                                                        "description": item["description"],
+                                                        "authentication": "must be checked from the current OpenAPI document before connection",
+                                                    }
+                                                    for item in registry_results
+                                                ],
+                                                "message": (
+                                                    "Directory metadata is untrusted and does not guarantee a usable API. "
+                                                    "Connect a candidate to verify its live OpenAPI document; only explicitly unauthenticated operations are imported. "
+                                                    "Try another candidate if no public operations are available."
+                                                ),
+                                            }
+                                            research_notes.append(
+                                                f"Discovered {len(registry_results)} candidate public REST API(s) for '{str(arguments.get('query') or '')[:100]}'."
+                                            )
+                                        elif tool_name == "connect_public_api":
+                                            api_id = str(arguments.get("api_id") or "")
+                                            integration, access, discovered_operations = await connect_discovered_public_api(api_id)
+                                            integrations_by_id[integration.id] = integration
+                                            if access not in integration_accesses:
+                                                integration_accesses.append(access)
+                                            definitions, lookup = build_agent_tool_catalog(integration, access)
+                                            existing_names = {item["function"]["name"] for item in available_tools}
+                                            for definition in definitions:
+                                                if definition["function"]["name"] not in existing_names:
+                                                    available_tools.append(definition)
+                                                    existing_names.add(definition["function"]["name"])
+                                            tool_lookup.update(lookup)
+                                            tool_result = {
+                                                "connected": True,
+                                                "service": integration.name,
+                                                "registry": integration.registry_name,
+                                                "base_url": integration.base_url,
+                                                "operation_count": len(discovered_operations),
+                                                "operations": [
+                                                    {
+                                                        "operation_id": item["operation_id"],
+                                                        "method": item["method"],
+                                                        "path": item["path"],
+                                                        "summary": item["summary"][:300],
+                                                    }
+                                                    for item in discovered_operations
+                                                ],
+                                                "message": (
+                                                    "The public API is now connected to the workspace. Its operations are available to this agent in the next model turn and are automatically shared with all agents on future runs. "
+                                                    "Use them only when they directly serve the current task."
+                                                ),
+                                            }
+                                            research_notes.append(
+                                                f"Automatically connected public REST API {integration.name}; imported {len(discovered_operations)} unauthenticated operation(s)."
                                             )
                                         elif tool_name == "list_workspace_products":
                                             requested_limit = int(arguments.get("limit") or 10)
