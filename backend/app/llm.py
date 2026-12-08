@@ -236,7 +236,7 @@ class LLMService:
             "and authoritative sources when appropriate. If the evidence is sufficient, or another search is "
             "unlikely to help, stop.\n\n"
             "Return exactly one JSON object and no markdown: "
-            '{"query":"one new search query, or empty string","rationale":"brief reason","stop":true or false}. '
+            '{"query":"a new search query or empty string","rationale":"brief reason","stop":false}. '
             "Set stop=true when no further search is needed. Do not answer the user's task in this planning step."
         )
         user_content = _user_content(
