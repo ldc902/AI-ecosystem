@@ -1,6 +1,7 @@
 import asyncio
 import hashlib
 import json
+import re
 import time
 from email.utils import parseaddr
 from datetime import datetime, timezone
@@ -1192,13 +1193,27 @@ class AgentOrchestrator:
                                                 ) if part
                                             )
                                             explicit_publish_lower = explicit_publish_text.lower()
-                                            explicit_pull_request_requested = any(
+                                            pull_request_negated = bool(re.search(
+                                                r"\\b(?:don't|do not|never|avoid|without)\\b.{0,60}\\b(?:open|create|submit|raise|make)\\b.{0,40}\\b(?:a\\s+)?(?:pull request|pr)\\b",
+                                                explicit_publish_lower,
+                                            )) or any(
                                                 phrase in explicit_publish_lower
-                                                for phrase in (
-                                                    "pull request",
-                                                    "open a pr",
-                                                    "create a pr",
-                                                    "submit a pr",
+                                                for phrase in ("no pull request", "no pr", "without a pull request")
+                                            )
+                                            explicit_pull_request_requested = (
+                                                not pull_request_negated
+                                                and any(
+                                                    phrase in explicit_publish_lower
+                                                    for phrase in (
+                                                        "pull request",
+                                                        "open pr",
+                                                        "open a pr",
+                                                        "create pr",
+                                                        "create a pr",
+                                                        "submit pr",
+                                                        "submit a pr",
+                                                        "raise a pr",
+                                                    )
                                                 )
                                             )
                                             publish_intent_allowed = (
