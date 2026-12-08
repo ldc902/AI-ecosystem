@@ -1,7 +1,7 @@
 import pytest
 from pydantic import ValidationError
 
-from app.schemas import AgentCreate, AgentUpdate, ProviderCreate, ProviderUpdate, RunCreate, WorkflowConnection, WorkflowDiagramOut, WorkflowDiagramUpdate
+from app.schemas import AgentCreate, AgentUpdate, IntegrationCreate, ProviderCreate, ProviderUpdate, RunCreate, WorkflowConnection, WorkflowDiagramOut, WorkflowDiagramUpdate
 
 
 def test_agent_requires_provider_prefixed_model():
@@ -279,3 +279,54 @@ def test_saved_workflow_diagram_response_can_represent_a_never_saved_diagram():
     )
     assert empty.node_ids == []
     assert empty.updated_at is None
+
+
+
+def test_integration_accepts_either_inline_openapi_or_hosted_spec_url():
+    inline = IntegrationCreate(
+        name="Email API",
+        base_url="https://api.example.com/v1",
+        openapi_spec={
+            "openapi": "3.0.3",
+            "info": {"title": "Email", "version": "1"},
+            "paths": {"/messages": {"post": {"operationId": "sendMessage"}}},
+        },
+    )
+    hosted = IntegrationCreate(
+        name="Image API",
+        base_url="https://images.example.com/v1",
+        openapi_url="https://images.example.com/openapi.json",
+    )
+
+    assert inline.openapi_spec is not None
+    assert hosted.openapi_url == "https://images.example.com/openapi.json"
+
+
+def test_integration_requires_exactly_one_openapi_source():
+    with pytest.raises(ValidationError):
+        IntegrationCreate(
+            name="Missing spec",
+            base_url="https://api.example.com/v1",
+        )
+    with pytest.raises(ValidationError):
+        IntegrationCreate(
+            name="Two specs",
+            base_url="https://api.example.com/v1",
+            openapi_spec={"openapi": "3.0.3", "paths": {"/": {"get": {}}}},
+            openapi_url="https://api.example.com/openapi.json",
+        )
+
+
+def test_integration_openapi_url_rejects_query_and_non_https_external_urls():
+    with pytest.raises(ValidationError):
+        IntegrationCreate(
+            name="Query URL",
+            base_url="https://api.example.com/v1",
+            openapi_url="https://api.example.com/openapi.json?token=secret",
+        )
+    with pytest.raises(ValidationError):
+        IntegrationCreate(
+            name="Insecure URL",
+            base_url="https://api.example.com/v1",
+            openapi_url="http://api.example.com/openapi.json",
+        )
