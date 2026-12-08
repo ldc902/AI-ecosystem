@@ -699,6 +699,57 @@ class AgentOrchestrator:
                             },
                         },
                     })
+                    available_tools.append({
+                        "type": "function",
+                        "function": {
+                            "name": "generate_workspace_animation",
+                            "description": (
+                                "Generate a short animated GIF from a text prompt using the workspace's configured OpenAI Images API. "
+                                "Use this for explicitly requested simple loops, animated illustrations, motion concepts, and short GIF clips. "
+                                "The generated GIF is automatically saved in the shared Assets collection. This produces an animated GIF, "
+                                "not an MP4 video; use MCP discovery for full video generation or editing services."
+                            ),
+                            "parameters": {
+                                "type": "object",
+                                "properties": {
+                                    "prompt": {
+                                        "type": "string",
+                                        "minLength": 1,
+                                        "maxLength": 32000,
+                                    },
+                                    "model": {
+                                        "type": "string",
+                                        "enum": ["gpt-image-2.6-flare", "gpt-image-2.6-sunburst"],
+                                        "default": "gpt-image-2.6-flare",
+                                    },
+                                    "size": {
+                                        "type": "string",
+                                        "enum": ["auto", "1024x1024", "1536x1024", "1024x1536"],
+                                        "default": "auto",
+                                    },
+                                    "quality": {
+                                        "type": "string",
+                                        "enum": ["low", "medium", "high"],
+                                        "default": "high",
+                                    },
+                                    "frame_count": {
+                                        "type": "integer",
+                                        "minimum": 2,
+                                        "maximum": 16,
+                                        "default": 9,
+                                    },
+                                    "frame_duration_ms": {
+                                        "type": "integer",
+                                        "minimum": 20,
+                                        "maximum": 5000,
+                                        "default": 200,
+                                    },
+                                },
+                                "required": ["prompt"],
+                                "additionalProperties": False,
+                            },
+                        },
+                    })
 
                 async def connect_discovered_mcp(server_name: str) -> tuple[IntegrationConnection, AgentIntegrationAccess, list[dict]]:
                     discovered = discovery_cache.get(server_name)
@@ -853,7 +904,8 @@ class AgentOrchestrator:
                                         if not isinstance(arguments, dict):
                                             raise ValueError("Tool arguments must be a JSON object.")
 
-                                        if tool_name == "generate_workspace_image":
+                                        if tool_name in {"generate_workspace_image", "generate_workspace_animation"}:
+                                            is_animation_tool = tool_name == "generate_workspace_animation"
                                             task_for_image = str(run.prompt or "") + "\n" + actual_prompt
                                             image_intent_allowed = mcp_write_matches_task(
                                                 task_for_image,
@@ -861,11 +913,11 @@ class AgentOrchestrator:
                                                     "name": "generate_image",
                                                     "description": (
                                                         "Generate an image picture photo logo illustration artwork poster thumbnail "
-                                                        "diagram concept art or product image."
+                                                        "diagram concept art product image animation animated GIF looping motion or short video clip."
                                                     ),
                                                 },
                                             )
-                                            requested_count = int(arguments.get("count") or 1)
+                                            requested_count = 1 if is_animation_tool else int(arguments.get("count") or 1)
                                             if not image_intent_allowed:
                                                 tool_result = {
                                                     "blocked": True,
@@ -898,9 +950,12 @@ class AgentOrchestrator:
                                                     "model": str(arguments.get("model") or DEFAULT_IMAGE_MODEL),
                                                     "size": str(arguments.get("size") or "auto"),
                                                     "quality": str(arguments.get("quality") or "high"),
-                                                    "output_format": str(arguments.get("output_format") or "png"),
+                                                    "output_format": "gif" if is_animation_tool else str(arguments.get("output_format") or "png"),
                                                     "count": safe_count,
                                                 }
+                                                if is_animation_tool:
+                                                    image_arguments["frame_count"] = int(arguments.get("frame_count") or 9)
+                                                    image_arguments["frame_duration_ms"] = int(arguments.get("frame_duration_ms") or 200)
                                                 try:
                                                     generated_assets = await generate_openai_images(
                                                         str(image_provider.api_key or ""),
@@ -913,6 +968,8 @@ class AgentOrchestrator:
                                                         safety_identifier=hashlib.sha256(
                                                             ("ai-ecosystem-agent:" + agent.id).encode("utf-8")
                                                         ).hexdigest(),
+                                                        frame_count=image_arguments.get("frame_count"),
+                                                        frame_duration_ms=image_arguments.get("frame_duration_ms"),
                                                     )
                                                     saved_assets = []
                                                     for media in generated_assets:
