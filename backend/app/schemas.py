@@ -460,6 +460,7 @@ class IntegrationOut(BaseModel):
     enabled: bool
     has_credential: bool
     operation_ids: list[str]
+    accesses: list[dict[str, Any]] = Field(default_factory=list)
     created_at: datetime
 
 
