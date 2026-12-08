@@ -365,6 +365,30 @@ def test_mcp_tool_catalog_and_task_intent_gate():
     })
 
 
+def test_internal_product_tool_matches_specific_product_creation_queries():
+    product_operation = {
+        "name": "create_or_update_product",
+        "description": (
+            "Create or modify a software product, website, web page, landing page, web application, "
+            "mobile app, game, dashboard, API, utility, source code, files, scripts or documentation."
+        ),
+    }
+    queries = [
+        "Create a landing page for my bakery.",
+        "Build a mobile app for tracking habits.",
+        "Create a game where a spaceship avoids asteroids.",
+        "Make a project dashboard for our team.",
+        "Develop a website for an online store.",
+        "Create an API for the inventory system.",
+    ]
+    for query in queries:
+        assert mcp_write_matches_task(query, product_operation), query
+
+    assert not mcp_write_matches_task("Research the best dashboard frameworks.", product_operation)
+    assert not mcp_write_matches_task("Do not create a website.", product_operation)
+
+
+
 
 def test_modern_mcp_tool_call_includes_required_headers_and_schema_parameters(monkeypatch):
     calls = []
