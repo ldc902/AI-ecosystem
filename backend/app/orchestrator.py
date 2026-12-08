@@ -724,11 +724,11 @@ class AgentOrchestrator:
                                                 session.add(action)
                                                 await session.flush()
 
-                                                if is_mcp and is_write and not mcp_write_matches_task(
+                                                if is_write and not mcp_write_matches_task(
                                                     actual_prompt,
                                                     {
-                                                        "name": operation["name"],
-                                                        "description": operation["description"],
+                                                        "name": operation.get("name") or operation.get("operation_id"),
+                                                        "description": operation.get("description") or operation.get("summary") or "",
                                                         "annotations": operation.get("annotations") or {},
                                                     },
                                                 ):
