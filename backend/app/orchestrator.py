@@ -73,6 +73,18 @@ from app.public_api_registry import resolve_public_api_spec, search_public_apis
 from app.web_research import TavilyWebSearch, WebSource
 
 
+MAX_GITHUB_PAGE_SIZE = 50
+
+
+def _bounded_github_page_size(value, default: int) -> int:
+    """Accept common provider pagination values while keeping GitHub reads bounded."""
+    try:
+        requested = int(value) if value is not None else int(default)
+    except (TypeError, ValueError, OverflowError):
+        requested = int(default)
+    return max(1, min(requested, MAX_GITHUB_PAGE_SIZE))
+
+
 class AgentOrchestrator:
     def __init__(
         self,
@@ -846,8 +858,9 @@ class AgentOrchestrator:
                                     "limit": {
                                         "type": "integer",
                                         "minimum": 1,
-                                        "maximum": 50,
+                                        "maximum": 100,
                                         "default": 20,
+                                        "description": "Requested page size. Values up to 100 are accepted for provider compatibility; the runtime caps each GitHub read at 50 results.",
                                     },
                                 },
                                 "required": ["operation"],
@@ -1549,7 +1562,7 @@ class AgentOrchestrator:
                                                     if operation == "list_repositories":
                                                         tool_result = await list_github_repositories(
                                                             github_token,
-                                                            int(arguments.get("limit") or 20),
+                                                            _bounded_github_page_size(arguments.get("limit"), 20),
                                                         )
                                                     elif operation == "inspect_repository":
                                                         tool_result = await inspect_github_repository(
@@ -1564,7 +1577,7 @@ class AgentOrchestrator:
                                                             github_token,
                                                             repository,
                                                             branch or None,
-                                                            int(arguments.get("limit") or 10),
+                                                            _bounded_github_page_size(arguments.get("limit"), 10),
                                                         )
                                                     elif operation == "inspect_commit":
                                                         commit_sha = str(arguments.get("commit_sha") or "").strip()
@@ -1714,7 +1727,7 @@ class AgentOrchestrator:
                                                             github_token,
                                                             repository,
                                                             str(arguments.get("state") or "open"),
-                                                            int(arguments.get("limit") or 20),
+                                                            _bounded_github_page_size(arguments.get("limit"), 20),
                                                         )
                                                     elif operation == "inspect_pull_request":
                                                         number = int(arguments.get("pull_request_number") or 0)
