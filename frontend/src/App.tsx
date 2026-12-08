@@ -343,6 +343,14 @@ function WorkflowPage({ agents, providers, workflowIds, setWorkflowIds, onSaveKe
   const [diagramLoaded, setDiagramLoaded] = useState(false);
   const [diagramSyncState, setDiagramSyncState] = useState<"loading" | "saved" | "saving" | "error">("loading");
   const diagramSaveQueue = useRef<Promise<void>>(Promise.resolve());
+  const diagramSaveVersion = useRef(0);
+  const diagramHydrated = useRef(false);
+  const latestDiagramPayload = useRef<WorkflowDiagramUpdate>({
+    node_ids: workflowIds,
+    positions: {},
+    scales: {},
+    connections: [],
+  });
   const [nodeScales, setNodeScales] = useState<Record<string, number>>(() => {
     try {
       const stored = JSON.parse(window.localStorage.getItem("ai-ecosystem-workflow-scales") ?? "{}");
@@ -398,6 +406,12 @@ function WorkflowPage({ agents, providers, workflowIds, setWorkflowIds, onSaveKe
       && (provider.has_api_key || provider.provider_type === "ollama");
   };
   const workflowAgents = workflowIds.map(id => agentById.get(id)).filter((agent): agent is Agent => !!agent);
+  latestDiagramPayload.current = {
+    node_ids: workflowIds,
+    positions: nodePositions,
+    scales: nodeScales,
+    connections: workflowConnections,
+  };
   const positionFor = (agentId: string, index: number): DiagramPosition =>
     nodePositions[agentId] ?? { x: DIAGRAM_START_X + index * DIAGRAM_STEP_X, y: DIAGRAM_START_Y };
   const scaleFor = (agentId: string): number => nodeScales[agentId] ?? 1;
@@ -551,6 +565,7 @@ function WorkflowPage({ agents, providers, workflowIds, setWorkflowIds, onSaveKe
           }
         }
         clearLegacyBrowserCopies();
+        diagramHydrated.current = true;
         setDiagramLoaded(true);
         setDiagramSyncState("saved");
       } catch (issue) {
@@ -565,6 +580,19 @@ function WorkflowPage({ agents, providers, workflowIds, setWorkflowIds, onSaveKe
     return () => { cancelled = true; };
   }, []);
 
+  // Best-effort flush on tab navigation/unmount, in addition to the debounced
+  // autosave that normally completes after each edit.
+  useEffect(() => () => {
+    if (!diagramHydrated.current) return;
+    const payload = latestDiagramPayload.current;
+    diagramSaveQueue.current = diagramSaveQueue.current
+      .catch(() => undefined)
+      .then(async () => {
+        await api.saveWorkflowDiagram(payload);
+      })
+      .catch(() => undefined);
+  }, []);
+
   // Debounce rapid drag/resize pointer updates, but serialize writes so an
   // older request can never overwrite a newer diagram snapshot.
   useEffect(() => {
@@ -575,6 +603,7 @@ function WorkflowPage({ agents, providers, workflowIds, setWorkflowIds, onSaveKe
       scales: nodeScales,
       connections: workflowConnections,
     };
+    const saveVersion = ++diagramSaveVersion.current;
     setDiagramSyncState("saving");
     const timer = window.setTimeout(() => {
       diagramSaveQueue.current = diagramSaveQueue.current
@@ -583,16 +612,18 @@ function WorkflowPage({ agents, providers, workflowIds, setWorkflowIds, onSaveKe
           await api.saveWorkflowDiagram(payload);
         })
         .then(() => {
+          if (saveVersion !== diagramSaveVersion.current) return;
           setDiagramSyncState("saved");
           setCanvasError(current => current.startsWith("Diagram save failed:") ? "" : current);
         })
         .catch(issue => {
+          if (saveVersion !== diagramSaveVersion.current) return;
           setDiagramSyncState("error");
           setCanvasError(issue instanceof Error
             ? "Diagram save failed: " + issue.message
             : "Diagram save failed. Check the database connection.");
         });
-    }, 450);
+    }, 350);
     return () => window.clearTimeout(timer);
   }, [diagramLoaded, workflowIds, nodePositions, nodeScales, workflowConnections]);
 
