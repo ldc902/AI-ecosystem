@@ -137,7 +137,10 @@ def test_workflow_executes_in_arrow_order_and_passes_answer_with_working_context
             assert "## Answer produced by this cell" in first_handoff[0][1]
             assert "Answer from User question" in first_handoff[0][1]
             assert "## Working context used by this cell" in first_handoff[0][1]
-            assert "Assess the battery recycling market." in first_handoff[0][1]
+            assert (
+                "### Original query\nAssess the battery recycling market."
+                in first_handoff[0][1]
+            )
 
             second_handoff = llm.calls[2]["context"]
             assert len(second_handoff) == 1
@@ -182,7 +185,15 @@ def test_each_box_runs_its_own_query_and_receives_parent_context():
                 "Review the comparison for unsupported claims.",
             ]
             assert "Answer from User question" in llm.calls[1]["context"][0][1]
+            assert (
+                "### Original query\nResearch the battery recycling market."
+                in llm.calls[1]["context"][0][1]
+            )
             assert "Answer from Researcher" in llm.calls[2]["context"][0][1]
+            assert (
+                "### Original query\nCompare the recycling methods and their costs."
+                in llm.calls[2]["context"][0][1]
+            )
         await engine.dispose()
 
     asyncio.run(scenario())
@@ -545,6 +556,10 @@ def test_one_source_fans_out_answer_and_context_to_multiple_specialists():
                 assert len(call["context"]) == 1
                 assert call["context"][0][0] == "User question"
                 assert "Answer from User question" in call["context"][0][1]
+                assert (
+                    "### Original query\nAssess the battery recycling market."
+                    in call["context"][0][1]
+                )
                 assert "## Working context used by this cell" in call["context"][0][1]
             assert "Answer from Researcher" in run.result
             assert "Answer from Reviewer" in run.result
