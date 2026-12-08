@@ -8,9 +8,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
 from app.llm import LLMService, ProviderRuntime
-from app.models import (\n    Agent, AgentExecution, AgentIntegrationAccess, AgentToolAction,\n    IntegrationConnection, Provider, RunRecord,\n)
+from app.models import (
+    Agent, AgentExecution, AgentIntegrationAccess, AgentToolAction,
+    IntegrationConnection, Provider, RunRecord,
+)
 from app.schemas import RunCreate
-from app.security import decrypt_secret\nfrom app.tooling import build_agent_tool_catalog, execute_openapi_operation
+from app.security import decrypt_secret
+from app.tooling import build_agent_tool_catalog, execute_openapi_operation
 from app.web_research import TavilyWebSearch, WebSource
 
 
