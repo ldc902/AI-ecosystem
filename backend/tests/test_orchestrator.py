@@ -29,6 +29,7 @@ class StubLLM:
         self.calls.append(
             {
                 "agent": agent.name,
+                "max_tokens": max_tokens,
                 "context": context or [],
                 "prompt": prompt,
                 "web_evidence": web_evidence or [],
@@ -148,6 +149,38 @@ def test_workflow_executes_in_arrow_order_and_passes_answer_with_working_context
             assert "Answer from User question" in second_handoff[0][1]
             assert "Assess the battery recycling market." in second_handoff[0][1]
             assert len(run.steps) == 3
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_each_agent_uses_its_saved_output_token_budget():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        agents = _create_agents()
+        agents[0].max_tokens = 256
+        agents[1].max_tokens = 768
+        agents[2].max_tokens = 2048
+        llm = StubLLM()
+        async with sessions() as session:
+            session.add_all(agents)
+            await session.commit()
+            run = await AgentOrchestrator(llm).execute(
+                session,
+                RunCreate(
+                    agent_ids=["question-1", "agent-1", "agent-2"],
+                    max_tokens=4096,
+                ),
+            )
+            assert run.status == "completed"
+            assert [(call["agent"], call["max_tokens"]) for call in llm.calls] == [
+                ("User question", 256),
+                ("Researcher", 768),
+                ("Reviewer", 2048),
+            ]
         await engine.dispose()
 
     asyncio.run(scenario())
