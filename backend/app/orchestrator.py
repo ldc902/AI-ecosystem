@@ -245,7 +245,7 @@ class AgentOrchestrator:
                 ) if part
             )
             github_url_match = re.search(
-                r"https?://(?:www\.)?github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)(?:\.git)?(?:[/\s?#]|$)",
+                r"https?://(?:www\.)?github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)(?:\.git)?(?=$|[/\s?#\]\)},.;:!?])",
                 original_user_text,
                 re.IGNORECASE,
             )
@@ -1566,7 +1566,7 @@ class AgentOrchestrator:
                     ) if part
                 )
                 github_url_match = re.search(
-                    r"https?://(?:www\.)?github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)(?:\.git)?(?:[/\s?#]|$)",
+                    r"https?://(?:www\.)?github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)(?:\.git)?(?=$|[/\s?#\]\)},.;:!?])",
                     original_user_text,
                     re.IGNORECASE,
                 )
