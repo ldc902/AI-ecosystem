@@ -217,3 +217,155 @@ def test_rejects_unbounded_or_unsafe_product_paths_before_network(monkeypatch):
             files={"README.md": "x" * 2_000_001},
             run_id="run-12345678",
         ))
+
+def test_publish_product_can_open_pull_request_only_when_requested(monkeypatch):
+    calls = []
+    branch = "ai-ecosystem/widget-12345678"
+
+    class FakeResponse:
+        def __init__(self, status_code, body):
+            self.status_code = status_code
+            self.headers = {"content-type": "application/json"}
+            self.body = json.dumps(body).encode("utf-8")
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        async def aiter_bytes(self):
+            yield self.body
+
+    class FakeClient:
+        def __init__(self, **kwargs):
+            assert kwargs["follow_redirects"] is False
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        def stream(self, method, url, headers=None, json=None):
+            calls.append({"method": method, "url": url, "json": json})
+            if url.endswith("/repos/acme/widget"):
+                return FakeResponse(200, {
+                    "default_branch": "main",
+                    "archived": False,
+                    "permissions": {"push": True},
+                })
+            if url.endswith("/git/ref/heads/main"):
+                return FakeResponse(200, {"object": {"sha": BASE_SHA}})
+            if url.endswith("/git/commits/" + BASE_SHA):
+                return FakeResponse(200, {"tree": {"sha": BASE_TREE_SHA}})
+            if url.endswith("/git/trees"):
+                return FakeResponse(201, {"sha": NEW_TREE_SHA})
+            if url.endswith("/git/commits"):
+                return FakeResponse(201, {"sha": COMMIT_SHA})
+            if url.endswith("/git/refs"):
+                return FakeResponse(201, {"ref": "refs/heads/" + branch})
+            if url.endswith("/pulls"):
+                return FakeResponse(201, {
+                    "number": 42,
+                    "html_url": "https://github.com/acme/widget/pull/42",
+                    "state": "open",
+                })
+            raise AssertionError("Unexpected GitHub API request: " + url)
+
+    monkeypatch.setattr("app.github_publish.httpx.AsyncClient", FakeClient)
+    result = asyncio.run(publish_workspace_product(
+        "github-secret-token",
+        repository="acme/widget",
+        product_name="Widget",
+        files={"README.md": "# Widget"},
+        run_id="run-12345678",
+        create_pull_request=True,
+        pull_request_title="Review Widget",
+        pull_request_body="Please review the new widget.",
+    ))
+
+    assert result["status"] == "published"
+    assert result["pull_request"] == {
+        "status": "created",
+        "number": 42,
+        "url": "https://github.com/acme/widget/pull/42",
+        "title": "Review Widget",
+        "base": "main",
+        "head": branch,
+    }
+    request = next(item for item in calls if item["url"].endswith("/pulls"))
+    assert request["method"] == "POST"
+    assert request["json"] == {
+        "title": "Review Widget",
+        "head": branch,
+        "base": "main",
+        "body": "Please review the new widget.",
+        "draft": False,
+    }
+
+
+def test_pull_request_failure_keeps_successful_branch_publication(monkeypatch):
+    calls = []
+    branch = "ai-ecosystem/widget-12345678"
+
+    class FakeResponse:
+        def __init__(self, status_code, body):
+            self.status_code = status_code
+            self.headers = {"content-type": "application/json"}
+            self.body = json.dumps(body).encode("utf-8")
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        async def aiter_bytes(self):
+            yield self.body
+
+    class FakeClient:
+        def __init__(self, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        def stream(self, method, url, headers=None, json=None):
+            calls.append(url)
+            if url.endswith("/repos/acme/widget"):
+                return FakeResponse(200, {"default_branch": "main", "archived": False})
+            if url.endswith("/git/ref/heads/main"):
+                return FakeResponse(200, {"object": {"sha": BASE_SHA}})
+            if url.endswith("/git/commits/" + BASE_SHA):
+                return FakeResponse(200, {"tree": {"sha": BASE_TREE_SHA}})
+            if url.endswith("/git/trees"):
+                return FakeResponse(201, {"sha": NEW_TREE_SHA})
+            if url.endswith("/git/commits"):
+                return FakeResponse(201, {"sha": COMMIT_SHA})
+            if url.endswith("/git/refs"):
+                return FakeResponse(201, {"ref": "refs/heads/" + branch})
+            if url.endswith("/pulls"):
+                return FakeResponse(403, {"message": "Resource not accessible by integration"})
+            raise AssertionError("Unexpected GitHub API request: " + url)
+
+    monkeypatch.setattr("app.github_publish.httpx.AsyncClient", FakeClient)
+    result = asyncio.run(publish_workspace_product(
+        "github-secret-token",
+        repository="acme/widget",
+        product_name="Widget",
+        files={"README.md": "# Widget"},
+        run_id="run-12345678",
+        create_pull_request=True,
+    ))
+
+    assert result["status"] == "published"
+    assert result["branch"] == branch
+    assert result["commit_sha"] == COMMIT_SHA
+    assert result["pull_request"]["status"] == "failed"
+    assert "Resource not accessible" in result["pull_request"]["error"]
+    assert calls[-1].endswith("/pulls")
+
