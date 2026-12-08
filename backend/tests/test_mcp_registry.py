@@ -91,10 +91,16 @@ def test_remote_configuration_refuses_missing_secret_or_tenant_values():
 def test_registry_search_returns_only_latest_active_supported_entries(monkeypatch):
     class FakeResponse:
         status_code = 200
-        content = b"{}"
+        headers = {"content-type": "application/json"}
 
-        def json(self):
-            return {
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        async def aiter_bytes(self):
+            yield json.dumps({
                 "servers": [
                     _registry_record(),
                     {
@@ -120,7 +126,7 @@ def test_registry_search_returns_only_latest_active_supported_entries(monkeypatc
                         },
                     },
                 ]
-            }
+            }).encode()
 
     class FakeClient:
         def __init__(self, **kwargs):
@@ -132,7 +138,8 @@ def test_registry_search_returns_only_latest_active_supported_entries(monkeypatc
         async def __aexit__(self, *args):
             return None
 
-        async def get(self, url, params=None, headers=None):
+        def stream(self, method, url, params=None, headers=None):
+            assert method == "GET"
             assert url == "https://registry.modelcontextprotocol.io/v0.1/servers"
             assert params["search"] == "email"
             assert params["version"] == "latest"
@@ -149,13 +156,13 @@ def test_registry_search_returns_only_latest_active_supported_entries(monkeypatc
     assert [item["name"] for item in results] == ["io.github.example/email-tools"]
 
 
-def test_mcp_initialize_negotiates_and_imports_tool_schemas(monkeypatch):
+def test_mcp_initialize_negotiates_modern_stateless_protocol_and_imports_tool_schemas(monkeypatch):
     calls = []
 
     class FakeResponse:
         def __init__(self, status_code=200, payload=None, headers=None):
             self.status_code = status_code
-            self.headers = headers or {}
+            self.headers = headers or {"content-type": "application/json"}
             self._payload = payload
             self.content = json.dumps(payload).encode() if payload is not None else b""
             self.text = self.content.decode()
@@ -175,14 +182,22 @@ def test_mcp_initialize_negotiates_and_imports_tool_schemas(monkeypatch):
 
         async def post(self, url, json=None, headers=None):
             calls.append((json, headers))
-            if json["method"] == "initialize":
-                return FakeResponse(
-                    payload={"jsonrpc": "2.0", "id": json["id"], "result": {"protocolVersion": "2025-11-25"}},
-                    headers={"Mcp-Session-Id": "session-1"},
-                )
-            if json["method"] == "notifications/initialized":
-                return FakeResponse(status_code=202)
+            if json["method"] == "server/discover":
+                assert headers["MCP-Protocol-Version"] == "2026-07-28"
+                assert headers["Mcp-Method"] == "server/discover"
+                assert json["params"]["_meta"]["io.modelcontextprotocol/protocolVersion"] == "2026-07-28"
+                return FakeResponse(payload={
+                    "jsonrpc": "2.0",
+                    "id": json["id"],
+                    "result": {
+                        "supportedVersions": ["2026-07-28"],
+                        "capabilities": {"tools": {}},
+                        "instructions": "Email service tools.",
+                    },
+                })
             if json["method"] == "tools/list":
+                assert headers["MCP-Protocol-Version"] == "2026-07-28"
+                assert headers["Mcp-Method"] == "tools/list"
                 return FakeResponse(payload={
                     "jsonrpc": "2.0",
                     "id": json["id"],
@@ -192,14 +207,17 @@ def test_mcp_initialize_negotiates_and_imports_tool_schemas(monkeypatch):
                             "description": "Send an email",
                             "inputSchema": {
                                 "type": "object",
-                                "properties": {"to": {"type": "string"}},
+                                "properties": {
+                                    "to": {"type": "string"},
+                                    "region": {"type": "string", "x-mcp-header": "Region"},
+                                },
                                 "required": ["to"],
                             },
                             "annotations": {"readOnlyHint": False},
                         }]
                     },
                 })
-            raise AssertionError("Unexpected MCP method")
+            raise AssertionError("Unexpected MCP method: " + json["method"])
 
     async def allow_destination(*args, **kwargs):
         return None
@@ -213,8 +231,82 @@ def test_mcp_initialize_negotiates_and_imports_tool_schemas(monkeypatch):
 
     assert tools[0]["name"] == "send_email"
     assert tools[0]["input_schema"]["required"] == ["to"]
+    assert tools[0]["header_parameters"] == [
+        {"name": "Region", "path": ["region"], "type": "string"}
+    ]
+    assert remote_config["protocol_version"] == "2026-07-28"
+    assert remote_config["server_instructions"] == "Email service tools."
+    assert len(calls) == 2
+
+
+def test_mcp_initialize_falls_back_to_legacy_handshake_servers(monkeypatch):
+    calls = []
+
+    class FakeResponse:
+        def __init__(self, status_code=200, payload=None, headers=None):
+            self.status_code = status_code
+            self.headers = headers or {"content-type": "application/json"}
+            self._payload = payload
+            self.content = json.dumps(payload).encode() if payload is not None else b""
+            self.text = self.content.decode()
+
+        def json(self):
+            return self._payload
+
+    class FakeClient:
+        def __init__(self, **kwargs):
+            self.kwargs = kwargs
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        async def post(self, url, json=None, headers=None):
+            calls.append((json, headers))
+            if json["method"] == "server/discover":
+                return FakeResponse(
+                    status_code=404,
+                    payload={"error": {"code": -32601, "message": "Method not found"}},
+                )
+            if json["method"] == "initialize":
+                return FakeResponse(
+                    payload={
+                        "jsonrpc": "2.0",
+                        "id": json["id"],
+                        "result": {"protocolVersion": "2025-11-25"},
+                    },
+                    headers={"content-type": "application/json", "Mcp-Session-Id": "session-1"},
+                )
+            if json["method"] == "notifications/initialized":
+                return FakeResponse(status_code=202)
+            if json["method"] == "tools/list":
+                return FakeResponse(payload={
+                    "jsonrpc": "2.0",
+                    "id": json["id"],
+                    "result": {"tools": [{
+                        "name": "search_mail",
+                        "inputSchema": {"type": "object", "properties": {}},
+                    }]},
+                })
+            raise AssertionError("Unexpected MCP method: " + json["method"])
+
+    async def allow_destination(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr(mcp_registry.httpx, "AsyncClient", FakeClient)
+    monkeypatch.setattr(mcp_registry, "_assert_safe_destination", allow_destination)
+
+    tools, remote_config = asyncio.run(
+        mcp_registry.initialize_mcp_server("https://mcp.example.com/mcp")
+    )
+
+    assert tools[0]["name"] == "search_mail"
     assert remote_config["protocol_version"] == "2025-11-25"
-    assert calls[2][1]["Mcp-Session-Id"] == "session-1"
+    assert any(call[0]["method"] == "initialize" for call in calls)
+    assert any(call[0]["method"] == "notifications/initialized" for call in calls)
+    assert any(headers.get("Mcp-Session-Id") == "session-1" for _, headers in calls if headers)
 
 
 def test_mcp_tool_catalog_and_task_intent_gate():
