@@ -47,7 +47,10 @@ def validate_product_files(files: Any) -> dict[str, str]:
             raise ValueError("Dependency caches, virtual environments and Git internals cannot be stored in product bundles.")
         lowered = path.lower()
         basename = parts[-1].lower()
-        if basename in {"id_rsa", "id_ed25519", "credentials.json", "secrets.json"}:
+        if basename in {
+            "id_rsa", "id_ed25519", "credentials.json", "secrets.json",
+            ".npmrc", ".pypirc", ".netrc", ".htpasswd", "auth.json",
+        }:
             raise ValueError("Private credentials and secret files are not allowed in product bundles.")
         if basename.startswith(".env") or re.search(r"(?:^|[._-])(private[_-]?key|credentials?|secrets?)(?:[._-]|$)", basename):
             raise ValueError("Private credentials and secret files are not allowed in product bundles.")
