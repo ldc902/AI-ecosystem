@@ -43,6 +43,16 @@ export type WorkflowConnection = {
   target_id: string;
 };
 
+export type WorkflowDiagram = {
+  node_ids: string[];
+  positions: Record<string, { x: number; y: number }>;
+  scales: Record<string, number>;
+  connections: WorkflowConnection[];
+  updated_at: string | null;
+};
+
+export type WorkflowDiagramUpdate = Omit<WorkflowDiagram, "updated_at">;
+
 export type Run = {
   id: string;
   prompt: string;
@@ -117,6 +127,9 @@ export const api = {
     request<Provider>("/providers", { method: "POST", body: JSON.stringify(body) }),
   deleteProvider: (id: string) => request<void>("/providers/" + id, { method: "DELETE" }),
   agents: () => request<Agent[]>("/agents"),
+  workflowDiagram: () => request<WorkflowDiagram>("/workflow/diagram"),
+  saveWorkflowDiagram: (body: WorkflowDiagramUpdate) =>
+    request<WorkflowDiagram>("/workflow/diagram", { method: "PUT", body: JSON.stringify(body) }),
   createAgent: (body: Omit<Agent, "id" | "created_at">) =>
     request<Agent>("/agents", { method: "POST", body: JSON.stringify(body) }),
   updateAgent: (id: string, body: Partial<Agent>) =>
