@@ -26,16 +26,25 @@ def validate_product_files(files: Any) -> dict[str, str]:
         if not isinstance(raw_path, str) or not isinstance(raw_content, str):
             raise ValueError("Every product file must have a string path and string content.")
         path = raw_path.strip()
-        if not path or len(path) > 240 or "\x00" in path or "\\" in path:
+        if (
+            not path
+            or len(path) > 240
+            or "\x00" in path
+            or "\\" in path
+            or ":" in path
+            or any(ord(char) < 32 for char in path)
+        ):
             raise ValueError("Product file paths must be safe relative POSIX paths.")
         if path.startswith("/") or path.startswith("~"):
             raise ValueError("Absolute paths are not allowed in a product.")
         parts = path.split("/")
         if any(part in {"", ".", ".."} for part in parts):
             raise ValueError("Product paths cannot contain empty, '.' or '..' segments.")
-        if any(part.startswith(".") and part not in {".well-known"} for part in parts):
-            if parts[-1] == ".env" or parts[-1].startswith(".env."):
-                raise ValueError("Environment files and secrets must not be stored in a product bundle.")
+        lowered_parts = [part.lower() for part in parts]
+        if any(part == ".env" or part.startswith(".env.") for part in lowered_parts):
+            raise ValueError("Environment files and secrets must not be stored in a product bundle.")
+        if any(part in {".git", "node_modules", "__pycache__", ".venv", "venv"} for part in lowered_parts):
+            raise ValueError("Dependency caches, virtual environments and Git internals cannot be stored in product bundles.")
         lowered = path.lower()
         basename = parts[-1].lower()
         if basename in {"id_rsa", "id_ed25519", "credentials.json", "secrets.json"}:
