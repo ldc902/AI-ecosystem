@@ -1148,3 +1148,107 @@ input::placeholder, textarea::placeholder { color: #586881; }
   color: #c2d4ef;
   font: 9px "DM Mono", monospace;
 }
+
+
+/* Read-only inventory for agent-managed external capabilities. */
+.autonomous-capabilities-summary {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+  margin-bottom: 24px;
+  padding: 16px;
+}
+.autonomous-capabilities-stat {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  padding: 8px 12px;
+  border-right: 1px solid rgba(138,160,199,.15);
+}
+.autonomous-capabilities-stat:last-child { border-right: 0; }
+.autonomous-capabilities-stat strong {
+  color: #e4edfc;
+  font: 600 24px/1.1 "DM Mono", monospace;
+}
+.autonomous-capabilities-stat span {
+  color: #8fa2bf;
+  font-size: 10px;
+}
+.autonomous-service-card { min-width: 0; padding: 18px; }
+.autonomous-service-heading {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+.autonomous-service-heading > div {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+}
+.autonomous-service-heading strong {
+  color: #e1e9f7;
+  font-size: 14px;
+}
+.autonomous-service-heading small {
+  color: #92a5c5;
+  font: 10px/1.5 "DM Mono", monospace;
+  overflow-wrap: anywhere;
+}
+.autonomous-service-agents {
+  display: grid;
+  gap: 7px;
+  margin: 13px 0;
+}
+.autonomous-service-agents > small {
+  color: #8fa2bf;
+  font-size: 9px;
+  text-transform: uppercase;
+  letter-spacing: .7px;
+}
+.autonomous-service-agents > div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.autonomous-service-agents > div > span {
+  padding: 5px 8px;
+  border: 1px solid rgba(138,160,199,.16);
+  border-radius: 6px;
+  color: #b7c8e4;
+  background: rgba(6,13,24,.32);
+  font-size: 9px;
+}
+.autonomous-service-footer {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 12px;
+  color: #8296b5;
+  font-size: 9px;
+  flex-wrap: wrap;
+}
+.autonomous-capabilities-policy {
+  margin-top: 22px;
+  padding: 18px;
+}
+.autonomous-capabilities-policy p,
+.autonomous-legacy-notice p {
+  margin: 10px 0 0;
+  color: #9aabc5;
+  font-size: 11px;
+  line-height: 1.65;
+}
+.autonomous-legacy-notice {
+  margin-top: 16px;
+  padding: 15px 18px;
+  border-color: rgba(210,158,89,.22);
+}
+.autonomous-legacy-notice strong {
+  color: #d9bd91;
+  font-size: 11px;
+}
+@media (max-width: 760px) {
+  .autonomous-capabilities-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .autonomous-capabilities-stat:nth-child(2) { border-right: 0; }
+}
