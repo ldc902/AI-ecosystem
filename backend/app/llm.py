@@ -2,6 +2,7 @@ import json
 import logging
 import re
 from dataclasses import dataclass
+from typing import Callable
 
 from litellm import acompletion
 
@@ -75,14 +76,41 @@ def _reduced_max_tokens_for_tpm(error: Exception, current_max_tokens: int) -> in
     return reduced
 
 
+def _reduced_context_budget_for_tpm(
+    error: Exception,
+    current_content_chars: int,
+) -> int | None:
+    """Estimate a smaller input budget after a provider rejects a TPM-sized request."""
+    match = TPM_LIMIT_PATTERN.search(str(error))
+    if not match:
+        return None
+
+    limit, requested = (int(value) for value in match.groups())
+    overage = requested - limit
+    if overage <= 0:
+        return None
+
+    # Trim input excerpts rather than overriding the agent's configured output cap.
+    # Six characters per excess token plus a 20%/256-token safety margin
+    # compensates for provider tokenization differences on retrieved web text.
+    safety_margin = max(256, min(512, limit // 5))
+    chars_to_remove = (overage + safety_margin) * 6
+    reduced_budget = max(2048, current_content_chars - chars_to_remove)
+    if reduced_budget >= current_content_chars:
+        return None
+    return reduced_budget
+
+
 def _user_content(
     prompt: str,
     context: list[tuple[str, str]] | None,
     web_evidence: list[WebSource] | None = None,
     web_search_status: str | None = None,
+    max_chars: int = MAX_CONTEXT_CHARS,
 ) -> str:
+    context_budget = max(2048, min(MAX_CONTEXT_CHARS, int(max_chars)))
     if not context and not web_evidence and not web_search_status:
-        return str(prompt)[:MAX_CONTEXT_CHARS]
+        return str(prompt)[:context_budget]
 
     prompt = str(prompt)
     intro_parts: list[str] = []
@@ -142,11 +170,11 @@ def _user_content(
 
     intro = "\n".join(intro_parts)
     prompt_truncation_marker = "\n...[original task truncated to fit the context budget]"
-    prompt_budget = max(0, MAX_CONTEXT_CHARS - len(intro) - len(prompt_truncation_marker))
+    prompt_budget = max(0, context_budget - len(intro) - len(prompt_truncation_marker))
     if len(prompt) > prompt_budget:
         prompt = prompt[:prompt_budget] + prompt_truncation_marker
 
-    remaining = max(0, MAX_CONTEXT_CHARS - len(prompt) - len(intro))
+    remaining = max(0, context_budget - len(prompt) - len(intro))
     rendered_sections: list[str] = []
     total = len(sections)
 
@@ -197,6 +225,7 @@ class LLMService:
         user_content: str,
         max_tokens: int,
         system_prompt_override: str | None = None,
+        user_content_builder: Callable[[int], str] | None = None,
     ) -> str:
         provider_prefix = agent.model.split("/", 1)[0]
         if provider is None or not provider.enabled:
@@ -212,7 +241,8 @@ class LLMService:
         ]
         response = None
         current_max_tokens = max_tokens
-        for attempt in range(2):
+        current_user_content = user_content
+        for attempt in range(3):
             try:
                 response = await acompletion(
                     model=agent.model,
@@ -221,23 +251,38 @@ class LLMService:
                     api_base=provider.api_base,
                     max_tokens=current_max_tokens,
                     timeout=120,
-                    # A retry with the same oversized request cannot resolve a
-                    # TPM rejection; the bounded retry below adjusts the budget.
+                    # Retry behavior is controlled here so each TPM retry changes
+                    # the request instead of repeating the same oversized payload.
                     num_retries=0,
                 )
                 break
             except Exception as exc:
-                reduced_max_tokens = _reduced_max_tokens_for_tpm(
-                    exc, current_max_tokens
-                )
-                if attempt == 0 and reduced_max_tokens is not None:
-                    logger.info(
-                        "Retrying %s after a TPM limit response with max_tokens=%s",
-                        agent.model,
-                        reduced_max_tokens,
+                if attempt < 2:
+                    reduced_max_tokens = _reduced_max_tokens_for_tpm(
+                        exc, current_max_tokens
                     )
-                    current_max_tokens = reduced_max_tokens
-                    continue
+                    if reduced_max_tokens is not None:
+                        logger.info(
+                            "Retrying %s after a TPM limit response with max_tokens=%s",
+                            agent.model,
+                            reduced_max_tokens,
+                        )
+                        current_max_tokens = reduced_max_tokens
+                        continue
+
+                    reduced_context_budget = _reduced_context_budget_for_tpm(
+                        exc, len(current_user_content)
+                    )
+                    if user_content_builder is not None and reduced_context_budget is not None:
+                        current_user_content = user_content_builder(reduced_context_budget)
+                        messages[1]["content"] = current_user_content
+                        logger.info(
+                            "Retrying %s after a TPM limit response with a reduced input context (%s chars)",
+                            agent.model,
+                            len(current_user_content),
+                        )
+                        continue
+
                 logger.warning(
                     "Model call failed for %s (%s)",
                     agent.model,
@@ -306,6 +351,13 @@ class LLMService:
             user_content,
             max_tokens=max_tokens,
             system_prompt_override=planner_instructions,
+            user_content_builder=lambda budget: _user_content(
+                planning_prompt,
+                context,
+                web_evidence,
+                "This agent is independently planning its next research action.",
+                max_chars=budget,
+            ),
         )
 
         candidate = raw.strip()
@@ -349,4 +401,11 @@ class LLMService:
             user_content=_user_content(prompt, context, web_evidence, web_search_status),
             max_tokens=max_tokens,
             system_prompt_override=system_prompt_override,
+            user_content_builder=lambda budget: _user_content(
+                prompt,
+                context,
+                web_evidence,
+                web_search_status,
+                max_chars=budget,
+            ),
         )
