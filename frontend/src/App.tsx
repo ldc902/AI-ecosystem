@@ -1950,7 +1950,7 @@ function WorkflowPage ({
           <button
             className='button button-primary'
             disabled={!diagramLoaded}
-            onClick={() => openNew('question')}
+            onClick={openNew}
           >
             <Plus size={16} /> New agent
           </button>
