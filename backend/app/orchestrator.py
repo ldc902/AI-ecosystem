@@ -38,6 +38,7 @@ from app.github_git import (
     autonomous_git_branch_name,
     clone_github_repository,
     create_github_branch,
+    commit_github_file,
     github_workspace_auto_read_allowed,
     github_workspace_auto_write_allowed,
     create_github_pull_request,
@@ -254,7 +255,7 @@ class AgentOrchestrator:
                 github_write_requested = any(
                     github_write_matches_task(original_user_text, operation)
                     for operation in (
-                        "clone_repository", "pull", "create_branch", "push",
+                        "clone_repository", "pull", "create_branch", "push", "commit_file",
                         "create_pull_request", "submit_review", "merge_pull_request",
                     )
                 )
@@ -918,6 +919,7 @@ class AgentOrchestrator:
                                 "Inspect explicitly named public repositories with read-only GitHub API requests; these reads work without a saved GitHub credential. Read tools include repository metadata, branches, recent commits, commit changed files, pull requests, and CI checks. Private repositories and account-wide repository discovery require an enabled saved GitHub credential. "
                                 "Remote writes—including creating branches, pushing, opening pull requests, submitting reviews, and merging—require an enabled saved GitHub credential and the task-specific authorization checks below. "
                                 "A direct request such as “make a commit on/to this named repository” is explicit authorization for the requested commit; it does not need a second confirmation. "
+                                "For a single explicitly named file, prefer commit_file: it appends the supplied text on a generated ai-ecosystem/* review branch and never writes to the default branch. This does not require a separate workspace-product automation grant. "
                                 "When a GitHub account or write operation needs login, create a durable workspace service notification with a Sign in to GitHub action; never ask the user to paste a personal access token. "
                                 f"{github_write_credential_note}"
                                 "Any saved credential is sent only to https://api.github.com. Never ask the user to paste credentials. "
@@ -932,7 +934,7 @@ class AgentOrchestrator:
                                         "enum": [
                                             "list_repositories", "inspect_repository", "list_branches",
                                             "list_commits", "inspect_commit",
-                                            "clone_repository", "pull", "create_branch", "push",
+                                            "clone_repository", "pull", "create_branch", "push", "commit_file",
                                             "list_pull_requests", "inspect_pull_request",
                                             "create_pull_request", "submit_review",
                                             "merge_pull_request", "check_ci",
@@ -968,6 +970,16 @@ class AgentOrchestrator:
                                     "commit_message": {
                                         "type": "string",
                                         "maxLength": 500,
+                                    },
+                                    "file_path": {
+                                        "type": "string",
+                                        "maxLength": 500,
+                                        "description": "Required by commit_file. Exact repository-relative path; it must be named in the original user task.",
+                                    },
+                                    "append_text": {
+                                        "type": "string",
+                                        "maxLength": 20000,
+                                        "description": "Required by commit_file. Text to append to the existing UTF-8 file; existing contents are preserved.",
                                     },
                                     "pull_request_number": {
                                         "type": "integer",
@@ -1722,7 +1734,7 @@ class AgentOrchestrator:
                                             supported_operations = {
                                                 "list_repositories", "inspect_repository", "list_branches",
                                                 "list_commits", "inspect_commit",
-                                                "clone_repository", "pull", "create_branch", "push",
+                                                "clone_repository", "pull", "create_branch", "push", "commit_file",
                                                 "list_pull_requests", "inspect_pull_request",
                                                 "create_pull_request", "submit_review",
                                                 "merge_pull_request", "check_ci",
@@ -1767,7 +1779,7 @@ class AgentOrchestrator:
                                                     raise ValueError("The selected remote does not match this product's tracked upstream. Create a new branch or clone the intended repository first.")
 
                                             mutating_operation = operation in {
-                                                "clone_repository", "pull", "create_branch", "push",
+                                                "clone_repository", "pull", "create_branch", "push", "commit_file",
                                                 "create_pull_request", "submit_review", "merge_pull_request",
                                             }
                                             read_repository_operation = operation in {
@@ -1777,7 +1789,7 @@ class AgentOrchestrator:
                                             }
 
                                             credential_required = operation in {
-                                                "list_repositories", "create_branch", "push",
+                                                "list_repositories", "create_branch", "push", "commit_file",
                                                 "create_pull_request", "submit_review", "merge_pull_request",
                                             }
                                             if credential_required and not github_remote_write_enabled:
@@ -1837,7 +1849,7 @@ class AgentOrchestrator:
                                                         raise ValueError("Provide an explicit GitHub repository in owner/repository format.")
                                                     normalized_repository = "/".join(part.strip() for part in repository.split("/", 1))
                                                     if operation in {
-                                                        "clone_repository", "create_branch",
+                                                        "clone_repository", "create_branch", "commit_file",
                                                         "create_pull_request", "submit_review", "merge_pull_request",
                                                     } and normalized_repository.lower() not in explicit_lower and not auto_write_authorized:
                                                         # Product-scoped consent is bound to the exact upstream repository.
@@ -1851,6 +1863,7 @@ class AgentOrchestrator:
                                                     "branch": branch[:180],
                                                     "pull_request_number": arguments.get("pull_request_number"),
                                                     "source_branch": str(arguments.get("source_branch") or "")[:180],
+                                                    "file_path": str(arguments.get("file_path") or "")[:500],
                                                 }
                                                 try:
                                                     if operation == "list_repositories":
@@ -1879,6 +1892,18 @@ class AgentOrchestrator:
                                                             raise ValueError("Provide the commit SHA returned by list_commits.")
                                                         tool_result = await inspect_github_commit(
                                                             github_token, repository, commit_sha
+                                                        )
+                                                    elif operation == "commit_file":
+                                                        file_path = str(arguments.get("file_path") or "").strip()
+                                                        if not file_path or file_path.casefold() not in explicit_lower:
+                                                            raise ValueError("The exact file path must be explicitly named in the original user task.")
+                                                        tool_result = await commit_github_file(
+                                                            github_token,
+                                                            repository=repository,
+                                                            path=file_path,
+                                                            append_text=str(arguments.get("append_text") or ""),
+                                                            commit_message=str(arguments.get("commit_message") or f"Test commit: update {file_path}"),
+                                                            run_id=run.id,
                                                         )
                                                     elif operation == "clone_repository":
                                                         snapshot = await clone_github_repository(
