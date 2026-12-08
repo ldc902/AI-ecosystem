@@ -1506,7 +1506,8 @@ def test_agent_publishes_workspace_product_to_explicit_github_repo_branch(monkey
             publisher_description = publisher_tool["function"]["description"].lower()
             assert "make a commit on/to" in publisher_description
             assert "already authorizes this one commit" in publisher_description
-            assert "workspace github credential is already configured" in publisher_description
+            assert "creates a workspace notification" in publisher_description
+            assert "sign in" in publisher_description
 
             action = await session.scalar(
                 select(AgentToolAction).where(

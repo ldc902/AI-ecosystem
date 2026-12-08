@@ -776,6 +776,7 @@ class AgentOrchestrator:
                                 "Inspect explicitly named public repositories with read-only GitHub API requests; these reads work without a saved GitHub credential. Read tools include repository metadata, branches, recent commits, commit changed files, pull requests, and CI checks. Private repositories and account-wide repository discovery require an enabled saved GitHub credential. "
                                 "Remote writes—including creating branches, pushing, opening pull requests, submitting reviews, and merging—require an enabled saved GitHub credential and the task-specific authorization checks below. "
                                 "A direct request such as “make a commit on/to this named repository” is explicit authorization for the requested commit; it does not need a second confirmation. "
+                                "When a GitHub account or write operation needs login, create a durable workspace service notification with a Sign in to GitHub action; never ask the user to paste a personal access token. "
                                 f"{github_write_credential_note}"
                                 "Any saved credential is sent only to https://api.github.com. Never ask the user to paste credentials. "
                                 "Remote writes normally require a direct explicit request. An existing workspace product may instead carry an explicit, product-scoped automation grant: it permits reads from that exact tracked repository, creates only ai-ecosystem/* review branches from its tracked branch, pushes only to its tracked ai-ecosystem/* branch, and may open a draft PR against the repository default branch when separately enabled. "
@@ -968,7 +969,7 @@ class AgentOrchestrator:
                     public_api_connect_definition,
                     *product_tools,
                 ])
-                if github_publishing_enabled:
+                if github_remote_enabled:
                     available_tools.append({
                         "type": "function",
                         "function": {
@@ -978,9 +979,9 @@ class AgentOrchestrator:
                                 "Creates one atomic commit on a new ai-ecosystem/* branch based on the repository's default branch; it never pushes to or overwrites main/default. "
                                 "Use when the user explicitly asks to push, publish, or make a commit on/to the exact GitHub repository named in the current query. That direct request already authorizes this one commit; no second confirmation or PAT request is needed. "
                                 "First locate an existing matching workspace product with list_workspace_products, and publish only its actual source files; never invent changes or create an empty commit. "
-                                "This tool appears only when an eligible workspace GitHub credential is already configured and supplied securely by the backend. "
+                                "This tool remains available when GitHub is not connected; in that case it creates a workspace notification prompting the owner to sign in. "
                                 "Returns the commit URL and a compare URL for review or opening a pull request. "
-                                "The workspace's already-saved GitHub token is used only with api.github.com."
+                                "After sign-in, the encrypted OAuth session is used only with api.github.com. Retry the task after authorization."
                             ),
                             "parameters": {
                                 "type": "object",
