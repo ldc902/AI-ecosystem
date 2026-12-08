@@ -1964,9 +1964,9 @@ def test_agent_can_inspect_named_public_github_repository_without_saved_credenti
                 session,
                 RunCreate(agent_ids=["public-github-agent"]),
             )
-            assert run.status == "waiting_for_auth"
+            assert run.status == "waiting_for_connection"
             assert "public repository acme/widget was checked anonymously" in run.result
-            assert "No repository changes have been made." in run.result
+            assert "No repository changes have been made yet." in run.result
             assert received_tokens == [None]
             assert llm.tools == []
             assert llm.received_context == []
@@ -2231,8 +2231,9 @@ def test_github_oauth_preflight_resumes_the_original_run_without_resubmission(mo
         agent = _create_agents()[0]
         agent.query = (
             "Inspect this public GitHub repository: "
-            "https://github.com/ldc902/ai-business-ecosystem "
-            "Create a test commit in README.md."
+            "[https://github.com/ldc902/ai-business-ecosystem]"
+            "(https://github.com/ldc902/ai-business-ecosystem) "
+            "You should create a \"test commit\" in the README.md file of that repository."
         )
 
         inspected = []
