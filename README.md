@@ -45,6 +45,12 @@ Agents also have native `create_or_update_workspace_product`, `list_workspace_pr
 
 Product bundles are limited to 100 files, 300 KB per file, and 3 MB total. Paths are relative and traversal-safe; environment files, private keys, common credential files, dependency caches, and Git internals are blocked. Bundles are stored as source text and can be revised in later queries. They are not executed, built, tested, or deployed automatically in this release.
 
+### Shared media Assets
+
+Remote MCP tools can return binary image, video, or audio content. The runtime extracts supported base64 media blocks from tool results, applies per-call size and count limits, and saves the binary files in the shared workspace instead of placing large encoded blobs into the model context. The Assets dashboard displays the media type, size, generating agent, and connected service, with image/video/audio previews and downloads. The API exposes `GET /api/v1/assets` and `GET /api/v1/assets/{id}/content`.
+
+Only media returned as binary content blocks is stored this way. A tool that returns only a remote URL or a text link is not automatically downloaded; URL-based asset import and arbitrary-provider-specific media adapters remain future work. The current asset store uses the application database and should be backed up with the database.
+
 ### Remaining work toward a fully self-sufficient ecosystem
 
 The current autonomous connector layer does not yet provide a credential broker for OAuth and account enrolment, an isolated code execution sandbox with terminal/build/test/debug/Git tools, full browser/computer automation for arbitrary authenticated websites, or end-to-end media generation asset storage and preview. These require additional runtime capabilities, not per-agent configuration screens.
