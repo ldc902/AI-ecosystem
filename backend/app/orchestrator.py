@@ -1194,7 +1194,7 @@ class AgentOrchestrator:
                                             )
                                             explicit_publish_lower = explicit_publish_text.lower()
                                             pull_request_negated = bool(re.search(
-                                                r"\\b(?:don't|do not|never|avoid|without)\\b.{0,60}\\b(?:open|create|submit|raise|make)\\b.{0,40}\\b(?:a\\s+)?(?:pull request|pr)\\b",
+                                                r"\b(?:don't|do not|never|avoid|without)\b.{0,60}\b(?:open|create|submit|raise|make)\b.{0,40}\b(?:a\s+)?(?:pull request|pr)\b",
                                                 explicit_publish_lower,
                                             )) or any(
                                                 phrase in explicit_publish_lower
