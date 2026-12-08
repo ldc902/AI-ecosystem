@@ -514,7 +514,7 @@ function App () {
     },
     {
       id: 'integrations' as const,
-      label: 'Integrations & tools',
+      label: 'Autonomous tools',
       icon: Plug,
       count: integrations.length
     },
@@ -2789,369 +2789,135 @@ function IntegrationsPage ({
   pendingActions: ToolAction[]
   onRefresh: () => Promise<void>
 }) {
-  const [name, setName] = useState('')
-  const [baseUrl, setBaseUrl] = useState('')
-  const [authType, setAuthType] = useState<'none' | 'bearer' | 'api_key'>('bearer')
-  const [credential, setCredential] = useState('')
-  const [credentialHeader, setCredentialHeader] = useState('X-API-Key')
-  const [credentialPrefix, setCredentialPrefix] = useState('')
-  const [allowPrivateNetwork, setAllowPrivateNetwork] = useState(false)
-  const [openApiText, setOpenApiText] = useState('')
-  const [openApiUrl, setOpenApiUrl] = useState('')
-  const [adding, setAdding] = useState(false)
-  const [busyAction, setBusyAction] = useState('')
-  const [busyAccess, setBusyAccess] = useState('')
-  const [error, setError] = useState('')
-
-  const submit = async (event: FormEvent) => {
-    event.preventDefault()
-    setAdding(true)
-    setError('')
-    try {
-      let openapi: Record<string, unknown> | undefined
-      if (!openApiUrl.trim()) {
-        try {
-          openapi = JSON.parse(openApiText)
-        } catch {
-          throw new Error('Provide a valid OpenAPI JSON document or a hosted OpenAPI URL.')
-        }
-      }
-      if (openApiUrl.trim() && openApiText.trim()) {
-        throw new Error('Use either an OpenAPI URL or pasted JSON, not both.')
-      }
-      await api.createIntegration({
-        name,
-        base_url: baseUrl,
-        openapi_spec: openapi,
-        openapi_url: openApiUrl.trim() || undefined,
-        auth_type: authType,
-        credential: credential.trim() || undefined,
-        credential_header: credentialHeader.trim() || 'X-API-Key',
-        credential_prefix: credentialPrefix,
-        allow_private_network: allowPrivateNetwork
-      })
-      setName('')
-      setBaseUrl('')
-      setCredential('')
-      setOpenApiText('')
-      setOpenApiUrl('')
-      setAllowPrivateNetwork(false)
-      await onRefresh()
-    } catch (issue) {
-      setError(issue instanceof Error ? issue.message : 'Could not create this integration.')
-    } finally {
-      setAdding(false)
-    }
-  }
-
-  const saveAccess = async (
-    integration: IntegrationConnection,
-    agent: Agent,
-    allowedOperations: string[],
-    allowWrite: boolean
-  ) => {
-    const enabled = allowedOperations.length > 0
-    setBusyAccess(integration.id + ':' + agent.id)
-    setError('')
-    try {
-      await api.setIntegrationAccess(integration.id, agent.id, {
-        allowed_operations: allowedOperations,
-        allow_write: enabled && allowWrite,
-        require_approval: true,
-        enabled
-      })
-      await onRefresh()
-    } catch (issue) {
-      setError(issue instanceof Error ? issue.message : 'Could not update agent access.')
-    } finally {
-      setBusyAccess('')
-    }
-  }
-
-  const decide = async (action: ToolAction, approved: boolean) => {
-    setBusyAction(action.id)
-    setError('')
-    try {
-      await api.decideToolAction(
-        action.id,
-        approved,
-        approved ? 'Approved in Integrations & tools.' : 'Denied in Integrations & tools.'
-      )
-      await onRefresh()
-    } catch (issue) {
-      setError(issue instanceof Error ? issue.message : 'Could not process this approval.')
-    } finally {
-      setBusyAction('')
-    }
-  }
-
-  const removeIntegration = async (integration: IntegrationConnection) => {
-    if (!window.confirm('Remove ' + integration.name + '? This revokes all agent grants for this integration. Existing action history is retained.'))
-      return
-    try {
-      await api.deleteIntegration(integration.id)
-      await onRefresh()
-    } catch (issue) {
-      setError(issue instanceof Error ? issue.message : 'Could not remove this integration.')
-    }
-  }
-
   return (
     <>
       <PageTitle
-        eyebrow='EXTERNAL CAPABILITIES'
-        title='Integrations & tools'
-        description='Connect external APIs once, then grant individual agents access to specific service operations.'
+        eyebrow='AGENT-MANAGED CAPABILITIES'
+        title='Autonomous tools'
+        description='Agents discover, connect, and reuse external tools themselves when an existing query requires them. This workspace is a read-only view of their connections.'
+        action={
+          <button type='button' className='button button-secondary' onClick={() => void onRefresh()}>
+            <RefreshCw size={14} /> Refresh status
+          </button>
+        }
       />
-      <section className='panel integration-create-panel'>
-        <div className='panel-heading'>
-          <div>
-            <div className='eyebrow'>01 / CONNECT A SERVICE</div>
-            <h2>Add an API integration</h2>
-          </div>
-          <Plug size={19} />
+
+      <section className='panel autonomous-capabilities-summary'>
+        <div className='autonomous-capabilities-stat'>
+          <strong>{integrations.length}</strong>
+          <span>connected services</span>
         </div>
-        <p className='panel-description'>
-          Import an OpenAPI 3.x JSON document and store the service credential encrypted on the server.
-          Agents can then call the permitted API operations during workflow runs.
-        </p>
-        <form onSubmit={submit}>
-          <div className='form-grid three'>
-            <div>
-              <label className='field-label'>Integration name</label>
-              <input required minLength={2} value={name} onChange={event => setName(event.target.value)} placeholder='Email service, image generator, Git host…' />
-            </div>
-            <div className='span-two'>
-              <label className='field-label'>API base URL</label>
-              <input required type='url' value={baseUrl} onChange={event => setBaseUrl(event.target.value)} placeholder='https://api.example.com/v1' />
-            </div>
-            <div>
-              <label className='field-label'>Authentication</label>
-              <select value={authType} onChange={event => setAuthType(event.target.value as 'none' | 'bearer' | 'api_key')}>
-                <option value='bearer'>Bearer token</option>
-                <option value='api_key'>API key header</option>
-                <option value='none'>No authentication</option>
-              </select>
-            </div>
-            {authType !== 'none' && (
-              <div className='span-two'>
-                <label className='field-label'>{authType === 'bearer' ? 'Access token' : 'API key'}</label>
-                <input required type='password' autoComplete='new-password' value={credential} onChange={event => setCredential(event.target.value)} placeholder='Credential is encrypted before storage' />
-              </div>
-            )}
-            {authType === 'api_key' && (
-              <>
-                <div>
-                  <label className='field-label'>Credential header</label>
-                  <input value={credentialHeader} onChange={event => setCredentialHeader(event.target.value)} placeholder='X-API-Key' />
-                </div>
-                <div>
-                  <label className='field-label'>Value prefix</label>
-                  <input value={credentialPrefix} onChange={event => setCredentialPrefix(event.target.value)} placeholder='Leave blank for raw key' />
-                </div>
-              </>
-            )}
-            <div className='span-two integration-private-setting'>
-              <label className='switch-label'>
-                <input type='checkbox' checked={allowPrivateNetwork} onChange={event => setAllowPrivateNetwork(event.target.checked)} />
-                <span>Allow private-network destinations</span>
-              </label>
-              <small>Only enable this for trusted internal services. It permits HTTP and non-public network addresses.</small>
-            </div>
-            <div className='span-two'>
-              <label className='field-label'>Hosted OpenAPI 3.x JSON URL (optional)</label>
-              <input
-                type='url'
-                value={openApiUrl}
-                onChange={event => setOpenApiUrl(event.target.value)}
-                placeholder='https://api.example.com/openapi.json'
-              />
-              <small>The backend fetches and validates the document. The URL must be publicly accessible over HTTPS unless private-network access is enabled. Redirects are not followed.</small>
-            </div>
-            <div className='span-two integration-spec-divider'>
-              <span>OR PASTE THE OPENAPI JSON DOCUMENT</span>
-            </div>
-            <div className='span-two'>
-              <label className='field-label'>OpenAPI 3.x document (JSON)</label>
-              <textarea
-                rows={12}
-                value={openApiText}
-                onChange={event => setOpenApiText(event.target.value)}
-                placeholder={'Paste the service OpenAPI JSON here. Example:\n{\n  "openapi": "3.0.3",\n  "info": { "title": "Example API", "version": "1.0.0" },\n  "paths": { "/items": { "get": { "operationId": "listItems", "summary": "List items" } } }\n}'}
-                spellCheck={false}
-              />
-              <small>Provide a URL or paste the JSON, not both. Up to 200 operations are supported: GET, POST, PUT, PATCH, DELETE. Write operations are approval-gated by default.</small>
-            </div>
-          </div>
-          {error && <div className='inline-error'>{error}</div>}
-          <div className='form-footer'>
-            <span>Credentials never go to the model as tool parameters.</span>
-            <button className='button button-primary' disabled={adding}>
-              {adding ? <LoaderCircle className='spin' size={15} /> : <Plus size={15} />}
-              Connect integration
-            </button>
-          </div>
-        </form>
+        <div className='autonomous-capabilities-stat'>
+          <strong>{integrations.filter(item => item.connector_type === 'mcp').length}</strong>
+          <span>agent-discovered MCP servers</span>
+        </div>
+        <div className='autonomous-capabilities-stat'>
+          <strong>{agents.length}</strong>
+          <span>active agents</span>
+        </div>
+        <div className='autonomous-capabilities-stat'>
+          <strong>{integrations.reduce((total, item) => total + item.operation_ids.length, 0)}</strong>
+          <span>available tools / operations</span>
+        </div>
       </section>
 
       <section className='integration-section'>
         <div className='panel-heading'>
           <div>
-            <div className='eyebrow'>02 / AGENT ACCESS</div>
-            <h2>Connected services</h2>
+            <div className='eyebrow'>AUTOMATIC DISCOVERY</div>
+            <h2>Connected capabilities</h2>
           </div>
           <span className='count-bubble'>{integrations.length}</span>
         </div>
+
         {integrations.length ? (
           <div className='integration-grid'>
             {integrations.map(integration => (
-              <article className='panel integration-card' key={integration.id}>
-                <div className='integration-card-heading'>
+              <article className='panel autonomous-service-card' key={integration.id}>
+                <div className='autonomous-service-heading'>
                   <div>
                     <strong>{integration.name}</strong>
-                    <small>{integration.base_url}</small>
+                    <small>{integration.registry_name || integration.remote_url || integration.base_url}</small>
                   </div>
-                  <button type='button' className='icon-button danger' title='Remove integration' onClick={() => void removeIntegration(integration)}>
-                    <Trash2 size={15} />
-                  </button>
+                  <Status good={integration.enabled && integration.connection_status === 'connected'}>
+                    {integration.connection_status.replace('_', ' ')}
+                  </Status>
                 </div>
                 <div className='integration-meta'>
-                  <span>{integration.operation_ids.length} API operations</span>
-                  <span>{integration.auth_type === 'none' ? 'No authentication' : integration.has_credential ? 'Credential stored' : 'Credential missing'}</span>
-                  {integration.allow_private_network && <span>Private network enabled</span>}
+                  <span>{integration.connector_type === 'mcp' ? 'MCP · agent discovered' : 'OpenAPI connector'}</span>
+                  <span>{integration.operation_ids.length} tools / operations</span>
+                  {integration.registry_version && <span>v{integration.registry_version}</span>}
+                </div>
+                <div className='autonomous-service-agents'>
+                  <small>Available to</small>
+                  <div>
+                    {integration.accesses.length
+                      ? integration.accesses.map(access => (
+                        <span key={access.agent_id}>{access.agent_name}</span>
+                      ))
+                      : <span>Workspace agents</span>}
+                  </div>
                 </div>
                 <details className='integration-operations'>
-                  <summary>Available operations</summary>
-                  <div>{integration.operation_ids.map(operation => <code key={operation}>{operation}</code>)}</div>
+                  <summary>Available capabilities</summary>
+                  <div>
+                    {integration.operation_ids.map(operation => <code key={operation}>{operation}</code>)}
+                  </div>
                 </details>
-                <div className='integration-access-list'>
-                  <strong>Agent permissions</strong>
-                  {agents.length ? agents.map(agent => {
-                    const access = integration.accesses.find(item => item.agent_id === agent.id)
-                    const enabled = !!access?.enabled && access.allowed_operations.length > 0
-                    const selectedOperations = access?.allowed_operations.includes('*')
-                      ? integration.operation_ids
-                      : access?.allowed_operations ?? []
-                    const busy = busyAccess === integration.id + ':' + agent.id
-                    return (
-                      <div className='integration-agent-access' key={agent.id}>
-                        <div className='integration-agent-main'>
-                          <label className='switch-label'>
-                            <input
-                              type='checkbox'
-                              checked={enabled}
-                              disabled={busy}
-                              onChange={event => void saveAccess(
-                                integration,
-                                agent,
-                                event.target.checked ? ['*'] : [],
-                                access?.allow_write ?? false
-                              )}
-                            />
-                            <span>{agent.name}</span>
-                          </label>
-                          <small>{agent.role}</small>
-                        </div>
-                        <label className='integration-write-access'>
-                          <input
-                            type='checkbox'
-                            checked={!!access?.allow_write}
-                            disabled={!enabled || busy}
-                            onChange={event => void saveAccess(
-                              integration,
-                              agent,
-                              access?.allowed_operations ?? [],
-                              event.target.checked
-                            )}
-                          />
-                          Allow write operations
-                        </label>
-                        {busy && <LoaderCircle className='spin' size={13} />}
-                        {enabled && (
-                          <details className='integration-agent-operations'>
-                            <summary>
-                              Choose operations ({selectedOperations.length}/{integration.operation_ids.length})
-                            </summary>
-                            <div className='integration-operation-checks'>
-                              {integration.operation_ids.map(operation => (
-                                <label key={operation}>
-                                  <input
-                                    type='checkbox'
-                                    checked={selectedOperations.includes(operation)}
-                                    disabled={busy}
-                                    onChange={event => {
-                                      const next = event.target.checked
-                                        ? [...selectedOperations, operation]
-                                        : selectedOperations.filter(item => item !== operation)
-                                      void saveAccess(
-                                        integration,
-                                        agent,
-                                        next,
-                                        access?.allow_write ?? false
-                                      )
-                                    }}
-                                  />
-                                  <code>{operation}</code>
-                                </label>
-                              ))}
-                            </div>
-                          </details>
-                        )}
-                      </div>
-                    )
-                  }) : <small>Create an agent before granting integration access.</small>}
+                <div className='autonomous-service-footer'>
+                  <span>
+                    {integration.last_connected_at
+                      ? 'Last connected ' + new Date(integration.last_connected_at).toLocaleString()
+                      : 'Connection is stored for reuse'}
+                  </span>
+                  <span>{integration.connector_type === 'mcp' ? 'Remote MCP' : 'HTTP API'}</span>
                 </div>
-                <p className='integration-policy-note'>
-                  Read operations run when selected by the agent. Write operations are excluded until explicitly enabled; enabled writes always require human approval in this version.
-                </p>
               </article>
             ))}
           </div>
         ) : (
           <Empty
-            icon={<Plug size={23} />}
-            title='No external integrations connected'
-            detail='Add an OpenAPI service above to let agents use its documented API operations.'
+            icon={<Sparkles size={23} />}
+            title='Agents have not needed an external connection yet'
+            detail='No setup is required here. When a query needs a capability, the agent searches the public MCP Registry, connects a compatible service automatically, and makes its tools available to the workflow.'
           />
         )}
       </section>
 
-      <section className='panel integration-approvals'>
+      <section className='panel autonomous-capabilities-policy'>
         <div className='panel-heading'>
           <div>
-            <div className='eyebrow'>03 / HUMAN APPROVAL</div>
-            <h2>Pending write actions</h2>
+            <div className='eyebrow'>QUERY-DRIVEN AUTONOMY</div>
+            <h2>No per-agent setup</h2>
           </div>
-          <span className='count-bubble'>{pendingActions.length}</span>
+          <Sparkles size={18} />
         </div>
-        {pendingActions.length ? pendingActions.map(action => (
-          <div className='tool-approval-item' key={action.id}>
-            <div className='tool-approval-main'>
-              <strong>{action.integration_name} · {action.operation_id}</strong>
-              <span>{action.agent_name} requested {action.http_method} {action.path}</span>
-              <pre>{JSON.stringify(action.arguments, null, 2)}</pre>
-              <small>Action ID: {action.id} · Run: {action.run_id ?? 'Not linked'}</small>
-            </div>
-            <div className='tool-approval-actions'>
-              <button type='button' className='button button-primary button-small' disabled={busyAction === action.id} onClick={() => void decide(action, true)}>
-                {busyAction === action.id ? <LoaderCircle className='spin' size={14} /> : <Check size={14} />} Approve & execute
-              </button>
-              <button type='button' className='button button-secondary button-small' disabled={busyAction === action.id} onClick={() => void decide(action, false)}>
-                <X size={14} /> Deny
-              </button>
-            </div>
-          </div>
-        )) : (
-          <div className='integration-no-approvals'>
-            <ShieldCheck size={18} />
-            No actions are waiting for approval.
-          </div>
-        )}
+        <p>
+          Agents can discover public remote MCP services, connect without an administrator-created connector,
+          share the connection with the workspace, and call its tools in the same run. Existing workspace
+          connections are granted to agents automatically.
+        </p>
+        <p>
+          External write actions are permitted only when the current agent query explicitly requests the
+          corresponding action. A tool's availability by itself is not permission to send unrelated emails,
+          publish content, spend money, delete data, or modify external systems.
+        </p>
+        <p>
+          Services that require a secret key, account login, OAuth consent, tenant ID, paid subscription,
+          or other missing authority cannot be conjured by the agent. The agent will report that limitation
+          and continue with capabilities that are already available.
+        </p>
       </section>
-      <div className='integration-safety-note'>
-        <ShieldAlert size={16} />
-        <span>Only connect APIs you trust. Website content and API responses are treated as untrusted data. Agents cannot access tools unless you grant them, and external write actions require your approval.</span>
-      </div>
+
+      {pendingActions.length > 0 && (
+        <section className='panel autonomous-legacy-notice'>
+          <strong>{pendingActions.length} legacy API action(s) are still awaiting approval</strong>
+          <p>
+            These were created by the previous manually configured OpenAPI workflow. Newly discovered MCP
+            tools use the query-driven action policy instead of an approval inbox.
+          </p>
+        </section>
+      )}
     </>
   )
 }
