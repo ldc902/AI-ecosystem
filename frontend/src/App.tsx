@@ -2938,6 +2938,66 @@ function IntegrationsPage ({
   )
 }
 
+function resolveProductAssetPath (htmlPath: string, reference: string) {
+  const raw = reference.trim().split(/[?#]/, 1)[0]
+  if (!raw || raw.startsWith('/') || raw.startsWith('\\\\') || /^[a-z][a-z0-9+.-]*:/i.test(raw))
+    return null
+  let decoded = raw
+  try { decoded = decodeURIComponent(raw) } catch { return null }
+  const parts = htmlPath.split('/').slice(0, -1)
+  for (const part of decoded.split('/')) {
+    if (!part || part === '.') continue
+    if (part === '..') {
+      if (!parts.length) return null
+      parts.pop()
+    } else {
+      parts.push(part)
+    }
+  }
+  return parts.join('/')
+}
+
+function buildSandboxedProductPreview (product: WorkspaceProductDetail) {
+  const files = product.files
+  const htmlPath = files['index.html'] !== undefined
+    ? 'index.html'
+    : files['index.htm'] !== undefined
+      ? 'index.htm'
+      : Object.keys(files).find(path => /\\.html?$/i.test(path)) ?? ''
+  if (!htmlPath) return ''
+
+  let html = files[htmlPath] ?? ''
+  html = html.replace(
+    /<script\\b([^>]*?)\\bsrc\\s*=\\s*(["'])(.*?)\\2([^>]*)>\\s*<\\/script\\s*>/gis,
+    (_match, before: string, _quote: string, reference: string, after: string) => {
+      const assetPath = resolveProductAssetPath(htmlPath, reference)
+      const source = assetPath ? files[assetPath] : undefined
+      if (source === undefined) return '<!-- external or missing script omitted from sandboxed preview -->'
+      const safeSource = source.replace(/<\\/script/gi, '<\\\\/script')
+      return '<script' + before + after + '>' + safeSource + '</script>'
+    }
+  )
+  html = html.replace(
+    /<link\\b([^>]*?)\\bhref\\s*=\\s*(["'])(.*?)\\2([^>]*)>/gis,
+    (match, before: string, _quote: string, reference: string, after: string) => {
+      const attrs = before + ' ' + after
+      if (!/\\brel\\s*=\\s*(["'])[^"']*stylesheet[^"']*\\1/i.test(attrs)) return match
+      const assetPath = resolveProductAssetPath(htmlPath, reference)
+      const source = assetPath ? files[assetPath] : undefined
+      if (source === undefined) return '<!-- external or missing stylesheet omitted from sandboxed preview -->'
+      return '<style>' + source.replace(/<\\/style/gi, '<\\\\/style') + '</style>'
+    }
+  )
+
+  const policy = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"
+  const securityMeta = '<meta http-equiv="Content-Security-Policy" content="' + policy + '"><meta name="referrer" content="no-referrer">'
+  if (/<head\\b[^>]*>/i.test(html))
+    html = html.replace(/<head\\b[^>]*>/i, match => match + securityMeta)
+  else
+    html = '<!doctype html><html><head>' + securityMeta + '</head><body>' + html + '</body></html>'
+  return html
+}
+
 function ProductsPage ({
   products,
   onRefresh
@@ -2949,6 +3009,10 @@ function ProductsPage ({
   const [loadingProduct, setLoadingProduct] = useState('')
   const [downloadingProduct, setDownloadingProduct] = useState('')
   const [error, setError] = useState('')
+  const previewDocument = useMemo(
+    () => selectedProduct ? buildSandboxedProductPreview(selectedProduct) : '',
+    [selectedProduct]
+  )
 
   const openProduct = async (product: WorkspaceProductSummary) => {
     setLoadingProduct(product.id)
@@ -3035,6 +3099,20 @@ function ProductsPage ({
             <div><div className='eyebrow'>PRODUCT SOURCE</div><h2>{selectedProduct.name}</h2><p>{selectedProduct.description}</p></div>
             <button type='button' className='icon-button' aria-label='Close product source' onClick={() => setSelectedProduct(null)}><X size={16} /></button>
           </div>
+          {previewDocument && (
+            <div className='product-preview'>
+              <div className='product-preview-heading'>
+                <strong>Sandboxed website preview</strong>
+                <span>Local HTML, CSS and JavaScript only · external network blocked</span>
+              </div>
+              <iframe
+                title={selectedProduct.name + ' preview'}
+                sandbox='allow-scripts'
+                referrerPolicy='no-referrer'
+                srcDoc={previewDocument}
+              />
+            </div>
+          )}
           {Object.entries(selectedProduct.files).sort(([a], [b]) => a.localeCompare(b)).map(([path, content]) => (
             <details className='product-source-file' key={path}>
               <summary><FileCode size={13} /> {path}</summary>
