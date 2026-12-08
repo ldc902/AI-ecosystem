@@ -228,6 +228,10 @@ async def download_mcp_media_assets(
         return result, []
 
     assets: list[dict[str, Any]] = []
+    replacements: dict[str, str] = {
+        item["url"]: "[external media URL omitted after bounded import attempt]"
+        for item in candidates
+    }
     saved_names: dict[str, str] = {}
     total_bytes = 0
     timeout = httpx.Timeout(30.0, connect=8.0)
@@ -290,10 +294,11 @@ async def download_mcp_media_assets(
                         "size_bytes": len(binary),
                     })
                     total_bytes += len(binary)
+                    replacements[url] = f"[saved media asset: {safe_name}]"
                     saved_names[url] = safe_name
             except (httpx.HTTPError, ValueError, OSError):
                 # A remote file that fails the public-address, transport, or size
                 # checks remains an ordinary tool result; it is never trusted.
                 continue
 
-    return _replace_saved_media_urls(result, saved_names), assets
+    return _replace_saved_media_urls(result, replacements), assets
