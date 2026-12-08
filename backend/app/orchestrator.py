@@ -38,16 +38,77 @@ class AgentOrchestrator:
         if set(by_id) != set(request.agent_ids):
             raise ValueError("One or more workflow agents do not exist or are disabled.")
 
-        # The ordered list is the visual arrow chain: first node is the
-        # user-question source; each following specialist receives prior output.
-        agents = [by_id[agent_id] for agent_id in request.agent_ids]
-        if agents[0].node_type != "question":
-            raise ValueError("The workflow must start with a question node.")
-        if any(agent.node_type == "question" for agent in agents[1:]):
-            raise ValueError("A question node cannot be placed after an arrow.")
-        prompt = " ".join(str(agents[0].user_question or "").split())
+        selected_agents = [by_id[agent_id] for agent_id in request.agent_ids]
+        question_nodes = [agent for agent in selected_agents if agent.node_type == "question"]
+        if len(question_nodes) != 1:
+            raise ValueError("A workflow must contain exactly one question/start node.")
+        root = question_nodes[0]
+        prompt = " ".join(str(root.user_question or "").split())
         if len(prompt) < 2:
             raise ValueError("The starting question node must contain a user question.")
+
+        # Explicit edges are the diagram. Older clients that omit connections
+        # retain their previous ordered-chain behavior.
+        if request.connections is None:
+            edge_pairs = [
+                (request.agent_ids[index], request.agent_ids[index + 1])
+                for index in range(len(request.agent_ids) - 1)
+            ]
+        else:
+            edge_pairs = [
+                (connection.source_id, connection.target_id)
+                for connection in request.connections
+            ]
+
+        incoming: dict[str, list[str]] = {agent_id: [] for agent_id in request.agent_ids}
+        outgoing: dict[str, list[str]] = {agent_id: [] for agent_id in request.agent_ids}
+        for source_id, target_id in edge_pairs:
+            if source_id not in by_id or target_id not in by_id:
+                raise ValueError("Every arrow must connect boxes included in this workflow.")
+            if source_id == target_id:
+                raise ValueError("A box cannot connect to itself.")
+            if by_id[target_id].node_type == "question":
+                raise ValueError("The question/start box cannot receive an incoming arrow.")
+            if target_id not in outgoing[source_id]:
+                outgoing[source_id].append(target_id)
+                incoming[target_id].append(source_id)
+
+        if incoming[root.id]:
+            raise ValueError("The question/start box cannot receive an incoming arrow.")
+
+        # Stable topological ordering lets branches execute independently and
+        # lets merge nodes wait for all of their connected upstream inputs.
+        request_order = {agent_id: index for index, agent_id in enumerate(request.agent_ids)}
+        indegree = {agent_id: len(incoming[agent_id]) for agent_id in request.agent_ids}
+        ready = sorted(
+            [agent_id for agent_id, degree in indegree.items() if degree == 0],
+            key=request_order.__getitem__,
+        )
+        execution_ids: list[str] = []
+        while ready:
+            current_id = ready.pop(0)
+            execution_ids.append(current_id)
+            for target_id in outgoing[current_id]:
+                indegree[target_id] -= 1
+                if indegree[target_id] == 0:
+                    ready.append(target_id)
+                    ready.sort(key=request_order.__getitem__)
+
+        if len(execution_ids) != len(request.agent_ids):
+            raise ValueError("Workflow arrows cannot contain a cycle.")
+
+        reachable = {root.id}
+        pending = [root.id]
+        while pending:
+            current_id = pending.pop()
+            for target_id in outgoing[current_id]:
+                if target_id not in reachable:
+                    reachable.add(target_id)
+                    pending.append(target_id)
+        if reachable != set(request.agent_ids):
+            raise ValueError("Every specialist must be connected to the question/start box.")
+
+        agents = [by_id[agent_id] for agent_id in execution_ids]
 
         provider_types = {agent.model.split("/", 1)[0] for agent in agents}
         provider_rows = list(
@@ -365,22 +426,62 @@ class AgentOrchestrator:
                 return step, None, None
 
         steps: list[AgentExecution] = []
-        outputs: list[tuple[str, str]] = []
-        previous_handoff: tuple[str, str] | None = None
+        handoffs: dict[str, str] = {}
         try:
-            for index, agent in enumerate(agents):
-                input_context = [previous_handoff] if previous_handoff else []
+            for agent in agents:
+                parent_ids = incoming[agent.id]
+                missing_parents = [
+                    parent_id for parent_id in parent_ids if parent_id not in handoffs
+                ]
+                if missing_parents:
+                    parent_names = ", ".join(by_id[parent_id].name for parent_id in missing_parents)
+                    steps.append(
+                        AgentExecution(
+                            run_id=run.id,
+                            agent_id=agent.id,
+                            agent_name=agent.name,
+                            model=agent.model,
+                            phase="skipped",
+                            status="failed",
+                            input_summary=(
+                                "This box was not run because an incoming connection did not "
+                                f"complete successfully: {parent_names}."
+                            ),
+                            error="Skipped because one or more upstream boxes failed.",
+                            duration_ms=0,
+                        )
+                    )
+                    continue
+
+                input_context = [
+                    (by_id[parent_id].name, handoffs[parent_id])
+                    for parent_id in parent_ids
+                ]
                 step, output, next_handoff = await invoke(agent, input_context)
                 steps.append(step)
-                if output:
-                    outputs.append((agent.name, output))
-                    if next_handoff is not None:
-                        previous_handoff = (agent.name, next_handoff)
-                elif index == 0:
-                    # Downstream nodes require the starting question node's result.
-                    break
+                if output and next_handoff is not None:
+                    handoffs[agent.id] = next_handoff
 
-            final_result = outputs[-1][1] if outputs else None
+            terminal_ids = [
+                agent.id for agent in agents if not outgoing[agent.id]
+            ]
+            terminal_outputs = [
+                (by_id[agent_id].name, handoffs[agent_id])
+                for agent_id in terminal_ids
+                if agent_id in handoffs
+            ]
+            if len(terminal_outputs) == 1:
+                final_result = terminal_outputs[0][1].split(
+                    "## Working context used by this cell", 1
+                )[0].split("\n", 1)[-1]
+            elif terminal_outputs:
+                final_result = "\n\n".join(
+                    f"## {name}\n{content.split('## Working context used by this cell', 1)[0].split(chr(10), 1)[-1]}"
+                    for name, content in terminal_outputs
+                )
+            else:
+                final_result = None
+
             session.add_all(steps)
             run.result = final_result
             if not final_result:
