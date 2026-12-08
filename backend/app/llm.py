@@ -48,6 +48,33 @@ def _safe_error(error: Exception) -> str:
     return message[:500]
 
 
+TPM_LIMIT_PATTERN = re.compile(
+    r"tokens per minute.*?\bLimit\s+(\d+),\s*Requested\s+(\d+)",
+    re.IGNORECASE | re.DOTALL,
+)
+
+
+def _reduced_max_tokens_for_tpm(error: Exception, current_max_tokens: int) -> int | None:
+    """Return a smaller output budget when a provider reports a TPM overage."""
+    match = TPM_LIMIT_PATTERN.search(str(error))
+    if not match:
+        return None
+
+    limit, requested = (int(value) for value in match.groups())
+    overage = requested - limit
+    if overage <= 0:
+        return None
+
+    # Leave a small buffer for token-estimation differences and provider-side
+    # message overhead. A 2% margin is enough for small overages without
+    # unnecessarily sacrificing response length.
+    safety_margin = max(64, limit // 50)
+    reduced = current_max_tokens - overage - safety_margin
+    if reduced < 128 or reduced >= current_max_tokens:
+        return None
+    return reduced
+
+
 def _user_content(
     prompt: str,
     context: list[tuple[str, str]] | None,
@@ -183,30 +210,52 @@ class LLMService:
             {"role": "system", "content": _system_content(agent, system_prompt_override)},
             {"role": "user", "content": user_content},
         ]
-        try:
-            response = await acompletion(
-                model=agent.model,
-                messages=messages,
-                api_key=provider.api_key,
-                api_base=provider.api_base,
-                max_tokens=max_tokens,
-                timeout=120,
-                num_retries=1,
-            )
-            if not response.choices:
-                raise RuntimeError("The model returned no response choices.")
-            content = response.choices[0].message.content
-            if isinstance(content, list):
-                content = "\n".join(
-                    str(item.get("text", "")) if isinstance(item, dict) else str(item)
-                    for item in content
+        response = None
+        current_max_tokens = max_tokens
+        for attempt in range(2):
+            try:
+                response = await acompletion(
+                    model=agent.model,
+                    messages=messages,
+                    api_key=provider.api_key,
+                    api_base=provider.api_base,
+                    max_tokens=current_max_tokens,
+                    timeout=120,
+                    # A retry with the same oversized request cannot resolve a
+                    # TPM rejection; the bounded retry below adjusts the budget.
+                    num_retries=0,
                 )
-            if not content or not str(content).strip():
-                raise RuntimeError("The model returned an empty response.")
-            return str(content).strip()
-        except Exception as exc:
-            logger.warning("Model call failed for %s (%s)", agent.model, exc.__class__.__name__)
-            raise RuntimeError(_safe_error(exc)) from exc
+                break
+            except Exception as exc:
+                reduced_max_tokens = _reduced_max_tokens_for_tpm(
+                    exc, current_max_tokens
+                )
+                if attempt == 0 and reduced_max_tokens is not None:
+                    logger.info(
+                        "Retrying %s after a TPM limit response with max_tokens=%s",
+                        agent.model,
+                        reduced_max_tokens,
+                    )
+                    current_max_tokens = reduced_max_tokens
+                    continue
+                logger.warning(
+                    "Model call failed for %s (%s)",
+                    agent.model,
+                    exc.__class__.__name__,
+                )
+                raise RuntimeError(_safe_error(exc)) from exc
+
+        if response is None or not response.choices:
+            raise RuntimeError("The model returned no response choices.")
+        content = response.choices[0].message.content
+        if isinstance(content, list):
+            content = "\n".join(
+                str(item.get("text", "")) if isinstance(item, dict) else str(item)
+                for item in content
+            )
+        if not content or not str(content).strip():
+            raise RuntimeError("The model returned an empty response.")
+        return str(content).strip()
 
     async def plan_research(
         self,
