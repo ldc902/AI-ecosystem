@@ -1094,6 +1094,42 @@ class AgentOrchestrator:
                                                                 arguments,
                                                                 credential,
                                                             )
+                                                            media_content = result.pop("media_content", None)
+                                                            media_payloads = []
+                                                            if isinstance(media_content, dict):
+                                                                media_result, extracted_media = extract_mcp_media_assets({
+                                                                    "content": [media_content]
+                                                                })
+                                                                media_payloads.extend(extracted_media)
+                                                                if extracted_media:
+                                                                    result["body"] = media_result["content"][0]["text"]
+                                                            result, linked_media = await download_mcp_media_assets(result)
+                                                            media_payloads.extend(linked_media)
+                                                            saved_assets = []
+                                                            for media in media_payloads:
+                                                                asset = WorkspaceAsset(
+                                                                    id=str(uuid4()),
+                                                                    name=media["name"],
+                                                                    mime_type=media["mime_type"],
+                                                                    data=media["data"],
+                                                                    source_url=None,
+                                                                    size_bytes=media["size_bytes"],
+                                                                    run_id=run.id,
+                                                                    agent_id=agent.id,
+                                                                    agent_name=agent.name,
+                                                                    integration_name=integration.name,
+                                                                )
+                                                                session.add(asset)
+                                                                saved_assets.append({
+                                                                    "id": asset.id,
+                                                                    "name": asset.name,
+                                                                    "mime_type": asset.mime_type,
+                                                                    "size_bytes": asset.size_bytes,
+                                                                    "endpoint": f"/api/v1/assets/{asset.id}/content",
+                                                                })
+                                                            if saved_assets:
+                                                                await session.flush()
+                                                                result["saved_assets"] = saved_assets
                                                             status_code = int(result.get("status_code", 0) or 0)
                                                             action.status = "executed" if 200 <= status_code < 300 else "failed"
                                                             action.result = json.dumps(
@@ -1103,7 +1139,7 @@ class AgentOrchestrator:
                                                                 action.error = f"External API returned HTTP {status_code}."
                                                             tool_result = result
                                                             research_notes.append(
-                                                                f"Called {integration.name}.{operation['operation_id']} (HTTP {status_code})."
+                                                                f"Called {integration.name}.{operation['operation_id']} (HTTP {status_code}); saved {len(saved_assets)} media asset(s)."
                                                             )
                                                     except Exception as tool_error:
                                                         action.status = "failed"
