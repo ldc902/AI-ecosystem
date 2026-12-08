@@ -1472,14 +1472,15 @@ def test_agent_publishes_workspace_product_to_explicit_github_repo_branch(monkey
             assert kwargs["files"]["README.md"] == "# Widget"
             assert kwargs["files"]["src/main.py"] == "print('widget')\n"
             assert kwargs["run_id"]
+            assert kwargs["create_pull_request"] is False
             return {
                 "repository": "acme/widget",
                 "default_branch": "main",
-                "branch": "ai-ecosystem/widget-run123456",
+                "branch": "ai-ecosystem/widget-12345678",
                 "commit_sha": "d" * 40,
                 "commit_url": "https://github.com/acme/widget/commit/" + "d" * 40,
-                "compare_url": "https://github.com/acme/widget/compare/main...ai-ecosystem/widget-run123456",
-                "branch_url": "https://github.com/acme/widget/tree/ai-ecosystem/widget-run123456",
+                "compare_url": "https://github.com/acme/widget/compare/main...ai-ecosystem/widget-12345678",
+                "branch_url": "https://github.com/acme/widget/tree/ai-ecosystem/widget-12345678",
                 "file_count": 2,
                 "total_bytes": 45,
                 "status": "published",
@@ -1512,7 +1513,7 @@ def test_agent_publishes_workspace_product_to_explicit_github_repo_branch(monkey
             assert action.status == "executed"
             assert action.integration_name == "GitHub repository publisher"
             assert action.arguments["repository"] == "acme/widget"
-            assert action.arguments["branch"] == "ai-ecosystem/widget-run123456"
+            assert action.arguments["branch"] == "ai-ecosystem/widget-12345678"
             assert "decrypted-github-key" not in json.dumps(action.arguments)
 
         await engine.dispose()
@@ -1619,6 +1620,140 @@ def test_agent_cannot_publish_product_to_repository_not_named_by_user(monkeypatc
             assert action.status == "blocked"
             assert action.error is not None
             assert "not explicitly named" in action.error
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+def test_agent_opens_pull_request_only_when_user_explicitly_requests_it(monkeypatch):
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        agent = Agent(
+            id="github-pr-agent",
+            name="Release engineer",
+            role="Release engineer",
+            query="Publish the workspace product to GitHub repository acme/widget and open a pull request.",
+            model="stub/test-model",
+            system_prompt="You are a careful release engineer.",
+            web_research_enabled=False,
+            max_research_searches=1,
+            research_instructions="",
+        )
+        github_provider = Provider(
+            id="github-provider",
+            provider_type="github",
+            name="GitHub repository publishing",
+            api_base="https://api.github.com",
+            api_key_encrypted="encrypted-github-key",
+            enabled=True,
+        )
+        product = WorkspaceProduct(
+            id="workspace-product-pr",
+            name="Widget",
+            description="A tiny widget application.",
+            files={"README.md": "# Widget"},
+            created_by_agent_id=agent.id,
+            created_by_agent_name=agent.name,
+            run_id=None,
+        )
+
+        class PullRequestLLM:
+            def __init__(self):
+                self.tools = []
+                self.turn = 0
+
+            async def complete_with_tools(self, **kwargs):
+                self.tools = kwargs["tools"]
+                if self.turn == 0:
+                    self.turn += 1
+                    call = {
+                        "id": "github-pr-call",
+                        "name": "publish_workspace_product_to_github",
+                        "arguments": json.dumps({
+                            "product_id": "workspace-product-pr",
+                            "repository": "acme/widget",
+                            "commit_message": "Publish Widget",
+                            "pull_request_title": "Review Widget",
+                            "pull_request_body": "Please review the Widget changes.",
+                        }),
+                    }
+                    return {
+                        "tool_calls": [call],
+                        "assistant_message": {
+                            "role": "assistant",
+                            "content": None,
+                            "tool_calls": [{
+                                "id": call["id"],
+                                "type": "function",
+                                "function": {
+                                    "name": call["name"],
+                                    "arguments": call["arguments"],
+                                },
+                            }],
+                        },
+                    }
+                return {
+                    "tool_calls": [],
+                    "content": "The Widget branch was published and pull request #42 was opened.",
+                    "assistant_message": {
+                        "role": "assistant",
+                        "content": "The Widget branch was published and pull request #42 was opened.",
+                    },
+                }
+
+        async def fake_publish(token, **kwargs):
+            assert token == "decrypted-github-key"
+            assert kwargs["repository"] == "acme/widget"
+            assert kwargs["create_pull_request"] is True
+            assert kwargs["pull_request_title"] == "Review Widget"
+            assert kwargs["pull_request_body"] == "Please review the Widget changes."
+            return {
+                "repository": "acme/widget",
+                "default_branch": "main",
+                "branch": "ai-ecosystem/widget-12345678",
+                "commit_sha": "e" * 40,
+                "commit_url": "https://github.com/acme/widget/commit/" + "e" * 40,
+                "compare_url": "https://github.com/acme/widget/compare/main...ai-ecosystem/widget-12345678",
+                "branch_url": "https://github.com/acme/widget/tree/ai-ecosystem/widget-12345678",
+                "pull_request": {
+                    "status": "created",
+                    "number": 42,
+                    "url": "https://github.com/acme/widget/pull/42",
+                    "title": "Review Widget",
+                    "base": "main",
+                    "head": "ai-ecosystem/widget-12345678",
+                },
+                "file_count": 1,
+                "total_bytes": 8,
+                "status": "published",
+            }
+
+        monkeypatch.setattr("app.orchestrator.decrypt_secret", lambda value: "decrypted-github-key")
+        monkeypatch.setattr("app.orchestrator.publish_workspace_product", fake_publish)
+
+        async with sessions() as session:
+            session.add_all([agent, github_provider, product])
+            await session.commit()
+            run = await AgentOrchestrator(PullRequestLLM()).execute(
+                session,
+                RunCreate(agent_ids=["github-pr-agent"]),
+            )
+            assert run.status == "completed"
+            assert "pull request" in run.result.lower()
+
+            action = await session.scalar(
+                select(AgentToolAction).where(
+                    AgentToolAction.operation_id == "publish_workspace_product_to_github"
+                )
+            )
+            assert action is not None
+            assert action.status == "executed"
+            assert action.arguments["pull_request_number"] == 42
+            assert action.arguments["pull_request_status"] == "created"
+            assert "decrypted-github-key" not in json.dumps(action.arguments)
 
         await engine.dispose()
 
