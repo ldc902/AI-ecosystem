@@ -36,7 +36,7 @@ from app.schemas import (
     WorkflowDiagramUpdate,
 )
 from app.security import constant_time_equal, decrypt_secret, encrypt_secret
-from app.tooling import execute_openapi_operation, validate_openapi_spec
+from app.tooling import execute_openapi_operation, fetch_openapi_document, validate_openapi_spec
 
 
 DEFAULT_PROVIDERS = [
@@ -593,9 +593,22 @@ async def create_integration(
     session: AsyncSession = Depends(get_session),
 ):
     try:
-        validate_openapi_spec(payload.openapi_spec)
+        openapi_spec = payload.openapi_spec
+        if payload.openapi_url:
+            openapi_spec = await fetch_openapi_document(
+                payload.openapi_url,
+                allow_private_network=payload.allow_private_network,
+            )
+        if openapi_spec is None:
+            raise ValueError("An OpenAPI specification is required.")
+        validate_openapi_spec(openapi_spec)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(
+            status_code=422,
+            detail="Could not fetch the OpenAPI document: " + str(exc)[:500],
+        ) from exc
 
     encrypted = None
     if payload.credential:
@@ -608,7 +621,7 @@ async def create_integration(
         id=str(uuid4()),
         name=payload.name,
         base_url=payload.base_url,
-        openapi_spec=payload.openapi_spec,
+        openapi_spec=openapi_spec,
         auth_type=payload.auth_type,
         credential_encrypted=encrypted,
         credential_header=payload.credential_header,
