@@ -42,6 +42,11 @@ def test_product_file_tree_accepts_a_small_web_project():
         "keys/private.pem",
         "credentials.json",
         "settings.secret",
+        ".npmrc",
+        ".pypirc",
+        ".netrc",
+        ".htpasswd",
+        "auth.json",
     ],
 )
 def test_product_file_tree_rejects_unsafe_paths(path):
