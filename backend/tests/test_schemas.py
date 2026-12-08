@@ -1,7 +1,7 @@
 import pytest
 from pydantic import ValidationError
 
-from app.schemas import AgentCreate, AgentUpdate, ProviderCreate, ProviderUpdate, RunCreate, WorkflowConnection
+from app.schemas import AgentCreate, AgentUpdate, ProviderCreate, ProviderUpdate, RunCreate, WorkflowConnection, WorkflowDiagramOut, WorkflowDiagramUpdate
 
 
 def test_agent_requires_provider_prefixed_model():
@@ -218,3 +218,57 @@ def test_run_rejects_invalid_or_duplicate_connections():
         )
     with pytest.raises(ValidationError):
         WorkflowConnection(source_id="  ", target_id="specialist-1")
+
+
+
+def test_saved_workflow_diagram_accepts_nodes_positions_sizes_and_arrows():
+    diagram = WorkflowDiagramUpdate(
+        node_ids=["question-1", "specialist-1", "specialist-2"],
+        positions={
+            "question-1": {"x": 120, "y": 80},
+            "specialist-1": {"x": 560, "y": 160},
+        },
+        scales={"question-1": 1.0, "specialist-1": 1.25},
+        connections=[
+            WorkflowConnection(source_id="question-1", target_id="specialist-1"),
+            WorkflowConnection(source_id="question-1", target_id="specialist-2"),
+        ],
+    )
+    assert diagram.node_ids == ["question-1", "specialist-1", "specialist-2"]
+    assert diagram.positions["specialist-1"].x == 560
+    assert diagram.scales["specialist-1"] == 1.25
+    assert len(diagram.connections) == 2
+
+
+def test_saved_workflow_diagram_rejects_invalid_positions_sizes_and_arrows():
+    with pytest.raises(ValidationError):
+        WorkflowDiagramUpdate(
+            node_ids=["question-1"],
+            positions={"missing-agent": {"x": 10, "y": 10}},
+        )
+    with pytest.raises(ValidationError):
+        WorkflowDiagramUpdate(
+            node_ids=["question-1"],
+            scales={"question-1": 1.6},
+        )
+    with pytest.raises(ValidationError):
+        WorkflowDiagramUpdate(
+            node_ids=["question-1", "specialist-1"],
+            connections=[
+                WorkflowConnection(source_id="question-1", target_id="missing-agent")
+            ],
+        )
+    with pytest.raises(ValidationError):
+        WorkflowDiagramUpdate(node_ids=["question-1", "question-1"])
+
+
+def test_saved_workflow_diagram_response_can_represent_a_never_saved_diagram():
+    empty = WorkflowDiagramOut(
+        node_ids=[],
+        positions={},
+        scales={},
+        connections=[],
+        updated_at=None,
+    )
+    assert empty.node_ids == []
+    assert empty.updated_at is None
