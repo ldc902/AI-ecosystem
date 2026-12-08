@@ -969,7 +969,7 @@ def github_read_matches_task(query: str, operation: str, repository: str | None 
         ))
 
     intent_patterns = {
-        "inspect_repository": r"\b(?:inspect|show|view|read|check)\b.{0,80}\b(?:repository|repo|default branch|permissions|settings)\b|\b(?:repository|repo)\b.{0,80}\b(?:inspect|show|view|read|check)\b",
+        "inspect_repository": r"\b(?:inspect|show|view|read|check)\b.{0,80}\b(?:repository|repo|project|default branch|permissions|settings)\b|\b(?:repository|repo|project)\b.{0,80}\b(?:inspect|show|view|read|check)\b",
         "list_branches": r"\b(?:list|show|view|inspect)\b.{0,80}\bbranches\b|\bbranches\b.{0,80}\b(?:list|show|view|inspect)\b",
         "list_pull_requests": r"\b(?:list|show|view)\b.{0,80}\b(?:pull requests|prs)\b|\b(?:pull requests|prs)\b.{0,80}\b(?:list|show|view)\b",
         "inspect_pull_request": r"\b(?:inspect|show|view|read)\b.{0,80}\b(?:pull request|pr)\b|\b(?:pull request|pr)\b.{0,80}\b(?:inspect|show|view|read)\b",
