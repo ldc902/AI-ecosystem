@@ -1058,3 +1058,44 @@ input::placeholder, textarea::placeholder { color: #586881; }
   .tool-approval-item { flex-direction: column; }
   .tool-approval-actions { width: 100%; flex-direction: row; flex-wrap: wrap; }
 }
+
+
+.run-tool-actions { display: grid; gap: 8px; margin: 11px 0 18px; }
+.run-tool-action {
+  padding: 11px 13px;
+  border: 1px solid rgba(138,160,199,.17);
+  border-radius: 8px;
+  background: rgba(5,12,22,.28);
+}
+.run-tool-action summary {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 9px;
+  cursor: pointer;
+}
+.run-tool-action summary strong { color: #d8e3f6; font-size: 11px; }
+.run-tool-action summary span { color: #8fa2bf; font-size: 9px; }
+.run-tool-action-detail {
+  display: grid;
+  gap: 6px;
+  margin-top: 12px;
+}
+.run-tool-action-detail small {
+  color: #8fa2bf;
+  font-size: 9px;
+  text-transform: uppercase;
+  letter-spacing: .6px;
+}
+.run-tool-action-detail pre {
+  max-height: 230px;
+  overflow: auto;
+  margin: 0 0 7px;
+  padding: 10px;
+  border-radius: 7px;
+  color: #c1d0e8;
+  background: rgba(4,10,18,.55);
+  font: 9px/1.5 "DM Mono", monospace;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
