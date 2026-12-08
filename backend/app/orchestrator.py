@@ -751,6 +751,17 @@ class AgentOrchestrator:
                                         "minLength": 1,
                                         "maxLength": 500,
                                     },
+                                    "pull_request_title": {
+                                        "type": "string",
+                                        "minLength": 1,
+                                        "maxLength": 500,
+                                        "description": "Optional title, used only when the user's query explicitly asks to open a pull request.",
+                                    },
+                                    "pull_request_body": {
+                                        "type": "string",
+                                        "maxLength": 50000,
+                                        "description": "Optional pull request description, used only when the user's query explicitly asks to open a pull request.",
+                                    },
                                 },
                                 "required": ["product_id", "repository"],
                                 "additionalProperties": False,
@@ -1180,15 +1191,28 @@ class AgentOrchestrator:
                                                     str(agent.user_question or ""),
                                                 ) if part
                                             )
-                                            publish_intent_allowed = mcp_write_matches_task(
-                                                explicit_publish_text,
-                                                {
-                                                    "name": "publish_product",
-                                                    "description": (
-                                                        "Publish push commit deploy a software product website application source repository "
-                                                        "or project to GitHub."
-                                                    ),
-                                                },
+                                            explicit_publish_lower = explicit_publish_text.lower()
+                                            explicit_pull_request_requested = any(
+                                                phrase in explicit_publish_lower
+                                                for phrase in (
+                                                    "pull request",
+                                                    "open a pr",
+                                                    "create a pr",
+                                                    "submit a pr",
+                                                )
+                                            )
+                                            publish_intent_allowed = (
+                                                explicit_pull_request_requested
+                                                or mcp_write_matches_task(
+                                                    explicit_publish_text,
+                                                    {
+                                                        "name": "publish_product",
+                                                        "description": (
+                                                            "Publish push commit deploy a software product website application source repository "
+                                                            "or project to GitHub."
+                                                        ),
+                                                    },
+                                                )
                                             )
                                             target_repository = str(arguments.get("repository") or "").strip()
                                             repository_is_explicit = bool(
@@ -1245,14 +1269,38 @@ class AgentOrchestrator:
                                                         files=product_files,
                                                         run_id=run.id,
                                                         commit_message=arguments.get("commit_message"),
+                                                        create_pull_request=explicit_pull_request_requested,
+                                                        pull_request_title=arguments.get("pull_request_title"),
+                                                        pull_request_body=arguments.get("pull_request_body"),
                                                     )
-                                                    tool_result = {
-                                                        **publish_result,
-                                                        "message": (
+                                                    pull_request_result = publish_result.get("pull_request")
+                                                    if (
+                                                        explicit_pull_request_requested
+                                                        and isinstance(pull_request_result, dict)
+                                                        and pull_request_result.get("status") == "created"
+                                                    ):
+                                                        publication_message = (
+                                                            "The product was committed to a new GitHub branch and the requested pull request was opened. "
+                                                            "The repository's default branch was not modified."
+                                                        )
+                                                    elif (
+                                                        explicit_pull_request_requested
+                                                        and isinstance(pull_request_result, dict)
+                                                        and pull_request_result.get("status") == "failed"
+                                                    ):
+                                                        publication_message = (
+                                                            "The product branch and commit were published successfully, but GitHub did not create the requested pull request. "
+                                                            "The default branch was not modified. See the pull_request error and compare URL."
+                                                        )
+                                                    else:
+                                                        publication_message = (
                                                             "The product was committed to a new GitHub branch. "
                                                             "The repository's default branch was not modified. "
                                                             "Use the compare URL to review the changes or open a pull request."
-                                                        ),
+                                                        )
+                                                    tool_result = {
+                                                        **publish_result,
+                                                        "message": publication_message,
                                                     }
                                                     await record_product_action(
                                                         tool_name,
@@ -1264,6 +1312,16 @@ class AgentOrchestrator:
                                                             "branch": publish_result["branch"],
                                                             "file_count": publish_result["file_count"],
                                                             "total_bytes": publish_result["total_bytes"],
+                                                            "pull_request_number": (
+                                                                pull_request_result.get("number")
+                                                                if isinstance(pull_request_result, dict)
+                                                                else None
+                                                            ),
+                                                            "pull_request_status": (
+                                                                pull_request_result.get("status")
+                                                                if isinstance(pull_request_result, dict)
+                                                                else None
+                                                            ),
                                                         },
                                                         "executed",
                                                         json.dumps(tool_result, ensure_ascii=False),
@@ -1272,7 +1330,21 @@ class AgentOrchestrator:
                                                         path=f"/repos/{publish_result['repository']}/git/refs",
                                                     )
                                                     research_notes.append(
-                                                        f"Published workspace product {product.name} to {publish_result['repository']} on branch {publish_result['branch']}."
+                                                        (
+                                                            f"Published workspace product {product.name} to {publish_result['repository']} "
+                                                            f"on branch {publish_result['branch']}."
+                                                            + (
+                                                                f" Opened pull request #{pull_request_result.get('number')}."
+                                                                if isinstance(pull_request_result, dict)
+                                                                and pull_request_result.get("status") == "created"
+                                                                else (
+                                                                    " Pull request creation failed; the branch remains published."
+                                                                    if isinstance(pull_request_result, dict)
+                                                                    and pull_request_result.get("status") == "failed"
+                                                                    else ""
+                                                                )
+                                                            )
+                                                        )
                                                     )
                                                 except Exception as publish_error:
                                                     error_message = str(publish_error)[:1000]
