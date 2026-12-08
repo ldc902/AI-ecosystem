@@ -133,9 +133,9 @@ def test_workflow_executes_in_arrow_order_and_passes_answer_with_working_context
             assert llm.calls[0]["context"] == []
             first_handoff = llm.calls[1]["context"]
             assert len(first_handoff) == 1
-            assert first_handoff[0][0] == "User question"
+            assert first_handoff[0][0] == "Market brief"
             assert "## Answer produced by this cell" in first_handoff[0][1]
-            assert "Answer from User question" in first_handoff[0][1]
+            assert "Answer from Market brief" in first_handoff[0][1]
             assert "## Working context used by this cell" in first_handoff[0][1]
             assert (
                 "### Original query\nAssess the battery recycling market."
@@ -146,7 +146,7 @@ def test_workflow_executes_in_arrow_order_and_passes_answer_with_working_context
             assert len(second_handoff) == 1
             assert second_handoff[0][0] == "Reviewer"
             assert "Answer from Reviewer" in second_handoff[0][1]
-            assert "Answer from User question" in second_handoff[0][1]
+            assert "Answer from Market brief" in second_handoff[0][1]
             assert "Assess the battery recycling market." in second_handoff[0][1]
             assert len(run.steps) == 3
         await engine.dispose()
@@ -184,7 +184,7 @@ def test_each_box_runs_its_own_query_and_receives_parent_context():
                 "Compare the recycling methods and their costs.",
                 "Review the comparison for unsupported claims.",
             ]
-            assert "Answer from User question" in llm.calls[1]["context"][0][1]
+            assert "Answer from Market brief" in llm.calls[1]["context"][0][1]
             assert (
                 "### Original query\nResearch the battery recycling market."
                 in llm.calls[1]["context"][0][1]
@@ -222,7 +222,7 @@ def test_each_agent_uses_its_saved_output_token_budget():
             )
             assert run.status == "completed"
             assert [(call["agent"], call["max_tokens"]) for call in llm.calls] == [
-                ("User question", 256),
+                ("Market brief", 256),
                 ("Researcher", 768),
                 ("Reviewer", 2048),
             ]
@@ -255,7 +255,7 @@ def test_source_box_can_appear_anywhere_in_request_order():
                 ),
             )
             assert run.status == "completed"
-            assert [call["agent"] for call in llm.calls] == ["User question", "Researcher"]
+            assert [call["agent"] for call in llm.calls] == ["Market brief", "Researcher"]
         await engine.dispose()
 
     asyncio.run(scenario())
@@ -306,7 +306,7 @@ def test_multiple_boxes_can_be_independent_sources():
             )
             assert run.status == "completed"
             assert [call["agent"] for call in llm.calls] == [
-                "User question",
+                "Market brief",
                 "Reviewer",
             ]
             assert llm.calls[0]["prompt"] == "Assess the battery recycling market."
@@ -349,7 +349,7 @@ def test_each_specialist_runs_its_own_search_and_receives_its_own_sources():
             assert "### Search queries" in reviewer_handoff
             researcher_step = next(step for step in run.steps if step.agent_name == "Researcher")
             assert "https://example.org/researcher-agent-1-r1" in researcher_step.input_summary
-            assert "Prior context from: User question" in researcher_step.input_summary
+            assert "Prior context from: Market brief" in researcher_step.input_summary
         await engine.dispose()
 
     asyncio.run(scenario())
@@ -480,7 +480,7 @@ def test_source_box_failure_stops_downstream_agents():
             )
             assert run.status == "failed"
             assert run.result is None
-            assert [call["agent"] for call in llm.calls] == ["User question"]
+            assert [call["agent"] for call in llm.calls] == ["Market brief"]
         await engine.dispose()
 
     asyncio.run(scenario())
@@ -554,8 +554,8 @@ def test_one_source_fans_out_answer_and_context_to_multiple_specialists():
             assert llm.calls[2]["agent"] == "Reviewer"
             for call in llm.calls[1:]:
                 assert len(call["context"]) == 1
-                assert call["context"][0][0] == "User question"
-                assert "Answer from User question" in call["context"][0][1]
+                assert call["context"][0][0] == "Market brief"
+                assert "Answer from Market brief" in call["context"][0][1]
                 assert (
                     "### Original query\nAssess the battery recycling market."
                     in call["context"][0][1]
@@ -607,7 +607,7 @@ def test_specialist_can_merge_context_from_multiple_incoming_arrows():
             synthesis_call = next(call for call in llm.calls if call["agent"] == "Synthesis")
             assert [name for name, _ in synthesis_call["context"]] == ["Researcher", "Reviewer"]
             for _, context in synthesis_call["context"]:
-                assert "Answer from User question" in context
+                assert "Answer from Market brief" in context
                 assert "## Working context used by this cell" in context
             assert run.result == "Answer from Synthesis"
         await engine.dispose()
@@ -667,7 +667,7 @@ def test_explicitly_empty_arrows_run_each_box_as_an_independent_source():
             assert len(llm.calls) == 2
             assert llm.calls[0]["context"] == []
             assert llm.calls[1]["context"] == []
-            assert "Answer from User question" in run.result
+            assert "Answer from Market brief" in run.result
             assert "Answer from Researcher" in run.result
         await engine.dispose()
 
@@ -697,7 +697,7 @@ def test_any_agent_box_can_receive_an_incoming_arrow():
             assert run.status == "completed"
             assert [call["agent"] for call in llm.calls] == [
                 "Researcher",
-                "User question",
+                "Market brief",
             ]
             assert len(llm.calls[1]["context"]) == 1
             assert "Answer from Researcher" in llm.calls[1]["context"][0][1]
