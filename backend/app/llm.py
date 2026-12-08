@@ -377,6 +377,8 @@ class LLMService:
         tools: list[dict],
         tool_history: list[dict] | None = None,
         max_tokens: int = 1200,
+        web_evidence: list[WebSource] | None = None,
+        web_search_status: str | None = None,
     ) -> dict:
         """Request one tool-capable assistant turn; execution remains in the orchestrator."""
         provider_prefix = agent.model.split("/", 1)[0]
@@ -389,7 +391,9 @@ class LLMService:
 
         messages = [
             {"role": "system", "content": _system_content(agent)},
-            {"role": "user", "content": _user_content(prompt, context)},
+            {"role": "user", "content": _user_content(
+                prompt, context, web_evidence, web_search_status
+            )},
         ]
         messages.extend(tool_history or [])
         completion_kwargs = {
