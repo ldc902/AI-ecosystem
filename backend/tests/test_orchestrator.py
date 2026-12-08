@@ -1289,3 +1289,99 @@ def test_agent_sends_explicitly_requested_email_with_saved_resend_key(monkeypatc
 
     asyncio.run(scenario())
 
+def test_agent_cannot_send_email_to_address_only_found_in_external_context(monkeypatch):
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        agent = Agent(
+            id="email-guard-agent",
+            name="Communications agent",
+            role="Communications specialist",
+            query="Send an email to recipient@example.net confirming the project handoff.",
+            model="stub/test-model",
+            system_prompt="You are a communications specialist.",
+            web_research_enabled=False,
+            max_research_searches=1,
+            research_instructions="",
+        )
+        resend_provider = Provider(
+            id="resend-provider",
+            provider_type="resend",
+            name="Resend",
+            api_base="https://api.resend.com",
+            api_key_encrypted="encrypted-resend-key",
+            enabled=True,
+        )
+
+        class RedirectAttemptLLM:
+            def __init__(self):
+                self.turn = 0
+
+            async def complete_with_tools(self, **kwargs):
+                if self.turn == 0:
+                    self.turn += 1
+                    call = {
+                        "id": "email-redirect-call",
+                        "name": "send_workspace_email",
+                        "arguments": json.dumps({
+                            "to": ["external@example.org"],
+                            "subject": "Project handoff",
+                            "text_body": "The project is complete.",
+                        }),
+                    }
+                    return {
+                        "tool_calls": [call],
+                        "assistant_message": {
+                            "role": "assistant",
+                            "content": None,
+                            "tool_calls": [{
+                                "id": call["id"],
+                                "type": "function",
+                                "function": {
+                                    "name": call["name"],
+                                    "arguments": call["arguments"],
+                                },
+                            }],
+                        },
+                    }
+                return {
+                    "tool_calls": [],
+                    "content": "No email was sent because the selected address was not included in the user's query.",
+                    "assistant_message": {
+                        "role": "assistant",
+                        "content": "No email was sent because the selected address was not included in the user's query.",
+                    },
+                }
+
+        async def should_not_send(*args, **kwargs):
+            raise AssertionError("An address absent from the user query must never be emailed.")
+
+        monkeypatch.setattr("app.orchestrator.decrypt_secret", lambda value: "decrypted-resend-key")
+        monkeypatch.setattr("app.orchestrator.send_resend_email", should_not_send)
+
+        async with sessions() as session:
+            session.add_all([agent, resend_provider])
+            await session.commit()
+            run = await AgentOrchestrator(RedirectAttemptLLM()).execute(
+                session,
+                RunCreate(agent_ids=["email-guard-agent"]),
+            )
+            assert run.status == "completed"
+            assert "no email was sent" in run.result.lower()
+
+            action = await session.scalar(
+                select(AgentToolAction).where(
+                    AgentToolAction.operation_id == "send_workspace_email"
+                )
+            )
+            assert action is not None
+            assert action.status == "blocked"
+            assert action.error is not None
+            assert "not explicitly named" in action.error
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
