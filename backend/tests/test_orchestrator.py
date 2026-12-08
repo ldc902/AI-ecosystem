@@ -181,6 +181,10 @@ def test_each_agent_uses_its_saved_output_token_budget():
                 ("Researcher", 768),
                 ("Reviewer", 2048),
             ]
+            researcher_step = next(
+                step for step in run.steps if step.agent_name == "Researcher"
+            )
+            assert "Agent maximum output tokens: 768" in researcher_step.input_summary
         await engine.dispose()
 
     asyncio.run(scenario())
