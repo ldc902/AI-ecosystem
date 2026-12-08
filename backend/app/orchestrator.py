@@ -86,6 +86,18 @@ def _bounded_github_page_size(value, default: int) -> int:
     return max(1, min(requested, MAX_GITHUB_PAGE_SIZE))
 
 
+class ServiceAuthPause(Exception):
+    """Signal that a run must pause until a required service is connected."""
+
+    def __init__(self, service: str, title: str, message: str, login_path: str, agent_state: dict):
+        super().__init__(message)
+        self.service = service
+        self.title = title
+        self.message = message
+        self.login_path = login_path
+        self.agent_state = agent_state
+
+
 class AgentOrchestrator:
     def __init__(
         self,
@@ -98,7 +110,12 @@ class AgentOrchestrator:
         self._llm_semaphore = asyncio.Semaphore(max(1, max_concurrent_calls))
         self._web_semaphore = asyncio.Semaphore(max(1, min(max_concurrent_calls, 3)))
 
-    async def execute(self, session: AsyncSession, request: RunCreate) -> RunRecord:
+    async def execute(
+        self,
+        session: AsyncSession,
+        request: RunCreate,
+        resume_run_id: str | None = None,
+    ) -> RunRecord:
         if not request.agent_ids:
             raise ValueError("Add at least one agent box to the workflow.")
 
@@ -205,10 +222,36 @@ class AgentOrchestrator:
                 enabled=row.enabled,
             )
 
-        run = RunRecord(prompt=prompt, strategy="workflow", status="running")
-        session.add(run)
-        await session.commit()
-        await session.refresh(run)
+        if resume_run_id:
+            run = await session.get(RunRecord, resume_run_id)
+            if run is None:
+                raise ValueError("The paused workflow run no longer exists.")
+            execution_state = dict(run.execution_state or {})
+            if not isinstance(execution_state.get("request"), dict):
+                raise ValueError("The paused workflow is missing its saved execution checkpoint.")
+            run.status = "running"
+            run.result = None
+            run.completed_at = None
+            await session.commit()
+        else:
+            execution_state = {
+                "version": 1,
+                "request": request.model_dump(mode="json"),
+                "completed_agent_ids": [],
+                "outputs": {},
+                "handoffs": {},
+                "current_agent_id": None,
+                "current_agent_state": None,
+            }
+            run = RunRecord(
+                prompt=prompt,
+                strategy="workflow",
+                status="running",
+                execution_state=execution_state,
+            )
+            session.add(run)
+            await session.commit()
+            await session.refresh(run)
 
         def provider_for(agent: Agent) -> ProviderRuntime | None:
             return providers.get(agent.model.split("/", 1)[0])
@@ -352,13 +395,19 @@ class AgentOrchestrator:
                             service="github",
                             title="Sign in to GitHub",
                             message=(
-                                "This task is paused before the agent starts because GitHub sign-in is required. "
-                                "Use this notification to sign in, then run the same task again."
+                                "This workflow is paused until GitHub sign-in is complete. "
+                                "After you authorize GitHub, the original workflow will continue automatically."
                             ),
                             status="active",
                             login_path="/api/v1/auth/github/start",
                         ))
-                    run.status = "waiting_for_auth"
+                    execution_state.update({
+                        "request": request.model_dump(mode="json"),
+                        "current_agent_id": agents[0].id if agents else None,
+                        "current_agent_state": None,
+                    })
+                    run.execution_state = execution_state
+                    run.status = "waiting_for_connection"
                     read_note = ""
                     if public_read_summary:
                         read_note = (
@@ -366,7 +415,8 @@ class AgentOrchestrator:
                             f"its default branch is {public_read_summary.get('default_branch') or 'not reported'}."
                         )
                     run.result = (
-                        "The agent is paused before its first model response because GitHub sign-in is required."
+                        "The workflow is paused before its first agent step because GitHub sign-in is required. "
+                        "It will continue automatically after authorization."
                         + read_note
                         + " Click the Sign in to GitHub button in the notification, approve access on GitHub, "
                         "then run the same task again. No repository changes have been made."
@@ -471,6 +521,7 @@ class AgentOrchestrator:
         async def invoke(
             agent: Agent,
             context: list[tuple[str, str]] | None = None,
+            resume_state: dict | None = None,
         ) -> tuple[AgentExecution, str | None, str | None]:
             started = time.perf_counter()
             actual_prompt = " ".join(str(agent.query or prompt).split())
@@ -480,60 +531,23 @@ class AgentOrchestrator:
             research_notes: list[str] = []
             web_search_status: str | None = None
 
-            if not agent.web_research_enabled:
-                web_search_status = "Web research is disabled in this agent's individual profile."
-            else:
-                max_searches = max(
-                    1,
-                    min(4, int(agent.max_research_searches or 1)),
-                )
-                total_credits = 0
-                planner = getattr(self.llm, "plan_research", None)
-                seen_urls: set[str] = set()
-
-                for search_index in range(max_searches):
-                    query_text: str | None = None
-                    if planner is None:
-                        # Compatibility fallback for simple LLM adapters: one role-scoped search.
-                        if search_index == 0:
-                            query_parts = [
-                                actual_prompt[:1000],
-                                f"Specialist research focus: {agent.role} {agent.description or ''}"[:350],
-                            ]
-                            research_guidance = " ".join(
-                                str(agent.research_instructions or "").split()
-                            )[:300]
-                            if research_guidance:
-                                query_parts.append(f"Research guidance: {research_guidance}")
-                            query_text = "\n".join(query_parts)[:1800]
-                        else:
-                            break
-                    else:
-                        try:
-                            async with self._llm_semaphore:
-                                decision = await planner(
-                                    agent=agent,
-                                    provider=provider_for(agent),
-                                    prompt=actual_prompt,
-                                    previous_queries=list(web_queries),
-                                    web_evidence=list(web_evidence),
-                                    context=context,
-                                    max_tokens=min(512, agent.max_tokens),
-                                )
-                            decision_rationale = " ".join(
-                                str(getattr(decision, "rationale", "") or "").split()
-                            )[:500]
-                            decision_stops = bool(getattr(decision, "stop", False))
-                            if decision_rationale:
-                                research_notes.append(
-                                    ("Stop: " if decision_stops else "Continue: ")
-                                    + decision_rationale
-                                )
-                            if decision_stops:
-                                break
-                            query_text = getattr(decision, "query", None)
-                        except Exception:
-                            if not web_queries:
+            if resume_state is None:
+                if not agent.web_research_enabled:
+                    web_search_status = "Web research is disabled in this agent's individual profile."
+                else:
+                    max_searches = max(
+                        1,
+                        min(4, int(agent.max_research_searches or 1)),
+                    )
+                    total_credits = 0
+                    planner = getattr(self.llm, "plan_research", None)
+                    seen_urls: set[str] = set()
+    
+                    for search_index in range(max_searches):
+                        query_text: str | None = None
+                        if planner is None:
+                            # Compatibility fallback for simple LLM adapters: one role-scoped search.
+                            if search_index == 0:
                                 query_parts = [
                                     actual_prompt[:1000],
                                     f"Specialist research focus: {agent.role} {agent.description or ''}"[:350],
@@ -544,65 +558,119 @@ class AgentOrchestrator:
                                 if research_guidance:
                                     query_parts.append(f"Research guidance: {research_guidance}")
                                 query_text = "\n".join(query_parts)[:1800]
-                                research_notes.append(
-                                    "Used one deterministic fallback query because the model planner failed."
-                                )
-                                web_search_status = (
-                                    "The agent's research planner failed; one bounded fallback search was used."
-                                )
                             else:
-                                web_search_status = (
-                                    "The agent stopped its research loop after a planning error; "
-                                    "previously retrieved evidence was retained."
-                                )
                                 break
-
-                    query_text = " ".join(str(query_text or "").split())[:1800]
-                    if not query_text or query_text.casefold() in {
-                        item.casefold() for item in web_queries
-                    }:
-                        research_notes.append(
-                            "Stopped because the planner produced an empty or repeated query."
-                        )
-                        break
-
-                    web_queries.append(query_text)
-                    try:
-                        async with self._web_semaphore:
-                            research_result = await self.web_searcher.search(
-                                query_text,
-                                source_prefix=f"{agent.name[:14]}-{agent.id[:8]}-R{search_index + 1}",
+                        else:
+                            try:
+                                async with self._llm_semaphore:
+                                    decision = await planner(
+                                        agent=agent,
+                                        provider=provider_for(agent),
+                                        prompt=actual_prompt,
+                                        previous_queries=list(web_queries),
+                                        web_evidence=list(web_evidence),
+                                        context=context,
+                                        max_tokens=min(512, agent.max_tokens),
+                                    )
+                                decision_rationale = " ".join(
+                                    str(getattr(decision, "rationale", "") or "").split()
+                                )[:500]
+                                decision_stops = bool(getattr(decision, "stop", False))
+                                if decision_rationale:
+                                    research_notes.append(
+                                        ("Stop: " if decision_stops else "Continue: ")
+                                        + decision_rationale
+                                    )
+                                if decision_stops:
+                                    break
+                                query_text = getattr(decision, "query", None)
+                            except Exception:
+                                if not web_queries:
+                                    query_parts = [
+                                        actual_prompt[:1000],
+                                        f"Specialist research focus: {agent.role} {agent.description or ''}"[:350],
+                                    ]
+                                    research_guidance = " ".join(
+                                        str(agent.research_instructions or "").split()
+                                    )[:300]
+                                    if research_guidance:
+                                        query_parts.append(f"Research guidance: {research_guidance}")
+                                    query_text = "\n".join(query_parts)[:1800]
+                                    research_notes.append(
+                                        "Used one deterministic fallback query because the model planner failed."
+                                    )
+                                    web_search_status = (
+                                        "The agent's research planner failed; one bounded fallback search was used."
+                                    )
+                                else:
+                                    web_search_status = (
+                                        "The agent stopped its research loop after a planning error; "
+                                        "previously retrieved evidence was retained."
+                                    )
+                                    break
+    
+                        query_text = " ".join(str(query_text or "").split())[:1800]
+                        if not query_text or query_text.casefold() in {
+                            item.casefold() for item in web_queries
+                        }:
+                            research_notes.append(
+                                "Stopped because the planner produced an empty or repeated query."
                             )
-                    except Exception:
+                            break
+    
+                        web_queries.append(query_text)
+                        try:
+                            async with self._web_semaphore:
+                                research_result = await self.web_searcher.search(
+                                    query_text,
+                                    source_prefix=f"{agent.name[:14]}-{agent.id[:8]}-R{search_index + 1}",
+                                )
+                        except Exception:
+                            web_search_status = (
+                                "The search provider failed during this agent's research loop; "
+                                "previously retrieved evidence was retained."
+                            )
+                            break
+    
+                        if research_result.credits_used is not None:
+                            total_credits += research_result.credits_used
+                        for source in research_result.sources:
+                            normalized_url = source.url.rstrip("/").lower()
+                            if normalized_url not in seen_urls:
+                                seen_urls.add(normalized_url)
+                                web_evidence.append(source)
+                        if not research_result.sources:
+                            web_search_status = research_result.error or (
+                                "The search returned no usable sources; this agent stopped its research loop."
+                            )
+                            break
+    
+                    if web_evidence:
                         web_search_status = (
-                            "The search provider failed during this agent's research loop; "
-                            "previously retrieved evidence was retained."
+                            f"This agent independently planned {len(web_queries)} of {max_searches} "
+                            f"allowed search iteration(s), retrieving {len(web_evidence)} distinct source(s) with Tavily"
+                            + (f"; {total_credits} search credit(s) reported." if total_credits else ".")
                         )
-                        break
-
-                    if research_result.credits_used is not None:
-                        total_credits += research_result.credits_used
-                    for source in research_result.sources:
-                        normalized_url = source.url.rstrip("/").lower()
-                        if normalized_url not in seen_urls:
-                            seen_urls.add(normalized_url)
-                            web_evidence.append(source)
-                    if not research_result.sources:
-                        web_search_status = research_result.error or (
-                            "The search returned no usable sources; this agent stopped its research loop."
-                        )
-                        break
-
-                if web_evidence:
-                    web_search_status = (
-                        f"This agent independently planned {len(web_queries)} of {max_searches} "
-                        f"allowed search iteration(s), retrieving {len(web_evidence)} distinct source(s) with Tavily"
-                        + (f"; {total_credits} search credit(s) reported." if total_credits else ".")
-                    )
-                elif web_queries and not web_search_status:
-                    web_search_status = "The agent searched but no usable page content was retrieved."
-                elif not web_search_status:
-                    web_search_status = "The agent decided that no web search was needed."
+                    elif web_queries and not web_search_status:
+                        web_search_status = "The agent searched but no usable page content was retrieved."
+                    elif not web_search_status:
+                        web_search_status = "The agent decided that no web search was needed."
+    
+            else:
+                actual_prompt = str(resume_state.get("actual_prompt") or actual_prompt)
+                context = [
+                    (str(item[0]), str(item[1]))
+                    for item in (resume_state.get("context") or [])
+                    if isinstance(item, (list, tuple)) and len(item) >= 2
+                ]
+                web_evidence = [
+                    WebSource(**item)
+                    for item in (resume_state.get("web_evidence") or [])
+                    if isinstance(item, dict)
+                ]
+                web_queries = [str(item) for item in (resume_state.get("web_queries") or [])]
+                research_notes = [str(item) for item in (resume_state.get("research_notes") or [])]
+                web_search_status = resume_state.get("web_search_status")
 
             try:
                 enabled_integrations = list((await session.scalars(
@@ -1565,7 +1633,7 @@ class AgentOrchestrator:
                         str(agent.user_question or ""),
                     ) if part
                 )
-                github_url_match = re.search(
+                github_url_match = None if resume_state is not None else re.search(
                     r"https?://(?:www\.)?github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)(?:\.git)?(?=$|[/\s?#\]\)},.;:!?])",
                     original_user_text,
                     re.IGNORECASE,
