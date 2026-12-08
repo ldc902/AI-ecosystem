@@ -144,15 +144,105 @@ async def search_public_apis(query: str, limit: int = 6) -> list[dict[str, Any]]
     return [candidate for _, candidate in candidates[:safe_limit]]
 
 
-def _has_auth_parameter(parameters: Any) -> bool:
+def _resolve_local_reference(reference: str, spec: dict[str, Any]) -> dict[str, Any] | None:
+    """Resolve only local JSON Pointer refs; never fetch external references."""
+    if not reference.startswith("#/"):
+        return None
+    value: Any = spec
+    try:
+        for raw_part in reference[2:].split("/"):
+            part = raw_part.replace("~1", "/").replace("~0", "~")
+            if not isinstance(value, dict) or part not in value:
+                return None
+            value = value[part]
+    except (TypeError, KeyError):
+        return None
+    return value if isinstance(value, dict) else None
+
+
+def _resolve_parameter_list(parameters: Any, spec: dict[str, Any]) -> list[dict[str, Any]] | None:
+    if parameters is None:
+        return []
     if not isinstance(parameters, list):
-        return False
+        return None
+    resolved: list[dict[str, Any]] = []
     for parameter in parameters:
         if not isinstance(parameter, dict):
-            continue
+            return None
+        if "$ref" in parameter:
+            target = _resolve_local_reference(str(parameter.get("$ref") or ""), spec)
+            if target is None or not str(parameter.get("$ref") or "").startswith("#/components/parameters/"):
+                return None
+            resolved.append(target)
+        else:
+            resolved.append(parameter)
+    return resolved
+
+
+def _has_auth_parameter(parameters: Any) -> bool:
+    if not isinstance(parameters, list):
+        return True
+    for parameter in parameters:
+        if not isinstance(parameter, dict):
+            return True
         name = str(parameter.get("name") or "").strip()
         location = str(parameter.get("in") or "").lower()
         if location in {"header", "query", "cookie"} and SENSITIVE_PARAMETER_NAMES.search(name):
+            return True
+    return False
+
+
+def _schema_has_credential_property(schema: Any, depth: int = 0) -> bool:
+    if depth > 12 or not isinstance(schema, dict):
+        return False
+    properties = schema.get("properties")
+    if isinstance(properties, dict):
+        for name, child in properties.items():
+            if SENSITIVE_PARAMETER_NAMES.search(str(name)):
+                return True
+            if _schema_has_credential_property(child, depth + 1):
+                return True
+    for field in ("items", "additionalProperties"):
+        child = schema.get(field)
+        if isinstance(child, dict) and _schema_has_credential_property(child, depth + 1):
+            return True
+    for field in ("allOf", "oneOf", "anyOf"):
+        children = schema.get(field)
+        if isinstance(children, list) and any(
+            _schema_has_credential_property(child, depth + 1)
+            for child in children
+        ):
+            return True
+    return False
+
+
+def _request_body_has_credential_property(
+    request_body: Any,
+    spec: dict[str, Any],
+) -> bool:
+    if request_body is None:
+        return False
+    if not isinstance(request_body, dict):
+        return True
+    if "$ref" in request_body:
+        reference = str(request_body.get("$ref") or "")
+        resolved = _resolve_local_reference(reference, spec)
+        if resolved is None or not reference.startswith("#/components/requestBodies/"):
+            return True
+        request_body = resolved
+    body_content = request_body.get("content") or {}
+    if not isinstance(body_content, dict):
+        return True
+    for media_type, media in body_content.items():
+        if "json" not in str(media_type).lower() or not isinstance(media, dict):
+            continue
+        schema = media.get("schema") or {}
+        if isinstance(schema, dict) and "$ref" in schema:
+            reference = str(schema.get("$ref") or "")
+            schema = _resolve_local_reference(reference, spec)
+            if schema is None:
+                return True
+        if _schema_has_credential_property(schema):
             return True
     return False
 
@@ -165,9 +255,9 @@ async def resolve_public_api_spec(candidate: dict[str, Any]) -> tuple[str, dict[
         raise ValueError("Only OpenAPI 3.x API documents can be connected automatically.")
 
     servers = spec.get("servers")
-    if not isinstance(servers, list) or not servers:
+    if not isinstance(servers, list) or not servers or not isinstance(servers[0], dict):
         raise ValueError("The API specification does not publish an explicit HTTPS server URL.")
-    server_url = str((servers[0] or {}).get("url") or "").strip()
+    server_url = str(servers[0].get("url") or "").strip()
     if not server_url or "{" in server_url or "}" in server_url:
         raise ValueError("The API server URL is missing or requires an unresolved tenant variable.")
     parsed_server = urlsplit(server_url)
@@ -196,20 +286,31 @@ async def resolve_public_api_spec(candidate: dict[str, Any]) -> tuple[str, dict[
     for path, path_item in paths.items():
         if not isinstance(path, str) or not path.startswith("/") or not isinstance(path_item, dict):
             continue
-        if _has_auth_parameter(path_item.get("parameters")):
+        path_parameters = _resolve_parameter_list(path_item.get("parameters"), spec)
+        if path_parameters is None or _has_auth_parameter(path_parameters):
             continue
         safe_item: dict[str, Any] = {}
-        if "parameters" in path_item:
-            safe_item["parameters"] = path_item["parameters"]
+        if path_parameters:
+            safe_item["parameters"] = path_parameters
         for method, operation in path_item.items():
             if method.lower() not in SUPPORTED_METHODS or not isinstance(operation, dict):
                 continue
             operation_security = operation.get("security", global_security)
             if operation_security:
                 continue
-            if _has_auth_parameter(operation.get("parameters")):
+            operation_parameters = _resolve_parameter_list(operation.get("parameters"), spec)
+            if (
+                operation_parameters is None
+                or _has_auth_parameter(operation_parameters)
+                or _request_body_has_credential_property(operation.get("requestBody"), spec)
+            ):
                 continue
-            safe_item[method] = operation
+            safe_operation = dict(operation)
+            if operation_parameters:
+                safe_operation["parameters"] = operation_parameters
+            elif "parameters" in safe_operation:
+                safe_operation["parameters"] = []
+            safe_item[method] = safe_operation
         if any(method.lower() in SUPPORTED_METHODS for method in safe_item):
             safe_paths[path] = safe_item
         if sum(
