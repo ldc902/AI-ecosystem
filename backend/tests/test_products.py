@@ -89,5 +89,5 @@ def test_product_archive_contains_validated_project_files():
 
 
 def test_product_archive_rejects_path_traversal_before_packaging():
-    with pytest.raises(ValueError, match="relative"):
+    with pytest.raises(ValueError, match="\\.\\."):
         build_product_archive("Demo", {"../secret.txt": "secret"})
