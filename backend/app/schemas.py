@@ -557,6 +557,9 @@ class WorkspaceProductSummaryOut(BaseModel):
     created_by_agent_id: str | None
     created_by_agent_name: str
     run_id: str | None
+    git_remote_repository: str | None = None
+    git_remote_branch: str | None = None
+    git_remote_sha: str | None = None
     created_at: datetime
     updated_at: datetime
 

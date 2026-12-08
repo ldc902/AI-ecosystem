@@ -72,11 +72,11 @@ def test_git_workflow_knowledge_is_injected_for_every_agent_role():
         assert "git merge --abort" in system_message
         assert "Never infer permission to push" in system_message
         assert "Respect instructions not to create or switch branches" in system_message
-        assert "not an arbitrary shell or Git CLI" in system_message
+        assert "not an arbitrary shell." in system_message
         assert "When `git_workspace_operation` is present" in system_message
         assert "The local `.git` repository persists across workflow runs" in system_message
-        assert "does not provide clone, fetch, pull, or push" in system_message
-        assert "does not push the local Git history" in system_message
+        assert "cannot itself clone, fetch, pull, or push" in system_message
+        assert "does not push the local Git commit history" in system_message
         assert "A role-specific custom instruction." in system_message
 
 

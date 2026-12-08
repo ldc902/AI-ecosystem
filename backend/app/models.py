@@ -177,6 +177,10 @@ class WorkspaceProduct(Base):
     created_by_agent_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
     created_by_agent_name: Mapped[str] = mapped_column(String(120), default="Agent", nullable=False)
     run_id: Mapped[str | None] = mapped_column(ForeignKey("runs.id", ondelete="SET NULL"), nullable=True)
+    git_remote_repository: Mapped[str | None] = mapped_column(String(201), nullable=True)
+    git_remote_branch: Mapped[str | None] = mapped_column(String(180), nullable=True)
+    git_remote_sha: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    git_remote_base_files: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
 

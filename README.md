@@ -69,32 +69,52 @@ The built-in path is enabled only when the saved provider is the official OpenAI
 
 Current GPT Image models and parameters are based on the [OpenAI Images API reference](https://developers.openai.com/api/reference/resources/images/methods/generate) and [image generation guide](https://developers.openai.com/api/docs/guides/image-generation). An OpenAI API key is not implicitly created by the ecosystem; this native capability is available only when the workspace already has an eligible key saved. Animated GIF output requires access to the image model's GIF preview.
 
-### Git knowledge for every agent
+### Git knowledge and local Git operations for every agent
 
-Every agent receives a shared Git workflow guide in its system instructions, so newly created agents and existing agents use the same baseline practices regardless of specialist role. It covers repository inspection, clone/init, branches, diffs, staging, commits, fetch/pull, merge versus rebase, conflict resolution, tags, and authorised publishing. It also teaches agents to protect pre-existing work, avoid destructive history changes, and check staged content for secrets.
+Every agent receives the shared Git workflow guide in its system instructions, regardless of specialist role. It covers repository inspection, clone/init, branch management, diffs, staging, commits, fetch/pull, merge versus rebase, conflict resolution, tags, and authorised publishing. It also teaches agents to protect pre-existing work, avoid destructive history changes, and check staged content for secrets.
 
-This is Git knowledge, not an assertion that every runtime can execute Git commands. Agents must first verify that a real Git checkout, Git CLI, or suitable GitHub/MCP tools are available. The isolated product-check sandbox exposes only predefined checks and does not provide arbitrary shell commands or Git. Workspace product bundles are source collections rather than cloned repositories. The native product-publishing tool publishes an existing workspace product to a guarded GitHub branch; it is not a general-purpose clone, fetch, pull, or merge client.
+When the isolated sandbox is enabled, every agent receives the \`git_workspace_operation\` tool for real local Git CLI operations on a saved workspace product. Each product gets a persistent local \`.git\` repository in the \`sandbox_jobs\` Docker volume, shared among agents and retained across container rebuilds as long as that volume is preserved.
 
-Agents must honour explicit workflow constraints such as “do not create a branch yet.” They must not push, open a pull request, merge, modify the default branch, or publish a release unless the current user explicitly authorises that action. When Git execution is unavailable, agents must say so accurately and use supported workspace/file operations without claiming Git commands ran.
+Supported local operations include:
 
-### Native Git operations for every agent
+- \`init\` — initialize a repository on the local \`main\` branch.
+- \`status\`, \`branches\`, \`log\`, and \`diff\` — inspect the working tree, branches, commit history, and staged/unstaged changes.
+- \`create_branch\` and \`switch_branch\` — manage local branches.
+- \`add\` and \`unstage\` — stage selected paths or all files and unstage selected paths.
+- \`commit\` — create a local commit from staged changes.
+- \`merge\` and \`merge_abort\` — merge local branches, inspect conflict-marked files, and resolve or abort merges.
 
-Every agent receives the shared Git workflow instructions and, when the isolated sandbox is enabled, the git_workspace_operation tool. The tool runs the real Git CLI inside the separate sandbox and maintains a persistent local .git repository for each workspace product in the sandbox_jobs Docker volume. The repository is shared across agents working on that product and survives container rebuilds as long as the volume is retained.
+Changes from branch switches and merges are synchronized back into the workspace product's file bundle. Git runs through a fixed subcommand allowlist, never an arbitrary shell. Repositories are isolated under per-product unprivileged UIDs with process, CPU, memory, file-size, file-count, output, and execution-time limits. The sandbox has no network, host filesystem, application secrets, or Docker socket. Hooks and external diff/text-conversion helpers are disabled. Commits are blocked when staged files appear to contain common credentials or private keys.
 
-Supported local operations are:
+### Authenticated remote GitHub operations
 
-- init — initialize a repository on the local main branch.
-- status, branches, log, and diff — inspect the working tree, local branches, commit history, and staged/unstaged changes.
-- create_branch and switch_branch — manage local branches.
-- add and unstage — stage selected paths or all product files, and unstage selected paths.
-- commit — create a local commit from staged changes.
-- merge and merge_abort — merge a local branch, inspect synchronized conflict-marked files, then resolve or abort the merge.
+When the workspace has an enabled GitHub provider with a saved credential for the official \`https://api.github.com\` host, every agent also receives \`github_repository_operation\`. The saved key is used only by the backend and is never passed into the isolated Git sandbox.
 
-Changes from branch switches and merges are synchronized back into the product's file bundle. Agents can continue editing those files through the normal workspace product tools; the next Git operation synchronizes those files into the local working tree. The tool records each Git action in the workflow's tool-action history.
+The remote tool supports:
 
-Git runs as a fixed set of subcommands, never as an arbitrary shell command. Each product repository is isolated under a per-product unprivileged UID, with process, CPU, memory, file-size, file-count, output, and execution-time limits. The sandbox has no network, host filesystem, application secrets, or Docker socket. Git hooks and external diff/text-conversion helpers are disabled. Before a commit, staged paths and file contents are checked for common credential and private-key patterns; secret-like staged files are rejected.
+- List accessible repositories, inspect repository metadata and effective permissions, and list remote branches.
+- Clone a repository branch into a new workspace product. The product records its upstream repository, branch, last-fetched commit SHA, and base file snapshot.
+- Pull changes into an upstream-tracking product. Pull uses a three-way source-file merge against the last fetched snapshot. Non-overlapping local and remote edits are combined; same-file conflicts are reported without overwriting local work or advancing upstream tracking.
+- Create remote branches from an existing branch.
+- Push the current workspace product snapshot to its tracked remote branch using a new commit and a fast-forward-only ref update.
+- List and inspect pull requests, including changed files and available patches; inspect commit statuses and CI check runs.
+- Create pull requests, submit comment/approval/request-changes reviews, and merge an explicitly identified pull request.
 
-**Remote Git limitation:** the local sandbox has no remote network access, so it cannot clone, fetch, pull, or push to GitHub or another server. Use a connected, authorized GitHub/MCP remote service for those operations. The existing publish_workspace_product_to_github tool publishes the current workspace product snapshot as one new branch commit; it does not push the local repository's commit history. A push/publication, pull request, or merge must be explicitly requested in the current user task. A normal implementation task does not authorize remote publishing or merging.
+**Remote write protections:** clone, pull, branch creation, push, PR creation, review submission, and PR merge each require a direct request in the original user task. The repository must be explicitly named for remote writes; branch names and PR numbers must be grounded in the user's request or the product's existing upstream. Direct pushes to the repository's default branch and force pushes are disabled. A request to push or create a branch never implies permission to open a PR, approve a review, request changes, or merge a PR. The runtime records remote Git operations in the run's tool-action audit.
+
+A cloned workspace product stores its upstream baseline in the database. Docker Compose applies the associated Alembic migration automatically at backend startup. The repository source importer currently supports up to 100 UTF-8 text files and 3 MB total; binary assets, symlinks, and submodules are not cloned into the text-file workspace product.
+
+**Local versus remote history:** the isolated local \`.git\` repository remains network-disabled. The remote push operation creates one GitHub commit from the current workspace product snapshot on the tracked branch; it does not transmit the full sequence of local \`.git\` commits. Pull synchronizes source files and upstream metadata rather than downloading every remote Git object into the sandbox. No local Git operation pretends it has fetched or pushed to a remote.
+
+### GitHub credential permissions
+
+Use a GitHub fine-grained personal access token scoped only to the repositories the agents should access. Recommended permissions are:
+
+- **Metadata: read** and **Contents: read and write** for repository inspection, clone, pull, branch creation, and push.
+- **Pull requests: read and write** for PR listing, inspection, creation, reviews, and merging.
+- **Checks: read** and **Commit statuses: read** for CI/check inspection, where those permissions are available for the token type.
+
+The repository's own branch protection rules, organization policies, and token selection still apply. The ecosystem cannot elevate a token's scopes. If GitHub denies an operation, agents report the missing permission and continue with available read-only or local capabilities; they never ask for the credential itself. Without a saved eligible GitHub credential, agents continue using the local Git tool and workspace product tools.
 
 ### Native GitHub product publishing
 

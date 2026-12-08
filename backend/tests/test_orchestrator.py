@@ -1759,3 +1759,134 @@ def test_agent_opens_pull_request_only_when_user_explicitly_requests_it(monkeypa
 
     asyncio.run(scenario())
 
+
+
+def test_agent_can_clone_github_repository_into_tracked_workspace_product(monkeypatch):
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        agent = Agent(
+            id="github-clone-agent",
+            name="Repository engineer",
+            role="Repository engineer",
+            query="Clone acme/widget from GitHub into a workspace product so I can work on it.",
+            model="stub/test-model",
+            system_prompt="You manage source repositories carefully.",
+            web_research_enabled=False,
+            max_research_searches=1,
+            research_instructions="",
+        )
+        provider = Provider(
+            id="github-provider",
+            provider_type="github",
+            name="GitHub repository access",
+            api_base="https://api.github.com",
+            api_key_encrypted="encrypted-github-key",
+            enabled=True,
+        )
+
+        class CloneLLM:
+            def __init__(self):
+                self.tools = []
+                self.turn = 0
+
+            async def complete_with_tools(self, **kwargs):
+                self.tools = kwargs["tools"]
+                if self.turn == 0:
+                    self.turn += 1
+                    call = {
+                        "id": "github-clone-call",
+                        "name": "github_repository_operation",
+                        "arguments": json.dumps({
+                            "operation": "clone_repository",
+                            "repository": "acme/widget",
+                            "branch": "main",
+                            "product_name": "Widget source",
+                        }),
+                    }
+                    return {
+                        "tool_calls": [call],
+                        "assistant_message": {
+                            "role": "assistant",
+                            "content": None,
+                            "tool_calls": [{
+                                "id": call["id"],
+                                "type": "function",
+                                "function": {
+                                    "name": call["name"],
+                                    "arguments": call["arguments"],
+                                },
+                            }],
+                        },
+                    }
+                return {
+                    "tool_calls": [],
+                    "content": "The acme/widget repository was cloned into the workspace and its upstream is tracked.",
+                    "assistant_message": {
+                        "role": "assistant",
+                        "content": "The acme/widget repository was cloned into the workspace and its upstream is tracked.",
+                    },
+                }
+
+        async def fake_clone(token, repository, branch):
+            assert token == "decrypted-github-key"
+            assert repository == "acme/widget"
+            assert branch == "main"
+            return {
+                "repository": repository,
+                "branch": "main",
+                "default_branch": "main",
+                "commit_sha": "a" * 40,
+                "tree_sha": "b" * 40,
+                "files": {
+                    "README.md": "# Widget\n",
+                    "src/main.py": "print('widget')\n",
+                },
+                "permissions": {"pull": True, "push": True},
+                "private": True,
+                "html_url": "https://github.com/acme/widget",
+            }
+
+        monkeypatch.setattr("app.orchestrator.decrypt_secret", lambda value: "decrypted-github-key")
+        monkeypatch.setattr("app.orchestrator.clone_github_repository", fake_clone)
+        llm = CloneLLM()
+
+        async with sessions() as session:
+            session.add_all([agent, provider])
+            await session.commit()
+            run = await AgentOrchestrator(llm).execute(
+                session,
+                RunCreate(agent_ids=["github-clone-agent"]),
+            )
+            assert run.status == "completed"
+            assert "cloned" in run.result.lower()
+            assert any(
+                item["function"]["name"] == "github_repository_operation"
+                for item in llm.tools
+            )
+
+            product = await session.scalar(
+                select(WorkspaceProduct).where(WorkspaceProduct.name == "Widget source")
+            )
+            assert product is not None
+            assert product.files["README.md"] == "# Widget\n"
+            assert product.git_remote_repository == "acme/widget"
+            assert product.git_remote_branch == "main"
+            assert product.git_remote_sha == "a" * 40
+            assert product.git_remote_base_files == product.files
+
+            action = await session.scalar(
+                select(AgentToolAction).where(
+                    AgentToolAction.operation_id == "clone_repository"
+                )
+            )
+            assert action is not None
+            assert action.status == "executed"
+            assert action.arguments["repository"] == "acme/widget"
+            assert "decrypted-github-key" not in json.dumps(action.arguments)
+
+        await engine.dispose()
+
+    asyncio.run(scenario())

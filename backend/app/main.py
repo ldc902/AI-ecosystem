@@ -620,6 +620,9 @@ def workspace_product_output(
         "created_by_agent_id": product.created_by_agent_id,
         "created_by_agent_name": product.created_by_agent_name,
         "run_id": product.run_id,
+        "git_remote_repository": product.git_remote_repository,
+        "git_remote_branch": product.git_remote_branch,
+        "git_remote_sha": product.git_remote_sha,
         "created_at": product.created_at,
         "updated_at": product.updated_at,
     }

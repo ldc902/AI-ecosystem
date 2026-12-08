@@ -1,0 +1,361 @@
+import asyncio
+import base64
+import json
+from types import SimpleNamespace
+
+import pytest
+
+from app.github_git import (
+    supports_github_remote,
+    _safe_snapshot,
+    _three_way_merge,
+    github_write_matches_task,
+    pull_github_repository,
+    push_github_product,
+)
+
+
+BASE_SHA = "a" * 40
+TREE_SHA = "b" * 40
+NEW_TREE_SHA = "c" * 40
+NEW_COMMIT_SHA = "d" * 40
+
+
+def _provider(**overrides):
+    values = {
+        "provider_type": "github",
+        "enabled": True,
+        "api_key": "github-secret-token",
+        "api_base": "https://api.github.com",
+    }
+    values.update(overrides)
+    return SimpleNamespace(**values)
+
+
+def test_github_remote_requires_saved_credential_and_official_api_host():
+    assert supports_github_remote(_provider())
+    assert not supports_github_remote(None)
+    assert not supports_github_remote(_provider(api_key=None))
+    assert not supports_github_remote(_provider(enabled=False))
+    assert not supports_github_remote(_provider(api_base="https://api.github.com.attacker.example"))
+    assert not supports_github_remote(_provider(api_base="http://api.github.com"))
+
+
+def test_three_way_merge_applies_non_overlapping_local_and_remote_changes():
+    base = {
+        "README.md": "base readme",
+        "src/local.py": "old local",
+        "src/remote.py": "old remote",
+        "remove.txt": "remove me",
+    }
+    local = {
+        "README.md": "base readme",
+        "src/local.py": "local edit",
+        "src/remote.py": "old remote",
+    }
+    remote = {
+        "README.md": "remote readme",
+        "src/local.py": "old local",
+        "src/remote.py": "remote edit",
+    }
+
+    merged, conflicts = _three_way_merge(base, local, remote)
+
+    assert conflicts == []
+    assert merged == {
+        "README.md": "remote readme",
+        "src/local.py": "local edit",
+        "src/remote.py": "remote edit",
+    }
+
+
+def test_three_way_merge_reports_same_file_conflicts_without_guessing():
+    merged, conflicts = _three_way_merge(
+        {"src/app.py": "base"},
+        {"src/app.py": "local version"},
+        {"src/app.py": "remote version"},
+    )
+    assert merged == {}
+    assert conflicts == ["src/app.py"]
+
+
+def test_three_way_merge_resolves_identical_edits_and_delete_modify_conflicts():
+    merged, conflicts = _three_way_merge(
+        {"same.txt": "base", "delete.txt": "base"},
+        {"same.txt": "both changed", "delete.txt": "local edit"},
+        {"same.txt": "both changed"},
+    )
+    assert merged == {"same.txt": "both changed"}
+    assert conflicts == ["delete.txt"]
+
+
+def test_safe_remote_snapshot_rejects_secret_paths_and_oversized_bundles():
+    with pytest.raises(ValueError, match="Environment files"):
+        _safe_snapshot({".env": "API_KEY=secret"})
+    with pytest.raises(ValueError, match="secret"):
+        _safe_snapshot({"credentials.json": "{}"})
+
+
+def test_github_write_intent_requires_a_direct_affirmative_action():
+    assert github_write_matches_task(
+        "Please clone acme/widget from GitHub.", "clone_repository"
+    )
+    assert github_write_matches_task(
+        "Please pull the latest updates from GitHub.", "pull"
+    )
+    assert github_write_matches_task(
+        "I want you to create branch feature/login in acme/widget.", "create_branch"
+    )
+    assert github_write_matches_task(
+        "Please push my changes to acme/widget on branch feature/login.", "push"
+    )
+    assert github_write_matches_task(
+        "Please create a pull request from feature/login in acme/widget.", "create_pull_request"
+    )
+    assert github_write_matches_task(
+        "Please approve PR #17 in acme/widget.", "submit_review"
+    )
+    assert github_write_matches_task(
+        "Please merge PR #17 in acme/widget.", "merge_pull_request"
+    )
+
+    assert not github_write_matches_task(
+        "Do not push my changes to acme/widget on branch feature/login.", "push"
+    )
+    assert not github_write_matches_task(
+        "Explain how to create a branch in Git.", "create_branch"
+    )
+    assert not github_write_matches_task(
+        "I reviewed how GitHub pull requests work.", "create_pull_request"
+    )
+    assert not github_write_matches_task(
+        "Please merge the pull request when I approve it.", "merge_pull_request"
+    )
+
+
+def test_pull_github_repository_fast_forwards_when_local_and_remote_changes_do_not_conflict(monkeypatch):
+    snapshot = {
+        "repository": "acme/widget",
+        "branch": "feature/login",
+        "default_branch": "main",
+        "commit_sha": "f" * 40,
+        "files": {
+            "README.md": "remote readme",
+            "src/local.py": "old local",
+            "src/remote.py": "remote edit",
+        },
+        "permissions": {"pull": True},
+        "private": False,
+        "html_url": "https://github.com/acme/widget",
+    }
+
+    async def fake_clone(token, repository, branch):
+        assert token == "github-secret-token"
+        assert repository == "acme/widget"
+        assert branch == "feature/login"
+        return snapshot
+
+    monkeypatch.setattr("app.github_git.clone_github_repository", fake_clone)
+    result = asyncio.run(pull_github_repository(
+        "github-secret-token",
+        repository="acme/widget",
+        branch="feature/login",
+        current_files={
+            "README.md": "base readme",
+            "src/local.py": "local edit",
+            "src/remote.py": "old remote",
+        },
+        tracked_repository="acme/widget",
+        tracked_branch="feature/login",
+        tracked_sha=BASE_SHA,
+        base_files={
+            "README.md": "base readme",
+            "src/local.py": "old local",
+            "src/remote.py": "old remote",
+        },
+    ))
+
+    assert result["status"] == "pulled"
+    assert result["files"] == {
+        "README.md": "remote readme",
+        "src/local.py": "local edit",
+        "src/remote.py": "remote edit",
+    }
+    assert result["base_files"] == snapshot["files"]
+
+
+def test_pull_github_repository_does_not_overwrite_conflicting_local_edits(monkeypatch):
+    async def fake_clone(token, repository, branch):
+        return {
+            "repository": repository,
+            "branch": branch,
+            "default_branch": "main",
+            "commit_sha": "f" * 40,
+            "files": {"src/app.py": "remote edit"},
+            "permissions": {"pull": True},
+            "private": False,
+            "html_url": "https://github.com/acme/widget",
+        }
+
+    monkeypatch.setattr("app.github_git.clone_github_repository", fake_clone)
+    result = asyncio.run(pull_github_repository(
+        "github-secret-token",
+        repository="acme/widget",
+        branch="feature/login",
+        current_files={"src/app.py": "local edit"},
+        tracked_repository="acme/widget",
+        tracked_branch="feature/login",
+        tracked_sha=BASE_SHA,
+        base_files={"src/app.py": "base"},
+    ))
+
+    assert result["status"] == "conflict"
+    assert result["files"] == {"src/app.py": "local edit"}
+    assert result["conflicts"] == ["src/app.py"]
+    assert "No files or upstream tracking metadata were changed" in result["message"]
+
+
+def test_push_github_product_uses_compare_and_swap_non_force_update(monkeypatch):
+    calls = []
+    remote_files = {
+        "README.md": "base readme",
+        "old.txt": "remove me",
+    }
+
+    class FakeResponse:
+        def __init__(self, status_code, body):
+            self.status_code = status_code
+            self.headers = {"content-type": "application/json"}
+            self.body = json.dumps(body).encode("utf-8")
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        async def aiter_bytes(self):
+            yield self.body
+
+    class FakeClient:
+        def __init__(self, **kwargs):
+            assert kwargs["follow_redirects"] is False
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        def stream(self, method, url, headers=None, json=None):
+            assert headers["Authorization"] == "Bearer github-secret-token"
+            assert headers["X-GitHub-Api-Version"] == "2026-03-10"
+            calls.append({"method": method, "url": url, "json": json})
+            if url.endswith("/repos/acme/widget"):
+                return FakeResponse(200, {
+                    "default_branch": "main",
+                    "archived": False,
+                    "permissions": {"push": True, "pull": True},
+                })
+            if url.endswith("/git/ref/heads/feature/login"):
+                return FakeResponse(200, {"object": {"sha": BASE_SHA}})
+            if url.endswith("/git/commits/" + BASE_SHA):
+                return FakeResponse(200, {"tree": {"sha": TREE_SHA}})
+            if url.endswith("/git/trees/" + TREE_SHA + "?recursive=1"):
+                entries = []
+                for path, text in remote_files.items():
+                    blob_sha = ("1" if path == "README.md" else "2") * 40
+                    entries.append({"path": path, "mode": "100644", "type": "blob", "sha": blob_sha, "size": len(text)})
+                return FakeResponse(200, {"sha": TREE_SHA, "truncated": False, "tree": entries})
+            if url.endswith("/git/blobs/" + "1" * 40):
+                return FakeResponse(200, {
+                    "encoding": "base64",
+                    "content": base64.b64encode(b"base readme").decode("ascii"),
+                })
+            if url.endswith("/git/blobs/" + "2" * 40):
+                return FakeResponse(200, {
+                    "encoding": "base64",
+                    "content": base64.b64encode(b"remove me").decode("ascii"),
+                })
+            if url.endswith("/git/trees"):
+                return FakeResponse(201, {"sha": NEW_TREE_SHA})
+            if url.endswith("/git/commits"):
+                return FakeResponse(201, {"sha": NEW_COMMIT_SHA})
+            if url.endswith("/git/refs/heads/feature/login"):
+                return FakeResponse(200, {"ref": "refs/heads/feature/login"})
+            raise AssertionError("Unexpected GitHub API request: " + url)
+
+    monkeypatch.setattr("app.github_git.httpx.AsyncClient", FakeClient)
+    result = asyncio.run(push_github_product(
+        "github-secret-token",
+        repository="acme/widget",
+        branch="feature/login",
+        files={
+            "README.md": "updated readme",
+            "new.txt": "new source",
+        },
+        tracked_sha=BASE_SHA,
+        base_files=remote_files,
+        commit_message="Update widget",
+    ))
+
+    assert result["status"] == "pushed"
+    assert result["commit_sha"] == NEW_COMMIT_SHA
+    assert result["base_files"] == {
+        "README.md": "updated readme",
+        "new.txt": "new source",
+    }
+    ref_update = next(item for item in calls if item["method"] == "PATCH")
+    assert ref_update["json"] == {"sha": NEW_COMMIT_SHA, "force": False}
+    tree_update = next(item for item in calls if item["url"].endswith("/git/trees"))
+    assert tree_update["json"]["base_tree"] == TREE_SHA
+    assert {item["path"] for item in tree_update["json"]["tree"]} == {
+        "README.md", "old.txt", "new.txt"
+    }
+    assert next(
+        item for item in tree_update["json"]["tree"] if item["path"] == "old.txt"
+    )["sha"] is None
+
+
+def test_push_github_product_refuses_default_branch_before_writing(monkeypatch):
+    calls = []
+
+    class FakeResponse:
+        status_code = 200
+        headers = {"content-type": "application/json"}
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        async def aiter_bytes(self):
+            yield json.dumps({"default_branch": "main", "archived": False}).encode()
+
+    class FakeClient:
+        def __init__(self, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        def stream(self, method, url, headers=None, json=None):
+            calls.append({"method": method, "url": url})
+            return FakeResponse()
+
+    monkeypatch.setattr("app.github_git.httpx.AsyncClient", FakeClient)
+    with pytest.raises(ValueError, match="default branch"):
+        asyncio.run(push_github_product(
+            "github-secret-token",
+            repository="acme/widget",
+            branch="main",
+            files={"README.md": "new"},
+            tracked_sha=BASE_SHA,
+            base_files={"README.md": "old"},
+            commit_message="Update",
+        ))
+    assert not any(item["method"] in {"POST", "PATCH", "PUT"} for item in calls)

@@ -34,6 +34,23 @@ from app.resend_email import (
     is_recipient_explicitly_authorized, send_resend_email, supports_resend_email,
 )
 from app.github_publish import publish_workspace_product, supports_github_publish
+from app.github_git import (
+    clone_github_repository,
+    create_github_branch,
+    create_github_pull_request,
+    get_github_commit_checks,
+    github_write_matches_task,
+    inspect_github_pull_request,
+    inspect_github_repository,
+    list_github_branches,
+    list_github_pull_requests,
+    list_github_repositories,
+    merge_github_pull_request,
+    pull_github_repository,
+    push_github_product,
+    submit_github_pull_request_review,
+    supports_github_remote,
+)
 from app.products import (
     product_check_matches_task, validate_product_description,
     validate_product_files, validate_product_name,
@@ -184,6 +201,8 @@ class AgentOrchestrator:
         email_sending_enabled = supports_resend_email(resend_provider)
         github_provider = providers.get("github")
         github_publishing_enabled = supports_github_publish(github_provider)
+        github_remote_enabled = supports_github_remote(github_provider)
+        github_remote_enabled = supports_github_remote(github_provider)
 
         def summarize_input(
             actual_prompt: str,
@@ -718,6 +737,112 @@ class AgentOrchestrator:
                         },
                     },
                 ]
+                if github_remote_enabled:
+                    product_tools.append({
+                        "type": "function",
+                        "function": {
+                            "name": "github_repository_operation",
+                            "description": (
+                                "Use the workspace's saved GitHub credential to work with repositories the credential can access. "
+                                "Read operations include listing repositories and branches, inspecting repository permissions, reviewing pull requests, and checking CI. "
+                                "Remote operations include cloning a repository into a new workspace product, pulling tracked branch changes with a conflict-safe three-way merge, creating remote branches, pushing workspace changes to a named non-default branch, opening pull requests, submitting PR reviews, and merging a PR. "
+                                "The credential is sent only to https://api.github.com. Never ask the user to paste credentials. "
+                                "Every remote write requires a direct explicit request in the original user task; repository and branch names must be grounded in that task or the product's existing upstream. "
+                                "Direct pushes to a repository's default branch and force pushes are disabled. Pushes use fast-forward-only updates. "
+                                "Merging a PR, approving a PR, requesting changes, or publishing a branch must never be inferred from an implementation request."
+                            ),
+                            "parameters": {
+                                "type": "object",
+                                "properties": {
+                                    "operation": {
+                                        "type": "string",
+                                        "enum": [
+                                            "list_repositories", "inspect_repository", "list_branches",
+                                            "clone_repository", "pull", "create_branch", "push",
+                                            "list_pull_requests", "inspect_pull_request",
+                                            "create_pull_request", "submit_review",
+                                            "merge_pull_request", "check_ci",
+                                        ],
+                                    },
+                                    "repository": {
+                                        "type": "string",
+                                        "pattern": "^[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}$",
+                                        "description": "Explicit owner/repository. For pull and push this may be omitted only when using the product's already tracked upstream.",
+                                    },
+                                    "product_id": {
+                                        "type": "string",
+                                        "maxLength": 36,
+                                        "description": "Workspace product ID for pull or push; clone_repository creates a new product.",
+                                    },
+                                    "product_name": {
+                                        "type": "string",
+                                        "maxLength": 160,
+                                        "description": "Optional name for a newly cloned workspace product.",
+                                    },
+                                    "branch": {
+                                        "type": "string",
+                                        "maxLength": 180,
+                                        "description": "Branch to clone, pull, create, or push. Push must target a non-default branch.",
+                                    },
+                                    "source_branch": {
+                                        "type": "string",
+                                        "maxLength": 180,
+                                        "description": "Existing branch from which to create a new remote branch.",
+                                    },
+                                    "commit_message": {
+                                        "type": "string",
+                                        "maxLength": 500,
+                                    },
+                                    "pull_request_number": {
+                                        "type": "integer",
+                                        "minimum": 1,
+                                    },
+                                    "title": {
+                                        "type": "string",
+                                        "maxLength": 500,
+                                    },
+                                    "body": {
+                                        "type": "string",
+                                        "maxLength": 50000,
+                                    },
+                                    "base_branch": {
+                                        "type": "string",
+                                        "maxLength": 180,
+                                    },
+                                    "draft": {
+                                        "type": "boolean",
+                                        "default": False,
+                                    },
+                                    "state": {
+                                        "type": "string",
+                                        "enum": ["open", "closed", "all"],
+                                        "default": "open",
+                                    },
+                                    "merge_method": {
+                                        "type": "string",
+                                        "enum": ["merge", "squash", "rebase"],
+                                        "default": "squash",
+                                    },
+                                    "review_event": {
+                                        "type": "string",
+                                        "enum": ["COMMENT", "APPROVE", "REQUEST_CHANGES"],
+                                    },
+                                    "commit_sha": {
+                                        "type": "string",
+                                        "maxLength": 40,
+                                    },
+                                    "limit": {
+                                        "type": "integer",
+                                        "minimum": 1,
+                                        "maximum": 50,
+                                        "default": 20,
+                                    },
+                                },
+                                "required": ["operation"],
+                                "additionalProperties": False,
+                            },
+                        },
+                    })
                 if settings.sandbox_enabled:
                     product_tools.append({
                         "type": "function",
@@ -1250,7 +1375,354 @@ class AgentOrchestrator:
                                         if not isinstance(arguments, dict):
                                             raise ValueError("Tool arguments must be a JSON object.")
 
-                                        if tool_name == "git_workspace_operation":
+                                        if tool_name == "github_repository_operation":
+                                            operation = str(arguments.get("operation") or "").strip().lower()
+                                            supported_operations = {
+                                                "list_repositories", "inspect_repository", "list_branches",
+                                                "clone_repository", "pull", "create_branch", "push",
+                                                "list_pull_requests", "inspect_pull_request",
+                                                "create_pull_request", "submit_review",
+                                                "merge_pull_request", "check_ci",
+                                            }
+                                            if operation not in supported_operations:
+                                                raise ValueError("Unsupported GitHub repository operation.")
+                                            if github_provider is None or not supports_github_remote(github_provider):
+                                                raise RuntimeError("No eligible saved GitHub credential is available for the official GitHub API.")
+
+                                            explicit_text = "\n".join(
+                                                part for part in (
+                                                    str(run.prompt or ""),
+                                                    str(agent.query or ""),
+                                                    str(agent.user_question or ""),
+                                                ) if part
+                                            )
+                                            explicit_lower = explicit_text.lower()
+                                            product_id = str(arguments.get("product_id") or "").strip()
+                                            product = None
+                                            if product_id:
+                                                product = await session.get(WorkspaceProduct, product_id)
+                                                if product is None:
+                                                    raise ValueError("Workspace product was not found.")
+
+                                            repository = str(arguments.get("repository") or "").strip()
+                                            branch = str(arguments.get("branch") or "").strip()
+                                            tracked_repository = str(product.git_remote_repository or "") if product else ""
+                                            tracked_branch = str(product.git_remote_branch or "") if product else ""
+                                            tracked_sha = str(product.git_remote_sha or "") if product else ""
+                                            if product and not repository and operation in {
+                                                "pull", "push", "list_pull_requests",
+                                                "inspect_pull_request", "check_ci",
+                                            }:
+                                                repository = tracked_repository
+                                            if operation in {"pull", "push"}:
+                                                repository = repository or tracked_repository
+                                                branch = branch or tracked_branch
+                                                if not repository or not branch:
+                                                    raise ValueError("This product has no tracked GitHub upstream. Clone a repository or create a remote branch first.")
+                                                if tracked_repository != repository or tracked_branch != branch:
+                                                    raise ValueError("The selected remote does not match this product's tracked upstream. Create a new branch or clone the intended repository first.")
+
+                                            mutating_operation = operation in {
+                                                "clone_repository", "pull", "create_branch", "push",
+                                                "create_pull_request", "submit_review", "merge_pull_request",
+                                            }
+                                            if mutating_operation and not github_write_matches_task(explicit_text, operation):
+                                                tool_result = {
+                                                    "blocked": True,
+                                                    "operation": operation,
+                                                    "message": (
+                                                        f"GitHub {operation} was not executed because the original user task does not directly authorize it. "
+                                                        "No remote repository, branch, pull request, review, or merge was changed."
+                                                    ),
+                                                }
+                                            else:
+                                                if operation not in {"list_repositories"}:
+                                                    if not repository:
+                                                        raise ValueError("Provide an explicit GitHub repository in owner/repository format.")
+                                                    normalized_repository = "/".join(part.strip() for part in repository.split("/", 1))
+                                                    if operation in {
+                                                        "clone_repository", "create_branch",
+                                                        "create_pull_request", "submit_review", "merge_pull_request",
+                                                    } and normalized_repository.lower() not in explicit_lower:
+                                                        # An existing upstream may be reused only for product pull/push.
+                                                        raise ValueError("The target repository must be explicitly named in the original user task.")
+                                                    repository = normalized_repository
+
+                                                audit_arguments = {
+                                                    "operation": operation,
+                                                    "repository": repository[:201],
+                                                    "product_id": product.id if product else product_id or None,
+                                                    "branch": branch[:180],
+                                                    "pull_request_number": arguments.get("pull_request_number"),
+                                                    "source_branch": str(arguments.get("source_branch") or "")[:180],
+                                                }
+                                                try:
+                                                    if operation == "list_repositories":
+                                                        tool_result = await list_github_repositories(
+                                                            str(github_provider.api_key or ""),
+                                                            int(arguments.get("limit") or 20),
+                                                        )
+                                                    elif operation == "inspect_repository":
+                                                        tool_result = await inspect_github_repository(
+                                                            str(github_provider.api_key or ""), repository
+                                                        )
+                                                    elif operation == "list_branches":
+                                                        tool_result = await list_github_branches(
+                                                            str(github_provider.api_key or ""), repository
+                                                        )
+                                                    elif operation == "clone_repository":
+                                                        snapshot = await clone_github_repository(
+                                                            str(github_provider.api_key or ""),
+                                                            repository,
+                                                            branch or None,
+                                                        )
+                                                        product_name = validate_product_name(
+                                                            str(arguments.get("product_name") or repository.split("/", 1)[1])
+                                                        )
+                                                        product_description = validate_product_description(
+                                                            arguments.get("body") or f"Cloned from {repository}@{snapshot['branch']}."
+                                                        )
+                                                        product = WorkspaceProduct(
+                                                            id=str(uuid4()),
+                                                            name=product_name,
+                                                            description=product_description,
+                                                            files=snapshot["files"],
+                                                            created_by_agent_id=agent.id,
+                                                            created_by_agent_name=agent.name,
+                                                            run_id=run.id,
+                                                            git_remote_repository=snapshot["repository"],
+                                                            git_remote_branch=snapshot["branch"],
+                                                            git_remote_sha=snapshot["commit_sha"],
+                                                            git_remote_base_files=snapshot["files"],
+                                                        )
+                                                        session.add(product)
+                                                        await session.flush()
+                                                        audit_arguments["product_id"] = product.id
+                                                        tool_result = {
+                                                            "status": "cloned",
+                                                            "product_id": product.id,
+                                                            "product_name": product.name,
+                                                            "repository": snapshot["repository"],
+                                                            "branch": snapshot["branch"],
+                                                            "default_branch": snapshot["default_branch"],
+                                                            "commit_sha": snapshot["commit_sha"],
+                                                            "private": snapshot["private"],
+                                                            "file_count": len(snapshot["files"]),
+                                                            "file_paths": sorted(snapshot["files"]),
+                                                            "message": "Repository source was cloned into a new workspace product. Its GitHub upstream is tracked for future pull and push operations.",
+                                                        }
+                                                    elif operation == "pull":
+                                                        if product is None:
+                                                            raise ValueError("Pull requires a workspace product_id.")
+                                                        pull_result = await pull_github_repository(
+                                                            str(github_provider.api_key or ""),
+                                                            repository=repository,
+                                                            branch=branch,
+                                                            current_files=validate_product_files(product.files or {}),
+                                                            tracked_repository=product.git_remote_repository,
+                                                            tracked_branch=product.git_remote_branch,
+                                                            tracked_sha=product.git_remote_sha,
+                                                            base_files=product.git_remote_base_files,
+                                                        )
+                                                        if pull_result["status"] == "pulled":
+                                                            product.files = pull_result["files"]
+                                                            product.git_remote_base_files = pull_result["base_files"]
+                                                            product.git_remote_sha = pull_result["commit_sha"]
+                                                            product.updated_at = datetime.now(timezone.utc)
+                                                            await session.flush()
+                                                        tool_result = {
+                                                            "status": pull_result["status"],
+                                                            "product_id": product.id,
+                                                            "repository": repository,
+                                                            "branch": branch,
+                                                            "remote_commit_sha": pull_result["commit_sha"],
+                                                            "file_count": len(pull_result["files"]),
+                                                            "conflicts": pull_result.get("conflicts") or [],
+                                                            "message": pull_result.get("message") or (
+                                                                "Remote changes were merged into the workspace product without overwriting local edits."
+                                                                if pull_result["status"] == "pulled"
+                                                                else "The workspace product is already up to date."
+                                                            ),
+                                                        }
+                                                    elif operation == "create_branch":
+                                                        if not branch:
+                                                            raise ValueError("Provide the exact remote branch name to create.")
+                                                        if branch not in explicit_text:
+                                                            raise ValueError("The new remote branch name must be explicitly specified by the user.")
+                                                        source_branch = str(arguments.get("source_branch") or "").strip() or None
+                                                        if source_branch and source_branch not in explicit_text:
+                                                            raise ValueError("The source branch must be explicitly named by the user.")
+                                                        product_source_snapshot = None
+                                                        if product is not None:
+                                                            product_source_snapshot = await clone_github_repository(
+                                                                str(github_provider.api_key or ""),
+                                                                repository,
+                                                                source_branch,
+                                                            )
+                                                        branch_result = await create_github_branch(
+                                                            str(github_provider.api_key or ""),
+                                                            repository=repository,
+                                                            branch=branch,
+                                                            source_branch=source_branch,
+                                                        )
+                                                        if product is not None and product_source_snapshot is not None:
+                                                            product.git_remote_repository = repository
+                                                            product.git_remote_branch = branch
+                                                            product.git_remote_sha = branch_result["base_sha"]
+                                                            product.git_remote_base_files = product_source_snapshot["files"]
+                                                            product.updated_at = datetime.now(timezone.utc)
+                                                            await session.flush()
+                                                            branch_result["product_id"] = product.id
+                                                        tool_result = branch_result
+                                                    elif operation == "push":
+                                                        if product is None:
+                                                            raise ValueError("Push requires a workspace product_id.")
+                                                        if branch == str((await inspect_github_repository(
+                                                            str(github_provider.api_key or ""), repository
+                                                        )).get("default_branch") or ""):
+                                                            raise ValueError("Direct pushes to the repository's default branch are disabled. Create and push to a review branch instead.")
+                                                        if branch not in explicit_text:
+                                                            raise ValueError("The target branch must be explicitly named in the original user task.")
+                                                        if not product.git_remote_sha or product.git_remote_base_files is None:
+                                                            raise ValueError("This product has no fetched upstream baseline. Clone the repository or create a remote branch for the product first.")
+                                                        push_result = await push_github_product(
+                                                            str(github_provider.api_key or ""),
+                                                            repository=repository,
+                                                            branch=branch,
+                                                            files=validate_product_files(product.files or {}),
+                                                            tracked_sha=product.git_remote_sha,
+                                                            base_files=product.git_remote_base_files,
+                                                            commit_message=str(arguments.get("commit_message") or f"Update {product.name}"),
+                                                        )
+                                                        if push_result["status"] == "pushed":
+                                                            product.git_remote_sha = push_result["commit_sha"]
+                                                            product.git_remote_base_files = push_result["base_files"]
+                                                            product.updated_at = datetime.now(timezone.utc)
+                                                            await session.flush()
+                                                        tool_result = {
+                                                            key: value for key, value in push_result.items()
+                                                            if key != "base_files"
+                                                        }
+                                                        tool_result["product_id"] = product.id
+                                                    elif operation == "list_pull_requests":
+                                                        tool_result = await list_github_pull_requests(
+                                                            str(github_provider.api_key or ""),
+                                                            repository,
+                                                            str(arguments.get("state") or "open"),
+                                                            int(arguments.get("limit") or 20),
+                                                        )
+                                                    elif operation == "inspect_pull_request":
+                                                        number = int(arguments.get("pull_request_number") or 0)
+                                                        tool_result = await inspect_github_pull_request(
+                                                            str(github_provider.api_key or ""), repository, number
+                                                        )
+                                                    elif operation == "create_pull_request":
+                                                        head_branch = branch or tracked_branch
+                                                        if not head_branch:
+                                                            raise ValueError("Provide the source branch or a product with a tracked remote branch.")
+                                                        if head_branch not in explicit_text:
+                                                            raise ValueError("The source branch for the pull request must be named in the original user task.")
+                                                        repository_info = await inspect_github_repository(
+                                                            str(github_provider.api_key or ""), repository
+                                                        )
+                                                        base_branch = str(arguments.get("base_branch") or repository_info.get("default_branch") or "")
+                                                        if base_branch not in explicit_text and arguments.get("base_branch"):
+                                                            raise ValueError("A non-default base branch must be explicitly named by the user.")
+                                                        pull_result = await create_github_pull_request(
+                                                            str(github_provider.api_key or ""),
+                                                            repository=repository,
+                                                            head=head_branch,
+                                                            base=base_branch,
+                                                            title=str(arguments.get("title") or f"Changes from {head_branch}"),
+                                                            body=str(arguments.get("body") or ""),
+                                                            draft=bool(arguments.get("draft", False)),
+                                                        )
+                                                        tool_result = pull_result
+                                                    elif operation == "submit_review":
+                                                        number = int(arguments.get("pull_request_number") or 0)
+                                                        if not re.search(r"\b" + re.escape(str(number)) + r"\b", explicit_text):
+                                                            raise ValueError("The pull request number must be explicitly named in the original user task.")
+                                                        event = str(arguments.get("review_event") or "COMMENT").upper()
+                                                        if event == "APPROVE" and not re.search(r"\b(?:approve|approved|approval)\b", explicit_lower):
+                                                            raise ValueError("An approval review must be explicitly requested.")
+                                                        if event == "REQUEST_CHANGES" and not re.search(r"\brequest changes\b|\bchanges requested\b", explicit_lower):
+                                                            raise ValueError("A request-changes review must be explicitly requested.")
+                                                        if event == "COMMENT" and not re.search(r"\b(?:review|comment|feedback)\b", explicit_lower):
+                                                            raise ValueError("A review comment must be explicitly requested.")
+                                                        tool_result = await submit_github_pull_request_review(
+                                                            str(github_provider.api_key or ""),
+                                                            repository=repository,
+                                                            number=number,
+                                                            event=event,
+                                                            body=str(arguments.get("body") or ""),
+                                                        )
+                                                    elif operation == "merge_pull_request":
+                                                        number = int(arguments.get("pull_request_number") or 0)
+                                                        number_match = re.search(r"\b(?:pr|pull request)\s*#?\s*(\d+)\b", explicit_lower)
+                                                        if not number_match or int(number_match.group(1)) != number:
+                                                            raise ValueError("The pull request number must be explicitly named in the original user task.")
+                                                        tool_result = await merge_github_pull_request(
+                                                            str(github_provider.api_key or ""),
+                                                            repository=repository,
+                                                            number=number,
+                                                            merge_method=str(arguments.get("merge_method") or "squash"),
+                                                            commit_title=arguments.get("title"),
+                                                        )
+                                                    elif operation == "check_ci":
+                                                        sha = str(arguments.get("commit_sha") or "").strip()
+                                                        if not sha and product is not None:
+                                                            sha = str(product.git_remote_sha or "")
+                                                        if not sha:
+                                                            raise ValueError("Provide a commit SHA or workspace product with a tracked remote commit.")
+                                                        tool_result = await get_github_commit_checks(
+                                                            str(github_provider.api_key or ""), repository, sha
+                                                        )
+
+                                                    action_status = (
+                                                        "blocked" if tool_result.get("blocked")
+                                                        else "failed" if tool_result.get("status") == "conflict"
+                                                        else "executed"
+                                                    )
+                                                    await record_product_action(
+                                                        tool_name,
+                                                        operation,
+                                                        audit_arguments,
+                                                        action_status,
+                                                        json.dumps(tool_result, ensure_ascii=False, default=str)[:12_000],
+                                                        (
+                                                            str(tool_result.get("message") or "")[:1000]
+                                                            if action_status in {"blocked", "failed"} else None
+                                                        ),
+                                                        integration_id="github-native-git",
+                                                        integration_name="GitHub remote repository operations",
+                                                        path=f"/repos/{repository or 'user'}/git/{operation}",
+                                                    )
+                                                    if tool_result.get("status") in {"cloned", "pulled", "pushed", "created", "merged", "review_submitted"}:
+                                                        research_notes.append(
+                                                            f"GitHub {operation} completed for {repository or 'the authenticated account'}."
+                                                        )
+                                                    elif tool_result.get("status") == "conflict":
+                                                        research_notes.append(
+                                                            f"GitHub {operation} found merge conflicts; no remote state was changed."
+                                                        )
+                                                except Exception as github_error:
+                                                    error_message = str(github_error)[:1000]
+                                                    tool_result = {
+                                                        "error": error_message,
+                                                        "message": "GitHub operation failed. No success is claimed; inspect permissions and the remote branch state before retrying.",
+                                                    }
+                                                    await record_product_action(
+                                                        tool_name,
+                                                        operation,
+                                                        audit_arguments,
+                                                        "failed",
+                                                        json.dumps(tool_result, ensure_ascii=False),
+                                                        error_message,
+                                                        integration_id="github-native-git",
+                                                        integration_name="GitHub remote repository operations",
+                                                        path=f"/repos/{repository or 'user'}/git/{operation}",
+                                                    )
+                                        elif tool_name == "git_workspace_operation":
                                             operation = str(arguments.get("operation") or "").strip().lower()
                                             action_map = {
                                                 "init": "git_init",
