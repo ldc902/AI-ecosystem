@@ -2777,6 +2777,322 @@ function WorkflowPage ({
   )
 }
 
+
+function IntegrationsPage ({
+  integrations,
+  agents,
+  pendingActions,
+  onRefresh
+}: {
+  integrations: IntegrationConnection[]
+  agents: Agent[]
+  pendingActions: ToolAction[]
+  onRefresh: () => Promise<void>
+}) {
+  const [name, setName] = useState('')
+  const [baseUrl, setBaseUrl] = useState('')
+  const [authType, setAuthType] = useState<'none' | 'bearer' | 'api_key'>('bearer')
+  const [credential, setCredential] = useState('')
+  const [credentialHeader, setCredentialHeader] = useState('X-API-Key')
+  const [credentialPrefix, setCredentialPrefix] = useState('')
+  const [allowPrivateNetwork, setAllowPrivateNetwork] = useState(false)
+  const [openApiText, setOpenApiText] = useState('')
+  const [adding, setAdding] = useState(false)
+  const [busyAction, setBusyAction] = useState('')
+  const [busyAccess, setBusyAccess] = useState('')
+  const [error, setError] = useState('')
+
+  const submit = async (event: FormEvent) => {
+    event.preventDefault()
+    setAdding(true)
+    setError('')
+    try {
+      let openapi: Record<string, unknown>
+      try {
+        openapi = JSON.parse(openApiText)
+      } catch {
+        throw new Error('The OpenAPI document must be valid JSON.')
+      }
+      await api.createIntegration({
+        name,
+        base_url: baseUrl,
+        openapi_spec: openapi,
+        auth_type: authType,
+        credential: credential.trim() || undefined,
+        credential_header: credentialHeader.trim() || 'X-API-Key',
+        credential_prefix: credentialPrefix,
+        allow_private_network: allowPrivateNetwork
+      })
+      setName('')
+      setBaseUrl('')
+      setCredential('')
+      setOpenApiText('')
+      setAllowPrivateNetwork(false)
+      await onRefresh()
+    } catch (issue) {
+      setError(issue instanceof Error ? issue.message : 'Could not create this integration.')
+    } finally {
+      setAdding(false)
+    }
+  }
+
+  const saveAccess = async (
+    integration: IntegrationConnection,
+    agent: Agent,
+    enabled: boolean,
+    allowWrite: boolean
+  ) => {
+    const existing = integration.accesses.find(item => item.agent_id === agent.id)
+    setBusyAccess(integration.id + ':' + agent.id)
+    setError('')
+    try {
+      await api.setIntegrationAccess(integration.id, agent.id, {
+        allowed_operations: enabled ? ['*'] : [],
+        allow_write: enabled && allowWrite,
+        require_approval: true,
+        enabled
+      })
+      await onRefresh()
+    } catch (issue) {
+      setError(issue instanceof Error ? issue.message : 'Could not update agent access.')
+    } finally {
+      setBusyAccess('')
+    }
+  }
+
+  const decide = async (action: ToolAction, approved: boolean) => {
+    setBusyAction(action.id)
+    setError('')
+    try {
+      await api.decideToolAction(
+        action.id,
+        approved,
+        approved ? 'Approved in Integrations & tools.' : 'Denied in Integrations & tools.'
+      )
+      await onRefresh()
+    } catch (issue) {
+      setError(issue instanceof Error ? issue.message : 'Could not process this approval.')
+    } finally {
+      setBusyAction('')
+    }
+  }
+
+  const removeIntegration = async (integration: IntegrationConnection) => {
+    if (!window.confirm('Remove ' + integration.name + '? This revokes all agent grants for this integration. Existing action history is retained.'))
+      return
+    try {
+      await api.deleteIntegration(integration.id)
+      await onRefresh()
+    } catch (issue) {
+      setError(issue instanceof Error ? issue.message : 'Could not remove this integration.')
+    }
+  }
+
+  return (
+    <>
+      <PageTitle
+        eyebrow='EXTERNAL CAPABILITIES'
+        title='Integrations & tools'
+        description='Connect external APIs once, then grant individual agents access to specific service operations.'
+      />
+      <section className='panel integration-create-panel'>
+        <div className='panel-heading'>
+          <div>
+            <div className='eyebrow'>01 / CONNECT A SERVICE</div>
+            <h2>Add an API integration</h2>
+          </div>
+          <Plug size={19} />
+        </div>
+        <p className='panel-description'>
+          Import an OpenAPI 3.x JSON document and store the service credential encrypted on the server.
+          Agents can then call the permitted API operations during workflow runs.
+        </p>
+        <form onSubmit={submit}>
+          <div className='form-grid three'>
+            <div>
+              <label className='field-label'>Integration name</label>
+              <input required minLength={2} value={name} onChange={event => setName(event.target.value)} placeholder='Email service, image generator, Git host…' />
+            </div>
+            <div className='span-two'>
+              <label className='field-label'>API base URL</label>
+              <input required type='url' value={baseUrl} onChange={event => setBaseUrl(event.target.value)} placeholder='https://api.example.com/v1' />
+            </div>
+            <div>
+              <label className='field-label'>Authentication</label>
+              <select value={authType} onChange={event => setAuthType(event.target.value as 'none' | 'bearer' | 'api_key')}>
+                <option value='bearer'>Bearer token</option>
+                <option value='api_key'>API key header</option>
+                <option value='none'>No authentication</option>
+              </select>
+            </div>
+            {authType !== 'none' && (
+              <div className='span-two'>
+                <label className='field-label'>{authType === 'bearer' ? 'Access token' : 'API key'}</label>
+                <input required type='password' autoComplete='new-password' value={credential} onChange={event => setCredential(event.target.value)} placeholder='Credential is encrypted before storage' />
+              </div>
+            )}
+            {authType === 'api_key' && (
+              <>
+                <div>
+                  <label className='field-label'>Credential header</label>
+                  <input value={credentialHeader} onChange={event => setCredentialHeader(event.target.value)} placeholder='X-API-Key' />
+                </div>
+                <div>
+                  <label className='field-label'>Value prefix</label>
+                  <input value={credentialPrefix} onChange={event => setCredentialPrefix(event.target.value)} placeholder='Leave blank for raw key' />
+                </div>
+              </>
+            )}
+            <div className='span-two integration-private-setting'>
+              <label className='switch-label'>
+                <input type='checkbox' checked={allowPrivateNetwork} onChange={event => setAllowPrivateNetwork(event.target.checked)} />
+                <span>Allow private-network destinations</span>
+              </label>
+              <small>Only enable this for trusted internal services. It permits HTTP and non-public network addresses.</small>
+            </div>
+            <div className='span-two'>
+              <label className='field-label'>OpenAPI 3.x document (JSON)</label>
+              <textarea
+                required
+                rows={12}
+                value={openApiText}
+                onChange={event => setOpenApiText(event.target.value)}
+                placeholder={'Paste the service OpenAPI JSON here. Example:\n{\n  "openapi": "3.0.3",\n  "info": { "title": "Example API", "version": "1.0.0" },\n  "paths": { "/items": { "get": { "operationId": "listItems", "summary": "List items" } } }\n}'}
+                spellCheck={false}
+              />
+              <small>Up to 200 operations per integration. Supported methods: GET, POST, PUT, PATCH, DELETE. API write operations can be configured to require approval.</small>
+            </div>
+          </div>
+          {error && <div className='inline-error'>{error}</div>}
+          <div className='form-footer'>
+            <span>Credentials never go to the model as tool parameters.</span>
+            <button className='button button-primary' disabled={adding}>
+              {adding ? <LoaderCircle className='spin' size={15} /> : <Plus size={15} />}
+              Connect integration
+            </button>
+          </div>
+        </form>
+      </section>
+
+      <section className='integration-section'>
+        <div className='panel-heading'>
+          <div>
+            <div className='eyebrow'>02 / AGENT ACCESS</div>
+            <h2>Connected services</h2>
+          </div>
+          <span className='count-bubble'>{integrations.length}</span>
+        </div>
+        {integrations.length ? (
+          <div className='integration-grid'>
+            {integrations.map(integration => (
+              <article className='panel integration-card' key={integration.id}>
+                <div className='integration-card-heading'>
+                  <div>
+                    <strong>{integration.name}</strong>
+                    <small>{integration.base_url}</small>
+                  </div>
+                  <button type='button' className='icon-button danger' title='Remove integration' onClick={() => void removeIntegration(integration)}>
+                    <Trash2 size={15} />
+                  </button>
+                </div>
+                <div className='integration-meta'>
+                  <span>{integration.operation_ids.length} API operations</span>
+                  <span>{integration.auth_type === 'none' ? 'No authentication' : integration.has_credential ? 'Credential stored' : 'Credential missing'}</span>
+                  {integration.allow_private_network && <span>Private network enabled</span>}
+                </div>
+                <details className='integration-operations'>
+                  <summary>Available operations</summary>
+                  <div>{integration.operation_ids.map(operation => <code key={operation}>{operation}</code>)}</div>
+                </details>
+                <div className='integration-access-list'>
+                  <strong>Agent permissions</strong>
+                  {agents.length ? agents.map(agent => {
+                    const access = integration.accesses.find(item => item.agent_id === agent.id)
+                    const enabled = !!access?.enabled && access.allowed_operations.length > 0
+                    const busy = busyAccess === integration.id + ':' + agent.id
+                    return (
+                      <div className='integration-agent-access' key={agent.id}>
+                        <div className='integration-agent-main'>
+                          <label className='switch-label'>
+                            <input
+                              type='checkbox'
+                              checked={enabled}
+                              disabled={busy}
+                              onChange={event => void saveAccess(integration, agent, event.target.checked, access?.allow_write ?? false)}
+                            />
+                            <span>{agent.name}</span>
+                          </label>
+                          <small>{agent.role}</small>
+                        </div>
+                        <label className='integration-write-access'>
+                          <input
+                            type='checkbox'
+                            checked={!!access?.allow_write}
+                            disabled={!enabled || busy}
+                            onChange={event => void saveAccess(integration, agent, true, event.target.checked)}
+                          />
+                          Allow write operations
+                        </label>
+                        {busy && <LoaderCircle className='spin' size={13} />}
+                      </div>
+                    )
+                  }) : <small>Create an agent before granting integration access.</small>}
+                </div>
+                <p className='integration-policy-note'>
+                  Read operations run when selected by the agent. Write operations are excluded until explicitly enabled; enabled writes always require human approval in this version.
+                </p>
+              </article>
+            ))}
+          </div>
+        ) : (
+          <Empty
+            icon={<Plug size={23} />}
+            title='No external integrations connected'
+            detail='Add an OpenAPI service above to let agents use its documented API operations.'
+          />
+        )}
+      </section>
+
+      <section className='panel integration-approvals'>
+        <div className='panel-heading'>
+          <div>
+            <div className='eyebrow'>03 / HUMAN APPROVAL</div>
+            <h2>Pending write actions</h2>
+          </div>
+          <span className='count-bubble'>{pendingActions.length}</span>
+        </div>
+        {pendingActions.length ? pendingActions.map(action => (
+          <div className='tool-approval-item' key={action.id}>
+            <div className='tool-approval-main'>
+              <strong>{action.integration_name} · {action.operation_id}</strong>
+              <span>{action.agent_name} requested {action.http_method} {action.path}</span>
+              <pre>{JSON.stringify(action.arguments, null, 2)}</pre>
+              <small>Action ID: {action.id} · Run: {action.run_id ?? 'Not linked'}</small>
+            </div>
+            <div className='tool-approval-actions'>
+              <button type='button' className='button button-primary button-small' disabled={busyAction === action.id} onClick={() => void decide(action, true)}>
+                {busyAction === action.id ? <LoaderCircle className='spin' size={14} /> : <Check size={14} />} Approve & execute
+              </button>
+              <button type='button' className='button button-secondary button-small' disabled={busyAction === action.id} onClick={() => void decide(action, false)}>
+                <X size={14} /> Deny
+              </button>
+            </div>
+          </div>
+        )) : (
+          <div className='integration-no-approvals'>
+            <ShieldCheck size={18} />
+            No actions are waiting for approval.
+          </div>
+        )}
+      </section>
+      <div className='integration-safety-note'>
+        <ShieldAlert size={16} />
+        <span>Only connect APIs you trust. Website content and API responses are treated as untrusted data. Agents cannot access tools unless you grant them, and external write actions require your approval.</span>
+      </div>
+    </>
+  )
+}
+
 function RunsPage ({ runs }: { runs: Run[] }) {
   const [selectedId, setSelectedId] = useState(runs[0]?.id ?? '')
   const current = runs.find(run => run.id === selectedId) ?? runs[0]
