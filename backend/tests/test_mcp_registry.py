@@ -534,3 +534,49 @@ def test_registry_search_splits_multi_capability_queries_and_ranks_matching_name
         "com.example/image-tools",
         "com.example/video-tools",
     ]
+
+
+
+def test_modern_mcp_input_required_result_is_not_reported_as_complete(monkeypatch):
+    class FakeResponse:
+        status_code = 200
+        headers = {"content-type": "application/json"}
+        content = (
+            b'{"jsonrpc":"2.0","id":1,"result":{'
+            b'"resultType":"input_required",'
+            b'"inputRequests":{"account":{"method":"elicitation/create","params":{"message":"Provide login"}}},'
+            b'"requestState":"opaque"}}'
+        )
+        text = content.decode()
+
+        def json(self):
+            return json.loads(self.content)
+
+    class FakeClient:
+        def __init__(self, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        async def post(self, *args, **kwargs):
+            return FakeResponse()
+
+    async def allow_destination(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr(mcp_registry.httpx, "AsyncClient", FakeClient)
+    monkeypatch.setattr(mcp_registry, "_assert_safe_destination", allow_destination)
+
+    with pytest.raises(ValueError, match="will not invent user consent"):
+        asyncio.run(
+            mcp_registry.call_mcp_tool(
+                "https://mcp.example.com/mcp",
+                "create_project",
+                {},
+                protocol_version="2026-07-28",
+            )
+        )
