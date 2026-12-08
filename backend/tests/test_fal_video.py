@@ -108,8 +108,8 @@ def test_generate_fal_video_submits_polls_and_returns_verified_mp4(monkeypatch):
     assert calls[0]["url"] == "https://queue.fal.run/kling/v4/text-to-video"
     assert calls[0]["json"]["duration"] == 7
     assert calls[0]["json"]["resolution"] == "1080p"
-    assert calls[1]["url"] == f"https://queue.fal.run/kling/v4/requests/{request_id}/status"
-    assert calls[2]["url"] == f"https://queue.fal.run/kling/v4/requests/{request_id}"
+    assert calls[1]["url"] == f"https://queue.fal.run/kling/v4/text-to-video/requests/{request_id}/status"
+    assert calls[2]["url"] == f"https://queue.fal.run/kling/v4/text-to-video/requests/{request_id}"
     assert all(call["headers"]["Authorization"] == "Key fal-secret" for call in calls)
     assert all("fal-secret" not in call["url"] for call in calls)
 
