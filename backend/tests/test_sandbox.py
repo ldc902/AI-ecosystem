@@ -161,9 +161,10 @@ def test_compose_sandbox_is_networkless_and_drops_host_privileges():
     assert "no-new-privileges:true" in sandbox_section
     assert "cap_drop:" in sandbox_section and "- ALL" in sandbox_section
     assert "cap_add:" in sandbox_section
-    assert "DAC_OVERRIDE" in sandbox_section
     assert "SETUID" in sandbox_section
     assert "SETGID" in sandbox_section
+    assert "CHOWN" not in sandbox_section
+    assert "DAC_OVERRIDE" not in sandbox_section
     assert "sandbox_jobs:/jobs" in sandbox_section
     assert "mem_limit:" in sandbox_section
     assert "pids_limit:" in sandbox_section
