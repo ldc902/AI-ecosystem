@@ -421,8 +421,8 @@ function WorkflowPage({ agents, providers, workflowIds, setWorkflowIds, onSaveKe
     if (!rootNode || rootNodes.length !== 1) return "Add exactly one question / start box to the diagram.";
     if (!rootNode.user_question?.trim()) return "The question / start box needs a user question.";
     const selected = new Set(workflowAgents.map(agent => agent.id));
-    const outgoing = new Map(workflowAgents.map(agent => [agent.id, [] as string[]]));
-    const indegree = new Map(workflowAgents.map(agent => [agent.id, 0]));
+    const outgoing = new Map<string, string[]>(workflowAgents.map(agent => [agent.id, []] as const));
+    const indegree = new Map<string, number>(workflowAgents.map(agent => [agent.id, 0] as const));
     const uniqueEdges = new Set<string>();
     for (const edge of workflowConnections) {
       if (!selected.has(edge.source_id) || !selected.has(edge.target_id)) return "An arrow points to a box that is no longer on the diagram.";
