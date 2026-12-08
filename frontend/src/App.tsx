@@ -2629,10 +2629,20 @@ function WorkflowPage ({
             <span className='count-bubble'>{agents.length}</span>
           </div>
           <p className='panel-description'>
-            Drag an existing agent card onto the grid to add it to the workflow.
-            Then draw arrows between the circular ports to choose which boxes
-            receive each answer + context.
+            Drag a card onto the grid or add it here. Then draw arrows between
+            the circular ports to choose exactly which specialists receive each
+            answer + context.
           </p>
+          <div className='workflow-library-create-actions'>
+            <button
+              type='button'
+              className='button button-primary button-small workflow-create-button'
+              disabled={!diagramLoaded}
+              onClick={openNew}
+            >
+              <Plus size={14} /> Create agent box
+            </button>
+          </div>
           <div className='workflow-library-list'>
             {agents.length ? (
               agents.map(agent => (
@@ -2702,7 +2712,7 @@ function WorkflowPage ({
               <Empty
                 icon={<Bot size={22} />}
                 title='No agents created'
-                detail='Use the New agent button above to create an agent box. Any box can be connected as a source, target, or both.'
+                detail='Create agent boxes, then connect any box as a source or target.'
               />
             )}
           </div>
