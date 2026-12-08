@@ -2068,3 +2068,107 @@ def test_tool_execution_failure_does_not_fall_back_to_text_only_model_call():
         await engine.dispose()
 
     asyncio.run(scenario())
+
+
+
+def test_github_page_limit_accepts_100_from_provider_but_clamps_execution_to_50(monkeypatch):
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        agent = Agent(
+            id="github-page-limit-agent",
+            name="Repository inspector",
+            role="Git repository inspector",
+            query="List recent commits from the public GitHub repository acme/widget.",
+            model="stub/test-model",
+            system_prompt="Inspect public GitHub history without making changes.",
+            web_research_enabled=False,
+            max_research_searches=1,
+            research_instructions="",
+        )
+
+        class PageLimitLLM:
+            def __init__(self):
+                self.tools = []
+                self.turn = 0
+
+            async def complete_with_tools(self, **kwargs):
+                self.tools = kwargs["tools"]
+                if self.turn == 0:
+                    self.turn += 1
+                    call = {
+                        "id": "github-page-limit-call",
+                        "name": "github_repository_operation",
+                        "arguments": json.dumps({
+                            "operation": "list_commits",
+                            "repository": "acme/widget",
+                            "limit": 100,
+                        }),
+                    }
+                    return {
+                        "tool_calls": [call],
+                        "assistant_message": {
+                            "role": "assistant",
+                            "content": None,
+                            "tool_calls": [{
+                                "id": call["id"],
+                                "type": "function",
+                                "function": {
+                                    "name": call["name"],
+                                    "arguments": call["arguments"],
+                                },
+                            }],
+                        },
+                    }
+                return {
+                    "tool_calls": [],
+                    "content": "The latest commit history was inspected.",
+                    "assistant_message": {
+                        "role": "assistant",
+                        "content": "The latest commit history was inspected.",
+                    },
+                }
+
+        received_limits = []
+
+        async def fake_list_commits(token, repository, branch, limit):
+            assert token is None
+            assert repository == "acme/widget"
+            assert branch is None
+            received_limits.append(limit)
+            return {
+                "repository": repository,
+                "branch": "main",
+                "commits": [{
+                    "sha": "a" * 40,
+                    "message": "Example commit",
+                    "url": "https://github.com/acme/widget/commit/" + "a" * 40,
+                }],
+            }
+
+        monkeypatch.setattr("app.orchestrator.list_github_commits", fake_list_commits)
+        llm = PageLimitLLM()
+
+        async with sessions() as session:
+            session.add(agent)
+            await session.commit()
+            run = await AgentOrchestrator(llm).execute(
+                session,
+                RunCreate(agent_ids=["github-page-limit-agent"]),
+            )
+
+            assert run.status == "completed"
+            assert "history was inspected" in run.result
+            github_tool = next(
+                item for item in llm.tools
+                if item["function"]["name"] == "github_repository_operation"
+            )
+            limit_schema = github_tool["function"]["parameters"]["properties"]["limit"]
+            assert limit_schema["maximum"] == 100
+            assert received_limits == [50]
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
