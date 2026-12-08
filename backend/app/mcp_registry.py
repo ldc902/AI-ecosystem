@@ -741,9 +741,14 @@ async def call_mcp_tool(
     result = response.get("result") if isinstance(response, dict) else None
     if not isinstance(result, dict):
         raise ValueError("MCP server returned no tool result.")
-    if result.get("inputRequests"):
+    if (
+        result.get("resultType") == "input_required"
+        or result.get("inputRequests")
+        or "requestState" in result
+    ):
         raise ValueError(
-            "MCP server requested additional interactive input. This ecosystem currently supports query-driven, non-interactive tool calls only."
+            "MCP server requested a multi-round-trip input before completing this tool call. "
+            "The agent will not invent user consent, account credentials, or missing personal data."
         )
     safe_result = _redact_mcp_result(result)
     return safe_result if isinstance(safe_result, dict) else {"content": safe_result}
