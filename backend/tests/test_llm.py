@@ -145,7 +145,7 @@ def test_llm_call_includes_agent_role_and_evidence_guardrails(monkeypatch):
     assert "already-saved official fal.ai key" in system_message
     assert "When the user asks to make a commit on/to a named GitHub repository" in system_message
     assert "First use `list_workspace_products` to find an existing workspace product" in system_message
-    assert "never to the default branch" in system_message
+    assert "Never write to the default branch" in system_message
     assert "When the user also explicitly asks to create/open a pull request" in system_message
     assert "Never open a PR just because a branch was published" in system_message
     assert "perform the explicitly requested read-only inspection first" in system_message
