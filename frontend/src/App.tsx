@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type
 import {
   Activity, ArrowDownRight, ArrowRight, Bot, Boxes, Check, CheckCircle2,
   ChevronRight, CircleHelp, GitBranch, KeyRound, LayoutDashboard,
-  LoaderCircle, LockKeyhole, Network, Plus, RefreshCw, Rocket, Server, ZoomIn, ZoomOut,
+  LoaderCircle, LockKeyhole, Network, Plus, RefreshCw, Rocket, Server,
   Settings2, ShieldCheck, Sparkles, Trash2, Workflow, X, Zap, Eye, EyeOff, Copy
 } from "lucide-react";
 import { api, getAppKey, saveAppKey, type Agent, type Metrics, type Provider, type Run } from "./api";
@@ -368,6 +368,7 @@ function WorkflowPage({ agents, providers, workflowIds, setWorkflowIds, onSaveKe
   });
   const boardRef = useRef<HTMLDivElement | null>(null);
   const activeNodeDrag = useRef<{ agentId: string; pointerId: number; offsetX: number; offsetY: number } | null>(null);
+  const activeNodeResize = useRef<{ agentId: string; pointerId: number; startX: number; startY: number; startScale: number } | null>(null);
 
   const agentById = useMemo(() => new Map<string, Agent>(agents.map(agent => [agent.id, agent] as const)), [agents]);
   const providerFor = (agent: Agent) => providers.find(provider => provider.provider_type === agent.model.split("/", 1)[0]);
@@ -414,11 +415,31 @@ function WorkflowPage({ agents, providers, workflowIds, setWorkflowIds, onSaveKe
     } catch { /* Storage may be unavailable in private browsing. */ }
   }, [nodeScales]);
 
-  const adjustNodeScale = (agentId: string, delta: number) => {
-    setNodeScales(current => {
-      const nextScale = Math.min(1.5, Math.max(0.7, Math.round(((current[agentId] ?? 1) + delta) * 100) / 100));
-      return { ...current, [agentId]: nextScale };
-    });
+  const startNodeResize = (event: ReactPointerEvent<HTMLDivElement>, agentId: string, scale: number) => {
+    if (event.button !== 0) return;
+    activeNodeResize.current = {
+      agentId,
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      startY: event.clientY,
+      startScale: scale,
+    };
+    event.currentTarget.setPointerCapture(event.pointerId);
+    event.preventDefault();
+    event.stopPropagation();
+  };
+  const resizeNode = (event: ReactPointerEvent<HTMLDivElement>) => {
+    const resize = activeNodeResize.current;
+    if (!resize || resize.pointerId !== event.pointerId) return;
+    const diagonalMovement = (event.clientX - resize.startX) + (event.clientY - resize.startY);
+    const nextScale = Math.min(1.5, Math.max(
+      0.7,
+      Math.round((resize.startScale + diagonalMovement / DIAGRAM_NODE_WIDTH) * 100) / 100
+    ));
+    setNodeScales(current => ({ ...current, [resize.agentId]: nextScale }));
+  };
+  const stopNodeResize = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (activeNodeResize.current?.pointerId === event.pointerId) activeNodeResize.current = null;
   };
 
   const openNew = (type: "question" | "specialist" = "question") => {
@@ -508,7 +529,7 @@ function WorkflowPage({ agents, providers, workflowIds, setWorkflowIds, onSaveKe
     if (!workflowIds.includes(agentId)) addToWorkflow(agentId);
   };
   const startNodeMove = (event: ReactPointerEvent<HTMLElement>, agentId: string, index: number) => {
-    if (event.button !== 0 || (event.target as HTMLElement).closest("button, .workflow-node-zoom")) return;
+    if (event.button !== 0 || (event.target as HTMLElement).closest("button, .workflow-node-resize-grip")) return;
     if (!boardRef.current) return;
     const bounds = boardRef.current.getBoundingClientRect();
     const position = positionFor(agentId, index);
@@ -720,11 +741,30 @@ function WorkflowPage({ agents, providers, workflowIds, setWorkflowIds, onSaveKe
                   <span className="workflow-node-index">{String(index + 1).padStart(2, "0")}</span>
                   <span className="workflow-node-type">{agent.node_type === "question" ? "QUESTION / START · SOURCE" : "SPECIALIST"}</span>
                   <Status good={isReady(agent)}>{isReady(agent) ? "Ready" : "Needs setup"}</Status>
-                  <div className="workflow-node-zoom" onPointerDown={event => event.stopPropagation()}>
-                    <button type="button" className="workflow-zoom-button" title={`Zoom out ${agent.name}`} aria-label={`Zoom out ${agent.name}`} disabled={scale <= 0.7} onClick={() => adjustNodeScale(agent.id, -0.1)}><ZoomOut size={14} /></button>
-                    <span>{Math.round(scale * 100)}%</span>
-                    <button type="button" className="workflow-zoom-button" title={`Zoom in ${agent.name}`} aria-label={`Zoom in ${agent.name}`} disabled={scale >= 1.5} onClick={() => adjustNodeScale(agent.id, 0.1)}><ZoomIn size={14} /></button>
-                  </div>
+                <div
+                  className="workflow-node-resize-grip"
+                  role="slider"
+                  tabIndex={0}
+                  aria-label={`Resize ${agent.name}`}
+                  aria-valuemin={70}
+                  aria-valuemax={150}
+                  aria-valuenow={Math.round(scale * 100)}
+                  aria-valuetext={`${Math.round(scale * 100)} percent size`}
+                  title={`Drag corner to resize ${agent.name} · ${Math.round(scale * 100)}%`}
+                  onPointerDown={event => startNodeResize(event, agent.id, scale)}
+                  onPointerMove={resizeNode}
+                  onPointerUp={stopNodeResize}
+                  onPointerCancel={stopNodeResize}
+                  onKeyDown={event => {
+                    if (event.key === "ArrowUp" || event.key === "ArrowRight") {
+                      event.preventDefault();
+                      setNodeScales(current => ({ ...current, [agent.id]: Math.min(1.5, Math.round(((current[agent.id] ?? 1) + 0.1) * 100) / 100) }));
+                    } else if (event.key === "ArrowDown" || event.key === "ArrowLeft") {
+                      event.preventDefault();
+                      setNodeScales(current => ({ ...current, [agent.id]: Math.max(0.7, Math.round(((current[agent.id] ?? 1) - 0.1) * 100) / 100) }));
+                    }
+                  }}
+                />
                 </div>
                 <div className="workflow-node-title"><Bot size={19} /><div><strong>{agent.name}</strong><span>{agent.role}</span></div><div className="workflow-node-actions"><button type="button" className="text-button" onClick={() => openEdit(agent)}>Edit</button><button type="button" className="icon-button danger" title="Remove from workflow" onClick={() => setWorkflowIds(current => current.filter(id => id !== agent.id))}><X size={15} /></button></div></div>
                 {agent.description && <p>{agent.description}</p>}
