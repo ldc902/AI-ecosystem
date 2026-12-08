@@ -234,7 +234,10 @@ class AgentOrchestrator:
             context: list[tuple[str, str]] | None = None,
         ) -> tuple[AgentExecution, str | None, str | None]:
             started = time.perf_counter()
-            actual_prompt = " ".join(\n                str(getattr(agent, "query", "") or agent.user_question or prompt).split()\n            )\n            web_evidence: list[WebSource] = []
+            actual_prompt = " ".join(
+                str(getattr(agent, "query", "") or agent.user_question or prompt).split()
+            )
+            web_evidence: list[WebSource] = []
             web_queries: list[str] = []
             research_notes: list[str] = []
             web_search_status: str | None = None
