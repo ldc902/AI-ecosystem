@@ -377,6 +377,13 @@ async def health(session: AsyncSession = Depends(get_session)):
     }
 
 
+@app.get("/api/v1/auth/check")
+async def check_application_authentication():
+    """Confirm the application bearer key without requiring a database query."""
+    # The application-key middleware protects this route before it reaches the handler.
+    return {"authenticated": True}
+
+
 @app.get("/api/v1/capabilities")
 async def capabilities():
     return {
