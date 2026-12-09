@@ -130,12 +130,12 @@ def _is_explicit_local_only_powershell_task(query: str) -> bool:
         re.IGNORECASE,
     ))
     explicitly_requests_powershell = bool(re.search(
-        r"\\b(?:powershell|pwsh)\\b|(?:^|\\s)\\.ps1\\b",
+        r"\b(?:powershell|pwsh)\b|(?:^|\s)\.ps1\b",
         task,
         re.IGNORECASE,
     ))
     requests_an_operation = bool(re.search(
-        r"\\b(?:run|execute|use|write|create|build|automate|operate|perform|inspect|test)\\b",
+        r"\b(?:run|execute|use|write|create|build|automate|operate|perform|inspect|test)\b",
         task,
         re.IGNORECASE,
     ))
