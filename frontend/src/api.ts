@@ -221,6 +221,7 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
 
 export const api = {
   health: () => request<{ status: string; database: string; service: string; version: string }>("/health"),
+  checkApplicationKey: () => request<{ authenticated: boolean }>("/auth/check"),
   capabilities: () => request<Capabilities>("/capabilities"),
   metrics: () => request<Metrics>("/metrics"),
   providers: () => request<Provider[]>("/providers"),
