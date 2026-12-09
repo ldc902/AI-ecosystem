@@ -465,6 +465,18 @@ function App () {
     }
   }, [])
 
+  const refreshProducts = useCallback(async () => {
+    try {
+      setProducts(await api.products())
+    } catch (refreshError) {
+      setError(
+        refreshError instanceof Error
+          ? refreshError.message
+          : 'Could not refresh saved products.'
+      )
+    }
+  }, [])
+
   const refreshLiveState = useCallback(async () => {
     if (liveRefreshInFlight.current) return
     liveRefreshInFlight.current = true
@@ -860,7 +872,7 @@ function App () {
                 />
               )}
               {tab === 'products' && (
-                <ProductsPage products={products} onRefresh={() => load(true)} />
+                <ProductsPage products={products} onRefresh={refreshProducts} />
               )}
               {tab === 'assets' && (
                 <AssetsPage assets={assets} onRefresh={() => load(true)} />
@@ -3348,6 +3360,13 @@ function ProductsPage ({
     () => selectedProduct ? buildSandboxedProductPreview(selectedProduct) : '',
     [selectedProduct]
   )
+
+  useEffect(() => {
+    // Refresh from the authoritative API whenever the Products page is opened.
+    // This avoids showing an old in-memory list after an agent has saved a product.
+    void onRefresh()
+  }, [onRefresh])
+
   const selectedProductSummary = products.find(product => product.id === selectedProduct?.id)
   const selectedProductSummaryUpdatedAt = selectedProductSummary?.updated_at ?? ''
 
