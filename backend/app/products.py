@@ -28,7 +28,27 @@ def new_workspace_product_requested(query: str) -> bool:
         + r"\b(?!\s+(?:feature|functionality|component|module|screen|page|"
           r"route|endpoint|branch|version)\b)"
     )
-    return bool(re.search(pattern, task))
+    if re.search(pattern, task):
+        return True
+
+    # A build/create request for a standalone software artifact is itself a new
+    # product request unless the user clearly says to work in an existing one.
+    creation_action = r"\\b(?:create|make|build|develop|design|generate|produce|prototype|write)\\b"
+    existing_scope = (
+        r"\\b(?:existing|current|previous|saved|selected)\\s+"
+        r"(?:workspace\\s+)?(?:products?|projects?|websites?|web\\s+apps?|"
+        r"applications?|apps?|games?|dashboards?|apis?|scripts?|software|programs?|tools?)\\b"
+    )
+    return bool(
+        re.search(creation_action, task)
+        and re.search(product_type, task)
+        and not re.search(existing_scope, task)
+        and not re.search(
+            r"\\b(?:don't|do not|never|avoid|without|must not|should not)\\b.{0,80}\\b"
+            r"(?:create|make|build|develop|design|generate|produce|prototype|write)\\b",
+            task,
+        )
+    )
 
 
 def workspace_product_write_matches_task(query: str) -> bool:
