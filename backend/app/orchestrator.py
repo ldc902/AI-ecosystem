@@ -124,6 +124,48 @@ async def _create_workspace_product_for_local_tool(
     return product
 
 
+async def _create_github_workspace_product(
+    session: AsyncSession,
+    agent: Agent,
+    run: RunRecord,
+    token: str,
+    repository: str,
+    branch: str,
+    product_name: str | None = None,
+) -> tuple[WorkspaceProduct, dict]:
+    """Save a GitHub branch snapshot as a durable Products card."""
+    snapshot = await clone_github_repository(token, repository, branch)
+    files = validate_product_files(snapshot.get("files") or {})
+    remote_repository = str(snapshot.get("repository") or repository)
+    remote_branch = str(snapshot.get("branch") or branch)
+    remote_sha = str(snapshot.get("commit_sha") or "").strip()
+    if not remote_sha:
+        raise RuntimeError("GitHub did not return the commit SHA for the saved workspace snapshot.")
+
+    default_name = remote_repository.split("/", 1)[-1]
+    name = validate_product_name(str(product_name or default_name))
+    description = validate_product_description(
+        f"GitHub repository {remote_repository}, branch {remote_branch}. "
+        "A source snapshot is saved in this workspace product."
+    )
+    product = WorkspaceProduct(
+        id=str(uuid4()),
+        name=name,
+        description=description,
+        files=files,
+        created_by_agent_id=agent.id,
+        created_by_agent_name=agent.name,
+        run_id=run.id,
+        git_remote_repository=remote_repository,
+        git_remote_branch=remote_branch,
+        git_remote_sha=remote_sha,
+        git_remote_base_files=files,
+    )
+    session.add(product)
+    await session.flush()
+    return product, snapshot
+
+
 async def _persist_text_only_product_result(
     session: AsyncSession,
     agent: Agent,
@@ -2301,6 +2343,20 @@ class AgentOrchestrator:
                                                     commit_message="Test commit: update README.md",
                                                     run_id=run.id,
                                                 )
+                                                workspace_product = None
+                                                workspace_product_error = None
+                                                try:
+                                                    workspace_product, _ = await _create_github_workspace_product(
+                                                        session,
+                                                        agent,
+                                                        run,
+                                                        github_token,
+                                                        requested_repository,
+                                                        str(commit_result.get("branch") or ""),
+                                                    )
+                                                    audit_arguments["product_id"] = workspace_product.id
+                                                except Exception as product_error:
+                                                    workspace_product_error = str(product_error)[:500]
                                                 tool_call_count += 1
                                                 await record_product_action(
                                                     "github_repository_operation",
@@ -2317,12 +2373,22 @@ class AgentOrchestrator:
                                                     + str(commit_result.get("commit_url") or "")
                                                 )
                                                 output = (
-                                                    "The requested test commit was created successfully without a workspace product ID. "
+                                                    "The requested test commit was created successfully. "
                                                     f"Repository: {requested_repository}. "
                                                     f"Review branch: {commit_result.get('branch') or 'created'}. "
                                                     f"Commit: {commit_result.get('commit_url') or commit_result.get('commit_sha')}. "
                                                     "The repository's default branch was not modified."
                                                 )
+                                                if workspace_product is not None:
+                                                    output += (
+                                                        f" Workspace product '{workspace_product.name}' was saved in Products "
+                                                        f"with product ID {workspace_product.id} and the review branch tracked."
+                                                    )
+                                                else:
+                                                    output += (
+                                                        " The GitHub commit succeeded, but the repository snapshot could not be "
+                                                        f"saved as a workspace product: {workspace_product_error or 'unknown error'}"
+                                                    )
                                             except Exception as commit_error:
                                                 error_message = str(commit_error)[:1000]
                                                 if github_authentication_failed(commit_error):
@@ -2573,6 +2639,25 @@ class AgentOrchestrator:
                                                             commit_message=str(arguments.get("commit_message") or f"Test commit: update {file_path}"),
                                                             run_id=run.id,
                                                         )
+                                                        if product is None:
+                                                            try:
+                                                                workspace_product, snapshot = await _create_github_workspace_product(
+                                                                    session,
+                                                                    agent,
+                                                                    run,
+                                                                    github_token,
+                                                                    repository,
+                                                                    str(tool_result.get("branch") or ""),
+                                                                    str(arguments.get("product_name") or "") or None,
+                                                                )
+                                                                audit_arguments["product_id"] = workspace_product.id
+                                                                tool_result["product_id"] = workspace_product.id
+                                                                tool_result["product_name"] = workspace_product.name
+                                                                tool_result["workspace_product_status"] = "saved"
+                                                                tool_result["workspace_file_count"] = len(snapshot.get("files") or {})
+                                                            except Exception as product_error:
+                                                                tool_result["workspace_product_status"] = "not_saved"
+                                                                tool_result["workspace_product_error"] = str(product_error)[:500]
                                                     elif operation == "clone_repository":
                                                         snapshot = await clone_github_repository(
                                                             github_token,
