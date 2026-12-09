@@ -3,7 +3,7 @@ name: Build and test
 on:
   workflow_dispatch:
   push:
-    branches: [main, feat/agent-git-knowledge]
+    branches: [main, feat/agent-git-knowledge, feat/resumable-connection-pauses]
   pull_request:
     branches: [main]
 
