@@ -31,6 +31,55 @@ def new_workspace_product_requested(query: str) -> bool:
     return bool(re.search(pattern, task))
 
 
+def workspace_product_write_matches_task(query: str) -> bool:
+    """Authorize local workspace-product writes in direct and tool-assisted requests."""
+    task = " ".join(str(query or "").lower().split())
+    if not task:
+        return False
+
+    if re.match(
+        r"^(?:please\\s+)?(?:explain|describe|teach|show me how|what is|how do i|how can i|how to)\\b",
+        task,
+    ):
+        return False
+
+    action = (
+        r"(?:create|make|build|develop|implement|design|write|generate|produce|"
+        r"prototype|update|edit|modify|revise|fix|refactor|extend|improve|add)"
+    )
+    artifact = (
+        r"\\b(?:products?|projects?|websites?|web\\s+sites?|web\\s+apps?|"
+        r"applications?|apps?|mobile\\s+apps?|games?|dashboards?|apis?|scripts?|"
+        r"software|programs?|tools?|prototypes?|codebases?|code|repositories?|repos?|"
+        r"source\\s+files?|files?|modules?|features?|components?|pages?|sites?|services?)\\b"
+    )
+    if not re.search(artifact, task):
+        return False
+
+    actions = (
+        rf"^(?:please\\s+)?{action}\\b",
+        rf"^(?:can|could|would|will)\\s+you\\s+(?:please\\s+)?{action}\\b",
+        rf"^(?:i want|i need)\\s+(?:you to|to)\\s+{action}\\b",
+        rf"^(?:i would like|i'd like)\\s+(?:you to|to)\\s+{action}\\b",
+        rf"^(?:help me|go ahead and)\\s+{action}\\b",
+        rf"^(?:(?:please\\s+)?use|using)\\s+(?:the\\s+)?(?:powershell|pwsh|git|workspace tools?)\\b.{0,120}\\bto\\s+{action}\\b",
+        rf"^(?:can|could|would|will)\\s+you\\s+(?:please\\s+)?use\\s+(?:the\\s+)?(?:powershell|pwsh|git|workspace tools?)\\b.{0,120}\\bto\\s+{action}\\b",
+        rf"\\b(?:and then|then|also|next|after that)\\s+(?:please\\s+)?{action}\\b",
+        rf"\\bplease\\s+{action}\\b",
+        rf"[.!?;]\\s*(?:please\\s+)?{action}\\b",
+    )
+    positive_request = any(re.search(pattern, task) for pattern in actions)
+    if not positive_request:
+        return False
+
+    first_action = re.search(action, task)
+    if first_action:
+        before = task[max(0, first_action.start() - 100):first_action.start()]
+        if re.search(r"\\b(?:don't|do not|never|avoid|without|must not|should not)\\b", before):
+            return False
+    return True
+
+
 def validate_product_files(files: Any) -> dict[str, str]:
     """Validate a bounded source tree before it is stored or packaged."""
     if not isinstance(files, dict):
