@@ -449,16 +449,16 @@ def test_product_file_tree_allows_github_actions_id_token_permission_in_workflow
 
 def test_product_file_tree_allows_github_actions_secret_expressions():
     content = (
-        "name: Publish\\n"
-        "jobs:\\n"
-        "  publish:\\n"
-        "    steps:\\n"
-        "      - name: Publish release\\n"
-        "        env:\\n"
-        "          API_KEY: ${{ secrets.API_KEY }}\\n"
-        "          GITHUB_TOKEN: ${{ github.token }}\\n"
-        "          DEPLOY_PASSWORD: ${{ secrets.DEPLOY_PASSWORD }}\\n"
-        "        run: echo publishing\\n"
+        "name: Publish\n"
+        "jobs:\n"
+        "  publish:\n"
+        "    steps:\n"
+        "      - name: Publish release\n"
+        "        env:\n"
+        "          API_KEY: ${{ secrets.API_KEY }}\n"
+        "          GITHUB_TOKEN: ${{ github.token }}\n"
+        "          DEPLOY_PASSWORD: ${{ secrets.DEPLOY_PASSWORD }}\n"
+        "        run: echo publishing\n"
     )
     files = {".github/workflows/publish.yml": content}
     assert validate_product_files(files) == files
