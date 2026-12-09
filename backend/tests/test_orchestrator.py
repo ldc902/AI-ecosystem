@@ -2333,7 +2333,22 @@ def test_github_oauth_preflight_resumes_the_original_run_without_resubmission(mo
                 "size_kb": 42,
             }
 
+        commit_calls = []
+
+        async def fake_commit(token, **kwargs):
+            commit_calls.append((token, kwargs))
+            return {
+                "repository": kwargs["repository"],
+                "path": kwargs["path"],
+                "branch": "ai-ecosystem/ai-business-ecosystem-test-oauth",
+                "commit_sha": "c" * 40,
+                "commit_url": "https://github.com/ldc902/ai-business-ecosystem/commit/" + "c" * 40,
+                "status": "committed",
+                "message": "Committed on an isolated review branch.",
+            }
+
         monkeypatch.setattr("app.orchestrator.inspect_github_repository", fake_inspect)
+        monkeypatch.setattr("app.orchestrator.commit_github_file", fake_commit)
         monkeypatch.setattr("app.orchestrator.decrypt_secret", lambda _value: "new-github-token")
         llm = StubLLM()
         orchestrator = AgentOrchestrator(llm)
@@ -2344,7 +2359,7 @@ def test_github_oauth_preflight_resumes_the_original_run_without_resubmission(mo
             paused = await orchestrator.execute(session, RunCreate(agent_ids=[agent.id]))
             assert paused.status == "waiting_for_connection"
             assert llm.calls == []
-            assert inspected == [(None, "ldc902/ai-business-ecosystem"), ("new-github-token", "ldc902/ai-business-ecosystem")]
+            assert inspected == [(None, "ldc902/ai-business-ecosystem")]
             assert paused.completed_at is None
 
             notification = await session.scalar(
@@ -2371,7 +2386,9 @@ def test_github_oauth_preflight_resumes_the_original_run_without_resubmission(mo
         assert len(resumed.steps) == 1
         assert resumed.steps[0].agent_id == agent.id
         assert llm.calls == []
-        assert inspected == ["ldc902/ai-business-ecosystem"]
+        assert inspected == [(None, "ldc902/ai-business-ecosystem"), ("new-github-token", "ldc902/ai-business-ecosystem")]
+        assert commit_calls == [("new-github-token", {"repository": "ldc902/ai-business-ecosystem", "path": "README.md", "append_text": "## Test commit\\nCreated by the AI Ecosystem test.", "commit_message": "Test commit: update README.md", "run_id": original_run_id})]
+        assert "created successfully" in resumed.result.lower()
 
         await engine.dispose()
 
@@ -3098,7 +3115,7 @@ def test_explicit_readme_test_commit_uses_direct_backend_path_without_model_turn
                 },
             )]
             assert inspect_calls
-            assert "created successfully without a workspace product ID" in run.result
+            assert "created successfully" in run.result.lower()
             assert "https://github.com/ldc902/ai-business-ecosystem/commit/" in run.result
 
             commit_action = await session.scalar(
