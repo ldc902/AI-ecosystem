@@ -1,6 +1,8 @@
 import asyncio
 import base64
+import io
 import json
+import zipfile
 from types import SimpleNamespace
 
 import pytest
@@ -181,7 +183,7 @@ def test_repository_archive_rejects_traversal_binary_and_oversized_files():
 
     binary = io.BytesIO()
     with zipfile.ZipFile(binary, "w") as archive:
-        archive.writestr("widget/image.png", b"\\x89PNG\\r\\n\\x1a\\n")
+        archive.writestr("widget/image.png", bytes([137, 80, 78, 71, 13, 10, 26, 10]))
     with pytest.raises(ValueError, match="binary"):
         _files_from_repository_archive(binary.getvalue())
 

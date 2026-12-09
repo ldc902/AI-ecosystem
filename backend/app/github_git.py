@@ -6,6 +6,7 @@ import json
 import re
 import stat
 import zipfile
+import zlib
 from typing import Any
 from urllib.parse import quote, urlsplit
 
@@ -225,12 +226,11 @@ async def _download_repository_archive(
                 declared_length = response.headers.get("content-length")
                 if declared_length:
                     try:
-                        if int(declared_length) > MAX_REMOTE_ARCHIVE_BYTES:
-                            raise ValueError("GitHub repository archive exceeds the bounded download limit.")
+                        declared_size = int(declared_length)
                     except ValueError as exc:
-                        if "bounded download limit" in str(exc):
-                            raise
                         raise RuntimeError("GitHub returned an invalid archive size header.") from exc
+                    if declared_size > MAX_REMOTE_ARCHIVE_BYTES:
+                        raise ValueError("GitHub repository archive exceeds the bounded download limit.")
 
                 archive_bytes = bytearray()
                 async for chunk in response.aiter_bytes():
@@ -259,9 +259,12 @@ def _files_from_repository_archive(archive_bytes: bytes) -> tuple[dict[str, str]
     total_declared = 0
 
     with archive:
-        for entry in archive.infolist():
+        entries = archive.infolist()
+        if len(entries) > MAX_REMOTE_FILES * 8:
+            raise ValueError("GitHub repository archive contains too many entries.")
+        for entry in entries:
             raw_name = str(entry.filename or "")
-            if not raw_name or "\\\\" in raw_name or "\\x00" in raw_name:
+            if not raw_name or chr(92) in raw_name or chr(0) in raw_name:
                 raise ValueError("GitHub archive contains an unsafe file path.")
             path = raw_name.rstrip("/")
             parts = path.split("/")
@@ -306,7 +309,7 @@ def _files_from_repository_archive(archive_bytes: bytes) -> tuple[dict[str, str]
             try:
                 raw_content = archive.read(entry)
                 content = raw_content.decode("utf-8")
-            except (OSError, RuntimeError, zipfile.BadZipFile, UnicodeDecodeError) as exc:
+            except (OSError, RuntimeError, NotImplementedError, zlib.error, zipfile.BadZipFile, UnicodeDecodeError) as exc:
                 raise ValueError(
                     f"GitHub file '{relative_path}' is binary, corrupt, or not valid UTF-8 text."
                 ) from exc
