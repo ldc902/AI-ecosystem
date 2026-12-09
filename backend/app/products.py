@@ -63,6 +63,41 @@ def new_workspace_product_requested(query: str) -> bool:
             task,
         )
     )
+\n
+def new_git_workspace_requested(query: str) -> bool:
+    """Detect an explicit request to create a new Git-backed workspace."""
+    task = " ".join(str(query or "").lower().split())
+    if not task:
+        return False
+
+    if re.match(
+        r"^(?:please\\s+)?(?:explain|describe|teach(?:\\s+me)?|show\\s+me\\s+how|how\\s+(?:do\\s+i|to)|what\\s+(?:is|are))\\b",
+        task,
+    ):
+        return False
+
+    creation = r"(?:create|initialize|initialise|init|start|set\\s+up|setup|make|build)"
+    git_artifact = r"(?:git\\s+(?:repository|repo|project|product)|repository|repo)"
+    direct_creation = re.search(
+        rf"\\b{creation}\\b.{{0,100}}\\b{git_artifact}\\b",
+        task,
+    )
+    explicit_new = re.search(
+        r"\\b(?:brand[- ]new|new|fresh|separate|independent|standalone)\\s+"
+        r"(?:git\\s+)?(?:repository|repo|project|product)\\b",
+        task,
+    )
+    if not (direct_creation or explicit_new):
+        return False
+
+    if re.search(
+        r"\\b(?:don't|do not|never|avoid|without|must not|should not)\\b"
+        r"[^.!?;]{0,100}\\b(?:create|initialize|initialise|init|start|set up|setup|make|build)\\b",
+        task,
+    ):
+        return False
+    return True
+
 
 def workspace_product_write_matches_task(query: str) -> bool:
     """Authorize local workspace-product writes in direct and tool-assisted requests."""
