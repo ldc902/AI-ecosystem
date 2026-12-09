@@ -38,7 +38,7 @@ def workspace_product_write_matches_task(query: str) -> bool:
         return False
 
     if re.match(
-        r"^(?:please\\s+)?(?:explain|describe|teach|show me how|what is|how do i|how can i|how to)\\b",
+        r"^(?:please\s+)?(?:explain|describe|teach|show me how|what is|how do i|how can i|how to)\b",
         task,
     ):
         return False
@@ -48,25 +48,25 @@ def workspace_product_write_matches_task(query: str) -> bool:
         r"prototype|update|edit|modify|revise|fix|refactor|extend|improve|add)"
     )
     artifact = (
-        r"\\b(?:products?|projects?|websites?|web\\s+sites?|web\\s+apps?|"
-        r"applications?|apps?|mobile\\s+apps?|games?|dashboards?|apis?|scripts?|"
+        r"\b(?:products?|projects?|websites?|web\s+sites?|web\s+apps?|"
+        r"applications?|apps?|mobile\s+apps?|games?|dashboards?|apis?|scripts?|"
         r"software|programs?|tools?|prototypes?|codebases?|code|repositories?|repos?|"
-        r"source\\s+files?|files?|modules?|features?|components?|pages?|sites?|services?)\\b"
+        r"source\s+files?|files?|modules?|features?|components?|pages?|sites?|services?)\b"
     )
     if not re.search(artifact, task):
         return False
 
     actions = (
-        rf"^(?:please\\s+)?{action}\\b",
-        rf"^(?:can|could|would|will)\\s+you\\s+(?:please\\s+)?{action}\\b",
-        rf"^(?:i want|i need)\\s+(?:you to|to)\\s+{action}\\b",
-        rf"^(?:i would like|i'd like)\\s+(?:you to|to)\\s+{action}\\b",
-        rf"^(?:help me|go ahead and)\\s+{action}\\b",
-        rf"^(?:(?:please\\s+)?use|using)\\s+(?:the\\s+)?(?:powershell|pwsh|git|workspace tools?)\\b.{0,120}\\bto\\s+{action}\\b",
-        rf"^(?:can|could|would|will)\\s+you\\s+(?:please\\s+)?use\\s+(?:the\\s+)?(?:powershell|pwsh|git|workspace tools?)\\b.{0,120}\\bto\\s+{action}\\b",
-        rf"\\b(?:and then|then|also|next|after that)\\s+(?:please\\s+)?{action}\\b",
-        rf"\\bplease\\s+{action}\\b",
-        rf"[.!?;]\\s*(?:please\\s+)?{action}\\b",
+        rf"^(?:please\s+)?{action}\b",
+        rf"^(?:can|could|would|will)\s+you\s+(?:please\s+)?{action}\b",
+        rf"^(?:i want|i need)\s+(?:you to|to)\s+{action}\b",
+        rf"^(?:i would like|i'd like)\s+(?:you to|to)\s+{action}\b",
+        rf"^(?:help me|go ahead and)\s+{action}\b",
+        rf"^(?:(?:please\s+)?use|using)\s+(?:the\s+)?(?:powershell|pwsh|git|workspace tools?)\b.{0,120}\bto\s+{action}\b",
+        rf"^(?:can|could|would|will)\s+you\s+(?:please\s+)?use\s+(?:the\s+)?(?:powershell|pwsh|git|workspace tools?)\b.{0,120}\bto\s+{action}\b",
+        rf"\b(?:and then|then|also|next|after that)\s+(?:please\s+)?{action}\b",
+        rf"\bplease\s+{action}\b",
+        rf"[.!?;]\s*(?:please\s+)?{action}\b",
     )
     positive_request = any(re.search(pattern, task) for pattern in actions)
     if not positive_request:
@@ -75,10 +75,9 @@ def workspace_product_write_matches_task(query: str) -> bool:
     first_action = re.search(action, task)
     if first_action:
         before = task[max(0, first_action.start() - 100):first_action.start()]
-        if re.search(r"\\b(?:don't|do not|never|avoid|without|must not|should not)\\b", before):
+        if re.search(r"\b(?:don't|do not|never|avoid|without|must not|should not)\b", before):
             return False
     return True
-
 
 def validate_product_files(files: Any) -> dict[str, str]:
     """Validate a bounded source tree before it is stored or packaged."""
