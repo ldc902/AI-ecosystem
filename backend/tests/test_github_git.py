@@ -176,11 +176,13 @@ def test_clone_snapshot_uses_one_pinned_archive_and_skips_env_example(monkeypatc
 
 
 def test_download_repository_archive_follows_only_official_https_redirects(monkeypatch):
+    calls = []
+
     class FakeResponse:
-        status_code = 200
-        headers = {"content-length": "7"}
-        history = [SimpleNamespace(url="https://api.github.com/repos/acme/widget/zipball/" + BASE_SHA)]
-        url = "https://codeload.github.com/acme/widget/legacy.zip/" + BASE_SHA
+        def __init__(self, status_code, headers, chunks=()):
+            self.status_code = status_code
+            self.headers = headers
+            self.chunks = chunks
 
         async def __aenter__(self):
             return self
@@ -189,11 +191,12 @@ def test_download_repository_archive_follows_only_official_https_redirects(monke
             return None
 
         async def aiter_bytes(self):
-            yield b"zipdata"
+            for chunk in self.chunks:
+                yield chunk
 
     class FakeClient:
         def __init__(self, **kwargs):
-            assert kwargs["follow_redirects"] is True
+            assert kwargs["follow_redirects"] is False
 
         async def __aenter__(self):
             return self
@@ -202,10 +205,17 @@ def test_download_repository_archive_follows_only_official_https_redirects(monke
             return None
 
         def stream(self, method, url, headers=None):
+            calls.append({"method": method, "url": url, "headers": dict(headers or {})})
             assert method == "GET"
-            assert url.endswith("/repos/acme/widget/zipball/" + BASE_SHA)
-            assert headers["Authorization"] == "Bearer github-secret-token"
-            return FakeResponse()
+            if url.endswith("/repos/acme/widget/zipball/" + BASE_SHA):
+                assert headers["Authorization"] == "Bearer github-secret-token"
+                return FakeResponse(
+                    302,
+                    {"location": "https://codeload.github.com/acme/widget/legacy.zip/" + BASE_SHA},
+                )
+            assert url.startswith("https://codeload.github.com/")
+            assert "Authorization" not in headers
+            return FakeResponse(200, {"content-length": "7"}, [b"zipdata"])
 
     monkeypatch.setattr("app.github_git.httpx.AsyncClient", FakeClient)
 
@@ -216,14 +226,16 @@ def test_download_repository_archive_follows_only_official_https_redirects(monke
     )
 
     assert result == b"zipdata"
+    assert len(calls) == 2
 
 
-def test_download_repository_archive_rejects_untrusted_redirect_host(monkeypatch):
+
+def test_download_repository_archive_rejects_untrusted_redirect_host_before_request(monkeypatch):
+    calls = []
+
     class FakeResponse:
-        status_code = 200
-        headers = {"content-length": "7"}
-        history = []
-        url = "https://attacker.example/archive.zip"
+        status_code = 302
+        headers = {"location": "https://attacker.example/archive.zip"}
 
         async def __aenter__(self):
             return self
@@ -232,11 +244,12 @@ def test_download_repository_archive_rejects_untrusted_redirect_host(monkeypatch
             return None
 
         async def aiter_bytes(self):
-            yield b"zipdata"
+            if False:
+                yield b""
 
     class FakeClient:
         def __init__(self, **kwargs):
-            pass
+            assert kwargs["follow_redirects"] is False
 
         async def __aenter__(self):
             return self
@@ -245,6 +258,7 @@ def test_download_repository_archive_rejects_untrusted_redirect_host(monkeypatch
             return None
 
         def stream(self, method, url, headers=None):
+            calls.append(url)
             return FakeResponse()
 
     monkeypatch.setattr("app.github_git.httpx.AsyncClient", FakeClient)
@@ -255,6 +269,8 @@ def test_download_repository_archive_rejects_untrusted_redirect_host(monkeypatch
                 None, "acme/widget", BASE_SHA
             )
         )
+    assert len(calls) == 1
+
 
 
 def test_repository_archive_rejects_traversal_binary_and_oversized_files():

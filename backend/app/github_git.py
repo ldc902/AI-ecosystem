@@ -8,7 +8,7 @@ import stat
 import zipfile
 import zlib
 from typing import Any
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote, urljoin, urlsplit
 
 import httpx
 
@@ -177,7 +177,7 @@ async def _download_repository_archive(
     repository: str,
     commit_sha: str,
 ) -> bytes:
-    """Download one pinned GitHub ZIP archive instead of one REST call per file."""
+    """Download one pinned GitHub ZIP using bounded, validated redirects."""
     if token is not None and (not token or len(token) > 4096):
         raise ValueError("The saved GitHub credential is invalid.")
     owner, repo = _validate_repository(repository)
@@ -191,55 +191,89 @@ async def _download_repository_archive(
     }
     if token:
         headers["Authorization"] = "Bearer " + token
-    url = (
+    current_url = (
         GITHUB_API_BASE_URL
         + _repo_path(owner, repo)
         + "/zipball/"
         + quote(commit_sha, safe="")
     )
+    allowed_hosts = {"api.github.com", "codeload.github.com"}
+    redirect_statuses = {301, 302, 303, 307, 308}
+
+    def validate_archive_url(value: str) -> str:
+        parsed = urlsplit(value)
+        try:
+            port = parsed.port
+        except ValueError as exc:
+            raise RuntimeError("GitHub archive download returned an invalid redirect URL.") from exc
+        if (
+            parsed.scheme != "https"
+            or parsed.hostname not in allowed_hosts
+            or port not in {None, 443}
+            or parsed.username is not None
+            or parsed.password is not None
+            or parsed.fragment
+        ):
+            raise RuntimeError("GitHub archive download redirected to an unsupported host.")
+        return parsed.hostname
+
     try:
         timeout = httpx.Timeout(60.0, connect=8.0)
-        async with httpx.AsyncClient(timeout=timeout, follow_redirects=True) as archive_client:
-            async with archive_client.stream("GET", url, headers=headers) as response:
-                for hop in (*response.history, response):
-                    parsed = urlsplit(str(hop.url))
-                    if (
-                        parsed.scheme != "https"
-                        or parsed.hostname not in {"api.github.com", "codeload.github.com"}
-                        or parsed.username is not None
-                        or parsed.password is not None
-                    ):
-                        raise RuntimeError("GitHub archive download redirected to an unsupported host.")
+        async with httpx.AsyncClient(timeout=timeout, follow_redirects=False) as archive_client:
+            for redirect_index in range(6):
+                current_host = validate_archive_url(current_url)
+                async with archive_client.stream(
+                    "GET", current_url, headers=headers
+                ) as response:
+                    if response.status_code in redirect_statuses:
+                        location = str(response.headers.get("location") or "").strip()
+                        if not location:
+                            raise RuntimeError("GitHub archive redirect did not include a target URL.")
+                        if redirect_index >= 5:
+                            raise RuntimeError("GitHub archive download exceeded the redirect limit.")
+                        next_url = urljoin(current_url, location)
+                        next_host = validate_archive_url(next_url)
+                        # The archive is public-readable; do not forward a saved API
+                        # bearer credential to codeload or any other host.
+                        if next_host != current_host:
+                            headers.pop("Authorization", None)
+                        current_url = next_url
+                        continue
 
-                if response.status_code != 200:
-                    body = await response.aread()
-                    try:
-                        document = json.loads(body.decode("utf-8"))
-                        detail = document.get("message") if isinstance(document, dict) else None
-                    except (UnicodeDecodeError, json.JSONDecodeError):
-                        detail = None
-                    raise RuntimeError(_safe_error(
-                        f"GitHub returned HTTP {response.status_code}: {detail or 'archive download rejected'}",
-                        token or "",
-                    ))
+                    if response.status_code != 200:
+                        body = bytearray()
+                        async for chunk in response.aiter_bytes():
+                            body.extend(chunk)
+                            if len(body) > 64_000:
+                                break
+                        try:
+                            document = json.loads(bytes(body).decode("utf-8"))
+                            detail = document.get("message") if isinstance(document, dict) else None
+                        except (UnicodeDecodeError, json.JSONDecodeError):
+                            detail = None
+                        raise RuntimeError(_safe_error(
+                            f"GitHub returned HTTP {response.status_code}: {detail or 'archive download rejected'}",
+                            token or "",
+                        ))
 
-                declared_length = response.headers.get("content-length")
-                if declared_length:
-                    try:
-                        declared_size = int(declared_length)
-                    except ValueError as exc:
-                        raise RuntimeError("GitHub returned an invalid archive size header.") from exc
-                    if declared_size > MAX_REMOTE_ARCHIVE_BYTES:
-                        raise ValueError("GitHub repository archive exceeds the bounded download limit.")
+                    declared_length = response.headers.get("content-length")
+                    if declared_length:
+                        try:
+                            declared_size = int(declared_length)
+                        except ValueError as exc:
+                            raise RuntimeError("GitHub returned an invalid archive size header.") from exc
+                        if declared_size > MAX_REMOTE_ARCHIVE_BYTES:
+                            raise ValueError("GitHub repository archive exceeds the bounded download limit.")
 
-                archive_bytes = bytearray()
-                async for chunk in response.aiter_bytes():
-                    archive_bytes.extend(chunk)
-                    if len(archive_bytes) > MAX_REMOTE_ARCHIVE_BYTES:
-                        raise ValueError("GitHub repository archive exceeds the bounded download limit.")
-                if not archive_bytes:
-                    raise RuntimeError("GitHub returned an empty repository archive.")
-                return bytes(archive_bytes)
+                    archive_bytes = bytearray()
+                    async for chunk in response.aiter_bytes():
+                        archive_bytes.extend(chunk)
+                        if len(archive_bytes) > MAX_REMOTE_ARCHIVE_BYTES:
+                            raise ValueError("GitHub repository archive exceeds the bounded download limit.")
+                    if not archive_bytes:
+                        raise RuntimeError("GitHub returned an empty repository archive.")
+                    return bytes(archive_bytes)
+            raise RuntimeError("GitHub archive download exceeded the redirect limit.")
     except httpx.TimeoutException as exc:
         raise RuntimeError("GitHub repository archive download timed out.") from exc
     except httpx.HTTPError as exc:
@@ -313,7 +347,14 @@ def _files_from_repository_archive(archive_bytes: bytes) -> tuple[dict[str, str]
             if relative_path in files:
                 raise ValueError(f"GitHub archive contains a duplicate file path: {relative_path}.")
             try:
-                raw_content = archive.read(entry)
+                # Read at most one byte beyond the product-file limit. This also
+                # bounds actual decompression, rather than trusting ZIP metadata.
+                with archive.open(entry, "r") as source:
+                    raw_content = source.read(MAX_REMOTE_FILE_BYTES + 1)
+                if len(raw_content) > MAX_REMOTE_FILE_BYTES:
+                    raise ValueError(
+                        f"GitHub file '{relative_path}' exceeds the supported text-file limit."
+                    )
                 content = raw_content.decode("utf-8")
             except (OSError, RuntimeError, NotImplementedError, zlib.error, zipfile.BadZipFile, UnicodeDecodeError) as exc:
                 raise ValueError(
