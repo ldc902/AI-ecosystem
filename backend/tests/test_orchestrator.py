@@ -3345,6 +3345,7 @@ def test_explicit_list_workspace_products_call_bypasses_model_tool_selection():
             name="Workspace auditor",
             role="Read-only workspace auditor",
             query=query,
+            user_question=query,
             model="stub/test-model",
             system_prompt="Use only tools required by the current task.",
             web_research_enabled=False,
