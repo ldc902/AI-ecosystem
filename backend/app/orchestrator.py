@@ -1233,7 +1233,7 @@ class AgentOrchestrator:
                             "name": "run_workspace_powershell",
                             "description": (
                                 "Run a PowerShell 7 script inside the isolated, network-disabled sandbox against an existing saved workspace product. "
-                                "Use it for multi-step project inspection, file operations, build/test orchestration, text processing, JSON handling, pipelines, and local installed tools such as Python, Node.js, and Git. "
+                                "Use it for multi-step project inspection, file operations, build/test orchestration, text processing, JSON handling, pipelines, and local installed tools such as Python and Node.js. Use the separate `git_workspace_operation` tool for persistent workspace Git history. "
                                 "All validated file changes are saved back to the selected workspace product. "
                                 "This is NOT the user's Windows PowerShell: it cannot access host drives, personal folders/data, other products, application credentials, provider secrets, the registry, services, devices, Docker, or external networks. "
                                 "Do not attempt host access, privilege escalation, external network requests, or credential discovery. Such capabilities require a separate permissioned connector and explicit approval; they are not available through this tool. "

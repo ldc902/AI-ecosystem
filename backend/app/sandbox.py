@@ -409,7 +409,10 @@ def powershell_operation_matches_task(query: str) -> bool:
     if not task:
         return False
     if re.search(
-        r"\b(?:don't|do not|never|avoid|must not|should not)\b.{0,100}\b(?:powershell|pwsh|run (?:a )?script|execute (?:a )?script|run commands)\b",
+        r"\b(?:don't|do not|never|avoid|must not|should not)\b.{0,100}(?:\b(?:powershell|pwsh)\b|(?:^|\s)\.ps1\b|\brun (?:a )?script\b|\bexecute (?:a )?script\b|\brun commands\b)",
+        task,
+    ) or re.search(
+        r"\b(?:no|without)\s+(?:using\s+)?(?:powershell|pwsh|scripts?|\.ps1)\b",
         task,
     ):
         return False

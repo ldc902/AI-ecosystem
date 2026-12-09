@@ -176,6 +176,8 @@ def test_powerShell_intent_is_limited_to_direct_script_or_software_tasks():
     assert powershell_operation_matches_task("Implement a new API endpoint in this software project.")
     assert not powershell_operation_matches_task("Explain what PowerShell is.")
     assert not powershell_operation_matches_task("Do not run PowerShell or execute scripts.")
+    assert not powershell_operation_matches_task("Do not run this .ps1 maintenance script.")
+    assert not powershell_operation_matches_task("Fix the project, but do not use PowerShell.")
     assert not powershell_operation_matches_task("Research the history of PowerShell.")
 
 
