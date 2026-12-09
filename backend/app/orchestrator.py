@@ -123,6 +123,69 @@ async def _create_workspace_product_for_local_tool(
     await session.flush()
     return product
 
+
+async def _persist_text_only_product_result(
+    session: AsyncSession,
+    agent: Agent,
+    run: RunRecord,
+    task_text: str,
+    final_output: str,
+) -> WorkspaceProduct | None:
+    """Preserve a new-project deliverable when the model did not call a save tool."""
+    if (
+        not str(final_output or "").strip()
+        or not new_workspace_product_requested(task_text)
+        or not workspace_product_write_matches_task(task_text)
+    ):
+        return None
+
+    already_saved = await session.scalar(
+        select(WorkspaceProduct.id)
+        .where(WorkspaceProduct.run_id == run.id)
+        .limit(1)
+    )
+    if already_saved:
+        return None
+
+    output = str(final_output).strip()
+    heading = re.search(r"(?m)^\s{0,3}#\s+([^\r\n]{1,160})\s*$", output)
+    proposed_name = (
+        heading.group(1).strip()
+        if heading
+        else f"{agent.name[:80]} deliverable {str(run.id)[:8]}"
+    )
+    product_name = validate_product_name(proposed_name[:160])
+    description = (
+        "Text-only capture of the agent's final response. The workflow did not save "
+        "a structured source bundle or verify a runnable build."
+    )
+
+    header = (
+        f"# {product_name}\n\n"
+        "> Automatically preserved because this new-project run returned a final "
+        "response without saving a structured workspace product. This text record "
+        "has not been verified as runnable source code.\n\n"
+    )
+    remaining_bytes = max(0, 280_000 - len(header.encode("utf-8")))
+    output_bytes = output.encode("utf-8")
+    if len(output_bytes) > remaining_bytes:
+        output = output_bytes[:remaining_bytes].decode("utf-8", errors="ignore")
+        output += "\n\n[The saved text was truncated to fit the workspace file-size limit.]"
+
+    product = WorkspaceProduct(
+        id=str(uuid4()),
+        name=product_name,
+        description=description,
+        files=validate_product_files({"README.md": header + output + "\n"}),
+        created_by_agent_id=agent.id,
+        created_by_agent_name=agent.name,
+        run_id=run.id,
+    )
+    session.add(product)
+    await session.flush()
+    return product
+
+
 class ServiceAuthPause(Exception):
     """Signal that a run must pause until a required service is connected."""
 
@@ -4674,6 +4737,39 @@ class AgentOrchestrator:
                 )
             else:
                 final_result = None
+
+            if final_result:
+                task_text = "\n".join(
+                    part
+                    for part in (
+                        str(run.prompt or ""),
+                        *(str(item.query or "") for item in agents),
+                        *(str(item.user_question or "") for item in agents),
+                    )
+                    if part
+                )
+                terminal_agent = next(
+                    (
+                        by_id[agent_id]
+                        for agent_id in reversed(terminal_ids)
+                        if agent_id in outputs
+                    ),
+                    agents[-1],
+                )
+                fallback_product = await _persist_text_only_product_result(
+                    session,
+                    terminal_agent,
+                    run,
+                    task_text,
+                    final_result,
+                )
+                if fallback_product is not None:
+                    final_result = (
+                        final_result.rstrip()
+                        + "\n\nWorkspace save: the final agent response was preserved in "
+                        + f"Products as '{fallback_product.name}' (README.md). "
+                        + "This is a text-only record, not a verified multi-file source bundle or build."
+                    )
 
             run.result = final_result
             if not final_result:
