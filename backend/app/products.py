@@ -90,10 +90,26 @@ def new_workspace_product_requested(query: str) -> bool:
     )
 
     for raw_clause in re.split(clause_pattern, raw_task):
-        task = re.sub(r"^(?:and|then)\s+", "", raw_clause.strip())
+        task = re.sub(r"[^a-z0-9-]+", " ", raw_clause.casefold()).strip()
+        task = re.sub(r"^(?:and|then)\s+", "", task)
         if not task or explanation_prefix.search(task):
             continue
         if re.search(negative_intent + r"[^.!?;]{0,120}" + creation_action, task):
+            continue
+        if re.search(
+            negative_intent
+            + r"[^.!?;]{0,120}\b(?:new|another|brand-new|separate|independent|standalone)\s+"
+            + explicit_prefix
+            + product_type
+            + r"\b",
+            task,
+        ) or re.search(
+            r"\bno\s+(?:new|additional|separate|independent|standalone)\s+"
+            + explicit_prefix
+            + product_type
+            + r"\b",
+            task,
+        ):
             continue
         # A feature/page/branch inside an app or repository is a change to that
         # existing workspace, not a request to create another product around it.
@@ -161,7 +177,8 @@ def new_git_workspace_requested(query: str) -> bool:
     )
 
     for raw_clause in re.split(clause_pattern, raw_task):
-        task = re.sub(r"^(?:and|then)\s+", "", raw_clause.strip())
+        task = re.sub(r"[^a-z0-9-]+", " ", raw_clause.casefold()).strip()
+        task = re.sub(r"^(?:and|then)\s+", "", task)
         if not task or explanation_prefix.search(task):
             continue
         if re.search(negative_creation, task) or re.search(negative_new_artifact, task):
