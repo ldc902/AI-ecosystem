@@ -3695,7 +3695,16 @@ def test_explicit_new_project_creates_a_distinct_product_even_if_model_supplies_
 
 
 
-def test_powershell_creates_a_new_workspace_product_when_id_is_omitted(monkeypatch):
+@pytest.mark.parametrize(
+    ("query", "expect_new_product"),
+    [
+        ("Use PowerShell to build a new independent website for my business.", True),
+        ("Use PowerShell to update code files in an existing software codebase.", False),
+    ],
+)
+def test_powershell_creates_a_workspace_product_only_for_explicit_new_projects(
+    monkeypatch, query, expect_new_product
+):
     async def scenario():
         engine, sessions = _database()
         async with engine.begin() as connection:
@@ -3705,7 +3714,7 @@ def test_powershell_creates_a_new_workspace_product_when_id_is_omitted(monkeypat
             id="powershell-new-agent",
             name="Website builder",
             role="Developer",
-            query="Use PowerShell to build a new independent website for my business.",
+            query=query,
             model="stub/test-model",
             system_prompt="Create and save new software projects in workspace products.",
             web_research_enabled=False,
@@ -3779,12 +3788,18 @@ def test_powershell_creates_a_new_workspace_product_when_id_is_omitted(monkeypat
                 select(WorkspaceProduct).where(WorkspaceProduct.run_id == run.id)
             )).all())
             assert run.status == "completed"
-            assert len(products) == 1
-            assert products[0].name == "Launchpad website"
-            assert products[0].files["index.html"] == "<h1>Launchpad</h1>\n"
-            assert products[0].created_by_agent_id == agent.id
-            assert len(calls) == 1
-            assert "README.md" in calls[0]["files"]
+            if expect_new_product:
+                assert len(products) == 1
+                assert products[0].name == "Launchpad website"
+                assert products[0].files["index.html"] == "<h1>Launchpad</h1>\n"
+                assert products[0].created_by_agent_id == agent.id
+                assert len(calls) == 1
+                assert "README.md" in calls[0]["files"]
+            else:
+                # A missing target ID must not create a new product for an
+                # existing-codebase task or execute the script against it.
+                assert products == []
+                assert calls == []
 
             powershell_tool = next(
                 item for item in llm.tools
@@ -3795,7 +3810,6 @@ def test_powershell_creates_a_new_workspace_product_when_id_is_omitted(monkeypat
         await engine.dispose()
 
     asyncio.run(scenario())
-
 
 def test_git_creates_a_new_workspace_product_when_id_is_omitted(monkeypatch):
     async def scenario():
