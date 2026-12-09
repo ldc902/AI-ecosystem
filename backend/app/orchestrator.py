@@ -59,7 +59,7 @@ from app.github_git import (
     supports_github_remote,
 )
 from app.products import (
-    new_workspace_product_requested, product_check_matches_task,
+    new_git_workspace_requested, new_workspace_product_requested, product_check_matches_task,
     validate_product_description, validate_product_files, validate_product_name,
     workspace_product_write_matches_task,
 )
@@ -134,7 +134,10 @@ async def _persist_text_only_product_result(
     """Preserve a new-project deliverable when the model did not call a save tool."""
     if (
         not str(final_output or "").strip()
-        or not new_workspace_product_requested(task_text)
+        or not (
+            new_workspace_product_requested(task_text)
+            or new_git_workspace_requested(task_text)
+        )
         or not workspace_product_write_matches_task(task_text)
     ):
         return None
@@ -2925,7 +2928,11 @@ class AgentOrchestrator:
                                                 "git_status", "git_branches", "git_log", "git_diff",
                                                 "git_show", "git_tags", "git_stash_list",
                                             }
-                                            if git_allowed and new_workspace_product_requested(task_for_git) and (
+                                            new_product_requested_for_git = (
+                                                new_workspace_product_requested(task_for_git)
+                                                or new_git_workspace_requested(task_for_git)
+                                            )
+                                            if git_allowed and new_product_requested_for_git and (
                                                 product is None or product.run_id != run.id
                                             ):
                                                 product = await _create_workspace_product_for_local_tool(
