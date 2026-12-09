@@ -98,6 +98,41 @@ class ServiceAuthPause(Exception):
         self.agent_state = agent_state
 
 
+def _github_reconnect_required(error: Exception | str) -> bool:
+    """Pause a run when GitHub rejects the saved sign-in or repository write access."""
+    diagnostic = str(error).lower()
+    if any(marker in diagnostic for marker in (
+        "rate limit", "secondary rate limit", "abuse detection",
+    )):
+        return False
+    return any(marker in diagnostic for marker in (
+        "http 401", "returned 401", "bad credentials", "requires authentication",
+        "authentication required", "unauthorized", "http 403", "returned 403",
+        "forbidden", "resource not accessible", "must have push access",
+        "does not have push permission", "does not have write access",
+        "insufficient permission", "permission denied", "write permission",
+    ))
+
+
+def _github_reconnect_notice(error: Exception | str) -> tuple[str, str]:
+    diagnostic = str(error).lower()
+    permission_problem = any(marker in diagnostic for marker in (
+        "http 403", "returned 403", "forbidden", "resource not accessible",
+        "must have push access", "does not have push permission",
+        "does not have write access", "insufficient permission",
+        "permission denied", "write permission",
+    ))
+    if permission_problem:
+        return (
+            "GitHub write access required",
+            "GitHub sign-in is present, but the connected account or token does not have the required write access to this repository. Grant this account push permission, or reconnect using a GitHub account that can write to the repository. This workflow is paused and will resume automatically after the connection is updated.",
+        )
+    return (
+        "Sign in to GitHub again",
+        "GitHub rejected the saved sign-in. Reconnect your GitHub account; this workflow is paused and will continue automatically after authorization.",
+    )
+
+
 class AgentOrchestrator:
     def __init__(
         self,
@@ -425,6 +460,90 @@ class AgentOrchestrator:
                     await session.commit()
                     await session.refresh(run, attribute_names=["steps"])
                     return run
+
+        # A browser GitHub session is not the same as a credential saved by this app.
+        # When a saved credential exists, verify it can access the exact requested repo
+        # and has push permission before the LLM starts doing any work.
+        if github_remote_write_enabled and resume_run_id is None:
+            original_user_text = "\n".join(
+                part for part in (
+                    str(run.prompt or ""),
+                    *(str(agent.query or "") for agent in agents),
+                    *(str(agent.user_question or "") for agent in agents),
+                ) if part
+            )
+            github_url_match = re.search(
+                r"https?://(?:www\.)?github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)(?:\.git)?(?=$|[/\s?#\]\)},.;:!?])",
+                original_user_text,
+                re.IGNORECASE,
+            )
+            if github_url_match:
+                repository_name = github_url_match.group(2).removesuffix(".git").rstrip(".,;:!?)]}")
+                public_repository = github_url_match.group(1) + "/" + repository_name
+                github_write_requested = any(
+                    github_write_matches_task(original_user_text, operation)
+                    for operation in (
+                        "clone_repository", "pull", "create_branch", "push", "commit_file",
+                        "create_pull_request", "submit_review", "merge_pull_request",
+                    )
+                )
+                if github_write_requested:
+                    pause_title = None
+                    pause_message = None
+                    try:
+                        repository_access = await inspect_github_repository(
+                            github_token, public_repository
+                        )
+                        permissions = repository_access.get("permissions") or {}
+                        if permissions.get("push") is False:
+                            pause_title, pause_message = _github_reconnect_notice(
+                                "GitHub returned HTTP 403: the connected account does not have push permission for this repository."
+                            )
+                    except Exception as access_error:
+                        diagnostic = str(access_error).lower()
+                        if _github_reconnect_required(access_error):
+                            pause_title, pause_message = _github_reconnect_notice(access_error)
+                        elif "http 404" in diagnostic or "not found" in diagnostic:
+                            pause_title = "GitHub repository access required"
+                            pause_message = (
+                                "The connected GitHub account could not access this repository. GitHub can hide private repositories from accounts that do not have access. Check the repository name and grant this account access, or reconnect using an account that can access it. The workflow will resume automatically after the connection is updated."
+                            )
+
+                    if pause_title and pause_message:
+                        existing_notification = await session.scalar(
+                            select(ServiceNotification).where(
+                                ServiceNotification.service == "github",
+                                ServiceNotification.run_id == run.id,
+                                ServiceNotification.status == "active",
+                            ).limit(1)
+                        )
+                        if existing_notification is None:
+                            session.add(ServiceNotification(
+                                id=str(uuid4()),
+                                run_id=run.id,
+                                service="github",
+                                title=pause_title,
+                                message=pause_message,
+                                status="active",
+                                login_path="/api/v1/auth/github/start",
+                            ))
+                        execution_state.update({
+                            "request": request.model_dump(mode="json"),
+                            "current_agent_id": agents[0].id if agents else None,
+                            "current_agent_state": None,
+                        })
+                        run.execution_state = execution_state
+                        run.status = "waiting_for_connection"
+                        run.result = (
+                            "The workflow is paused before its first agent step because the saved GitHub connection "
+                            "cannot currently write to or access the requested repository. Update the connection or "
+                            "repository permissions using the notification. The original workflow will continue "
+                            "automatically when the connection is ready. No repository changes have been made."
+                        )
+                        run.completed_at = None
+                        await session.commit()
+                        await session.refresh(run, attribute_names=["steps"])
+                        return run
 
         def summarize_input(
             actual_prompt: str,
@@ -1747,9 +1866,7 @@ class AgentOrchestrator:
                         await session.flush()
 
                 def github_authentication_failed(error: Exception | str) -> bool:
-                    diagnostic = str(error).lower()
-                    return any(marker in diagnostic for marker in ("http 401", "returned 401", "bad credentials",
-                        "requires authentication", "authentication required"))
+                    return _github_reconnect_required(error)
 
                 # A combined "inspect and commit" request must still complete the
                 # permitted anonymous read when the workspace has no GitHub write key.
@@ -2425,13 +2542,11 @@ class AgentOrchestrator:
                                                     error_message = str(github_error)[:1000]
                                                     auth_required = github_authentication_failed(github_error)
                                                     if auth_required:
-                                                        await notify_service_auth_required("github", "Sign in to GitHub again",
-                                                            "GitHub rejected the saved sign-in. Reconnect your GitHub account; this workflow will continue automatically.",
-                                                            "/api/v1/auth/github/start")
+                                                        pause_title, pause_message = _github_reconnect_notice(github_error)
+                                                        await notify_service_auth_required("github", pause_title,
+                                                            pause_message, "/api/v1/auth/github/start")
                                                         raise ServiceAuthPause(
-                                                            "github",
-                                                            "Sign in to GitHub again",
-                                                            "GitHub rejected the saved sign-in. Reconnect your GitHub account; this workflow will continue automatically.",
+                                                            "github", pause_title, pause_message,
                                                             "/api/v1/auth/github/start",
                                                             build_pause_state(calls[call_index:]),
                                                         )
@@ -2818,13 +2933,11 @@ class AgentOrchestrator:
                                                     error_message = str(publish_error)[:1000]
                                                     auth_required = github_authentication_failed(publish_error)
                                                     if auth_required:
-                                                        await notify_service_auth_required("github", "Sign in to GitHub again",
-                                                            "GitHub rejected the saved sign-in. Reconnect your GitHub account; this workflow will continue automatically.",
-                                                            "/api/v1/auth/github/start")
+                                                        pause_title, pause_message = _github_reconnect_notice(publish_error)
+                                                        await notify_service_auth_required("github", pause_title,
+                                                            pause_message, "/api/v1/auth/github/start")
                                                         raise ServiceAuthPause(
-                                                            "github",
-                                                            "Sign in to GitHub again",
-                                                            "GitHub rejected the saved sign-in. Reconnect your GitHub account; this workflow will continue automatically.",
+                                                            "github", pause_title, pause_message,
                                                             "/api/v1/auth/github/start",
                                                             build_pause_state(calls[call_index:]),
                                                         )

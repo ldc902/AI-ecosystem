@@ -2,6 +2,8 @@ import asyncio
 import json
 from datetime import datetime, timezone
 
+import pytest
+
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
@@ -2222,6 +2224,71 @@ def test_explicit_github_commit_waits_for_oauth_before_calling_model(monkeypatch
     asyncio.run(scenario())
 
 
+def test_saved_github_connection_without_push_access_pauses_before_agent_execution(monkeypatch):
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        agent = _create_agents()[0]
+        agent.query = (
+            "Inspect this GitHub repository: "
+            "[https://github.com/ldc902/ai-business-ecosystem]"
+            "(https://github.com/ldc902/ai-business-ecosystem) "
+            "You should create a test commit in README.md."
+        )
+        provider = Provider(
+            id="github-provider-no-push",
+            provider_type="github",
+            name="GitHub repository access",
+            api_base="https://api.github.com",
+            api_key_encrypted="encrypted-github-token",
+            enabled=True,
+        )
+
+        async def fake_inspect(token, repository):
+            assert token == "saved-github-token"
+            assert repository == "ldc902/ai-business-ecosystem"
+            return {
+                "repository": repository,
+                "private": True,
+                "archived": False,
+                "default_branch": "main",
+                "html_url": "https://github.com/" + repository,
+                "description": "Private test repository",
+                "permissions": {"pull": True, "push": False},
+                "size_kb": 42,
+            }
+
+        monkeypatch.setattr("app.orchestrator.decrypt_secret", lambda _value: "saved-github-token")
+        monkeypatch.setattr("app.orchestrator.inspect_github_repository", fake_inspect)
+        llm = StubLLM()
+
+        async with sessions() as session:
+            session.add_all([agent, provider])
+            await session.commit()
+            run = await AgentOrchestrator(llm).execute(
+                session,
+                RunCreate(agent_ids=[agent.id]),
+            )
+
+            assert run.status == "waiting_for_connection"
+            assert "paused before its first agent step" in run.result
+            assert run.steps == []
+            assert llm.calls == []
+            notice = await session.scalar(
+                select(ServiceNotification).where(ServiceNotification.run_id == run.id)
+            )
+            assert notice is not None
+            assert notice.status == "active"
+            assert notice.title == "GitHub write access required"
+            assert "push permission" in notice.message.lower()
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
 def test_github_oauth_preflight_resumes_the_original_run_without_resubmission(monkeypatch):
     async def scenario():
         engine, sessions = _database()
@@ -2297,7 +2364,14 @@ def test_github_oauth_preflight_resumes_the_original_run_without_resubmission(mo
     asyncio.run(scenario())
 
 
-def test_paused_github_run_resumes_the_same_step_without_replaying_completed_agents(monkeypatch):
+@pytest.mark.parametrize(
+    "github_error",
+    [
+        "GitHub returned HTTP 401: Bad credentials",
+        "GitHub returned HTTP 403: Resource not accessible by integration",
+    ],
+)
+def test_paused_github_run_resumes_the_same_step_without_replaying_completed_agents(monkeypatch, github_error):
     async def scenario():
         engine, sessions = _database()
         async with engine.begin() as connection:
@@ -2394,7 +2468,7 @@ def test_paused_github_run_resumes_the_same_step_without_replaying_completed_age
         async def fake_commit(token, **kwargs):
             commit_calls.append(token)
             if token == "expired-token":
-                raise RuntimeError("HTTP 401 Bad credentials")
+                raise RuntimeError(github_error)
             return {
                 "repository": kwargs["repository"],
                 "path": kwargs["path"],
