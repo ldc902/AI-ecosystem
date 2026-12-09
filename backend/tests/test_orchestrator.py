@@ -3697,3 +3697,81 @@ def test_git_creates_a_new_workspace_product_when_id_is_omitted(monkeypatch):
         await engine.dispose()
 
     asyncio.run(scenario())
+
+def test_text_only_new_project_response_is_preserved_as_a_workspace_product():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        agent = Agent(
+            id="text-only-product-agent",
+            name="Garden website builder",
+            role="Developer",
+            query="Build a new website for a community garden.",
+            model="stub/test-model",
+            system_prompt="Create a useful website project.",
+            web_research_enabled=False,
+            max_research_searches=1,
+            research_instructions="",
+        )
+
+        async with sessions() as session:
+            session.add(agent)
+            await session.commit()
+
+            # StubLLM exposes only complete(), so this run has no tool-call path.
+            run = await AgentOrchestrator(StubLLM()).execute(
+                session, RunCreate(agent_ids=[agent.id])
+            )
+            products = list((await session.scalars(
+                select(WorkspaceProduct).where(WorkspaceProduct.run_id == run.id)
+            )).all())
+
+            assert run.status == "completed"
+            assert len(products) == 1
+            assert products[0].created_by_agent_id == agent.id
+            assert products[0].files["README.md"].startswith("# Garden website builder deliverable")
+            assert "Answer from Garden website builder" in products[0].files["README.md"]
+            assert "not been verified as runnable source code" in products[0].files["README.md"]
+            assert "text-only record" in run.result
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_informational_answer_does_not_create_a_workspace_product():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        agent = Agent(
+            id="informational-agent",
+            name="Website explainer",
+            role="Researcher",
+            query="Explain how websites are built.",
+            model="stub/test-model",
+            system_prompt="Explain the topic clearly.",
+            web_research_enabled=False,
+            max_research_searches=1,
+            research_instructions="",
+        )
+
+        async with sessions() as session:
+            session.add(agent)
+            await session.commit()
+            run = await AgentOrchestrator(StubLLM()).execute(
+                session, RunCreate(agent_ids=[agent.id])
+            )
+            products = list((await session.scalars(
+                select(WorkspaceProduct).where(WorkspaceProduct.run_id == run.id)
+            )).all())
+
+            assert run.status == "completed"
+            assert products == []
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
