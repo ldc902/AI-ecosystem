@@ -3246,3 +3246,140 @@ def test_agent_can_use_powerShell_on_a_saved_workspace_product(monkeypatch):
         await engine.dispose()
 
     asyncio.run(scenario())
+
+def test_agent_git_operation_synchronizes_worktree_back_to_workspace_product(monkeypatch):
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        product_id = "12345678-1234-5678-1234-567812345678"
+        agent = Agent(
+            id="git-sync-agent",
+            name="Git workspace engineer",
+            role="Developer and tool executor",
+            query="Implement a feature in the software project and commit the changed files.",
+            model="stub/test-model",
+            system_prompt="Use the workspace Git tool for persistent local Git operations.",
+            web_research_enabled=False,
+            max_research_searches=1,
+            research_instructions="",
+        )
+        original_files = {
+            "README.md": "# Git workspace\n",
+            "src/app.py": "print('before')\n",
+        }
+        product = WorkspaceProduct(
+            id=product_id,
+            name="Git workspace",
+            description="Workspace product used to verify Git synchronization.",
+            files=original_files,
+            created_by_agent_id=agent.id,
+            created_by_agent_name=agent.name,
+        )
+
+        class GitLLM:
+            def __init__(self):
+                self.tools = []
+                self.turn = 0
+
+            async def complete_with_tools(self, **kwargs):
+                self.tools = kwargs["tools"]
+                if self.turn == 0:
+                    self.turn += 1
+                    call = {
+                        "id": "git-commit-call",
+                        "name": "git_workspace_operation",
+                        "arguments": json.dumps({
+                            "operation": "commit",
+                            "product_id": product_id,
+                            "message": "Implement the feature",
+                        }),
+                    }
+                    return {
+                        "tool_calls": [call],
+                        "assistant_message": {
+                            "role": "assistant",
+                            "content": None,
+                            "tool_calls": [{
+                                "id": call["id"],
+                                "type": "function",
+                                "function": {
+                                    "name": call["name"],
+                                    "arguments": call["arguments"],
+                                },
+                            }],
+                        },
+                    }
+                answer = "The Git operation completed and its working-tree files were saved."
+                return {
+                    "tool_calls": [],
+                    "content": answer,
+                    "assistant_message": {"role": "assistant", "content": answer},
+                }
+
+        updated_files = {
+            "README.md": "# Git workspace\n",
+            "src/app.py": "print('after')\n",
+            "src/feature.py": "FEATURE_ENABLED = True\n",
+        }
+        calls = []
+
+        async def fake_git_operation(files, repository_id, action, arguments=None):
+            calls.append({
+                "files": files,
+                "repository_id": repository_id,
+                "action": action,
+                "arguments": arguments,
+            })
+            return {
+                "status": "passed",
+                "exit_code": 0,
+                "stdout": "[main 1234567] Implement the feature",
+                "stderr": "",
+                "files": updated_files,
+                "branch": "main",
+                "duration_ms": 9,
+            }
+
+        monkeypatch.setattr("app.orchestrator.settings.sandbox_enabled", True)
+        monkeypatch.setattr("app.orchestrator.run_product_git_operation", fake_git_operation)
+        llm = GitLLM()
+
+        async with sessions() as session:
+            session.add_all([agent, product])
+            await session.commit()
+            run = await AgentOrchestrator(llm).execute(
+                session,
+                RunCreate(agent_ids=[agent.id]),
+            )
+
+            assert run.status == "completed"
+            assert len(calls) == 1
+            assert calls[0]["files"] == original_files
+            assert calls[0]["repository_id"] == product_id
+            assert calls[0]["action"] == "git_commit"
+            assert calls[0]["arguments"]["message"] == "Implement the feature"
+
+            saved = await session.get(WorkspaceProduct, product_id)
+            assert saved is not None
+            assert saved.files == updated_files
+            assert "git_workspace_operation" in {
+                item["function"]["name"] for item in llm.tools
+            }
+
+            action = await session.scalar(
+                select(AgentToolAction).where(
+                    AgentToolAction.run_id == run.id,
+                    AgentToolAction.operation_id == "git_commit",
+                )
+            )
+            assert action is not None
+            assert action.status == "executed"
+            assert action.arguments["product_id"] == product_id
+            assert action.arguments["message"] == "Implement the feature"
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
