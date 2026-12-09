@@ -4210,11 +4210,25 @@ class AgentOrchestrator:
                 return None
 
             notifications = list((await session.scalars(
-                select(ServiceNotification).where(ServiceNotification.run_id == run_id)
+                select(ServiceNotification)
+                .where(ServiceNotification.run_id == run_id)
+                .order_by(
+                    ServiceNotification.created_at.desc(),
+                    ServiceNotification.id.desc(),
+                )
             )).all())
-            if not notifications or any(item.status == "active" for item in notifications):
+            if not notifications:
                 return None
-            if not any(item.status == "resolved" for item in notifications):
+
+            # A run can pause more than once for the same service, or wait for
+            # several different services. Only the newest request per service
+            # represents its current authentication requirement. An older
+            # resolved notification must never override a newer dismissed or
+            # still-active request.
+            latest_by_service: dict[str, ServiceNotification] = {}
+            for notification in notifications:
+                latest_by_service.setdefault(notification.service, notification)
+            if any(item.status != "resolved" for item in latest_by_service.values()):
                 return None
 
             checkpoint = dict(run.execution_state or {})
