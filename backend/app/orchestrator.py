@@ -76,6 +76,28 @@ from app.web_research import TavilyWebSearch, WebSource
 
 
 MAX_GITHUB_PAGE_SIZE = 50
+GITHUB_REPOSITORY_URL_PATTERN = re.compile(
+    r"https?://(?:www\\.)?github\\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)(?:\\.git)?(?=$|[/\\s?#\\]\\)},.;:!?])",
+    re.IGNORECASE,
+)
+
+
+def _explicit_readme_test_commit_repository(query: str) -> str | None:
+    """Return an exact GitHub target for the bounded README test-commit workflow."""
+    task = str(query or "")
+    match = GITHUB_REPOSITORY_URL_PATTERN.search(task)
+    if match is None:
+        return None
+    repository = match.group(1) + "/" + match.group(2).removesuffix(".git")
+    if not github_read_matches_task(task, "inspect_repository", repository):
+        return None
+    if not github_write_matches_task(task, "commit_file"):
+        return None
+    if not re.search(r"\\btest\\s+commit\\b", task, re.IGNORECASE):
+        return None
+    if not re.search(r"(?<![A-Za-z0-9_.-])README\\.md(?![A-Za-z0-9_.-])", task, re.IGNORECASE):
+        return None
+    return repository
 
 
 def _bounded_github_page_size(value, default: int) -> int:
@@ -649,12 +671,27 @@ class AgentOrchestrator:
             started = time.perf_counter()
             actual_prompt = " ".join(str(agent.query or prompt).split())
             context = list(context or [])
+            agent_task_text = "\\n".join(
+                part for part in (
+                    str(run.prompt or ""),
+                    str(agent.query or ""),
+                    str(agent.user_question or ""),
+                ) if part
+            )
+            readme_test_commit_repository = _explicit_readme_test_commit_repository(
+                agent_task_text
+            )
             web_evidence: list[WebSource] = []
             web_queries: list[str] = []
             research_notes: list[str] = []
             web_search_status: str | None = None
 
-            if resume_state is None:
+            if readme_test_commit_repository:
+                web_search_status = (
+                    "Web research was skipped because this exact README test-commit task is handled "
+                    "directly through the authenticated GitHub API."
+                )
+            elif resume_state is None:
                 if not agent.web_research_enabled:
                     web_search_status = "Web research is disabled in this agent's individual profile."
                 else:
@@ -2067,7 +2104,124 @@ class AgentOrchestrator:
                         "generated_video_count": generated_video_count,
                         "generated_video_seconds": generated_video_seconds,
                     }
-                if available_tools and callable(getattr(self.llm, "complete_with_tools", None)):
+                if readme_test_commit_repository and github_remote_write_enabled and github_token:
+                    repository = readme_test_commit_repository
+                    existing_commit = await session.scalar(
+                        select(AgentToolAction).where(
+                            AgentToolAction.run_id == run.id,
+                            AgentToolAction.agent_id == agent.id,
+                            AgentToolAction.integration_id == "github-native-git",
+                            AgentToolAction.operation_id == "commit_file",
+                            AgentToolAction.status == "executed",
+                        ).limit(1)
+                    )
+                    if existing_commit is not None:
+                        try:
+                            previous_result = json.loads(existing_commit.result or "{}")
+                        except (TypeError, json.JSONDecodeError):
+                            previous_result = {}
+                        output = (
+                            "The requested GitHub README test commit was already created in this workflow. "
+                            f"Repository: {repository}. "
+                            f"Review branch: {previous_result.get('branch') or 'recorded'}. "
+                            f"Commit: {previous_result.get('commit_url') or previous_result.get('commit_sha') or 'recorded'}. "
+                            "The repository's default branch was not modified."
+                        )
+                    else:
+                        audit_arguments = {
+                            "operation": "commit_file",
+                            "repository": repository,
+                            "product_id": None,
+                            "file_path": "README.md",
+                        }
+                        try:
+                            repository_info = (
+                                authenticated_github_preflight.get(repository)
+                                or await inspect_github_repository(github_token, repository)
+                            )
+                            permissions = repository_info.get("permissions") or {}
+                            if permissions.get("push") is False:
+                                raise RuntimeError(
+                                    "GitHub returned HTTP 403: the connected account does not have push permission for this repository."
+                                )
+                            commit_result = await commit_github_file(
+                                github_token,
+                                repository=repository,
+                                path="README.md",
+                                append_text=(
+                                    "## Test commit\\n"
+                                    "Created by the AI Ecosystem test."
+                                ),
+                                commit_message="Test commit: update README.md",
+                                run_id=run.id,
+                            )
+                            tool_call_count += 1
+                            await record_product_action(
+                                "github_repository_operation",
+                                "commit_file",
+                                audit_arguments,
+                                "executed",
+                                json.dumps(commit_result, ensure_ascii=False, default=str),
+                                integration_id="github-native-git",
+                                integration_name="GitHub repository operations",
+                                path=f"/repos/{repository}/contents/README.md",
+                            )
+                            visibility = "private" if repository_info.get("private") else "public"
+                            output = (
+                                "The requested GitHub README test commit was created successfully. "
+                                f"Repository: {repository} ({visibility}). "
+                                f"Review branch: {commit_result.get('branch') or 'created'}. "
+                                f"Commit: {commit_result.get('commit_url') or commit_result.get('commit_sha')}. "
+                                "The repository's default branch was not modified."
+                            )
+                            research_notes.append(
+                                "Created the explicitly requested README test commit on an isolated review branch: "
+                                + str(commit_result.get("commit_url") or "")
+                            )
+                        except Exception as commit_error:
+                            if github_authentication_failed(commit_error):
+                                pause_title, pause_message = _github_reconnect_notice(commit_error)
+                                await notify_service_auth_required(
+                                    "github", pause_title, pause_message,
+                                    "/api/v1/auth/github/start",
+                                )
+                                raise ServiceAuthPause(
+                                    "github", pause_title, pause_message,
+                                    "/api/v1/auth/github/start", build_pause_state([]),
+                                )
+                            error_message = str(commit_error)[:1000]
+                            failure_result = {
+                                "operation": "commit_file",
+                                "repository": repository,
+                                "file_path": "README.md",
+                                "error": error_message,
+                                "status": "failed",
+                                "message": (
+                                    "The explicitly requested README test commit was not created. "
+                                    "No success is claimed."
+                                ),
+                            }
+                            await record_product_action(
+                                "github_repository_operation",
+                                "commit_file",
+                                audit_arguments,
+                                "failed",
+                                json.dumps(failure_result, ensure_ascii=False),
+                                error_message,
+                                integration_id="github-native-git",
+                                integration_name="GitHub repository operations",
+                                path=f"/repos/{repository}/contents/README.md",
+                            )
+                            output = (
+                                "The requested GitHub README test commit was not created: "
+                                + error_message
+                            )
+                            research_notes.append(
+                                "The explicitly requested README test commit failed: "
+                                + error_message[:400]
+                            )
+
+                if not output and available_tools and callable(getattr(self.llm, "complete_with_tools", None)):
                     tool_mode_started = True
                     try:
                         while tool_turns_used < 8 or pending_tool_calls:
