@@ -290,7 +290,7 @@ export const api = {
     }
     return response.blob();
   },
-  products: () => request<WorkspaceProductSummary[]>("/products?limit=100"),
+  products: () => request<WorkspaceProductSummary[]>("/products?limit=100", { cache: "no-store" }),
   product: (id: string) => request<WorkspaceProductDetail>("/products/" + encodeURIComponent(id)),
   updateProductGitAutomation: (id: string, body: {
     git_auto_push_enabled: boolean;
