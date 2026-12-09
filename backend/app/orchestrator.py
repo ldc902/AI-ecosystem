@@ -2292,6 +2292,35 @@ class AgentOrchestrator:
                                 tool_turns_used += 1
                                 calls = turn.get("tool_calls") or []
                                 already_counted_calls = 0
+                                sent_tool_names = turn.get("tool_names_sent")
+                                if sent_tool_names is None:
+                                    sent_tool_names = [
+                                        str((item.get("function") or {}).get("name") or "")
+                                        for item in available_tools
+                                        if isinstance(item, dict)
+                                    ]
+                                sent_tool_names = [
+                                    str(name) for name in sent_tool_names if str(name)
+                                ]
+                                research_notes.append(
+                                    f"Tool schemas sent to the model on turn {tool_turns_used}: "
+                                    + (", ".join(sent_tool_names[:60]) or "none")
+                                )
+                                if calls:
+                                    returned_tool_names = [
+                                        str(call.get("name") or "")
+                                        for call in calls
+                                        if isinstance(call, dict) and call.get("name")
+                                    ]
+                                    research_notes.append(
+                                        f"Model returned structured tool call(s) on turn {tool_turns_used}: "
+                                        + (", ".join(returned_tool_names) or "unnamed call")
+                                    )
+                                else:
+                                    research_notes.append(
+                                        f"Model returned no structured tool calls on turn {tool_turns_used}; "
+                                        "the tool dispatcher was not entered."
+                                    )
                                 if not calls:
                                     output = str(turn.get("content") or "").strip()
 
