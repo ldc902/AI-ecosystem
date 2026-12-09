@@ -205,3 +205,30 @@ def test_workspace_product_write_intent_accepts_direct_and_tool_assisted_request
 )
 def test_workspace_product_write_intent_rejects_explanations_and_denials(query):
     assert not workspace_product_write_matches_task(query)
+
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "Build a dashboard for the sales team.",
+        "Use PowerShell to build a website for my business.",
+        "Create an application for inventory tracking.",
+        "Write a standalone Python script for reporting.",
+    ],
+)
+def test_new_workspace_product_intent_detects_implicit_new_builds(query):
+    assert new_workspace_product_requested(query)
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "Update the existing website with a dashboard.",
+        "Build a feature in the current app.",
+        "Create a new branch in the existing repository.",
+        "Fix the saved project script.",
+    ],
+)
+def test_new_workspace_product_intent_preserves_existing_projects(query):
+    assert not new_workspace_product_requested(query)
