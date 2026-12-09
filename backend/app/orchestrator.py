@@ -77,7 +77,7 @@ from app.web_research import TavilyWebSearch, WebSource
 
 MAX_GITHUB_PAGE_SIZE = 50
 GITHUB_REPOSITORY_URL_PATTERN = re.compile(
-    r"https?://(?:www\\.)?github\\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)(?:\\.git)?(?=$|[/\\s?#\\]\\)},.;:!?])",
+    r"https?://(?:www\.)?github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)(?:\.git)?(?=$|[/\s?#\]\)},.;:!?])",
     re.IGNORECASE,
 )
 
@@ -93,9 +93,9 @@ def _explicit_readme_test_commit_repository(query: str) -> str | None:
         return None
     if not github_write_matches_task(task, "commit_file"):
         return None
-    if not re.search(r"\\btest\\s+commit\\b", task, re.IGNORECASE):
+    if not re.search(r"\btest\s+commit\b", task, re.IGNORECASE):
         return None
-    if not re.search(r"(?<![A-Za-z0-9_.-])README\\.md(?![A-Za-z0-9_.-])", task, re.IGNORECASE):
+    if not re.search(r"(?<![A-Za-z0-9_.-])README\.md(?![A-Za-z0-9_.-])", task, re.IGNORECASE):
         return None
     return repository
 
@@ -671,7 +671,7 @@ class AgentOrchestrator:
             started = time.perf_counter()
             actual_prompt = " ".join(str(agent.query or prompt).split())
             context = list(context or [])
-            agent_task_text = "\\n".join(
+            agent_task_text = "\n".join(
                 part for part in (
                     str(run.prompt or ""),
                     str(agent.query or ""),
@@ -2149,7 +2149,7 @@ class AgentOrchestrator:
                                 repository=repository,
                                 path="README.md",
                                 append_text=(
-                                    "## Test commit\\n"
+                                    "## Test commit\n"
                                     "Created by the AI Ecosystem test."
                                 ),
                                 commit_message="Test commit: update README.md",
