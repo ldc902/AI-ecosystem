@@ -8,6 +8,7 @@ from typing import Callable
 
 from litellm import acompletion
 
+from app.config import settings
 from app.models import Agent
 from app.web_research import WebSource
 
@@ -459,6 +460,16 @@ def _system_content(agent: Agent, system_prompt_override: str | None = None) -> 
         part for part in (authored_prompt, identity, COLLABORATION_GUARDRAILS) if part
     )
 
+DEFAULT_LLM_REQUEST_TIMEOUT_SECONDS = 120
+
+
+def _request_timeout_seconds(provider: ProviderRuntime) -> int:
+    """Give local Ollama inference more time without slowing hosted providers."""
+    if provider.provider_type.strip().lower() == "ollama":
+        return settings.ollama_request_timeout_seconds
+    return DEFAULT_LLM_REQUEST_TIMEOUT_SECONDS
+
+
 @dataclass(frozen=True)
 class ResearchDecision:
     query: str | None
@@ -500,7 +511,7 @@ class LLMService:
                     "api_key": provider.api_key,
                     "api_base": provider.api_base,
                     "max_tokens": current_max_tokens,
-                    "timeout": 120,
+                    "timeout": _request_timeout_seconds(provider),
                     # Retry behavior is controlled here so each TPM retry changes
                     # the request instead of repeating the same oversized payload.
                     "num_retries": 0,
@@ -634,7 +645,7 @@ class LLMService:
                 "api_key": provider.api_key,
                 "api_base": provider.api_base,
                 "max_tokens": current_max_tokens,
-                "timeout": 120,
+                "timeout": _request_timeout_seconds(provider),
                 "num_retries": 0,
             }
             if tools:
