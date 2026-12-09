@@ -129,7 +129,21 @@ def _is_explicit_local_only_powershell_task(query: str) -> bool:
         task,
         re.IGNORECASE,
     ))
-    return excludes_external_services and powershell_operation_matches_task(task)
+    explicitly_requests_powershell = bool(re.search(
+        r"\\b(?:powershell|pwsh)\\b|(?:^|\\s)\\.ps1\\b",
+        task,
+        re.IGNORECASE,
+    ))
+    requests_an_operation = bool(re.search(
+        r"\\b(?:run|execute|use|write|create|build|automate|operate|perform|inspect|test)\\b",
+        task,
+        re.IGNORECASE,
+    ))
+    return (
+        excludes_external_services
+        and explicitly_requests_powershell
+        and requests_an_operation
+    )
 
 def _explicit_workspace_product_list_call(
     query: str,
