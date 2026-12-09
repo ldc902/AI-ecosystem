@@ -790,9 +790,13 @@ async def _execute_job_as_current_user(job: dict) -> dict:
             powershell_script_path.write_text(script, encoding="utf-8")
             powershell_script_path.chmod(0o600)
         command = _command(job, workdir)
+        powershell_action = job.get("action") == "powershell_run"
         environment = {
             "PATH": "/usr/local/bin:/usr/bin:/bin",
-            "HOME": str(workdir),
+            # Keep .NET/PowerShell runtime caches outside the returned product
+            # workspace. Only relative-path project files are synchronized.
+            "HOME": "/tmp" if powershell_action else str(workdir),
+            "XDG_CACHE_HOME": "/tmp" if powershell_action else str(workdir / ".cache"),
             "TMPDIR": "/tmp",
             "PYTHONDONTWRITEBYTECODE": "1",
             "PIP_NO_INDEX": "1",
