@@ -3148,6 +3148,117 @@ def test_explicit_readme_test_commit_executes_when_model_wrongly_requests_produc
     asyncio.run(scenario())
 
     
+def test_explicit_github_branch_clone_is_saved_without_model_tool_selection(monkeypatch):
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        task = (
+            "Clone [https://github.com/ldc902/ai-business-ecosystem]("
+            "https://github.com/ldc902/ai-business-ecosystem) into a new workspace product "
+            "from branch: ai-ecosystem/ai-business-ecosystem-test-commit-1c05b2d8. "
+            "Save the repository source files in Products. "
+            "Do not create commits or modify the remote repository."
+        )
+        agent = Agent(
+            id="github-deterministic-clone-agent",
+            name="Repository engineer",
+            role="Developer/tool executor",
+            query=task,
+            model="stub/test-model",
+            system_prompt="Save an explicitly requested GitHub branch as a workspace product.",
+            web_research_enabled=False,
+            max_research_searches=1,
+            research_instructions="",
+        )
+
+        class WrongToolLLM:
+            def __init__(self):
+                self.called = False
+
+            async def complete_with_tools(self, **kwargs):
+                self.called = True
+                call = {
+                    "id": "wrong-powershell-tool",
+                    "name": "run_workspace_powershell",
+                    "arguments": json.dumps({
+                        "operation": "RUN_WORKSPACE_POWERSHELL",
+                        "commit_sha": "https://github.com/ldc902/ai-business-ecosystem.git/ai-ecosystem/ai-business-ecosystem-test-commit-1c05b2d8",
+                    }),
+                }
+                return {
+                    "tool_calls": [call],
+                    "assistant_message": {
+                        "role": "assistant",
+                        "content": None,
+                        "tool_calls": [{
+                            "id": call["id"],
+                            "type": "function",
+                            "function": {"name": call["name"], "arguments": call["arguments"]},
+                        }],
+                    },
+                }
+
+        clone_calls = []
+
+        async def fake_clone(token, repository, branch):
+            clone_calls.append((token, repository, branch))
+            assert token is None
+            return {
+                "repository": repository,
+                "branch": branch,
+                "default_branch": "main",
+                "commit_sha": "c" * 40,
+                "files": {
+                    "README.md": "# AI Business Ecosystem\n",
+                    "src/main.py": "print('hello')\n",
+                },
+            }
+
+        monkeypatch.setattr("app.orchestrator.clone_github_repository", fake_clone)
+        llm = WrongToolLLM()
+
+        async with sessions() as session:
+            session.add(agent)
+            await session.commit()
+            run = await AgentOrchestrator(llm).execute(
+                session,
+                RunCreate(agent_ids=[agent.id]),
+            )
+
+            products = list((await session.scalars(
+                select(WorkspaceProduct).where(WorkspaceProduct.run_id == run.id)
+            )).all())
+            assert run.status == "completed"
+            assert not llm.called
+            assert clone_calls == [(
+                None,
+                "ldc902/ai-business-ecosystem",
+                "ai-ecosystem/ai-business-ecosystem-test-commit-1c05b2d8",
+            )]
+            assert len(products) == 1
+            assert products[0].git_remote_repository == "ldc902/ai-business-ecosystem"
+            assert products[0].git_remote_branch == "ai-ecosystem/ai-business-ecosystem-test-commit-1c05b2d8"
+            assert products[0].git_remote_sha == "c" * 40
+            assert products[0].files["src/main.py"] == "print('hello')\n"
+            assert "No commits, pushes, or remote changes were made" in run.result
+
+            action = await session.scalar(
+                select(AgentToolAction).where(
+                    AgentToolAction.run_id == run.id,
+                    AgentToolAction.operation_id == "clone_repository",
+                )
+            )
+            assert action is not None
+            assert action.status == "executed"
+            assert action.arguments["product_id"] == products[0].id
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
 def test_agent_can_use_powerShell_on_a_saved_workspace_product(monkeypatch):
     async def scenario():
         engine, sessions = _database()
