@@ -2387,7 +2387,7 @@ def test_github_oauth_preflight_resumes_the_original_run_without_resubmission(mo
         assert resumed.steps[0].agent_id == agent.id
         assert llm.calls == []
         assert inspected == [(None, "ldc902/ai-business-ecosystem"), ("new-github-token", "ldc902/ai-business-ecosystem")]
-        assert commit_calls == [("new-github-token", {"repository": "ldc902/ai-business-ecosystem", "path": "README.md", "append_text": "## Test commit\\nCreated by the AI Ecosystem test.", "commit_message": "Test commit: update README.md", "run_id": original_run_id})]
+        assert commit_calls == [("new-github-token", {"repository": "ldc902/ai-business-ecosystem", "path": "README.md", "append_text": "## Test commit\nCreated by the AI Ecosystem test.", "commit_message": "Test commit: update README.md", "run_id": original_run_id})]
         assert "created successfully" in resumed.result.lower()
 
         await engine.dispose()
