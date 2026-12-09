@@ -293,7 +293,8 @@ async def github_oauth_callback(request: Request, code: str | None = None, state
             provider.enabled = True
             provider.updated_at = datetime.now(timezone.utc)
         active_notifications = list((await session.scalars(select(ServiceNotification).where(
-            ServiceNotification.service == "github", ServiceNotification.status == "active"
+            ServiceNotification.service == "github",
+            ServiceNotification.status.in_(["active", "dismissed"]),
         ))).all())
         resume_run_ids = {
             notification.run_id for notification in active_notifications if notification.run_id
@@ -1040,7 +1041,7 @@ async def reconnect_integration_credential(
     service_key = "integration:" + integration.id
     notifications = list((await session.scalars(select(ServiceNotification).where(
         ServiceNotification.service == service_key,
-        ServiceNotification.status == "active",
+        ServiceNotification.status.in_(["active", "dismissed"]),
     ))).all())
     resume_run_ids = {
         notification.run_id for notification in notifications if notification.run_id
