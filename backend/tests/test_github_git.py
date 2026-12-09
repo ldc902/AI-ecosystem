@@ -175,6 +175,88 @@ def test_clone_snapshot_uses_one_pinned_archive_and_skips_env_example(monkeypatc
     assert archive_requests == [(None, "acme/widget", commit_sha)]
 
 
+def test_download_repository_archive_follows_only_official_https_redirects(monkeypatch):
+    class FakeResponse:
+        status_code = 200
+        headers = {"content-length": "7"}
+        history = [SimpleNamespace(url="https://api.github.com/repos/acme/widget/zipball/" + BASE_SHA)]
+        url = "https://codeload.github.com/acme/widget/legacy.zip/" + BASE_SHA
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        async def aiter_bytes(self):
+            yield b"zipdata"
+
+    class FakeClient:
+        def __init__(self, **kwargs):
+            assert kwargs["follow_redirects"] is True
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        def stream(self, method, url, headers=None):
+            assert method == "GET"
+            assert url.endswith("/repos/acme/widget/zipball/" + BASE_SHA)
+            assert headers["Authorization"] == "Bearer github-secret-token"
+            return FakeResponse()
+
+    monkeypatch.setattr("app.github_git.httpx.AsyncClient", FakeClient)
+
+    result = asyncio.run(
+        __import__("app.github_git", fromlist=["_download_repository_archive"])._download_repository_archive(
+            "github-secret-token", "acme/widget", BASE_SHA
+        )
+    )
+
+    assert result == b"zipdata"
+
+
+def test_download_repository_archive_rejects_untrusted_redirect_host(monkeypatch):
+    class FakeResponse:
+        status_code = 200
+        headers = {"content-length": "7"}
+        history = []
+        url = "https://attacker.example/archive.zip"
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        async def aiter_bytes(self):
+            yield b"zipdata"
+
+    class FakeClient:
+        def __init__(self, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        def stream(self, method, url, headers=None):
+            return FakeResponse()
+
+    monkeypatch.setattr("app.github_git.httpx.AsyncClient", FakeClient)
+
+    with pytest.raises(RuntimeError, match="unsupported host"):
+        asyncio.run(
+            __import__("app.github_git", fromlist=["_download_repository_archive"])._download_repository_archive(
+                None, "acme/widget", BASE_SHA
+            )
+        )
+
+
 def test_repository_archive_rejects_traversal_binary_and_oversized_files():
     traversal = io.BytesIO()
     with zipfile.ZipFile(traversal, "w") as archive:
@@ -568,6 +650,19 @@ def test_push_github_product_uses_compare_and_swap_non_force_update(monkeypatch)
                 return FakeResponse(200, {"ref": "refs/heads/feature/login"})
             raise AssertionError("Unexpected GitHub API request: " + url)
 
+    archive_buffer = io.BytesIO()
+    with zipfile.ZipFile(archive_buffer, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("widget-base/", "")
+        for path, content in remote_files.items():
+            archive.writestr("widget-base/" + path, content)
+
+    async def fake_archive(token, repository, selected_sha):
+        assert token == "github-secret-token"
+        assert repository == "acme/widget"
+        assert selected_sha == BASE_SHA
+        return archive_buffer.getvalue()
+
+    monkeypatch.setattr("app.github_git._download_repository_archive", fake_archive)
     monkeypatch.setattr("app.github_git.httpx.AsyncClient", FakeClient)
     result = asyncio.run(push_github_product(
         "github-secret-token",
