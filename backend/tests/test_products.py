@@ -13,6 +13,7 @@ from app.products import (
     MAX_PRODUCT_FILES,
     MAX_PRODUCT_TOTAL_BYTES,
     build_product_archive,
+    new_git_workspace_requested,
     new_workspace_product_requested,
     validate_product_description,
     validate_product_files,
@@ -283,3 +284,30 @@ def test_workspace_product_api_lists_more_than_five_saved_products():
         await engine.dispose()
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "Initialize a Git repository for my codebase.",
+        "Create a new Git project.",
+        "Set up a fresh repository with Git.",
+        "Start a brand-new Git repo.",
+    ],
+)
+def test_new_git_workspace_intent_detects_initialization_requests(query):
+    assert new_git_workspace_requested(query)
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "Show me how to initialize a Git repository.",
+        "Explain Git repositories.",
+        "Check the status of my existing repository.",
+        "Do not initialize a Git repository.",
+    ],
+)
+def test_new_git_workspace_intent_rejects_explanations_existing_repos_and_denials(query):
+    assert not new_git_workspace_requested(query)
+
