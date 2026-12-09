@@ -9,6 +9,8 @@ from __future__ import annotations
 import re
 from typing import Any
 
+MIN_TOOL_CANDIDATE_SCORE = 6
+
 _STOP_WORDS = {
     "a", "an", "and", "are", "as", "at", "be", "by", "can", "could",
     "do", "does", "for", "from", "give", "help", "i", "in", "into", "is",
@@ -119,7 +121,7 @@ def build_tool_selection_guidance(
         if not name:
             continue
         score = _score_tool(query_tokens, definition)
-        if score > 0:
+        if score >= MIN_TOOL_CANDIDATE_SCORE:
             function = definition.get("function") or {}
             schema_obj = function.get("parameters") if isinstance(function, dict) else {}
             properties = schema_obj.get("properties") if isinstance(schema_obj, dict) else {}

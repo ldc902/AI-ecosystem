@@ -65,6 +65,30 @@ def test_tool_selection_suggests_real_enabled_capabilities_for_tool_discovery_qu
     assert "offer up to three relevant enabled capabilities" in guidance
 
 
+def test_tool_selection_ranks_powershell_for_local_script_tasks():
+    tools = [
+        _tool(
+            "run_workspace_powershell",
+            "Run PowerShell scripts inside the isolated saved product for local file and build tasks.",
+            {"script": "PowerShell script"},
+        ),
+        _tool(
+            "github_repository_operation",
+            "Inspect remote repositories and list GitHub branches and commits.",
+            {"repository": "GitHub owner/repository"},
+            ["list_branches", "list_commits"],
+        ),
+    ]
+
+    guidance = build_tool_selection_guidance(
+        "Run a PowerShell script to inspect and organize local project files.",
+        tools,
+    )
+
+    assert "run_workspace_powershell" in guidance
+    assert "github_repository_operation:" not in guidance
+
+
 def test_tool_selection_does_not_invent_a_candidate_when_no_keywords_match():
     tools = [_tool("send_workspace_email", "Send a message to an explicitly named recipient.")]
     guidance = build_tool_selection_guidance("Explain the concept of entropy.", tools)
@@ -78,4 +102,4 @@ def test_tool_selection_without_tools_says_none_are_enabled():
     guidance = build_tool_selection_guidance("Find a calendar meeting", [])
 
     assert "No tools are enabled for this agent turn." in guidance
-    assert "never invent an available tool" in guidance
+    assert "never invent an available tool" in guidance.lower()
