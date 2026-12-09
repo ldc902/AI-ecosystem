@@ -1296,7 +1296,7 @@ class AgentOrchestrator:
                         "function": {
                             "name": "run_workspace_powershell",
                             "description": (
-                                "Run a PowerShell 7 script inside the isolated, network-disabled sandbox against a saved workspace product. If the user requests a new or separate software project, first call create_workspace_product with its initial files, then pass the returned product_id here. Do not repurpose an unrelated existing product. "
+                                "Run a PowerShell 7 script inside the isolated, network-disabled sandbox against a saved workspace product. For a new or separate software project, you may first call create_workspace_product. When starting directly with PowerShell, omit product_id and provide product_name; this tool initializes a saved product automatically. Do not repurpose an unrelated existing product. "
                                 "Use it for multi-step project inspection, file operations, build/test orchestration, text processing, JSON handling, pipelines, and local installed tools such as Python and Node.js. Use the separate `git_workspace_operation` tool for persistent workspace Git history. "
                                 "All validated file changes are saved back to the selected workspace product. "
                                 "This is NOT the user's Windows PowerShell: it cannot access host drives, personal folders/data, other products, application credentials, provider secrets, the registry, services, devices, Docker, or external networks. "
@@ -1322,7 +1322,7 @@ class AgentOrchestrator:
                         "function": {
                             "name": "git_workspace_operation",
                             "description": (
-                                "Perform real Git CLI operations on the persistent local Git repository associated with a saved workspace product. If the user requests a new or separate software project, first call create_workspace_product with its initial files, then pass the returned product_id here. Do not repurpose an unrelated existing product. "
+                                "Perform real Git CLI operations on the persistent local Git repository associated with a saved workspace product. For a new or separate software project, you may first call create_workspace_product. When starting directly with Git, omit product_id and provide product_name; this tool initializes a saved product automatically. Do not repurpose an unrelated existing product. "
                                 "Supported operations: init, status, branches, create_branch, switch_branch, add, unstage, commit, log, diff, show, tags, tag_create, stash, stash_list, stash_apply, merge, merge_abort, rebase, rebase_continue, rebase_abort, cherry_pick, cherry_pick_continue, cherry_pick_abort, revert, revert_continue, revert_abort. "
                                 "Within an explicitly requested software coding task, routine local init/feature-branch/stage-changed-files/commit operations are automatically permitted after checks pass. Respect explicit instructions not to branch, stage, or commit; do not stage all files by default. "
                                 "Advanced history operations (merge, rebase, cherry-pick, revert, stash, and tag creation) still require a direct explicit user request. "
