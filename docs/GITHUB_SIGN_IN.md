@@ -3,7 +3,7 @@
 AI Ecosystem can request GitHub authentication at the point an agent needs to list
 repositories, create a branch, publish a commit, or open a pull request. The agent
 creates a service notification in the workspace; choose **Sign in to GitHub** to
-authorize the app in GitHub, then retry the blocked task.
+authorize the app in GitHub, the original run resumes automatically from its saved checkpoint. Do not resubmit the task.
 
 ## Configure the OAuth app
 
