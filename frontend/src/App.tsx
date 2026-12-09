@@ -901,10 +901,10 @@ function App () {
                 />
               )}
               {tab === 'products' && (
-                <ProductsPage products={products} onRefresh={() => load(true)} />
+                <ProductsPage products={products} onRefresh={async () => { await load(true) }} />
               )}
               {tab === 'assets' && (
-                <AssetsPage assets={assets} onRefresh={() => load(true)} />
+                <AssetsPage assets={assets} onRefresh={async () => { await load(true) }} />
               )}
               {tab === 'workflow' && (
                 <WorkflowPage
