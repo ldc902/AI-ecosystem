@@ -109,6 +109,29 @@ def _bounded_github_page_size(value, default: int) -> int:
     return max(1, min(requested, MAX_GITHUB_PAGE_SIZE))
 
 
+LOCAL_ONLY_POWERSHELL_TOOL_NAMES = frozenset({
+    "create_or_update_workspace_product",
+    "list_workspace_products",
+    "read_workspace_product_file",
+    "run_workspace_powershell",
+})
+
+
+def _is_explicit_local_only_powershell_task(query: str) -> bool:
+    """Detect PowerShell work that explicitly rules out external services."""
+    task = " ".join(str(query or "").split())
+    excludes_external_services = bool(re.search(
+        r"\\b(?:do\\s+not|don't|never|without|no)\\b"
+        r"[\\w\\s,;:/.-]{0,120}"
+        r"\\b(?:external\\s+(?:services?|apis?|networks?)|"
+        r"third[- ]party\\s+(?:services?|apis?)|internet|"
+        r"network\\s+access|remote\\s+services?)\\b",
+        task,
+        re.IGNORECASE,
+    ))
+    return excludes_external_services and powershell_operation_matches_task(task)
+
+
 class ServiceAuthPause(Exception):
     """Signal that a run must pause until a required service is connected."""
 
@@ -2058,6 +2081,23 @@ class AgentOrchestrator:
                                 integration_name="GitHub remote repository operations",
                                 path=f"/repos/{public_repository}",
                             )
+
+                if _is_explicit_local_only_powershell_task(original_user_text):
+                    # Keep local-only automation requests away from remote discovery,
+                    # GitHub, public APIs, and connected-service tools. The isolated
+                    # PowerShell runner can only operate on a saved workspace product.
+                    available_tools = [
+                        definition
+                        for definition in available_tools
+                        if str(
+                            (definition.get("function") or {}).get("name") or ""
+                        ) in LOCAL_ONLY_POWERSHELL_TOOL_NAMES
+                    ]
+                    tool_lookup.clear()
+                    research_notes.append(
+                        "Restricted this explicitly local-only PowerShell task to "
+                        "workspace product operations and the isolated PowerShell sandbox."
+                    )
 
                 tool_call_count = int((resume_state or {}).get("tool_call_count", 0))
                 generated_image_count = int((resume_state or {}).get("generated_image_count", 0))
