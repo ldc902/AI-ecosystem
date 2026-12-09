@@ -142,7 +142,7 @@ def new_git_workspace_requested(query: str) -> bool:
     creation = (
         r"(?:create|initialize|initialise|init|start|set\s+up|setup|make|build)"
     )
-    git_artifact = r"(?:git\s+(?:repository|repo|project|product)|repository|repo)"
+    git_artifact = r"(?:git\s+(?:repository|repo|project|product)|repository|repo)\b"
     artifact_not_branch = r"\b(?!\s+(?:branches?|commits?|tags?)\b)"
     direct_creation = (
         r"\b" + creation + r"\s+"
@@ -152,7 +152,7 @@ def new_git_workspace_requested(query: str) -> bool:
     )
     explicit_new = (
         r"\b(?:brand[- ]new|new|fresh|separate|independent|standalone)\s+"
-        r"(?:git\s+)?(?:repository|repo|project|product)"
+        r"(?:git\s+)?(?:repository|repo|project|product)\b"
         + artifact_not_branch
     )
     negative_creation = (
