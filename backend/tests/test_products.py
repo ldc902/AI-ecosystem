@@ -449,7 +449,7 @@ def test_product_file_tree_allows_github_actions_id_token_permission_in_workflow
 
 def test_product_file_tree_still_rejects_hard_coded_id_token_values_outside_workflow_permissions():
     with pytest.raises(ValueError, match="embedded credential"):
-        validate_product_files({"src/config.yml": "id-token: hard-coded-token-value-123456\\n"})
+        validate_product_files({"src/config.yml": "id-token: hard-coded-token-value-123456\n"})
 
 def test_product_file_tree_rejects_private_key_material_in_a_source_file():
     content = (

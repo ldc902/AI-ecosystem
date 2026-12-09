@@ -113,6 +113,8 @@ def _is_github_actions_id_token_permission(path: str, key: str, raw_value: str) 
     normalized_key = re.sub(r"[_-]+", "-", str(key or "").casefold())
     normalized_value = str(raw_value or "").strip().strip(chr(34) + "'").casefold()
     return normalized_key == "id-token" and normalized_value in {"none", "read", "write"}
+
+
 def _embedded_secret_kind(content: str, path: str = "") -> str | None:
     """Return a safe description of a detected credential without echoing its value."""
     if not isinstance(content, str) or not content:
