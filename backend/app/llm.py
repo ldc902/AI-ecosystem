@@ -641,8 +641,12 @@ class LLMService:
                 completion_kwargs.update({
                     "tools": current_tools,
                     "tool_choice": "auto",
-                    "parallel_tool_calls": False,
                 })
+                # LiteLLM's Ollama adapter rejects parallel_tool_calls rather
+                # than ignoring it. Tool execution is sequential in the
+                # orchestrator, so omit this OpenAI-specific option for Ollama.
+                if provider.provider_type.lower() != "ollama":
+                    completion_kwargs["parallel_tool_calls"] = False
             if (
                 provider.provider_type.lower() == "groq"
                 and "openai/gpt-oss-" in agent.model.lower()
