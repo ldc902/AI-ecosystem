@@ -2554,7 +2554,7 @@ def test_paused_github_run_resumes_the_same_step_without_replaying_completed_age
         assert [call["agent_id"] for call in llm.calls].count("question-1") == 1
         assert [call["agent_id"] for call in llm.calls].count("agent-1") == 0
         assert commit_calls == ["expired-token", "fresh-token"]
-        # The original run performed one public pre-check; resumption must not repeat it.
+        # The original run performs an anonymous pre-check; resumption checks access with the saved credential.
         assert inspect_calls == ["ldc902/ai-business-ecosystem", "ldc902/ai-business-ecosystem"]
 
         await engine.dispose()
