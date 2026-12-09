@@ -131,6 +131,68 @@ def _is_explicit_local_only_powershell_task(query: str) -> bool:
     ))
     return excludes_external_services and powershell_operation_matches_task(task)
 
+def _explicit_workspace_product_list_call(
+    query: str,
+    available_tools: list[dict],
+) -> dict | None:
+    """Build a bounded direct call for an explicit, read-only product-list request.
+
+    Small local read-only calls should not depend on an LLM choosing to emit
+    structured tool syntax. This path is intentionally limited to the exact
+    built-in tool name and requires an unambiguous one-call instruction.
+    """
+    task = " ".join(str(query or "").split())
+    if not task:
+        return None
+    if re.search(
+        r"\b(?:do\s+not|don't|never|avoid)\s+(?:call|invoke)\s+"
+        r"`?list_workspace_products`?\b",
+        task,
+        re.IGNORECASE,
+    ):
+        return None
+    explicit_calls = re.findall(
+        r"\b(?:call|invoke)\s+`?list_workspace_products`?\b",
+        task,
+        re.IGNORECASE,
+    )
+    if len(explicit_calls) != 1 or not re.search(
+        r"\bexactly\s+once\b", task, re.IGNORECASE
+    ):
+        return None
+
+    available_names = {
+        str((item.get("function") or {}).get("name") or "")
+        for item in available_tools
+        if isinstance(item, dict)
+    }
+    if "list_workspace_products" not in available_names:
+        return None
+
+    limit_match = re.search(
+        r"\blimit\s*(?:=|:|of)?\s*(\d+)\b",
+        task,
+        re.IGNORECASE,
+    )
+    arguments = {}
+    if limit_match:
+        requested_limit = int(limit_match.group(1))
+        arguments["limit"] = max(1, min(requested_limit, 20))
+
+    return {
+        "id": "direct-workspace-products-list",
+        "name": "list_workspace_products",
+        "arguments": json.dumps(arguments),
+    }
+
+
+def _requests_exact_tool_result(query: str) -> bool:
+    return bool(re.search(
+        r"\breturn\s+(?:the\s+)?exact\s+result\b",
+        " ".join(str(query or "").split()),
+        re.IGNORECASE,
+    ))
+
 
 class ServiceAuthPause(Exception):
     """Signal that a run must pause until a required service is connected."""
@@ -2266,6 +2328,28 @@ class AgentOrchestrator:
                                 "The explicitly requested README test commit failed: "
                                 + error_message[:400]
                             )
+
+                direct_workspace_tool_call = None
+                direct_tool_result_as_final = False
+                direct_tool_result_content = None
+                if resume_state is None and not pending_tool_calls:
+                    direct_workspace_tool_call = _explicit_workspace_product_list_call(
+                        "\\n".join((actual_prompt, str(agent.user_question or ""))),
+                        available_tools,
+                    )
+                    direct_tool_result_as_final = (
+                        direct_workspace_tool_call is not None
+                        and _requests_exact_tool_result(
+                            "\\n".join((actual_prompt, str(agent.user_question or "")))
+                        )
+                    )
+                    if direct_workspace_tool_call is not None:
+                        pending_tool_calls = [direct_workspace_tool_call]
+                        pending_tool_calls_counted = 0
+                        research_notes.append(
+                            "Executed the explicitly requested read-only list_workspace_products "
+                            "call directly in the backend; no model tool-choice decision was needed."
+                        )
 
                 if not output and available_tools and callable(getattr(self.llm, "complete_with_tools", None)):
                     tool_mode_started = True
@@ -4558,11 +4642,22 @@ class AgentOrchestrator:
                                         tool_result_content[:5_900]
                                         + "\n...[tool result truncated for model context]"
                                     )
+                                if (
+                                    direct_workspace_tool_call is not None
+                                    and str(call.get("id") or "") == direct_workspace_tool_call["id"]
+                                ):
+                                    direct_tool_result_content = tool_result_content
                                 tool_history.append({
                                     "role": "tool",
                                     "tool_call_id": str(call.get("id") or ""),
                                     "content": tool_result_content,
                                 })
+                            if (
+                                direct_tool_result_as_final
+                                and direct_tool_result_content is not None
+                            ):
+                                output = direct_tool_result_content
+                                break
                             if tool_call_count >= 12:
                                 output = (
                                     "I reached the limit of 12 external tool calls for this agent step. "
