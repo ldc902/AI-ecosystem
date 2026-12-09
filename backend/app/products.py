@@ -12,7 +12,7 @@ MAX_PRODUCT_DESCRIPTION = 2_000
 
 
 def new_workspace_product_requested(query: str) -> bool:
-    """Identify explicit requests for a new, independent workspace product."""
+    """Identify requests to create a new, independent workspace product."""
     task = re.sub(r"[^a-z0-9-]+", " ", str(query or "").lower()).strip()
     if not task:
         return False
@@ -21,35 +21,34 @@ def new_workspace_product_requested(query: str) -> bool:
         r"web\s+apps?|applications?|apps?|mobile\s+apps?|games?|dashboards?|"
         r"apis?|scripts?|software|programs?|tools?|prototypes?)"
     )
-    pattern = (
+    explicit_pattern = (
         r"\b(?:brand-new|new|another|separate|independent|standalone)\s+"
         r"(?:(?:[a-z0-9-]+\s+){0,2})?"
         + product_type
         + r"\b(?!\s+(?:feature|functionality|component|module|screen|page|"
           r"route|endpoint|branch|version)\b)"
     )
-    if re.search(pattern, task):
+    if re.search(explicit_pattern, task):
         return True
 
     # A build/create request for a standalone software artifact is itself a new
     # product request unless the user clearly says to work in an existing one.
-    creation_action = r"\\b(?:create|make|build|develop|design|generate|produce|prototype|write)\\b"
+    creation_action = r"\b(?:create|make|build|develop|design|generate|produce|prototype|write)\b"
     existing_scope = (
-        r"\\b(?:existing|current|previous|saved|selected)\\s+"
-        r"(?:workspace\\s+)?(?:products?|projects?|websites?|web\\s+apps?|"
-        r"applications?|apps?|games?|dashboards?|apis?|scripts?|software|programs?|tools?)\\b"
+        r"\b(?:existing|current|previous|saved|selected)\s+"
+        r"(?:workspace\s+)?(?:products?|projects?|websites?|web\s+apps?|"
+        r"applications?|apps?|games?|dashboards?|apis?|scripts?|software|programs?|tools?)\b"
     )
     return bool(
         re.search(creation_action, task)
         and re.search(product_type, task)
         and not re.search(existing_scope, task)
         and not re.search(
-            r"\\b(?:don't|do not|never|avoid|without|must not|should not)\\b.{0,80}\\b"
-            r"(?:create|make|build|develop|design|generate|produce|prototype|write)\\b",
+            r"\b(?:don't|do not|never|avoid|without|must not|should not)\b.{0,80}\b"
+            r"(?:create|make|build|develop|design|generate|produce|prototype|write)\b",
             task,
         )
     )
-
 
 def workspace_product_write_matches_task(query: str) -> bool:
     """Authorize local workspace-product writes in direct and tool-assisted requests."""
