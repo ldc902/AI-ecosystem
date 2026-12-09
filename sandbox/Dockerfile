@@ -7,14 +7,16 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     TMPDIR=/tmp
 
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates curl git nodejs npm \
-    && . /etc/os-release \
-    && test "$ID" = "debian" \
-    && curl -fsSL "https://packages.microsoft.com/config/debian/$VERSION_ID/packages-microsoft-prod.deb" -o /tmp/packages-microsoft-prod.deb \
-    && dpkg -i /tmp/packages-microsoft-prod.deb \
-    && rm -f /tmp/packages-microsoft-prod.deb \
-    && apt-get update \
-    && apt-get install -y --no-install-recommends powershell \
+    && apt-get install -y --no-install-recommends ca-certificates curl git nodejs npm libicu76 libssl3t64 libgssapi-krb5-2 \
+    && curl -fsSL https://github.com/PowerShell/PowerShell/releases/download/v7.7.0/powershell-7.7.0-linux-x64.tar.gz -o /tmp/powershell.tar.gz \
+    && echo "C89D9C682D2C403DFE726F3DF948E359675235A5BD6FAB535776DE69729CA0CB  /tmp/powershell.tar.gz" | sha256sum -c - \
+    && mkdir -p /opt/microsoft/powershell/7 \
+    && tar -xzf /tmp/powershell.tar.gz -C /opt/microsoft/powershell/7 \
+    && chmod +x /opt/microsoft/powershell/7/pwsh \
+    && ln -sf /opt/microsoft/powershell/7/pwsh /usr/bin/pwsh \
+    && mkdir -p /tmp/home \
+    && test "$(pwsh -NoLogo -NoProfile -NonInteractive -Command '$PSVersionTable.PSVersion.ToString()')" = "7.7.0" \
+    && rm -f /tmp/powershell.tar.gz \
     && rm -rf /var/lib/apt/lists/* \
     && python -m pip install --no-cache-dir pytest \
     && adduser --disabled-password --gecos "" --uid 10001 sandbox \
