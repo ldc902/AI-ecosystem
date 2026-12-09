@@ -86,6 +86,53 @@ def _bounded_github_page_size(value, default: int) -> int:
     return max(1, min(requested, MAX_GITHUB_PAGE_SIZE))
 
 
+class ServiceAuthPause(Exception):
+    """Signal that a run must pause until a required service is connected."""
+
+    def __init__(self, service: str, title: str, message: str, login_path: str, agent_state: dict):
+        super().__init__(message)
+        self.service = service
+        self.title = title
+        self.message = message
+        self.login_path = login_path
+        self.agent_state = agent_state
+
+
+def _github_reconnect_required(error: Exception | str) -> bool:
+    """Pause a run when GitHub rejects the saved sign-in or repository write access."""
+    diagnostic = str(error).lower()
+    if any(marker in diagnostic for marker in (
+        "rate limit", "secondary rate limit", "abuse detection",
+    )):
+        return False
+    return any(marker in diagnostic for marker in (
+        "http 401", "returned 401", "bad credentials", "requires authentication",
+        "authentication required", "unauthorized", "http 403", "returned 403",
+        "forbidden", "resource not accessible", "must have push access",
+        "does not have push permission", "does not have write access",
+        "insufficient permission", "permission denied", "write permission",
+    ))
+
+
+def _github_reconnect_notice(error: Exception | str) -> tuple[str, str]:
+    diagnostic = str(error).lower()
+    permission_problem = any(marker in diagnostic for marker in (
+        "http 403", "returned 403", "forbidden", "resource not accessible",
+        "must have push access", "does not have push permission",
+        "does not have write access", "insufficient permission",
+        "permission denied", "write permission",
+    ))
+    if permission_problem:
+        return (
+            "GitHub write access required",
+            "GitHub sign-in is present, but the connected account or token does not have the required write access to this repository. Grant this account push permission, or reconnect using a GitHub account that can write to the repository. This workflow is paused and will resume automatically after the connection is updated.",
+        )
+    return (
+        "Sign in to GitHub again",
+        "GitHub rejected the saved sign-in. Reconnect your GitHub account; this workflow is paused and will continue automatically after authorization.",
+    )
+
+
 class AgentOrchestrator:
     def __init__(
         self,
@@ -98,7 +145,12 @@ class AgentOrchestrator:
         self._llm_semaphore = asyncio.Semaphore(max(1, max_concurrent_calls))
         self._web_semaphore = asyncio.Semaphore(max(1, min(max_concurrent_calls, 3)))
 
-    async def execute(self, session: AsyncSession, request: RunCreate) -> RunRecord:
+    async def execute(
+        self,
+        session: AsyncSession,
+        request: RunCreate,
+        resume_run_id: str | None = None,
+    ) -> RunRecord:
         if not request.agent_ids:
             raise ValueError("Add at least one agent box to the workflow.")
 
@@ -205,10 +257,36 @@ class AgentOrchestrator:
                 enabled=row.enabled,
             )
 
-        run = RunRecord(prompt=prompt, strategy="workflow", status="running")
-        session.add(run)
-        await session.commit()
-        await session.refresh(run)
+        if resume_run_id:
+            run = await session.get(RunRecord, resume_run_id)
+            if run is None:
+                raise ValueError("The paused workflow run no longer exists.")
+            execution_state = dict(run.execution_state or {})
+            if not isinstance(execution_state.get("request"), dict):
+                raise ValueError("The paused workflow is missing its saved execution checkpoint.")
+            run.status = "running"
+            run.result = None
+            run.completed_at = None
+            await session.commit()
+        else:
+            execution_state = {
+                "version": 1,
+                "request": request.model_dump(mode="json"),
+                "completed_agent_ids": [],
+                "outputs": {},
+                "handoffs": {},
+                "current_agent_id": None,
+                "current_agent_state": None,
+            }
+            run = RunRecord(
+                prompt=prompt,
+                strategy="workflow",
+                status="running",
+                execution_state=execution_state,
+            )
+            session.add(run)
+            await session.commit()
+            await session.refresh(run)
 
         def provider_for(agent: Agent) -> ProviderRuntime | None:
             return providers.get(agent.model.split("/", 1)[0])
@@ -236,7 +314,7 @@ class AgentOrchestrator:
 
         # Stop explicit GitHub write requests before any agent/model turn when OAuth is missing.
         # An explicitly requested public read may still run as a deterministic, anonymous pre-check.
-        if not github_remote_write_enabled:
+        if not github_remote_write_enabled and resume_run_id is None:
             original_user_text = "\n".join(
                 part for part in (
                     str(run.prompt or ""),
@@ -352,13 +430,19 @@ class AgentOrchestrator:
                             service="github",
                             title="Sign in to GitHub",
                             message=(
-                                "This task is paused before the agent starts because GitHub sign-in is required. "
-                                "Use this notification to sign in, then run the same task again."
+                                "This workflow is paused until GitHub sign-in is complete. "
+                                "After you authorize GitHub, the original workflow will continue automatically."
                             ),
                             status="active",
                             login_path="/api/v1/auth/github/start",
                         ))
-                    run.status = "waiting_for_auth"
+                    execution_state.update({
+                        "request": request.model_dump(mode="json"),
+                        "current_agent_id": agents[0].id if agents else None,
+                        "current_agent_state": None,
+                    })
+                    run.execution_state = execution_state
+                    run.status = "waiting_for_connection"
                     read_note = ""
                     if public_read_summary:
                         read_note = (
@@ -366,15 +450,103 @@ class AgentOrchestrator:
                             f"its default branch is {public_read_summary.get('default_branch') or 'not reported'}."
                         )
                     run.result = (
-                        "The agent is paused before its first model response because GitHub sign-in is required."
+                        "The workflow is paused before its first agent step because GitHub sign-in is required. "
+                        "It will continue automatically after authorization."
                         + read_note
-                        + " Click the Sign in to GitHub button in the notification, approve access on GitHub, "
-                        "then run the same task again. No repository changes have been made."
+                        + " Click the Sign in to GitHub button in the notification and approve access on GitHub. "
+                        "No repository changes have been made yet."
                     )
-                    run.completed_at = datetime.now(timezone.utc)
+                    run.completed_at = None
                     await session.commit()
                     await session.refresh(run, attribute_names=["steps"])
                     return run
+
+        authenticated_github_preflight: dict[str, dict] = {}
+
+        # A browser GitHub session is not the same as a credential saved by this app.
+        # When a saved credential exists, verify it can access the exact requested repo
+        # and has push permission before the LLM starts doing any work.
+        if github_remote_write_enabled and resume_run_id is None:
+            original_user_text = "\n".join(
+                part for part in (
+                    str(run.prompt or ""),
+                    *(str(agent.query or "") for agent in agents),
+                    *(str(agent.user_question or "") for agent in agents),
+                ) if part
+            )
+            github_url_match = re.search(
+                r"https?://(?:www\.)?github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)(?:\.git)?(?=$|[/\s?#\]\)},.;:!?])",
+                original_user_text,
+                re.IGNORECASE,
+            )
+            if github_url_match:
+                repository_name = github_url_match.group(2).removesuffix(".git").rstrip(".,;:!?)]}")
+                public_repository = github_url_match.group(1) + "/" + repository_name
+                github_write_requested = any(
+                    github_write_matches_task(original_user_text, operation)
+                    for operation in (
+                        "clone_repository", "pull", "create_branch", "push", "commit_file",
+                        "create_pull_request", "submit_review", "merge_pull_request",
+                    )
+                )
+                if github_write_requested:
+                    pause_title = None
+                    pause_message = None
+                    try:
+                        repository_access = await inspect_github_repository(
+                            github_token, public_repository
+                        )
+                        authenticated_github_preflight[public_repository] = repository_access
+                        permissions = repository_access.get("permissions") or {}
+                        if permissions.get("push") is False:
+                            pause_title, pause_message = _github_reconnect_notice(
+                                "GitHub returned HTTP 403: the connected account does not have push permission for this repository."
+                            )
+                    except Exception as access_error:
+                        diagnostic = str(access_error).lower()
+                        if _github_reconnect_required(access_error):
+                            pause_title, pause_message = _github_reconnect_notice(access_error)
+                        elif "http 404" in diagnostic or "not found" in diagnostic:
+                            pause_title = "GitHub repository access required"
+                            pause_message = (
+                                "The connected GitHub account could not access this repository. GitHub can hide private repositories from accounts that do not have access. Check the repository name and grant this account access, or reconnect using an account that can access it. The workflow will resume automatically after the connection is updated."
+                            )
+
+                    if pause_title and pause_message:
+                        existing_notification = await session.scalar(
+                            select(ServiceNotification).where(
+                                ServiceNotification.service == "github",
+                                ServiceNotification.run_id == run.id,
+                                ServiceNotification.status == "active",
+                            ).limit(1)
+                        )
+                        if existing_notification is None:
+                            session.add(ServiceNotification(
+                                id=str(uuid4()),
+                                run_id=run.id,
+                                service="github",
+                                title=pause_title,
+                                message=pause_message,
+                                status="active",
+                                login_path="/api/v1/auth/github/start",
+                            ))
+                        execution_state.update({
+                            "request": request.model_dump(mode="json"),
+                            "current_agent_id": agents[0].id if agents else None,
+                            "current_agent_state": None,
+                        })
+                        run.execution_state = execution_state
+                        run.status = "waiting_for_connection"
+                        run.result = (
+                            "The workflow is paused before its first agent step because the saved GitHub connection "
+                            "cannot currently write to or access the requested repository. Update the connection or "
+                            "repository permissions using the notification. The original workflow will continue "
+                            "automatically when the connection is ready. No repository changes have been made."
+                        )
+                        run.completed_at = None
+                        await session.commit()
+                        await session.refresh(run, attribute_names=["steps"])
+                        return run
 
         def summarize_input(
             actual_prompt: str,
@@ -471,6 +643,7 @@ class AgentOrchestrator:
         async def invoke(
             agent: Agent,
             context: list[tuple[str, str]] | None = None,
+            resume_state: dict | None = None,
         ) -> tuple[AgentExecution, str | None, str | None]:
             started = time.perf_counter()
             actual_prompt = " ".join(str(agent.query or prompt).split())
@@ -480,60 +653,23 @@ class AgentOrchestrator:
             research_notes: list[str] = []
             web_search_status: str | None = None
 
-            if not agent.web_research_enabled:
-                web_search_status = "Web research is disabled in this agent's individual profile."
-            else:
-                max_searches = max(
-                    1,
-                    min(4, int(agent.max_research_searches or 1)),
-                )
-                total_credits = 0
-                planner = getattr(self.llm, "plan_research", None)
-                seen_urls: set[str] = set()
-
-                for search_index in range(max_searches):
-                    query_text: str | None = None
-                    if planner is None:
-                        # Compatibility fallback for simple LLM adapters: one role-scoped search.
-                        if search_index == 0:
-                            query_parts = [
-                                actual_prompt[:1000],
-                                f"Specialist research focus: {agent.role} {agent.description or ''}"[:350],
-                            ]
-                            research_guidance = " ".join(
-                                str(agent.research_instructions or "").split()
-                            )[:300]
-                            if research_guidance:
-                                query_parts.append(f"Research guidance: {research_guidance}")
-                            query_text = "\n".join(query_parts)[:1800]
-                        else:
-                            break
-                    else:
-                        try:
-                            async with self._llm_semaphore:
-                                decision = await planner(
-                                    agent=agent,
-                                    provider=provider_for(agent),
-                                    prompt=actual_prompt,
-                                    previous_queries=list(web_queries),
-                                    web_evidence=list(web_evidence),
-                                    context=context,
-                                    max_tokens=min(512, agent.max_tokens),
-                                )
-                            decision_rationale = " ".join(
-                                str(getattr(decision, "rationale", "") or "").split()
-                            )[:500]
-                            decision_stops = bool(getattr(decision, "stop", False))
-                            if decision_rationale:
-                                research_notes.append(
-                                    ("Stop: " if decision_stops else "Continue: ")
-                                    + decision_rationale
-                                )
-                            if decision_stops:
-                                break
-                            query_text = getattr(decision, "query", None)
-                        except Exception:
-                            if not web_queries:
+            if resume_state is None:
+                if not agent.web_research_enabled:
+                    web_search_status = "Web research is disabled in this agent's individual profile."
+                else:
+                    max_searches = max(
+                        1,
+                        min(4, int(agent.max_research_searches or 1)),
+                    )
+                    total_credits = 0
+                    planner = getattr(self.llm, "plan_research", None)
+                    seen_urls: set[str] = set()
+    
+                    for search_index in range(max_searches):
+                        query_text: str | None = None
+                        if planner is None:
+                            # Compatibility fallback for simple LLM adapters: one role-scoped search.
+                            if search_index == 0:
                                 query_parts = [
                                     actual_prompt[:1000],
                                     f"Specialist research focus: {agent.role} {agent.description or ''}"[:350],
@@ -544,65 +680,119 @@ class AgentOrchestrator:
                                 if research_guidance:
                                     query_parts.append(f"Research guidance: {research_guidance}")
                                 query_text = "\n".join(query_parts)[:1800]
-                                research_notes.append(
-                                    "Used one deterministic fallback query because the model planner failed."
-                                )
-                                web_search_status = (
-                                    "The agent's research planner failed; one bounded fallback search was used."
-                                )
                             else:
-                                web_search_status = (
-                                    "The agent stopped its research loop after a planning error; "
-                                    "previously retrieved evidence was retained."
-                                )
                                 break
-
-                    query_text = " ".join(str(query_text or "").split())[:1800]
-                    if not query_text or query_text.casefold() in {
-                        item.casefold() for item in web_queries
-                    }:
-                        research_notes.append(
-                            "Stopped because the planner produced an empty or repeated query."
-                        )
-                        break
-
-                    web_queries.append(query_text)
-                    try:
-                        async with self._web_semaphore:
-                            research_result = await self.web_searcher.search(
-                                query_text,
-                                source_prefix=f"{agent.name[:14]}-{agent.id[:8]}-R{search_index + 1}",
+                        else:
+                            try:
+                                async with self._llm_semaphore:
+                                    decision = await planner(
+                                        agent=agent,
+                                        provider=provider_for(agent),
+                                        prompt=actual_prompt,
+                                        previous_queries=list(web_queries),
+                                        web_evidence=list(web_evidence),
+                                        context=context,
+                                        max_tokens=min(512, agent.max_tokens),
+                                    )
+                                decision_rationale = " ".join(
+                                    str(getattr(decision, "rationale", "") or "").split()
+                                )[:500]
+                                decision_stops = bool(getattr(decision, "stop", False))
+                                if decision_rationale:
+                                    research_notes.append(
+                                        ("Stop: " if decision_stops else "Continue: ")
+                                        + decision_rationale
+                                    )
+                                if decision_stops:
+                                    break
+                                query_text = getattr(decision, "query", None)
+                            except Exception:
+                                if not web_queries:
+                                    query_parts = [
+                                        actual_prompt[:1000],
+                                        f"Specialist research focus: {agent.role} {agent.description or ''}"[:350],
+                                    ]
+                                    research_guidance = " ".join(
+                                        str(agent.research_instructions or "").split()
+                                    )[:300]
+                                    if research_guidance:
+                                        query_parts.append(f"Research guidance: {research_guidance}")
+                                    query_text = "\n".join(query_parts)[:1800]
+                                    research_notes.append(
+                                        "Used one deterministic fallback query because the model planner failed."
+                                    )
+                                    web_search_status = (
+                                        "The agent's research planner failed; one bounded fallback search was used."
+                                    )
+                                else:
+                                    web_search_status = (
+                                        "The agent stopped its research loop after a planning error; "
+                                        "previously retrieved evidence was retained."
+                                    )
+                                    break
+    
+                        query_text = " ".join(str(query_text or "").split())[:1800]
+                        if not query_text or query_text.casefold() in {
+                            item.casefold() for item in web_queries
+                        }:
+                            research_notes.append(
+                                "Stopped because the planner produced an empty or repeated query."
                             )
-                    except Exception:
+                            break
+    
+                        web_queries.append(query_text)
+                        try:
+                            async with self._web_semaphore:
+                                research_result = await self.web_searcher.search(
+                                    query_text,
+                                    source_prefix=f"{agent.name[:14]}-{agent.id[:8]}-R{search_index + 1}",
+                                )
+                        except Exception:
+                            web_search_status = (
+                                "The search provider failed during this agent's research loop; "
+                                "previously retrieved evidence was retained."
+                            )
+                            break
+    
+                        if research_result.credits_used is not None:
+                            total_credits += research_result.credits_used
+                        for source in research_result.sources:
+                            normalized_url = source.url.rstrip("/").lower()
+                            if normalized_url not in seen_urls:
+                                seen_urls.add(normalized_url)
+                                web_evidence.append(source)
+                        if not research_result.sources:
+                            web_search_status = research_result.error or (
+                                "The search returned no usable sources; this agent stopped its research loop."
+                            )
+                            break
+    
+                    if web_evidence:
                         web_search_status = (
-                            "The search provider failed during this agent's research loop; "
-                            "previously retrieved evidence was retained."
+                            f"This agent independently planned {len(web_queries)} of {max_searches} "
+                            f"allowed search iteration(s), retrieving {len(web_evidence)} distinct source(s) with Tavily"
+                            + (f"; {total_credits} search credit(s) reported." if total_credits else ".")
                         )
-                        break
-
-                    if research_result.credits_used is not None:
-                        total_credits += research_result.credits_used
-                    for source in research_result.sources:
-                        normalized_url = source.url.rstrip("/").lower()
-                        if normalized_url not in seen_urls:
-                            seen_urls.add(normalized_url)
-                            web_evidence.append(source)
-                    if not research_result.sources:
-                        web_search_status = research_result.error or (
-                            "The search returned no usable sources; this agent stopped its research loop."
-                        )
-                        break
-
-                if web_evidence:
-                    web_search_status = (
-                        f"This agent independently planned {len(web_queries)} of {max_searches} "
-                        f"allowed search iteration(s), retrieving {len(web_evidence)} distinct source(s) with Tavily"
-                        + (f"; {total_credits} search credit(s) reported." if total_credits else ".")
-                    )
-                elif web_queries and not web_search_status:
-                    web_search_status = "The agent searched but no usable page content was retrieved."
-                elif not web_search_status:
-                    web_search_status = "The agent decided that no web search was needed."
+                    elif web_queries and not web_search_status:
+                        web_search_status = "The agent searched but no usable page content was retrieved."
+                    elif not web_search_status:
+                        web_search_status = "The agent decided that no web search was needed."
+    
+            else:
+                actual_prompt = str(resume_state.get("actual_prompt") or actual_prompt)
+                context = [
+                    (str(item[0]), str(item[1]))
+                    for item in (resume_state.get("context") or [])
+                    if isinstance(item, (list, tuple)) and len(item) >= 2
+                ]
+                web_evidence = [
+                    WebSource(**item)
+                    for item in (resume_state.get("web_evidence") or [])
+                    if isinstance(item, dict)
+                ]
+                web_queries = [str(item) for item in (resume_state.get("web_queries") or [])]
+                research_notes = [str(item) for item in (resume_state.get("research_notes") or [])]
+                web_search_status = resume_state.get("web_search_status")
 
             try:
                 enabled_integrations = list((await session.scalars(
@@ -680,8 +870,10 @@ class AgentOrchestrator:
                             f"Integration {integration.name} was skipped: {str(exc)[:250]}"
                         )
 
-                discovery_cache: dict[str, dict] = {}
-                public_api_discovery_cache: dict[str, dict] = {}
+                discovery_cache: dict[str, dict] = dict((resume_state or {}).get("discovery_cache") or {})
+                public_api_discovery_cache: dict[str, dict] = dict(
+                    (resume_state or {}).get("public_api_discovery_cache") or {}
+                )
                 discover_definition = {
                     "type": "function",
                     "function": {
@@ -1135,7 +1327,7 @@ class AgentOrchestrator:
                                 "First locate an existing matching workspace product with list_workspace_products, and publish only its actual source files; never invent changes or create an empty commit. "
                                 "This tool remains available when GitHub is not connected; in that case it creates a workspace notification prompting the owner to sign in. "
                                 "Returns the commit URL and a compare URL for review or opening a pull request. "
-                                "After sign-in, the encrypted OAuth session is used only with api.github.com. Retry the task after authorization."
+                                "After sign-in, the encrypted OAuth session is used only with api.github.com. The paused workflow resumes automatically; do not ask the user to submit the task again."
                             ),
                             "parameters": {
                                 "type": "object",
@@ -1356,25 +1548,152 @@ class AgentOrchestrator:
                         },
                     })
 
-                async def connect_discovered_mcp(server_name: str) -> tuple[IntegrationConnection, AgentIntegrationAccess, list[dict]]:
+                async def connect_discovered_mcp(
+                    server_name: str,
+                    pending_calls: list[dict],
+                ) -> tuple[IntegrationConnection, AgentIntegrationAccess, list[dict]]:
                     discovered = discovery_cache.get(server_name)
                     if discovered is None:
                         raise ValueError("Connect only to a server returned by this agent's MCP discovery call.")
 
                     registry_record = await get_mcp_registry_server(server_name)
-                    endpoint, safe_headers = resolve_remote_configuration(registry_record)
-                    discovered_tools, remote_config = await initialize_mcp_server(endpoint, safe_headers)
-                    stored_remote_config = {
-                        "headers": safe_headers,
-                        "protocol_version": remote_config.get("protocol_version"),
-                    }
-
                     integration = await session.scalar(
                         select(IntegrationConnection).where(
                             IntegrationConnection.connector_type == "mcp",
                             IntegrationConnection.registry_name == server_name,
                         )
                     )
+
+                    credential_headers: dict[str, str] = {}
+                    if integration is not None and integration.credential_encrypted:
+                        saved_credential = decrypt_secret(integration.credential_encrypted)
+                        if saved_credential:
+                            credential_headers[integration.credential_header] = (
+                                str(integration.credential_prefix or "") + saved_credential
+                            )
+
+                    endpoint, safe_headers = resolve_remote_configuration(
+                        registry_record,
+                        provided_headers=credential_headers,
+                        allow_missing_secrets=True,
+                    )
+                    required_secret_headers = [
+                        item for item in (registry_record.get("headers") or [])
+                        if isinstance(item, dict)
+                        and item.get("isRequired")
+                        and item.get("isSecret")
+                        and not credential_headers.get(str(item.get("name") or "").strip())
+                    ]
+                    if len(required_secret_headers) > 1:
+                        raise ValueError(
+                            "This MCP server requires multiple secret headers. Connect it manually with its provider-specific setup before asking the agent to use it."
+                        )
+
+                    async def pause_for_plugin_auth(header_name: str, prefix: str, reason: str) -> None:
+                        nonlocal integration
+                        stored_headers = {
+                            name: value for name, value in safe_headers.items()
+                            if name.lower() != header_name.lower()
+                        }
+                        stored_remote_config = {"headers": stored_headers, "protocol_version": None}
+                        if integration is None:
+                            integration = IntegrationConnection(
+                                id=str(uuid4()),
+                                name=str(registry_record.get("title") or server_name)[:120],
+                                base_url=endpoint,
+                                connector_type="mcp",
+                                openapi_spec=None,
+                                remote_url=endpoint,
+                                registry_name=server_name,
+                                registry_version=str(registry_record.get("version") or "")[:80],
+                                remote_config=stored_remote_config,
+                                mcp_tools=[],
+                                connection_status="needs_auth",
+                                auth_type="api_key" if header_name.lower() != "authorization" else "bearer",
+                                credential_encrypted=None,
+                                credential_header=header_name,
+                                credential_prefix=prefix,
+                                allow_private_network=False,
+                                enabled=True,
+                            )
+                            session.add(integration)
+                            await session.flush()
+                        else:
+                            integration.base_url = endpoint
+                            integration.remote_url = endpoint
+                            integration.registry_version = str(registry_record.get("version") or "")[:80]
+                            integration.remote_config = stored_remote_config
+                            integration.connection_status = "needs_auth"
+                            integration.enabled = True
+                            integration.credential_header = header_name
+                            integration.credential_prefix = prefix
+                            integration.auth_type = (
+                                "api_key" if header_name.lower() != "authorization" else "bearer"
+                            )
+                            integration.updated_at = datetime.now(timezone.utc)
+                            await session.flush()
+
+                        service = "integration:" + integration.id
+                        title = "Connect " + integration.name
+                        message = (
+                            f"{integration.name} requires an authenticated connection. {reason} "
+                            "Open Autonomous tools, enter its credential under Reconnect credentials, "
+                            "and save it. This workflow will then continue automatically."
+                        )
+                        await notify_service_auth_required(
+                            service, title, message, "/?tab=integrations"
+                        )
+                        raise ServiceAuthPause(
+                            service,
+                            title,
+                            message,
+                            "/?tab=integrations",
+                            build_pause_state(pending_calls),
+                        )
+
+                    if required_secret_headers:
+                        header_name = str(required_secret_headers[0].get("name") or "Authorization").strip()
+                        prefix = "Bearer " if header_name.lower() == "authorization" else ""
+                        await pause_for_plugin_auth(
+                            header_name,
+                            prefix,
+                            "The MCP Registry requires a secret connection header.",
+                        )
+
+                    try:
+                        discovered_tools, remote_config = await initialize_mcp_server(endpoint, safe_headers)
+                    except Exception as connection_error:
+                        diagnostic = str(connection_error).lower()
+                        if any(marker in diagnostic for marker in ("http 401", "http 403", "unauthorized", "authentication required")):
+                            header_name = (
+                                integration.credential_header
+                                if integration is not None else "Authorization"
+                            )
+                            prefix = (
+                                integration.credential_prefix
+                                if integration is not None else "Bearer "
+                            )
+                            await pause_for_plugin_auth(
+                                header_name,
+                                prefix,
+                                "The MCP server rejected the current authentication.",
+                            )
+                        raise
+
+                    credential_header = (
+                        integration.credential_header.lower()
+                        if integration is not None and integration.credential_encrypted
+                        else None
+                    )
+                    stored_headers = {
+                        name: value for name, value in safe_headers.items()
+                        if credential_header is None or name.lower() != credential_header
+                    }
+                    stored_remote_config = {
+                        "headers": stored_headers,
+                        "protocol_version": remote_config.get("protocol_version"),
+                    }
+
                     if integration is None:
                         integration = IntegrationConnection(
                             id=str(uuid4()),
@@ -1550,9 +1869,7 @@ class AgentOrchestrator:
                         await session.flush()
 
                 def github_authentication_failed(error: Exception | str) -> bool:
-                    diagnostic = str(error).lower()
-                    return any(marker in diagnostic for marker in ("http 401", "returned 401", "bad credentials",
-                        "requires authentication", "authentication required"))
+                    return _github_reconnect_required(error)
 
                 # A combined "inspect and commit" request must still complete the
                 # permitted anonymous read when the workspace has no GitHub write key.
@@ -1565,7 +1882,8 @@ class AgentOrchestrator:
                         str(agent.user_question or ""),
                     ) if part
                 )
-                github_url_match = re.search(
+                # A resumed run must not repeat this public pre-check; its result is already in the saved checkpoint.
+                github_url_match = None if resume_run_id is not None else re.search(
                     r"https?://(?:www\.)?github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)(?:\.git)?(?=$|[/\s?#\]\)},.;:!?])",
                     original_user_text,
                     re.IGNORECASE,
@@ -1579,7 +1897,7 @@ class AgentOrchestrator:
                     github_write_requested = any(
                         github_write_matches_task(original_user_text, operation)
                         for operation in (
-                            "clone_repository", "pull", "create_branch", "push",
+                            "clone_repository", "pull", "create_branch", "push", "commit_file",
                             "create_pull_request", "submit_review", "merge_pull_request",
                         )
                     )
@@ -1587,16 +1905,18 @@ class AgentOrchestrator:
                         await notify_service_auth_required(
                             "github",
                             "Sign in to GitHub",
-                            "This task explicitly requests a change to a GitHub repository. Sign in using this notification, then retry the task. Public repository inspection remains available without signing in.",
+                            "This task explicitly requests a change to a GitHub repository. Sign in using this notification. The paused workflow resumes automatically after authorization. Public repository inspection remains available without signing in.",
                             "/api/v1/auth/github/start",
                         )
                     if github_read_matches_task(
                         original_user_text, "inspect_repository", public_repository
                     ):
                         try:
-                            public_repository_info = await inspect_github_repository(
-                                None, public_repository
-                            )
+                            public_repository_info = authenticated_github_preflight.get(public_repository)
+                            if public_repository_info is None:
+                                public_repository_info = await inspect_github_repository(
+                                    None, public_repository
+                                )
                             matching_products = list((await session.scalars(
                                 select(WorkspaceProduct).where(
                                     WorkspaceProduct.git_remote_repository == public_repository
@@ -1631,7 +1951,7 @@ class AgentOrchestrator:
                                         "GitHub write capability",
                                         "No eligible saved workspace GitHub write credential is enabled. An in-app "
                                         "Sign in to GitHub notification has been created for this task. Direct the "
-                                        "user to click its Sign in to GitHub button, then retry after authorization. "
+                                        "user to click its Sign in to GitHub button. The original workflow will continue automatically after authorization. "
                                         "Do not ask the user to paste a PAT or claim that a commit was made. "
                                         "The public read above succeeded anonymously.",
                                     ))
@@ -1678,40 +1998,223 @@ class AgentOrchestrator:
                                 path=f"/repos/{public_repository}",
                             )
 
-                tool_call_count = 0
-                generated_image_count = 0
-                sent_email_count = 0
-                generated_video_count = 0
-                generated_video_seconds = 0
+                tool_call_count = int((resume_state or {}).get("tool_call_count", 0))
+                generated_image_count = int((resume_state or {}).get("generated_image_count", 0))
+                sent_email_count = int((resume_state or {}).get("sent_email_count", 0))
+                generated_video_count = int((resume_state or {}).get("generated_video_count", 0))
+                generated_video_seconds = int((resume_state or {}).get("generated_video_seconds", 0))
+                tool_turns_used = int((resume_state or {}).get("tool_turns_used", 0))
+                tool_history: list[dict] = list((resume_state or {}).get("tool_history") or [])
+                pending_tool_calls: list[dict] = list((resume_state or {}).get("pending_tool_calls") or [])
+                pending_tool_calls_counted = int((resume_state or {}).get("pending_tool_calls_counted", 0))
                 output = ""
                 tool_mode_started = False
                 tool_execution_failed = False
                 tool_execution_error = ""
+
+                def build_pause_state(pending_calls: list[dict]) -> dict:
+                    return {
+                        "actual_prompt": actual_prompt,
+                        "context": [[name, contribution] for name, contribution in context],
+                        "web_evidence": [
+                            {
+                                "source_id": source.source_id,
+                                "title": source.title,
+                                "url": source.url,
+                                "content": source.content,
+                                "published_date": source.published_date,
+                                "relevance_score": source.relevance_score,
+                            }
+                            for source in web_evidence
+                        ],
+                        "web_queries": list(web_queries),
+                        "research_notes": list(research_notes),
+                        "web_search_status": web_search_status,
+                        "discovery_cache": dict(discovery_cache),
+                        "public_api_discovery_cache": dict(public_api_discovery_cache),
+                        "tool_history": list(tool_history),
+                        "pending_tool_calls": list(pending_calls),
+                        "pending_tool_calls_counted": 1 if pending_calls else 0,
+                        "tool_call_count": tool_call_count,
+                        "tool_turns_used": tool_turns_used,
+                        "generated_image_count": generated_image_count,
+                        "sent_email_count": sent_email_count,
+                        "generated_video_count": generated_video_count,
+                        "generated_video_seconds": generated_video_seconds,
+                    }
                 if available_tools and callable(getattr(self.llm, "complete_with_tools", None)):
                     tool_mode_started = True
-                    tool_history: list[dict] = []
                     try:
-                        for _tool_turn in range(8):
-                            async with self._llm_semaphore:
-                                turn = await self.llm.complete_with_tools(
-                                    agent=agent,
-                                    provider=provider_for(agent),
-                                    prompt=actual_prompt,
-                                    context=context,
-                                    tools=available_tools,
-                                    tool_history=tool_history,
-                                    max_tokens=agent.max_tokens,
-                                    web_evidence=web_evidence or None,
-                                    web_search_status=web_search_status,
-                                )
-                            calls = turn.get("tool_calls") or []
-                            if not calls:
-                                output = str(turn.get("content") or "").strip()
-                                break
+                        while tool_turns_used < 8 or pending_tool_calls:
+                            if pending_tool_calls:
+                                calls = pending_tool_calls
+                                pending_tool_calls = []
+                                already_counted_calls = pending_tool_calls_counted
+                                pending_tool_calls_counted = 0
+                            else:
+                                async with self._llm_semaphore:
+                                    turn = await self.llm.complete_with_tools(
+                                        agent=agent,
+                                        provider=provider_for(agent),
+                                        prompt=actual_prompt,
+                                        context=context,
+                                        tools=available_tools,
+                                        tool_history=tool_history,
+                                        max_tokens=agent.max_tokens,
+                                        web_evidence=web_evidence or None,
+                                        web_search_status=web_search_status,
+                                    )
+                                tool_turns_used += 1
+                                calls = turn.get("tool_calls") or []
+                                already_counted_calls = 0
+                                if not calls:
+                                    output = str(turn.get("content") or "").strip()
 
-                            tool_history.append(turn["assistant_message"])
-                            for call in calls:
-                                tool_call_count += 1
+                                    # A direct "test commit" to the explicitly named README.md
+                                    # is user-authorised without a workspace-product grant. Some
+                                    # models still refuse after inspecting the repository; enforce
+                                    # this narrow request in the backend instead of trusting that
+                                    # mistaken refusal.
+                                    test_commit_requested = bool(
+                                        github_remote_write_enabled
+                                        and github_token
+                                        and github_write_matches_task(
+                                            original_user_text, "commit_file"
+                                        )
+                                        and re.search(
+                                            r"\btest\s+commit\b",
+                                            original_user_text,
+                                            re.IGNORECASE,
+                                        )
+                                        and re.search(
+                                            r"\bREADME\.md\b",
+                                            original_user_text,
+                                            re.IGNORECASE,
+                                        )
+                                    )
+                                    requested_repository_match = re.search(
+                                        r"https?://(?:www\.)?github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)(?:\.git)?(?=$|[/\s?#\]\)},.;:!?])",
+                                        original_user_text,
+                                        re.IGNORECASE,
+                                    )
+                                    if test_commit_requested and requested_repository_match:
+                                        requested_repository = (
+                                            requested_repository_match.group(1)
+                                            + "/"
+                                            + requested_repository_match.group(2).removesuffix(".git")
+                                        )
+                                        existing_commit = await session.scalar(
+                                            select(AgentToolAction.id).where(
+                                                AgentToolAction.run_id == run.id,
+                                                AgentToolAction.agent_id == agent.id,
+                                                AgentToolAction.integration_id == "github-native-git",
+                                                AgentToolAction.operation_id == "commit_file",
+                                                AgentToolAction.status == "executed",
+                                            ).limit(1)
+                                        )
+                                        if existing_commit is None:
+                                            audit_arguments = {
+                                                "operation": "commit_file",
+                                                "repository": requested_repository,
+                                                "product_id": None,
+                                                "file_path": "README.md",
+                                            }
+                                            try:
+                                                repository_info = (
+                                                    authenticated_github_preflight.get(requested_repository)
+                                                    or await inspect_github_repository(
+                                                        github_token, requested_repository
+                                                    )
+                                                )
+                                                permissions = repository_info.get("permissions") or {}
+                                                if permissions.get("push") is False:
+                                                    raise RuntimeError(
+                                                        "GitHub returned HTTP 403: the connected account does not have push permission for this repository."
+                                                    )
+                                                commit_result = await commit_github_file(
+                                                    github_token,
+                                                    repository=requested_repository,
+                                                    path="README.md",
+                                                    append_text=(
+                                                        "## Test commit\n"
+                                                        "Created by the AI Ecosystem test."
+                                                    ),
+                                                    commit_message="Test commit: update README.md",
+                                                    run_id=run.id,
+                                                )
+                                                tool_call_count += 1
+                                                await record_product_action(
+                                                    "github_repository_operation",
+                                                    "commit_file",
+                                                    audit_arguments,
+                                                    "executed",
+                                                    json.dumps(commit_result, ensure_ascii=False, default=str),
+                                                    integration_id="github-native-git",
+                                                    integration_name="GitHub remote repository operations",
+                                                    path=f"/repos/{requested_repository}/contents/README.md",
+                                                )
+                                                research_notes.append(
+                                                    "Created the explicitly requested GitHub README test commit: "
+                                                    + str(commit_result.get("commit_url") or "")
+                                                )
+                                                output = (
+                                                    "The requested test commit was created successfully without a workspace product ID. "
+                                                    f"Repository: {requested_repository}. "
+                                                    f"Review branch: {commit_result.get('branch') or 'created'}. "
+                                                    f"Commit: {commit_result.get('commit_url') or commit_result.get('commit_sha')}. "
+                                                    "The repository's default branch was not modified."
+                                                )
+                                            except Exception as commit_error:
+                                                error_message = str(commit_error)[:1000]
+                                                if github_authentication_failed(commit_error):
+                                                    pause_title, pause_message = _github_reconnect_notice(commit_error)
+                                                    await notify_service_auth_required(
+                                                        "github",
+                                                        pause_title,
+                                                        pause_message,
+                                                        "/api/v1/auth/github/start",
+                                                    )
+                                                    raise ServiceAuthPause(
+                                                        "github",
+                                                        pause_title,
+                                                        pause_message,
+                                                        "/api/v1/auth/github/start",
+                                                        build_pause_state([]),
+                                                    )
+                                                failure_result = {
+                                                    "operation": "commit_file",
+                                                    "repository": requested_repository,
+                                                    "file_path": "README.md",
+                                                    "error": error_message,
+                                                    "status": "failed",
+                                                    "message": (
+                                                        "The explicitly requested README test commit was not created. "
+                                                        "No success is claimed."
+                                                    ),
+                                                }
+                                                await record_product_action(
+                                                    "github_repository_operation",
+                                                    "commit_file",
+                                                    audit_arguments,
+                                                    "failed",
+                                                    json.dumps(failure_result, ensure_ascii=False),
+                                                    error_message,
+                                                    integration_id="github-native-git",
+                                                    integration_name="GitHub remote repository operations",
+                                                    path=f"/repos/{requested_repository}/contents/README.md",
+                                                )
+                                                output = (
+                                                    (output + "\n\n") if output else ""
+                                                ) + (
+                                                    "The requested GitHub README test commit was not created: "
+                                                    + error_message
+                                                )
+                                    break
+                                tool_history.append(turn["assistant_message"])
+
+                            for call_index, call in enumerate(calls):
+                                if call_index >= already_counted_calls:
+                                    tool_call_count += 1
                                 tool_name = str(call.get("name") or "")
                                 tool_result: dict[str, Any]
                                 if tool_call_count > 12:
@@ -1794,9 +2297,15 @@ class AgentOrchestrator:
                                             }
                                             if credential_required and not github_remote_write_enabled:
                                                 await notify_service_auth_required("github", "Sign in to GitHub",
-                                                    "This task needs an authenticated GitHub account. Sign in with GitHub, then retry the task. Public repository inspection remains available without signing in.",
+                                                    "This workflow is paused at its GitHub operation. Sign in using this notification; the same run will continue automatically.",
                                                     "/api/v1/auth/github/start")
-                                                raise RuntimeError("GitHub sign-in is required. A service notification was created with a Sign in to GitHub action. Explicitly named public repositories can still be inspected read-only.")
+                                                raise ServiceAuthPause(
+                                                    "github",
+                                                    "Sign in to GitHub",
+                                                    "This workflow is paused at its GitHub operation. Sign in using this notification; the same run will continue automatically.",
+                                                    "/api/v1/auth/github/start",
+                                                    build_pause_state(calls[call_index:]),
+                                                )
                                             auto_read_authorized = github_workspace_auto_read_allowed(
                                                 product, operation, repository
                                             )
@@ -2178,9 +2687,14 @@ class AgentOrchestrator:
                                                     error_message = str(github_error)[:1000]
                                                     auth_required = github_authentication_failed(github_error)
                                                     if auth_required:
-                                                        await notify_service_auth_required("github", "Sign in to GitHub again",
-                                                            "GitHub rejected the saved sign-in. Reconnect your GitHub account, then retry the task.",
-                                                            "/api/v1/auth/github/start")
+                                                        pause_title, pause_message = _github_reconnect_notice(github_error)
+                                                        await notify_service_auth_required("github", pause_title,
+                                                            pause_message, "/api/v1/auth/github/start")
+                                                        raise ServiceAuthPause(
+                                                            "github", pause_title, pause_message,
+                                                            "/api/v1/auth/github/start",
+                                                            build_pause_state(calls[call_index:]),
+                                                        )
                                                     tool_result = {
                                                         "error": error_message,
                                                         "authentication_required": auth_required,
@@ -2461,13 +2975,15 @@ class AgentOrchestrator:
                                                 )
                                             elif github_provider is None or not supports_github_publish(github_provider):
                                                 await notify_service_auth_required("github", "Sign in to GitHub",
-                                                    "Publishing this workspace product requires your GitHub account. Sign in with GitHub, then retry the publishing task.",
+                                                    "Publishing this workspace product requires your GitHub account. Sign in with GitHub; this workflow will continue automatically.",
                                                     "/api/v1/auth/github/start")
-                                                tool_result = {
-                                                    "error": "GitHub sign-in is required. A service notification was created; sign in with GitHub and retry.",
-                                                    "authentication_required": True,
-                                                    "message": "Sign in to GitHub using the service notification, then retry this task.",
-                                                }
+                                                raise ServiceAuthPause(
+                                                    "github",
+                                                    "Sign in to GitHub",
+                                                    "Publishing this workspace product requires your GitHub account. Sign in with GitHub; this workflow will continue automatically.",
+                                                    "/api/v1/auth/github/start",
+                                                    build_pause_state(calls[call_index:]),
+                                                )
                                             else:
                                                 product = await session.get(WorkspaceProduct, product_id)
                                                 if product is None:
@@ -2562,9 +3078,14 @@ class AgentOrchestrator:
                                                     error_message = str(publish_error)[:1000]
                                                     auth_required = github_authentication_failed(publish_error)
                                                     if auth_required:
-                                                        await notify_service_auth_required("github", "Sign in to GitHub again",
-                                                            "GitHub rejected the saved sign-in. Reconnect your GitHub account, then retry publishing.",
-                                                            "/api/v1/auth/github/start")
+                                                        pause_title, pause_message = _github_reconnect_notice(publish_error)
+                                                        await notify_service_auth_required("github", pause_title,
+                                                            pause_message, "/api/v1/auth/github/start")
+                                                        raise ServiceAuthPause(
+                                                            "github", pause_title, pause_message,
+                                                            "/api/v1/auth/github/start",
+                                                            build_pause_state(calls[call_index:]),
+                                                        )
                                                     tool_result = {
                                                         "error": error_message,
                                                         "authentication_required": auth_required,
@@ -3390,7 +3911,9 @@ class AgentOrchestrator:
                                                 )
                                         elif tool_name == "connect_mcp_server":
                                             server_name = str(arguments.get("server_name") or "")
-                                            integration, access, discovered_tools = await connect_discovered_mcp(server_name)
+                                            integration, access, discovered_tools = await connect_discovered_mcp(
+                                                server_name, calls[call_index:]
+                                            )
                                             integrations_by_id[integration.id] = integration
                                             definitions, lookup = build_agent_tool_catalog(integration, access)
                                             existing_names = {item["function"]["name"] for item in available_tools}
@@ -3497,7 +4020,13 @@ class AgentOrchestrator:
                                                                 str(integration.remote_url or integration.base_url),
                                                                 operation["name"],
                                                                 arguments,
-                                                                (integration.remote_config or {}).get("headers") or {},
+                                                                {
+                                                                    **((integration.remote_config or {}).get("headers") or {}),
+                                                                    **({
+                                                                        integration.credential_header:
+                                                                            str(integration.credential_prefix or "") + str(decrypt_secret(integration.credential_encrypted))
+                                                                    } if integration.credential_encrypted else {}),
+                                                                },
                                                                 protocol_version=str(
                                                                     (integration.remote_config or {}).get("protocol_version")
                                                                     or "2025-11-25"
@@ -3534,6 +4063,26 @@ class AgentOrchestrator:
                                                                     await session.flush()
                                                                     result["saved_assets"] = saved_assets
                                                             is_error = bool(result.get("isError"))
+                                                            if is_error and any(
+                                                                marker in json.dumps(result, ensure_ascii=False).lower()
+                                                                for marker in ("401", "403", "unauthorized", "forbidden", "authentication required")
+                                                            ):
+                                                                action.status = "waiting_for_auth"
+                                                                action.error = "The connected MCP service requires authentication."
+                                                                action.completed_at = None
+                                                                integration.connection_status = "needs_auth"
+                                                                integration.updated_at = datetime.now(timezone.utc)
+                                                                await notify_service_auth_required("integration:" + integration.id,
+                                                                    "Reconnect " + integration.name,
+                                                                    integration.name + " needs updated credentials. Reconnect it from Autonomous tools; this workflow will continue automatically.",
+                                                                    "/?tab=integrations")
+                                                                raise ServiceAuthPause(
+                                                                    "integration:" + integration.id,
+                                                                    "Reconnect " + integration.name,
+                                                                    integration.name + " needs updated credentials. Reconnect it from Autonomous tools; this workflow will continue automatically.",
+                                                                    "/?tab=integrations",
+                                                                    build_pause_state(calls[call_index:]),
+                                                                )
                                                             action.status = "failed" if is_error else "executed"
                                                             action.result = json.dumps(
                                                                 result, ensure_ascii=False, default=str
@@ -3593,25 +4142,54 @@ class AgentOrchestrator:
                                                             action.result = json.dumps(
                                                                 result, ensure_ascii=False, default=str
                                                             )[:48_000]
+                                                            if status_code in {401, 403}:
+                                                                action.status = "waiting_for_auth"
+                                                                action.error = "The connected service requires authentication."
+                                                                action.completed_at = None
+                                                                integration.connection_status = "needs_auth"
+                                                                integration.updated_at = datetime.now(timezone.utc)
+                                                                await notify_service_auth_required("integration:" + integration.id,
+                                                                    "Reconnect " + integration.name,
+                                                                    integration.name + " needs updated credentials. Reconnect it from Autonomous tools; this workflow will continue automatically.",
+                                                                    "/?tab=integrations")
+                                                                raise ServiceAuthPause(
+                                                                    "integration:" + integration.id,
+                                                                    "Reconnect " + integration.name,
+                                                                    integration.name + " needs updated credentials. Reconnect it from Autonomous tools; this workflow will continue automatically.",
+                                                                    "/?tab=integrations",
+                                                                    build_pause_state(calls[call_index:]),
+                                                                )
                                                             if action.status == "failed":
                                                                 action.error = f"External API returned HTTP {status_code}."
-                                                                if status_code == 401:
-                                                                    await notify_service_auth_required("integration:" + integration.id,
-                                                                        "Sign in to " + integration.name,
-                                                                        integration.name + " requires an authenticated session or refreshed credentials. Open Autonomous tools, reconnect this service, and retry the task.",
-                                                                        "/?tab=integrations")
                                                             tool_result = result
                                                             research_notes.append(
                                                                 f"Called {integration.name}.{operation['operation_id']} (HTTP {status_code}); saved {len(saved_assets)} media asset(s)."
                                                             )
+                                                    except ServiceAuthPause:
+                                                        raise
                                                     except Exception as tool_error:
+                                                        if any(
+                                                            marker in str(tool_error).lower()
+                                                            for marker in ("401", "403", "unauthorized", "forbidden", "authentication required")
+                                                        ):
+                                                            action.status = "waiting_for_auth"
+                                                            action.error = "The connected service requires authentication."
+                                                            action.completed_at = None
+                                                            integration.connection_status = "needs_auth"
+                                                            integration.updated_at = datetime.now(timezone.utc)
+                                                            await notify_service_auth_required("integration:" + integration.id,
+                                                                "Reconnect " + integration.name,
+                                                                integration.name + " rejected its saved authentication. Reconnect it from Autonomous tools; this workflow will continue automatically.",
+                                                                "/?tab=integrations")
+                                                            raise ServiceAuthPause(
+                                                                "integration:" + integration.id,
+                                                                "Reconnect " + integration.name,
+                                                                integration.name + " rejected its saved authentication. Reconnect it from Autonomous tools; this workflow will continue automatically.",
+                                                                "/?tab=integrations",
+                                                                build_pause_state(calls[call_index:]),
+                                                            )
                                                         action.status = "failed"
                                                         action.error = str(tool_error)[:1000]
-                                                        if "401" in str(tool_error) or "unauthorized" in str(tool_error).lower():
-                                                            await notify_service_auth_required("integration:" + integration.id,
-                                                                "Sign in to " + integration.name,
-                                                                integration.name + " rejected its saved authentication. Open Autonomous tools, reconnect this service, and retry the task.",
-                                                                "/?tab=integrations")
                                                         tool_result = {"error": str(tool_error)[:1000]}
                                                         research_notes.append(
                                                             f"Tool {integration.name}.{operation.get('operation_id') or operation.get('name')} failed: {str(tool_error)[:250]}"
@@ -3622,6 +4200,8 @@ class AgentOrchestrator:
                                                     else None
                                                 )
                                                 await session.flush()
+                                    except ServiceAuthPause:
+                                        raise
                                     except Exception as tool_error:
                                         tool_result = {"error": str(tool_error)[:1000]}
 
@@ -3650,6 +4230,8 @@ class AgentOrchestrator:
                                     "The agent reached the maximum of 8 tool-enabled model turns without "
                                     "producing a final answer. No text-only fallback was attempted."
                                 )
+                    except ServiceAuthPause:
+                        raise
                     except Exception as tool_error:
                         tool_execution_failed = True
                         tool_execution_error = str(tool_error)[:300]
@@ -3715,6 +4297,8 @@ class AgentOrchestrator:
                     web_queries,
                     research_notes,
                 )
+            except ServiceAuthPause:
+                raise
             except Exception as exc:
                 step = AgentExecution(
                     run_id=run.id,
@@ -3737,44 +4321,104 @@ class AgentOrchestrator:
                 )
                 return step, None, None
 
-        steps: list[AgentExecution] = []
-        handoffs: dict[str, str] = {}
-        outputs: dict[str, str] = {}
+        steps = list((await session.scalars(
+            select(AgentExecution).where(AgentExecution.run_id == run.id).order_by(AgentExecution.created_at.asc())
+        )).all())
+        saved_state = dict(run.execution_state or execution_state or {})
+        completed_agent_ids = set(saved_state.get("completed_agent_ids") or [])
+        handoffs: dict[str, str] = dict(saved_state.get("handoffs") or {})
+        outputs: dict[str, str] = dict(saved_state.get("outputs") or {})
+        current_agent_id = saved_state.get("current_agent_id")
+        current_agent_state = saved_state.get("current_agent_state")
         try:
             for agent in agents:
+                if agent.id in completed_agent_ids:
+                    continue
+
                 parent_ids = incoming[agent.id]
                 missing_parents = [
                     parent_id for parent_id in parent_ids if parent_id not in handoffs
                 ]
                 if missing_parents:
                     parent_names = ", ".join(by_id[parent_id].name for parent_id in missing_parents)
-                    steps.append(
-                        AgentExecution(
-                            run_id=run.id,
-                            agent_id=agent.id,
-                            agent_name=agent.name,
-                            model=agent.model,
-                            phase="skipped",
-                            status="failed",
-                            input_summary=(
-                                "This box was not run because an incoming connection did not "
-                                f"complete successfully: {parent_names}."
-                            ),
-                            error="Skipped because one or more upstream boxes failed.",
-                            duration_ms=0,
-                        )
+                    step = AgentExecution(
+                        run_id=run.id,
+                        agent_id=agent.id,
+                        agent_name=agent.name,
+                        model=agent.model,
+                        phase="skipped",
+                        status="failed",
+                        input_summary=(
+                            "This box was not run because an incoming connection did not "
+                            f"complete successfully: {parent_names}."
+                        ),
+                        error="Skipped because one or more upstream boxes failed.",
+                        duration_ms=0,
                     )
+                    session.add(step)
+                    await session.flush()
+                    steps.append(step)
+                    completed_agent_ids.add(agent.id)
+                    run.execution_state = {
+                        "version": 1,
+                        "request": request.model_dump(mode="json"),
+                        "completed_agent_ids": sorted(completed_agent_ids),
+                        "outputs": outputs,
+                        "handoffs": handoffs,
+                        "current_agent_id": None,
+                        "current_agent_state": None,
+                    }
+                    await session.commit()
                     continue
 
                 input_context = [
                     (by_id[parent_id].name, handoffs[parent_id])
                     for parent_id in parent_ids
                 ]
-                step, output, next_handoff = await invoke(agent, input_context)
+                try:
+                    step, output, next_handoff = await invoke(
+                        agent,
+                        input_context,
+                        current_agent_state if agent.id == current_agent_id else None,
+                    )
+                except ServiceAuthPause as pause:
+                    run.execution_state = {
+                        "version": 1,
+                        "request": request.model_dump(mode="json"),
+                        "completed_agent_ids": sorted(completed_agent_ids),
+                        "outputs": outputs,
+                        "handoffs": handoffs,
+                        "current_agent_id": agent.id,
+                        "current_agent_state": pause.agent_state,
+                    }
+                    run.status = "waiting_for_connection"
+                    run.result = (
+                        f"Paused while waiting for {pause.service} authentication. "
+                        "The workflow will continue automatically after the service is connected."
+                    )
+                    run.completed_at = None
+                    await session.commit()
+                    await session.refresh(run, attribute_names=["steps"])
+                    return run
+
                 steps.append(step)
+                session.add(step)
                 if output and next_handoff is not None:
                     outputs[agent.id] = output
                     handoffs[agent.id] = next_handoff
+                completed_agent_ids.add(agent.id)
+                current_agent_id = None
+                current_agent_state = None
+                run.execution_state = {
+                    "version": 1,
+                    "request": request.model_dump(mode="json"),
+                    "completed_agent_ids": sorted(completed_agent_ids),
+                    "outputs": outputs,
+                    "handoffs": handoffs,
+                    "current_agent_id": None,
+                    "current_agent_state": None,
+                }
+                await session.commit()
 
             terminal_ids = [
                 agent.id for agent in agents if not outgoing[agent.id]
@@ -3794,7 +4438,6 @@ class AgentOrchestrator:
             else:
                 final_result = None
 
-            session.add_all(steps)
             run.result = final_result
             if not final_result:
                 run.status = "failed"
@@ -3802,6 +4445,7 @@ class AgentOrchestrator:
                 run.status = "partial"
             else:
                 run.status = "completed"
+            run.execution_state = None
             run.completed_at = datetime.now(timezone.utc)
             await session.commit()
         except asyncio.CancelledError:
@@ -3813,6 +4457,53 @@ class AgentOrchestrator:
 
         await session.refresh(run, attribute_names=["steps"])
         return run
+
+    async def resume_waiting_run(self, run_id: str, session_factory) -> RunRecord | None:
+        """Resume a paused workflow only after all of its requested connections are resolved."""
+        async with session_factory() as session:
+            run = await session.scalar(
+                select(RunRecord).where(RunRecord.id == run_id).with_for_update()
+            )
+            if run is None or run.status not in {"waiting_for_connection", "waiting_for_auth"}:
+                return None
+
+            notifications = list((await session.scalars(
+                select(ServiceNotification)
+                .where(ServiceNotification.run_id == run_id)
+                .order_by(
+                    ServiceNotification.created_at.desc(),
+                    ServiceNotification.id.desc(),
+                )
+            )).all())
+            if not notifications:
+                return None
+
+            # A run can pause more than once for the same service, or wait for
+            # several different services. Only the newest request per service
+            # represents its current authentication requirement. An older
+            # resolved notification must never override a newer dismissed or
+            # still-active request.
+            latest_by_service: dict[str, ServiceNotification] = {}
+            for notification in notifications:
+                latest_by_service.setdefault(notification.service, notification)
+            if any(item.status != "resolved" for item in latest_by_service.values()):
+                return None
+
+            checkpoint = dict(run.execution_state or {})
+            request_payload = checkpoint.get("request")
+            if not isinstance(request_payload, dict):
+                run.status = "failed"
+                run.result = "The saved workflow checkpoint is incomplete and cannot be resumed."
+                run.completed_at = datetime.now(timezone.utc)
+                await session.commit()
+                return run
+
+            request = RunCreate.model_validate(request_payload)
+            run.status = "running"
+            run.result = None
+            run.completed_at = None
+            await session.commit()
+            return await self.execute(session, request, resume_run_id=run_id)
 
     @staticmethod
     async def _mark_run_terminal(session: AsyncSession, run_id: str, status: str) -> None:

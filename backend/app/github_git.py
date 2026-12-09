@@ -84,7 +84,7 @@ async def _request(
                 except (UnicodeDecodeError, json.JSONDecodeError):
                     detail = None
                 raise RuntimeError(_safe_error(
-                    detail or f"GitHub returned HTTP {response.status_code}.",
+                    f"GitHub returned HTTP {response.status_code}: {detail or 'request rejected'}",
                     token or "",
                 ))
             if response.status_code == 204 or not body:

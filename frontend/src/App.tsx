@@ -95,9 +95,9 @@ function Status ({ good, children }: { good: boolean; children: ReactNode }) {
 }
 
 function formatRunStatus (status: string) {
-  return status === 'waiting_for_auth'
-    ? 'Waiting for GitHub sign-in'
-    : status.replace(/_/g, ' ')
+  if (status === 'waiting_for_connection' || status === 'waiting_for_auth')
+    return 'Waiting for service connection'
+  return status.replace(/_/g, ' ')
 }
 function PageTitle ({
   eyebrow,
@@ -426,6 +426,7 @@ function App () {
   const [keyError, setKeyError] = useState('')
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
+  const liveRefreshInFlight = useRef(false)
 
   const load = useCallback(async (quiet = false) => {
     if (quiet) setRefreshing(true)
@@ -464,6 +465,26 @@ function App () {
     }
   }, [])
 
+  const refreshLiveState = useCallback(async () => {
+    if (liveRefreshInFlight.current) return
+    liveRefreshInFlight.current = true
+    try {
+      const [runResult, notificationResult] = await Promise.allSettled([
+        api.runs(),
+        api.serviceNotifications()
+      ])
+      if (runResult.status === 'fulfilled') setRuns(runResult.value)
+      if (notificationResult.status === 'fulfilled')
+        setServiceNotifications(notificationResult.value)
+    } finally {
+      liveRefreshInFlight.current = false
+    }
+  }, [])
+
+  const hasActiveRuns = runs.some(run =>
+    ['queued', 'running', 'waiting_for_connection', 'waiting_for_auth'].includes(run.status)
+  )
+
   useEffect(() => {
     void load()
   }, [load])
@@ -474,24 +495,42 @@ function App () {
     const status = params.get("status")
     setNotice(
       status === "connected"
-        ? "GitHub account connected. Retry the task that requested sign-in."
+        ? "GitHub account connected. The paused workflow is resuming automatically; you do not need to submit it again."
         : status === "denied"
           ? "GitHub sign-in was cancelled."
           : "GitHub sign-in could not be completed. Check the OAuth app configuration and try again."
     )
     void load(true)
+    void refreshLiveState()
     params.delete("service_auth")
     params.delete("status")
     const query = params.toString()
     window.history.replaceState({}, "", window.location.pathname + (query ? "?" + query : "") + window.location.hash)
-  }, [load])
+  }, [load, refreshLiveState])
 
   useEffect(() => {
     const timer = window.setInterval(() => {
-      void api.serviceNotifications().then(setServiceNotifications).catch(() => {})
+      void load(true)
     }, 12000)
     return () => window.clearInterval(timer)
-  }, [])
+  }, [load])
+
+  useEffect(() => {
+    const refreshWhenVisible = () => {
+      if (document.visibilityState === 'visible') void refreshLiveState()
+    }
+    const interval = window.setInterval(
+      refreshWhenVisible,
+      hasActiveRuns ? 2000 : 12000
+    )
+    window.addEventListener('focus', refreshWhenVisible)
+    document.addEventListener('visibilitychange', refreshWhenVisible)
+    return () => {
+      window.clearInterval(interval)
+      window.removeEventListener('focus', refreshWhenVisible)
+      document.removeEventListener('visibilitychange', refreshWhenVisible)
+    }
+  }, [hasActiveRuns, refreshLiveState])
 
   const configuredProviders = useMemo(
     () =>
@@ -812,6 +851,7 @@ function App () {
                   pendingActions={pendingToolActions}
                   onRefresh={async () => {
                     await load(true)
+                    await refreshLiveState()
                     flash('Integration settings updated.')
                   }}
                 />
@@ -2881,6 +2921,78 @@ function WorkflowPage ({
 }
 
 
+function IntegrationReconnectForm ({
+  integration,
+  onRefresh
+}: {
+  integration: IntegrationConnection
+  onRefresh: () => Promise<void>
+}) {
+  const [busy, setBusy] = useState(false)
+  const [message, setMessage] = useState('')
+  const [formError, setFormError] = useState('')
+
+  return (
+    <details className='integration-reconnect'>
+      <summary>Reconnect credentials</summary>
+      <form onSubmit={async event => {
+        event.preventDefault()
+        const form = event.currentTarget
+        const values = new FormData(form)
+        const credential = String(values.get('credential') || '').trim()
+        const authType = String(values.get('auth_type') || 'bearer') as 'bearer' | 'api_key'
+        const credentialHeader = String(values.get('credential_header') || 'Authorization').trim()
+        const credentialPrefix = String(values.get('credential_prefix') || '')
+        if (!credential) return
+        setBusy(true)
+        setMessage('')
+        setFormError('')
+        try {
+          await api.reconnectIntegrationCredential(integration.id, {
+            auth_type: authType,
+            credential,
+            credential_header: credentialHeader,
+            credential_prefix: credentialPrefix
+          })
+          form.reset()
+          setMessage('Connected. Paused workflows will continue automatically.')
+          await onRefresh()
+        } catch (issue) {
+          setFormError(issue instanceof Error ? issue.message : 'Could not reconnect this service.')
+        } finally {
+          setBusy(false)
+        }
+      }}>
+        <label>
+          Authentication type
+          <select name='auth_type' defaultValue={integration.auth_type === 'api_key' ? 'api_key' : 'bearer'}>
+            <option value='bearer'>Bearer token</option>
+            <option value='api_key'>API key header</option>
+          </select>
+        </label>
+        <label>
+          New credential
+          <input name='credential' type='password' autoComplete='new-password' required placeholder='Paste the service credential' />
+        </label>
+        <label>
+          Header name
+          <input name='credential_header' defaultValue={integration.credential_header || 'Authorization'} />
+        </label>
+        <label>
+          Header prefix
+          <input name='credential_prefix' defaultValue={integration.credential_prefix || 'Bearer '} />
+        </label>
+        <button className='button button-secondary button-small' type='submit' disabled={busy}>
+          {busy ? 'Connecting…' : 'Save and reconnect'}
+        </button>
+        {message && <small className='workflow-library-warning'>{message}</small>}
+        {formError && <small className='inline-error'>{formError}</small>}
+      </form>
+    </details>
+  )
+}
+
+
 function IntegrationsPage ({
   integrations,
   agents,
@@ -2897,7 +3009,7 @@ function IntegrationsPage ({
       <PageTitle
         eyebrow='AGENT-MANAGED CAPABILITIES'
         title='Autonomous tools'
-        description='Agents discover, connect, and reuse external tools themselves when an existing query requires them. This workspace is a read-only view of their connections.'
+        description='Agents discover, connect, and reuse external tools themselves when a task needs them. Reconnect expired credentials here to let paused workflows continue automatically.'
         action={
           <button type='button' className='button button-secondary' onClick={() => void onRefresh()}>
             <RefreshCw size={14} /> Refresh status
@@ -2975,6 +3087,7 @@ function IntegrationsPage ({
                   </span>
                   <span>{integration.connector_type === 'mcp' ? 'Remote MCP' : 'HTTP API'}</span>
                 </div>
+                <IntegrationReconnectForm integration={integration} onRefresh={onRefresh} />
               </article>
             ))}
           </div>

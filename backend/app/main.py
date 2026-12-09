@@ -1,7 +1,9 @@
 from contextlib import asynccontextmanager
+import asyncio
 from datetime import datetime, timezone
 from io import BytesIO
 import hmac
+import logging
 import re
 import secrets
 from urllib.parse import urlencode
@@ -31,6 +33,7 @@ from app.schemas import (
     AgentIntegrationAccessOut,
     AgentIntegrationAccessUpsert,
     IntegrationCreate,
+    IntegrationCredentialUpdate,
     IntegrationOut,
     ToolActionDecision,
     ToolActionOut,
@@ -70,7 +73,51 @@ DEFAULT_PROVIDERS = [
     ("resend", "Resend email delivery", "https://api.resend.com"),
 ]
 
+logger = logging.getLogger(__name__)
 orchestrator = AgentOrchestrator()
+
+# Keep strong references to background resume tasks until completion. The event
+# loop holds only weak references, so bare create_task() calls are not sufficient.
+_paused_run_resume_tasks: dict[str, asyncio.Task] = {}
+
+
+def _finish_paused_run_resume(run_id: str, task: asyncio.Task) -> None:
+    if _paused_run_resume_tasks.get(run_id) is task:
+        _paused_run_resume_tasks.pop(run_id, None)
+    try:
+        task.result()
+    except asyncio.CancelledError:
+        return
+    except Exception:
+        logger.exception("Automatic resume failed for paused workflow %s", run_id)
+
+
+def schedule_paused_run_resume(run_id: str | None) -> None:
+    if not run_id:
+        return
+    existing = _paused_run_resume_tasks.get(run_id)
+    if existing is not None and not existing.done():
+        return
+    task = asyncio.create_task(
+        orchestrator.resume_waiting_run(run_id, SessionLocal),
+        name=f"resume-paused-run-{run_id}",
+    )
+    _paused_run_resume_tasks[run_id] = task
+    task.add_done_callback(
+        lambda finished: _finish_paused_run_resume(run_id, finished)
+    )
+
+
+async def resume_ready_waiting_runs() -> None:
+    """Recover resolved pauses after an application restart."""
+    async with SessionLocal() as session:
+        run_ids = list((await session.scalars(
+            select(RunRecord.id).where(
+                RunRecord.status.in_(["waiting_for_connection", "waiting_for_auth"])
+            )
+        )).all())
+    for run_id in run_ids:
+        schedule_paused_run_resume(run_id)
 
 
 async def seed_providers() -> None:
@@ -122,6 +169,7 @@ async def lifespan(_: FastAPI):
         async with engine.begin() as connection:
             await connection.run_sync(Base.metadata.create_all)
     await seed_providers()
+    asyncio.create_task(resume_ready_waiting_runs())
     yield
     await engine.dispose()
 
@@ -273,13 +321,19 @@ async def github_oauth_callback(request: Request, code: str | None = None, state
             provider.enabled = True
             provider.updated_at = datetime.now(timezone.utc)
         active_notifications = list((await session.scalars(select(ServiceNotification).where(
-            ServiceNotification.service == "github", ServiceNotification.status == "active"
+            ServiceNotification.service == "github",
+            ServiceNotification.status.in_(["active", "dismissed"]),
         ))).all())
+        resume_run_ids = {
+            notification.run_id for notification in active_notifications if notification.run_id
+        }
         resolved_at = datetime.now(timezone.utc)
         for notification in active_notifications:
             notification.status = "resolved"
             notification.resolved_at = resolved_at
         await session.commit()
+        for run_id in resume_run_ids:
+            schedule_paused_run_resume(run_id)
         return _github_oauth_return("connected")
     except (httpx.HTTPError, ValueError, RuntimeError, TypeError, AttributeError):
         await session.rollback()
@@ -903,6 +957,8 @@ def integration_output(
         registry_version=integration.registry_version,
         connection_status=integration.connection_status,
         auth_type=integration.auth_type,
+        credential_header=integration.credential_header,
+        credential_prefix=integration.credential_prefix,
         allow_private_network=integration.allow_private_network,
         enabled=integration.enabled,
         has_credential=bool(integration.credential_encrypted),
@@ -984,6 +1040,48 @@ async def create_integration(
     session.add(integration)
     await session.commit()
     await session.refresh(integration)
+    return integration_output(integration)
+
+
+@app.put("/api/v1/integrations/{integration_id}/credential", response_model=IntegrationOut)
+async def reconnect_integration_credential(
+    integration_id: str,
+    payload: IntegrationCredentialUpdate,
+    session: AsyncSession = Depends(get_session),
+):
+    integration = await session.get(IntegrationConnection, integration_id)
+    if integration is None:
+        raise HTTPException(status_code=404, detail="Integration not found.")
+    try:
+        integration.credential_encrypted = encrypt_secret(payload.credential)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    if not re.fullmatch(r"[A-Za-z0-9-]{1,100}", payload.credential_header):
+        raise HTTPException(status_code=422, detail="The credential header name is invalid.")
+    integration.auth_type = payload.auth_type
+    integration.credential_header = payload.credential_header
+    integration.credential_prefix = payload.credential_prefix
+    integration.connection_status = "connected"
+    integration.enabled = True
+    integration.last_connected_at = datetime.now(timezone.utc)
+    integration.updated_at = datetime.now(timezone.utc)
+
+    service_key = "integration:" + integration.id
+    notifications = list((await session.scalars(select(ServiceNotification).where(
+        ServiceNotification.service == service_key,
+        ServiceNotification.status.in_(["active", "dismissed"]),
+    ))).all())
+    resume_run_ids = {
+        notification.run_id for notification in notifications if notification.run_id
+    }
+    resolved_at = datetime.now(timezone.utc)
+    for notification in notifications:
+        notification.status = "resolved"
+        notification.resolved_at = resolved_at
+    await session.commit()
+    await session.refresh(integration)
+    for run_id in resume_run_ids:
+        schedule_paused_run_resume(run_id)
     return integration_output(integration)
 
 
