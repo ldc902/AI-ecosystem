@@ -1897,7 +1897,7 @@ class AgentOrchestrator:
                     github_write_requested = any(
                         github_write_matches_task(original_user_text, operation)
                         for operation in (
-                            "clone_repository", "pull", "create_branch", "push",
+                            "clone_repository", "pull", "create_branch", "push", "commit_file",
                             "create_pull_request", "submit_review", "merge_pull_request",
                         )
                     )
@@ -2069,6 +2069,146 @@ class AgentOrchestrator:
                                 already_counted_calls = 0
                                 if not calls:
                                     output = str(turn.get("content") or "").strip()
+
+                                    # A direct "test commit" to the explicitly named README.md
+                                    # is user-authorised without a workspace-product grant. Some
+                                    # models still refuse after inspecting the repository; enforce
+                                    # this narrow request in the backend instead of trusting that
+                                    # mistaken refusal.
+                                    test_commit_requested = bool(
+                                        github_remote_write_enabled
+                                        and github_token
+                                        and github_write_matches_task(
+                                            original_user_text, "commit_file"
+                                        )
+                                        and re.search(
+                                            r"\btest\s+commit\b",
+                                            original_user_text,
+                                            re.IGNORECASE,
+                                        )
+                                        and re.search(
+                                            r"\bREADME\.md\b",
+                                            original_user_text,
+                                            re.IGNORECASE,
+                                        )
+                                    )
+                                    requested_repository_match = re.search(
+                                        r"https?://(?:www\.)?github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)(?:\.git)?(?=$|[/\s?#\]\)},.;:!?])",
+                                        original_user_text,
+                                        re.IGNORECASE,
+                                    )
+                                    if test_commit_requested and requested_repository_match:
+                                        requested_repository = (
+                                            requested_repository_match.group(1)
+                                            + "/"
+                                            + requested_repository_match.group(2).removesuffix(".git")
+                                        )
+                                        existing_commit = await session.scalar(
+                                            select(AgentToolAction.id).where(
+                                                AgentToolAction.run_id == run.id,
+                                                AgentToolAction.agent_id == agent.id,
+                                                AgentToolAction.integration_id == "github-native-git",
+                                                AgentToolAction.operation_id == "commit_file",
+                                                AgentToolAction.status == "executed",
+                                            ).limit(1)
+                                        )
+                                        if existing_commit is None:
+                                            audit_arguments = {
+                                                "operation": "commit_file",
+                                                "repository": requested_repository,
+                                                "product_id": None,
+                                                "file_path": "README.md",
+                                            }
+                                            try:
+                                                repository_info = (
+                                                    authenticated_github_preflight.get(requested_repository)
+                                                    or await inspect_github_repository(
+                                                        github_token, requested_repository
+                                                    )
+                                                )
+                                                permissions = repository_info.get("permissions") or {}
+                                                if permissions.get("push") is False:
+                                                    raise RuntimeError(
+                                                        "GitHub returned HTTP 403: the connected account does not have push permission for this repository."
+                                                    )
+                                                commit_result = await commit_github_file(
+                                                    github_token,
+                                                    repository=requested_repository,
+                                                    path="README.md",
+                                                    append_text=(
+                                                        "## Test commit\n"
+                                                        "Created by the AI Ecosystem test."
+                                                    ),
+                                                    commit_message="Test commit: update README.md",
+                                                    run_id=run.id,
+                                                )
+                                                tool_call_count += 1
+                                                await record_product_action(
+                                                    "github_repository_operation",
+                                                    "commit_file",
+                                                    audit_arguments,
+                                                    "executed",
+                                                    json.dumps(commit_result, ensure_ascii=False, default=str),
+                                                    integration_id="github-native-git",
+                                                    integration_name="GitHub remote repository operations",
+                                                    path=f"/repos/{requested_repository}/contents/README.md",
+                                                )
+                                                research_notes.append(
+                                                    "Created the explicitly requested GitHub README test commit: "
+                                                    + str(commit_result.get("commit_url") or "")
+                                                )
+                                                output = (
+                                                    "The requested test commit was created successfully without a workspace product ID. "
+                                                    f"Repository: {requested_repository}. "
+                                                    f"Review branch: {commit_result.get('branch') or 'created'}. "
+                                                    f"Commit: {commit_result.get('commit_url') or commit_result.get('commit_sha')}. "
+                                                    "The repository's default branch was not modified."
+                                                )
+                                            except Exception as commit_error:
+                                                error_message = str(commit_error)[:1000]
+                                                if github_authentication_failed(commit_error):
+                                                    pause_title, pause_message = _github_reconnect_notice(commit_error)
+                                                    await notify_service_auth_required(
+                                                        "github",
+                                                        pause_title,
+                                                        pause_message,
+                                                        "/api/v1/auth/github/start",
+                                                    )
+                                                    raise ServiceAuthPause(
+                                                        "github",
+                                                        pause_title,
+                                                        pause_message,
+                                                        "/api/v1/auth/github/start",
+                                                        build_pause_state([]),
+                                                    )
+                                                failure_result = {
+                                                    "operation": "commit_file",
+                                                    "repository": requested_repository,
+                                                    "file_path": "README.md",
+                                                    "error": error_message,
+                                                    "status": "failed",
+                                                    "message": (
+                                                        "The explicitly requested README test commit was not created. "
+                                                        "No success is claimed."
+                                                    ),
+                                                }
+                                                await record_product_action(
+                                                    "github_repository_operation",
+                                                    "commit_file",
+                                                    audit_arguments,
+                                                    "failed",
+                                                    json.dumps(failure_result, ensure_ascii=False),
+                                                    error_message,
+                                                    integration_id="github-native-git",
+                                                    integration_name="GitHub remote repository operations",
+                                                    path=f"/repos/{requested_repository}/contents/README.md",
+                                                )
+                                                output = (
+                                                    (output + "\n\n") if output else ""
+                                                ) + (
+                                                    "The requested GitHub README test commit was not created: "
+                                                    + error_message
+                                                )
                                     break
                                 tool_history.append(turn["assistant_message"])
 
