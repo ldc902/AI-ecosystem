@@ -416,7 +416,10 @@ def powershell_operation_matches_task(query: str) -> bool:
     if re.match(r"^(?:please\s+)?(?:explain|describe|teach|what is|how do i|how to)\b", task):
         return False
     direct = bool(
-        re.search(r"\b(?:powershell|pwsh|\.ps1)\b", task)
+        (
+            re.search(r"\b(?:powershell|pwsh)\b", task)
+            or re.search(r"(?:^|\s)\.ps1\b", task)
+        )
         and re.search(r"\b(?:run|execute|use|write|create|build|automate|operate|perform)\b", task)
     )
     software = bool(

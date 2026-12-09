@@ -3142,7 +3142,7 @@ def test_agent_can_use_powerShell_on_a_saved_workspace_product(monkeypatch):
             id="powershell-product",
             name="PowerShell workspace",
             description="Isolated PowerShell test workspace.",
-            files={"README.md": "# PowerShell workspace\\n"},
+            files={"README.md": "# PowerShell workspace" + chr(10)},
             created_by_agent_id=agent.id,
             created_by_agent_name=agent.name,
         )
@@ -3161,11 +3161,11 @@ def test_agent_can_use_powerShell_on_a_saved_workspace_product(monkeypatch):
                         "name": "run_workspace_powershell",
                         "arguments": json.dumps({
                             "product_id": "powershell-product",
-                            "script": (
-                                "New-Item -ItemType Directory -Force scripts | Out-Null\\n"
-                                "'Write-Output \\\"hello\\\"' | Set-Content scripts/maintenance.ps1\\n"
-                                "Write-Output 'PowerShell workspace updated.'"
-                            ),
+                            "script": chr(10).join([
+                                "New-Item -ItemType Directory -Force scripts | Out-Null",
+                                "'Write-Output hello' | Set-Content scripts/maintenance.ps1",
+                                "Write-Output 'PowerShell workspace updated.'",
+                            ]),
                             "timeout_seconds": 30,
                         }),
                     }
@@ -3192,8 +3192,8 @@ def test_agent_can_use_powerShell_on_a_saved_workspace_product(monkeypatch):
 
         calls = []
         updated_files = {
-            "README.md": "# PowerShell workspace\\n",
-            "scripts/maintenance.ps1": 'Write-Output "hello"\\n',
+            "README.md": "# PowerShell workspace" + chr(10),
+            "scripts/maintenance.ps1": "Write-Output hello" + chr(10),
         }
 
         async def fake_run(files, script, timeout_seconds=None):
@@ -3222,7 +3222,7 @@ def test_agent_can_use_powerShell_on_a_saved_workspace_product(monkeypatch):
             assert run.status == "completed"
             assert "PowerShell maintenance script" in run.result
             assert len(calls) == 1
-            assert calls[0]["files"] == {"README.md": "# PowerShell workspace\\n"}
+            assert calls[0]["files"] == {"README.md": "# PowerShell workspace" + chr(10)}
             assert "New-Item" in calls[0]["script"]
             assert calls[0]["timeout_seconds"] == 30
 

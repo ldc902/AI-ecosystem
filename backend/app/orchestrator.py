@@ -3724,7 +3724,7 @@ class AgentOrchestrator:
                                             product_id = str(arguments.get("product_id") or "")
                                             script = arguments.get("script")
                                             timeout_seconds = arguments.get("timeout_seconds", 30)
-                                            task_for_powershell = str(run.prompt or "") + "\\n" + actual_prompt
+                                            task_for_powershell = str(run.prompt or "") + chr(10) + actual_prompt
                                             if not powershell_operation_matches_task(task_for_powershell):
                                                 tool_result = {
                                                     "blocked": True,

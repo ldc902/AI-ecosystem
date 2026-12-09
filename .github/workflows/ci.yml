@@ -228,12 +228,12 @@ jobs:
               assert switched.get("branch") == "feature/ci-git-smoke"
               powershell_result = run_sandbox_job({
                   "action": "powershell_run",
-                  "files": {"README.md": "# PowerShell sandbox smoke test\\n"},
-                  "script": (
-                      "New-Item -ItemType Directory -Force scripts | Out-Null\\n"
-                      "'Created by PowerShell 7' | Set-Content scripts/powershell-proof.txt\\n"
-                      "Get-Content scripts/powershell-proof.txt"
-                  ),
+                  "files": {"README.md": "# PowerShell sandbox smoke test" + chr(10)},
+                  "script": chr(10).join([
+                      "New-Item -ItemType Directory -Force scripts | Out-Null",
+                      "'Created by PowerShell 7' | Set-Content scripts/powershell-proof.txt",
+                      "Get-Content scripts/powershell-proof.txt",
+                  ]),
                   "timeout_seconds": 25,
               })
               assert "Created by PowerShell 7" in powershell_result.get("stdout", "")
