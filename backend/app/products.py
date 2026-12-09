@@ -143,7 +143,7 @@ def new_git_workspace_requested(query: str) -> bool:
         r"(?:create|initialize|initialise|init|start|set\s+up|setup|make|build)"
     )
     git_artifact = r"(?:git\s+(?:repository|repo|project|product)|repository|repo)\b"
-    artifact_not_branch = r"\b(?!\s+(?:branches?|commits?|tags?)\b)"
+    artifact_not_branch = r"\b(?!\s+(?:branch(?:es)?|commits?|tags?)\b)"
     direct_creation = (
         r"\b" + creation + r"\s+"
         r"(?:(?:a|an|the|new|fresh|git|local|brand[- ]new)\s+)*"
