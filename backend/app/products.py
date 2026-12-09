@@ -11,6 +11,26 @@ MAX_PRODUCT_NAME = 160
 MAX_PRODUCT_DESCRIPTION = 2_000
 
 
+def new_workspace_product_requested(query: str) -> bool:
+    """Identify explicit requests for a new, independent workspace product."""
+    task = re.sub(r"[^a-z0-9-]+", " ", str(query or "").lower()).strip()
+    if not task:
+        return False
+    product_type = (
+        r"(?:products?|projects?|websites?|web\s+sites?|landing\s+pages?|"
+        r"web\s+apps?|applications?|apps?|mobile\s+apps?|games?|dashboards?|"
+        r"apis?|scripts?|software|programs?|tools?|prototypes?)"
+    )
+    pattern = (
+        r"\b(?:brand-new|new|another|separate|independent|standalone)\s+"
+        r"(?:(?:[a-z0-9-]+\s+){0,2})?"
+        + product_type
+        + r"\b(?!\s+(?:feature|functionality|component|module|screen|page|"
+          r"route|endpoint|branch|version)\b)"
+    )
+    return bool(re.search(pattern, task))
+
+
 def validate_product_files(files: Any) -> dict[str, str]:
     """Validate a bounded source tree before it is stored or packaged."""
     if not isinstance(files, dict):

@@ -59,8 +59,8 @@ from app.github_git import (
     supports_github_remote,
 )
 from app.products import (
-    product_check_matches_task, validate_product_description,
-    validate_product_files, validate_product_name,
+    new_workspace_product_requested, product_check_matches_task,
+    validate_product_description, validate_product_files, validate_product_name,
 )
 from app.sandbox import (
     git_operation_matches_task, git_stage_all_matches_task,
@@ -985,14 +985,42 @@ class AgentOrchestrator:
                     {
                         "type": "function",
                         "function": {
+                            "name": "create_workspace_product",
+                            "description": (
+                                "Create a BRAND-NEW, independent workspace product with a new product ID. "
+                                "Use this for each new website, web app, mobile app, game, dashboard, API, script, "
+                                "prototype, or other standalone software project the user asks you to build. "
+                                "This never overwrites an existing product. Do not list and reuse an old product ID "
+                                "for a new or separate project. If the task also needs PowerShell or local Git, "
+                                "call this tool first, then use its returned product_id in those tools."
+                            ),
+                            "parameters": {
+                                "type": "object",
+                                "properties": {
+                                    "name": {"type": "string", "minLength": 1, "maxLength": 160},
+                                    "description": {"type": "string", "maxLength": 2000},
+                                    "files": {
+                                        "type": "object",
+                                        "maxProperties": 100,
+                                        "additionalProperties": {"type": "string"},
+                                        "description": "Relative POSIX file paths mapped to full UTF-8 text file contents.",
+                                    },
+                                },
+                                "required": ["name", "files"],
+                                "additionalProperties": False,
+                            },
+                        },
+                    },
+                    {
+                        "type": "function",
+                        "function": {
                             "name": "create_or_update_workspace_product",
                             "description": (
-                                "Create or revise a durable project in the internal product workspace. "
-                                "Use this to build websites, web pages, mobile apps, games, dashboards, APIs, scripts, "
-                                "product prototypes, source code, documentation and project files without requiring GitHub or an external account. "
-                                "Provide complete file contents as a path-to-text object. On revision, provide only changed "
-                                "files and optionally delete_paths; files are merged unless replace_all is true. "
-                                "Use only when the current query asks you to create or modify a product/project."
+                                "Revise an EXISTING saved workspace product only. Use the exact product_id returned "
+                                "by list_workspace_products or create_workspace_product. For new or separate projects, "
+                                "use create_workspace_product instead; never overwrite an existing product just because "
+                                "it is similar to the requested project. Provide changed file contents and optionally "
+                                "delete_paths; files are merged unless replace_all is true."
                             ),
                             "parameters": {
                                 "type": "object",
@@ -1027,7 +1055,7 @@ class AgentOrchestrator:
                         "type": "function",
                         "function": {
                             "name": "list_workspace_products",
-                            "description": "List products created by any agent in this ecosystem, including IDs, descriptions, file paths, and tracked GitHub repository/branch information. Use tracked upstream details to identify which local product, if any, corresponds to an explicitly named remote repository.",
+                            "description": "List existing products and their IDs, descriptions, file paths, and tracked GitHub upstreams. Use this to locate a specific saved project the user explicitly wants to revise or a project explicitly named by the user. For a new or separate project, use create_workspace_product and do not reuse an existing product ID.",
                             "parameters": {
                                 "type": "object",
                                 "properties": {"limit": {"type": "integer", "minimum": 1, "maximum": 20, "default": 10}},
@@ -1232,7 +1260,7 @@ class AgentOrchestrator:
                         "function": {
                             "name": "run_workspace_powershell",
                             "description": (
-                                "Run a PowerShell 7 script inside the isolated, network-disabled sandbox against an existing saved workspace product. "
+                                "Run a PowerShell 7 script inside the isolated, network-disabled sandbox against a saved workspace product. If the user requests a new or separate software project, first call create_workspace_product with its initial files, then pass the returned product_id here. Do not repurpose an unrelated existing product. "
                                 "Use it for multi-step project inspection, file operations, build/test orchestration, text processing, JSON handling, pipelines, and local installed tools such as Python and Node.js. Use the separate `git_workspace_operation` tool for persistent workspace Git history. "
                                 "All validated file changes are saved back to the selected workspace product. "
                                 "This is NOT the user's Windows PowerShell: it cannot access host drives, personal folders/data, other products, application credentials, provider secrets, the registry, services, devices, Docker, or external networks. "
@@ -1256,7 +1284,7 @@ class AgentOrchestrator:
                         "function": {
                             "name": "git_workspace_operation",
                             "description": (
-                                "Perform real Git CLI operations on the persistent local Git repository associated with a saved workspace product. "
+                                "Perform real Git CLI operations on the persistent local Git repository associated with a saved workspace product. If the user requests a new or separate software project, first call create_workspace_product with its initial files, then pass the returned product_id here. Do not repurpose an unrelated existing product. "
                                 "Supported operations: init, status, branches, create_branch, switch_branch, add, unstage, commit, log, diff, show, tags, tag_create, stash, stash_list, stash_apply, merge, merge_abort, rebase, rebase_continue, rebase_abort, cherry_pick, cherry_pick_continue, cherry_pick_abort, revert, revert_continue, revert_abort. "
                                 "Within an explicitly requested software coding task, routine local init/feature-branch/stage-changed-files/commit operations are automatically permitted after checks pass. Respect explicit instructions not to branch, stage, or commit; do not stage all files by default. "
                                 "Advanced history operations (merge, rebase, cherry-pick, revert, stash, and tag creation) still require a direct explicit user request. "
@@ -3915,7 +3943,7 @@ class AgentOrchestrator:
                                                     ensure_ascii=False,
                                                 ),
                                             )
-                                        elif tool_name == "create_or_update_workspace_product":
+                                        elif tool_name in {"create_workspace_product", "create_or_update_workspace_product"}:
                                             task_for_write = str(run.prompt or "") + "\n" + actual_prompt
                                             intent_allowed = mcp_write_matches_task(
                                                 task_for_write,
@@ -3946,7 +3974,18 @@ class AgentOrchestrator:
                                                     "The current workflow query did not authorize product creation or modification.",
                                                 )
                                             else:
-                                                product_id = str(arguments.get("product_id") or "").strip()
+                                                requested_new_product = (
+                                                    tool_name == "create_workspace_product"
+                                                    or new_workspace_product_requested(task_for_write)
+                                                )
+                                                # A clear new-project request takes precedence over a stale
+                                                # product_id supplied by the model. This prevents a new task
+                                                # from silently overwriting an existing product.
+                                                product_id = (
+                                                    ""
+                                                    if requested_new_product
+                                                    else str(arguments.get("product_id") or "").strip()
+                                                )
                                                 product_name = validate_product_name(str(arguments.get("name") or ""))
                                                 product_description = validate_product_description(arguments.get("description"))
                                                 incoming_files = arguments.get("files")
@@ -4008,7 +4047,7 @@ class AgentOrchestrator:
                                                 }
                                                 await record_product_action(
                                                     tool_name,
-                                                    "create_or_update_workspace_product",
+                                                    tool_name,
                                                     {
                                                         "product_id": product.id,
                                                         "name": product.name,

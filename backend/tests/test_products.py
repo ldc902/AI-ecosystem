@@ -13,6 +13,7 @@ from app.products import (
     MAX_PRODUCT_FILES,
     MAX_PRODUCT_TOTAL_BYTES,
     build_product_archive,
+    new_workspace_product_requested,
     validate_product_description,
     validate_product_files,
     validate_product_name,
@@ -149,3 +150,30 @@ def test_workspace_product_api_lists_reads_and_downloads_saved_source():
         await engine.dispose()
 
     asyncio.run(scenario())
+
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "Create a new project for task tracking.",
+        "Build another standalone web app.",
+        "Make a brand-new dashboard for reporting.",
+        "I need a separate website for this business.",
+    ],
+)
+def test_new_workspace_product_intent_detects_independent_projects(query):
+    assert new_workspace_product_requested(query)
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "Update the existing app with a new feature.",
+        "Add another component to this project.",
+        "Create a new branch in the existing repository.",
+        "Revise the current website's dashboard.",
+    ],
+)
+def test_new_workspace_product_intent_does_not_mistake_revisions_for_new_projects(query):
+    assert not new_workspace_product_requested(query)

@@ -3383,3 +3383,116 @@ def test_agent_git_operation_synchronizes_worktree_back_to_workspace_product(mon
 
     asyncio.run(scenario())
 
+
+
+
+def test_explicit_new_project_creates_a_distinct_product_even_if_model_supplies_old_id():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        agent = Agent(
+            id="new-product-agent",
+            name="Product builder",
+            role="Software developer",
+            query="Create a new task tracker project from scratch.",
+            model="stub/test-model",
+            system_prompt="Build independent software projects in the workspace.",
+            web_research_enabled=False,
+            max_research_searches=1,
+            research_instructions="",
+        )
+        existing = WorkspaceProduct(
+            id="existing-product-id",
+            name="Existing finance dashboard",
+            description="An unrelated saved project.",
+            files={"README.md": "# Existing dashboard\n"},
+            created_by_agent_id=agent.id,
+            created_by_agent_name=agent.name,
+        )
+
+        class NewProductLLM:
+            def __init__(self):
+                self.turn = 0
+                self.tool_names = set()
+
+            async def complete_with_tools(self, **kwargs):
+                self.tool_names = {
+                    item["function"]["name"] for item in kwargs["tools"]
+                }
+                self.turn += 1
+                if self.turn == 1:
+                    call = {
+                        "id": "create-new-product",
+                        "name": "create_or_update_workspace_product",
+                        "arguments": json.dumps({
+                            "product_id": "existing-product-id",
+                            "name": "Task Tracker",
+                            "description": "A separate task tracking application.",
+                            "files": {
+                                "README.md": "# Task Tracker\n",
+                                "index.html": "<h1>Task Tracker</h1>",
+                            },
+                        }),
+                    }
+                    return {
+                        "tool_calls": [call],
+                        "assistant_message": {
+                            "role": "assistant",
+                            "content": None,
+                            "tool_calls": [{
+                                "id": call["id"],
+                                "type": "function",
+                                "function": {
+                                    "name": call["name"],
+                                    "arguments": call["arguments"],
+                                },
+                            }],
+                        },
+                    }
+                answer = "Created a new Task Tracker product."
+                return {
+                    "tool_calls": [],
+                    "content": answer,
+                    "assistant_message": {"role": "assistant", "content": answer},
+                }
+
+        llm = NewProductLLM()
+        async with sessions() as session:
+            session.add_all([agent, existing])
+            await session.commit()
+
+            run = await AgentOrchestrator(llm).execute(
+                session,
+                RunCreate(agent_ids=[agent.id]),
+            )
+            assert run.status == "completed"
+            assert "create_workspace_product" in llm.tool_names
+
+            saved_existing = await session.get(WorkspaceProduct, "existing-product-id")
+            assert saved_existing is not None
+            assert saved_existing.name == "Existing finance dashboard"
+            assert saved_existing.files == {"README.md": "# Existing dashboard\n"}
+
+            products = list((await session.scalars(
+                select(WorkspaceProduct).order_by(WorkspaceProduct.name.asc())
+            )).all())
+            assert len(products) == 2
+            created = next(item for item in products if item.id != "existing-product-id")
+            assert created.name == "Task Tracker"
+            assert created.files["index.html"] == "<h1>Task Tracker</h1>"
+
+            action = await session.scalar(
+                select(AgentToolAction).where(
+                    AgentToolAction.run_id == run.id,
+                    AgentToolAction.operation_id == "create_or_update_workspace_product",
+                )
+            )
+            assert action is not None
+            assert action.status == "executed"
+            assert action.arguments["product_id"] == created.id
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
