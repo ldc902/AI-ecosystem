@@ -3705,7 +3705,7 @@ def test_powershell_creates_a_new_workspace_product_when_id_is_omitted(monkeypat
             id="powershell-new-agent",
             name="Website builder",
             role="Developer",
-            query="Use PowerShell to update code files in a software codebase.",
+            query="Use PowerShell to build a new independent website for my business.",
             model="stub/test-model",
             system_prompt="Create and save new software projects in workspace products.",
             web_research_enabled=False,
