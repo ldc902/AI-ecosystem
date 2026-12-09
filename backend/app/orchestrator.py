@@ -673,7 +673,6 @@ class AgentOrchestrator:
             context = list(context or [])
             agent_task_text = "\n".join(
                 part for part in (
-                    str(run.prompt or ""),
                     str(agent.query or ""),
                     str(agent.user_question or ""),
                 ) if part
@@ -2004,7 +2003,7 @@ class AgentOrchestrator:
                                 "write_credential_available": github_remote_write_enabled,
                             }
                             context.append((
-                                "Verified public GitHub repository inspection",
+                                "Verified GitHub repository inspection",
                                 json.dumps(preflight_summary, ensure_ascii=False, default=str),
                             ))
                             if not github_remote_write_enabled:
