@@ -3,6 +3,7 @@ import asyncio
 from datetime import datetime, timezone
 from io import BytesIO
 import hmac
+import logging
 import re
 import secrets
 from urllib.parse import urlencode
@@ -72,12 +73,39 @@ DEFAULT_PROVIDERS = [
     ("resend", "Resend email delivery", "https://api.resend.com"),
 ]
 
+logger = logging.getLogger(__name__)
 orchestrator = AgentOrchestrator()
+
+# Keep strong references to background resume tasks until completion. The event
+# loop holds only weak references, so bare create_task() calls are not sufficient.
+_paused_run_resume_tasks: dict[str, asyncio.Task] = {}
+
+
+def _finish_paused_run_resume(run_id: str, task: asyncio.Task) -> None:
+    if _paused_run_resume_tasks.get(run_id) is task:
+        _paused_run_resume_tasks.pop(run_id, None)
+    try:
+        task.result()
+    except asyncio.CancelledError:
+        return
+    except Exception:
+        logger.exception("Automatic resume failed for paused workflow %s", run_id)
 
 
 def schedule_paused_run_resume(run_id: str | None) -> None:
-    if run_id:
-        asyncio.create_task(orchestrator.resume_waiting_run(run_id, SessionLocal))
+    if not run_id:
+        return
+    existing = _paused_run_resume_tasks.get(run_id)
+    if existing is not None and not existing.done():
+        return
+    task = asyncio.create_task(
+        orchestrator.resume_waiting_run(run_id, SessionLocal),
+        name=f"resume-paused-run-{run_id}",
+    )
+    _paused_run_resume_tasks[run_id] = task
+    task.add_done_callback(
+        lambda finished: _finish_paused_run_resume(run_id, finished)
+    )
 
 
 async def resume_ready_waiting_runs() -> None:

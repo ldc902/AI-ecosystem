@@ -426,6 +426,7 @@ function App () {
   const [keyError, setKeyError] = useState('')
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
+  const liveRefreshInFlight = useRef(false)
 
   const load = useCallback(async (quiet = false) => {
     if (quiet) setRefreshing(true)
@@ -464,6 +465,26 @@ function App () {
     }
   }, [])
 
+  const refreshLiveState = useCallback(async () => {
+    if (liveRefreshInFlight.current) return
+    liveRefreshInFlight.current = true
+    try {
+      const [runResult, notificationResult] = await Promise.allSettled([
+        api.runs(),
+        api.serviceNotifications()
+      ])
+      if (runResult.status === 'fulfilled') setRuns(runResult.value)
+      if (notificationResult.status === 'fulfilled')
+        setServiceNotifications(notificationResult.value)
+    } finally {
+      liveRefreshInFlight.current = false
+    }
+  }, [])
+
+  const hasActiveRuns = runs.some(run =>
+    ['queued', 'running', 'waiting_for_connection', 'waiting_for_auth'].includes(run.status)
+  )
+
   useEffect(() => {
     void load()
   }, [load])
@@ -480,11 +501,12 @@ function App () {
           : "GitHub sign-in could not be completed. Check the OAuth app configuration and try again."
     )
     void load(true)
+    void refreshLiveState()
     params.delete("service_auth")
     params.delete("status")
     const query = params.toString()
     window.history.replaceState({}, "", window.location.pathname + (query ? "?" + query : "") + window.location.hash)
-  }, [load])
+  }, [load, refreshLiveState])
 
   useEffect(() => {
     const timer = window.setInterval(() => {
@@ -492,6 +514,23 @@ function App () {
     }, 12000)
     return () => window.clearInterval(timer)
   }, [load])
+
+  useEffect(() => {
+    const refreshWhenVisible = () => {
+      if (document.visibilityState === 'visible') void refreshLiveState()
+    }
+    const interval = window.setInterval(
+      refreshWhenVisible,
+      hasActiveRuns ? 2000 : 12000
+    )
+    window.addEventListener('focus', refreshWhenVisible)
+    document.addEventListener('visibilitychange', refreshWhenVisible)
+    return () => {
+      window.clearInterval(interval)
+      window.removeEventListener('focus', refreshWhenVisible)
+      document.removeEventListener('visibilitychange', refreshWhenVisible)
+    }
+  }, [hasActiveRuns, refreshLiveState])
 
   const configuredProviders = useMemo(
     () =>
@@ -812,6 +851,7 @@ function App () {
                   pendingActions={pendingToolActions}
                   onRefresh={async () => {
                     await load(true)
+                    await refreshLiveState()
                     flash('Integration settings updated.')
                   }}
                 />

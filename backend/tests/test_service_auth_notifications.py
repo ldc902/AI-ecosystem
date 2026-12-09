@@ -170,3 +170,41 @@ def test_github_oauth_resolves_dismissed_pause_and_schedules_original_run(monkey
     assert all(item.status == "resolved" for item in notifications)
     assert set(scheduled) == {"run-active", "run-dismissed"}
     session.commit.assert_awaited_once()
+
+
+def test_paused_run_resume_task_is_retained_and_deduplicated(monkeypatch):
+    async def scenario():
+        run_id = "run-retained-resume"
+        started = asyncio.Event()
+        finish = asyncio.Event()
+        calls = []
+
+        async def resume_waiting_run(requested_run_id, session_factory):
+            calls.append((requested_run_id, session_factory))
+            started.set()
+            await finish.wait()
+
+        monkeypatch.setattr(
+            main.orchestrator, "resume_waiting_run", resume_waiting_run
+        )
+        main._paused_run_resume_tasks.pop(run_id, None)
+
+        main.schedule_paused_run_resume(None)
+        assert run_id not in main._paused_run_resume_tasks
+
+        main.schedule_paused_run_resume(run_id)
+        task = main._paused_run_resume_tasks[run_id]
+        await started.wait()
+
+        # Repeated callbacks for the same run must not start competing workers.
+        main.schedule_paused_run_resume(run_id)
+        assert main._paused_run_resume_tasks[run_id] is task
+        assert len(calls) == 1
+        assert calls[0] == (run_id, main.SessionLocal)
+
+        finish.set()
+        await task
+        await asyncio.sleep(0)
+        assert run_id not in main._paused_run_resume_tasks
+
+    asyncio.run(scenario())
