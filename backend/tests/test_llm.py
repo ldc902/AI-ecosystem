@@ -169,6 +169,65 @@ def test_llm_call_includes_agent_role_and_evidence_guardrails(monkeypatch):
 
 
 
+def test_tool_enabled_call_includes_selection_guidance_and_keeps_auto_tool_choice(monkeypatch):
+    captured = {}
+
+    async def fake_acompletion(**kwargs):
+        captured.update(kwargs)
+        return SimpleNamespace(
+            choices=[SimpleNamespace(message=SimpleNamespace(content="I can help with that."))]
+        )
+
+    monkeypatch.setattr("app.llm.acompletion", fake_acompletion)
+    agent = Agent(
+        id="agent-tool-choice",
+        name="Developer",
+        role="Developer/tool executor",
+        model="stub/tool-model",
+        system_prompt="Choose appropriate tools for the task.",
+    )
+    provider = ProviderRuntime(
+        provider_type="stub",
+        api_base="https://example.test/v1",
+        api_key="test-key",
+        enabled=True,
+    )
+    tool = {
+        "type": "function",
+        "function": {
+            "name": "run_workspace_powershell",
+            "description": "Run PowerShell scripts for local workspace file and build tasks.",
+            "parameters": {
+                "type": "object",
+                "properties": {"script": {"type": "string"}},
+                "required": ["script"],
+            },
+        },
+    }
+    guidance = (
+        "Tool-selection decision for this turn:\n"
+        "Use the best enabled tool based on the goal. If uncertain, offer grounded suggestions."
+    )
+
+    result = asyncio.run(
+        LLMService().complete_with_tools(
+            agent=agent,
+            provider=provider,
+            prompt="Inspect and organize the saved project files.",
+            context=[],
+            tools=[tool],
+            tool_selection_guidance=guidance,
+        )
+    )
+
+    assert result["content"] == "I can help with that."
+    assert captured["tool_choice"] == "auto"
+    assert "Tool selection and suggestions" in captured["messages"][0]["content"]
+    assert "even when the user does not name a tool" in captured["messages"][0]["content"]
+    assert guidance in captured["messages"][0]["content"]
+    assert captured["tools"] == [tool]
+
+
 def test_agent_research_planner_creates_a_role_specific_follow_up_query(monkeypatch):
     captured = {}
 

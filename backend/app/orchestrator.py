@@ -17,6 +17,7 @@ from app.models import (
     IntegrationConnection, Provider, RunRecord, ServiceNotification, WorkspaceAsset, WorkspaceProduct,
 )
 from app.schemas import RunCreate
+from app.tool_selection import build_tool_selection_guidance
 from app.security import decrypt_secret
 from app.tooling import (
     build_agent_tool_catalog, execute_openapi_operation,
@@ -2407,6 +2408,16 @@ class AgentOrchestrator:
                                         max_tokens=agent.max_tokens,
                                         web_evidence=web_evidence or None,
                                         web_search_status=web_search_status,
+                                        tool_selection_guidance=build_tool_selection_guidance(
+                                            "\n".join(
+                                                part for part in (
+                                                    str(run.prompt or ""),
+                                                    actual_prompt,
+                                                    str(agent.user_question or ""),
+                                                ) if part
+                                            ),
+                                            available_tools,
+                                        ),
                                     )
                                 tool_turns_used += 1
                                 calls = turn.get("tool_calls") or []

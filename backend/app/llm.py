@@ -61,6 +61,13 @@ Evidence, data-access, and collaboration rules:
 - Do not bypass network restrictions, missing-authentication checks, the current task's action limits, or execution budgets. If a service requires credentials or tenant details that are not already available, explain the exact limitation and continue with other available capabilities.
 - When web evidence is attached, cite factual claims with the exact source ID and URL supplied, using markdown links such as [Researcher-S1](https://example.com). Do not invent sources, URLs, quotations, statistics, publication dates, or citations.
 - Attribute claims to the sources that actually support them. Separate direct evidence from inference, compare dates and source quality, identify disagreement and missing information, and say when the available material is insufficient instead of guessing."""
+TOOL_SELECTION_GUARDRAILS = """Tool selection and suggestions:
+- Select tools from the enabled function catalog based on the user's goal, even when the user does not name a tool. Match tool descriptions and parameter schemas, not just function names.
+- If the user asks what tool to use, or the task leaves multiple materially different safe choices, recommend up to three capabilities that are actually enabled and explain the trade-offs in plain language.
+- Do not mistake tool availability for permission. Existing authorization checks, privacy limits, and approval rules always apply.
+- Ask only for details that materially change the tool choice or required arguments. Otherwise choose a reasonable safe default and proceed.
+- If no enabled tool is suitable, say so and suggest the missing capability; never claim an unavailable tool exists."""
+
 
 
 @dataclass(frozen=True)
@@ -603,6 +610,7 @@ class LLMService:
         max_tokens: int = 1200,
         web_evidence: list[WebSource] | None = None,
         web_search_status: str | None = None,
+        tool_selection_guidance: str | None = None,
     ) -> dict:
         """Request one tool-capable assistant turn; execution remains in the orchestrator."""
         provider_prefix = agent.model.split("/", 1)[0]
@@ -616,8 +624,11 @@ class LLMService:
         current_user_content = _user_content(
             prompt, context, web_evidence, web_search_status
         )
+        system_content = _system_content(agent) + "\n\n" + TOOL_SELECTION_GUARDRAILS
+        if tool_selection_guidance:
+            system_content += "\n\n" + str(tool_selection_guidance).strip()
         messages = [
-            {"role": "system", "content": _system_content(agent)},
+            {"role": "system", "content": system_content},
             {"role": "user", "content": current_user_content},
         ]
         messages.extend(tool_history or [])
@@ -710,8 +721,16 @@ class LLMService:
                             web_search_status,
                             max_chars=2048,
                         )
+                        compact_system = _compact_system_content(agent)
+                        compact_guidance = TOOL_SELECTION_GUARDRAILS
+                        if tool_selection_guidance:
+                            compact_guidance += "\n\n" + str(tool_selection_guidance).strip()
+                        compact_budget = max(
+                            0, TPM_RETRY_SYSTEM_PROMPT_CHARS - len(compact_guidance) - 2
+                        )
+                        compact_system = compact_system[:compact_budget] + "\n\n" + compact_guidance
                         messages = [
-                            {"role": "system", "content": _compact_system_content(agent)},
+                            {"role": "system", "content": compact_system},
                             {"role": "user", "content": current_user_content},
                         ]
                         messages.extend(_compact_tool_history(tool_history))

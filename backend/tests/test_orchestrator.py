@@ -160,6 +160,64 @@ def test_workflow_executes_in_arrow_order_and_passes_answer_with_working_context
     asyncio.run(scenario())
 
 
+def test_tool_enabled_agent_receives_ranked_tool_suggestions_for_implicit_tool_query(monkeypatch):
+    monkeypatch.setattr("app.orchestrator.settings.sandbox_enabled", True)
+
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        agent = Agent(
+            id="implicit-tool-agent",
+            name="Repository assistant",
+            role="Developer/tool executor",
+            query="Inspect the GitHub repository branches and summarize the recent changes.",
+            model="stub/tool-model",
+            system_prompt="Help the user with repository work.",
+            web_research_enabled=False,
+            research_instructions="",
+        )
+
+        class CapturingToolLLM:
+            def __init__(self):
+                self.guidance = ""
+                self.tool_names = []
+
+            async def complete_with_tools(self, **kwargs):
+                self.guidance = kwargs.get("tool_selection_guidance", "")
+                self.tool_names = [
+                    item["function"]["name"] for item in kwargs.get("tools", [])
+                ]
+                answer = "I would inspect the remote branches and commit history."
+                return {
+                    "content": answer,
+                    "tool_calls": [],
+                    "assistant_message": {"role": "assistant", "content": answer},
+                }
+
+        llm = CapturingToolLLM()
+        async with sessions() as session:
+            session.add(agent)
+            await session.commit()
+            run = await AgentOrchestrator(llm).execute(
+                session,
+                RunCreate(agent_ids=[agent.id]),
+            )
+
+            assert run.status == "completed"
+            assert "Tool-selection decision for this turn" in llm.guidance
+            assert "github_repository_operation" in llm.guidance
+            assert "git_workspace_operation" in llm.guidance
+            assert "github_repository_operation" in llm.tool_names
+            assert "git_workspace_operation" in llm.tool_names
+            assert "run_workspace_powershell" not in llm.guidance
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
 def test_each_box_runs_its_own_query_and_receives_parent_context():
     async def scenario():
         engine, sessions = _database()
