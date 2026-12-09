@@ -17,6 +17,7 @@ from app.products import (
     validate_product_description,
     validate_product_files,
     validate_product_name,
+    workspace_product_write_matches_task,
 )
 
 
@@ -177,3 +178,30 @@ def test_new_workspace_product_intent_detects_independent_projects(query):
 )
 def test_new_workspace_product_intent_does_not_mistake_revisions_for_new_projects(query):
     assert not new_workspace_product_requested(query)
+
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "Use PowerShell to build a new website for my business.",
+        "Can you use Git to create a new dashboard?",
+        "Please create a new standalone app.",
+        "I need you to write a script for this project.",
+    ],
+)
+def test_workspace_product_write_intent_accepts_direct_and_tool_assisted_requests(query):
+    assert workspace_product_write_matches_task(query)
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "How do I use PowerShell to create a website?",
+        "Explain how to build a new application.",
+        "Do not create a new product.",
+        "Without modifying the existing project, explain the Git workflow.",
+    ],
+)
+def test_workspace_product_write_intent_rejects_explanations_and_denials(query):
+    assert not workspace_product_write_matches_task(query)
