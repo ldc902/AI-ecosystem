@@ -3869,9 +3869,8 @@ def test_git_status_first_creates_a_workspace_for_an_explicit_new_git_repository
             assert len(products) == 1
             assert products[0].name == "Codebase Git workspace"
             assert products[0].files["README.md"].startswith("# Codebase Git workspace")
-            assert len(calls) == 1
-            assert calls[0]["repository_id"] == products[0].id
-            assert calls[0]["action"] == "git_status"
+            assert [call["action"] for call in calls] == ["git_init", "git_status"]
+            assert all(call["repository_id"] == products[0].id for call in calls)
 
         await engine.dispose()
 
