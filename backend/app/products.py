@@ -8,6 +8,13 @@ MAX_PRODUCT_FILES = 600
 MAX_PRODUCT_FILE_BYTES = 300_000
 MAX_PRODUCT_TOTAL_BYTES = 8_000_000
 MAX_PRODUCT_NAME = 160
+# Names containing "credential" or "secret" can be legitimate source modules and
+# documentation; keep allowing those only for known text source/documentation types.
+SAFE_CREDENTIAL_SOURCE_EXTENSIONS = {
+    ".c", ".cc", ".cpp", ".cs", ".css", ".go", ".h", ".html",
+    ".java", ".js", ".jsx", ".kt", ".md", ".mjs", ".cjs", ".php",
+    ".ps1", ".py", ".rb", ".rs", ".sh", ".swift", ".ts", ".tsx",
+}
 MAX_PRODUCT_DESCRIPTION = 2_000
 
 
@@ -189,7 +196,13 @@ def validate_product_files(files: Any) -> dict[str, str]:
             ".npmrc", ".pypirc", ".netrc", ".htpasswd", "auth.json",
         }:
             raise ValueError("Private credentials and secret files are not allowed in product bundles.")
-        if basename.startswith(".env") or re.search(r"(?:^|[._-])(private[_-]?key|credentials?|secrets?)(?:[._-]|$)", basename):
+        credential_or_secret_name = bool(
+            re.search(r"(?:^|[._-])(private[_-]?key|credentials?|secrets?)(?:[._-]|$)", basename)
+        )
+        file_extension = "." + basename.rsplit(".", 1)[-1] if "." in basename else ""
+        if basename.startswith(".env") or (
+            credential_or_secret_name and file_extension not in SAFE_CREDENTIAL_SOURCE_EXTENSIONS
+        ):
             raise ValueError("Private credentials and secret files are not allowed in product bundles.")
         if lowered.endswith((".pem", ".key", ".p12", ".pfx", ".keystore")):
             raise ValueError("Private key and certificate files are not allowed in product bundles.")

@@ -74,6 +74,21 @@ def test_product_file_tree_accepts_large_repository_source_snapshot():
     assert sum(len(content.encode("utf-8")) for content in result.values()) > 3_000_000
 
 
+def test_product_file_tree_allows_credential_related_source_and_documentation_files():
+    files = {
+        "src/ai_company/agent_credentials.py": "class CredentialManager: pass",
+        "src/ai_company/credential_cli.py": "def main(): pass",
+        "src/ai_company/credential_store.py": "class CredentialStore: pass",
+        "tests/test_agent_credentials.py": "def test_credentials(): pass",
+        "docs/STAGE_57_CREDENTIAL_SCOPED_AGENT_RUN_INBOX_2026-12-02.md": "# Credential scope",
+    }
+
+    assert validate_product_files(files) == files
+
+    with pytest.raises(ValueError, match="Private credentials"):
+        validate_product_files({"config/credential_store.json": "{}"})
+
+
 def test_product_file_tree_enforces_count_and_per_file_size_limits():
     with pytest.raises(ValueError, match="at most"):
         validate_product_files({f"file-{index}.txt": "" for index in range(MAX_PRODUCT_FILES + 1)})
