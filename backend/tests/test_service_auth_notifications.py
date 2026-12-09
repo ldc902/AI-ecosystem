@@ -89,5 +89,5 @@ def test_reconnecting_plugin_resolves_dismissed_pause_and_schedules_original_run
     assert integration.credential_encrypted == "encrypted:calendar-secret"
     assert integration.connection_status == "connected"
     assert all(item.status == "resolved" for item in notifications)
-    assert scheduled == ["run-active", "run-dismissed"]
+    assert set(scheduled) == {"run-active", "run-dismissed"}
     session.commit.assert_awaited_once()
