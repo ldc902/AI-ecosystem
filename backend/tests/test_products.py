@@ -250,3 +250,36 @@ def test_new_product_intent_keeps_new_files_inside_existing_projects(query):
 
 def test_new_product_intent_detects_new_standalone_product_without_existing_scope():
     assert new_workspace_product_requested("Create a new website for my business.")
+
+
+
+def test_workspace_product_api_lists_more_than_five_saved_products():
+    async def scenario():
+        engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+        sessions = async_sessionmaker(engine, expire_on_commit=False)
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        async with sessions() as session:
+            session.add_all([
+                WorkspaceProduct(
+                    id=f"product-list-{index}",
+                    name=f"Product {index}",
+                    description=f"Saved product {index}",
+                    files={"README.md": f"# Product {index}"},
+                    created_by_agent_id="agent-list-test",
+                    created_by_agent_name="Product listing agent",
+                )
+                for index in range(8)
+            ])
+            await session.commit()
+
+            listed = await main.list_workspace_products(limit=100, session=session)
+            assert len(listed) == 8
+            assert {item.id for item in listed} == {
+                f"product-list-{index}" for index in range(8)
+            }
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
