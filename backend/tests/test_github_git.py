@@ -15,6 +15,7 @@ from app.github_git import (
     inspect_github_commit,
     _request,
     _safe_snapshot,
+    _files_from_repository_archive,
     _three_way_merge,
     autonomous_git_branch_name,
     commit_github_file,
@@ -124,13 +125,18 @@ def test_safe_remote_snapshot_accepts_repository_larger_than_previous_limit():
     assert len(snapshot) <= MAX_REMOTE_FILES
 
 
-def test_clone_snapshot_skips_env_example_without_weakening_secret_file_validation(monkeypatch):
+def test_clone_snapshot_uses_one_pinned_archive_and_skips_env_example(monkeypatch):
     commit_sha = "a" * 40
     tree_sha = "b" * 40
-    readme_sha = "c" * 40
-    env_example_sha = "d" * 40
+    archive_buffer = io.BytesIO()
+    with zipfile.ZipFile(archive_buffer, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("widget-commit/.env.example", "API_URL=http://localhost\n")
+        archive.writestr("widget-commit/README.md", "# Example\n")
+        archive.writestr("widget-commit/src/credential_store.py", "class CredentialStore: pass\n")
 
+    requests = []
     async def fake_request(client, method, path, *, token, payload=None, accepted_statuses=None):
+        requests.append(path)
         assert method == "GET"
         assert token is None
         if path == "/repos/acme/widget":
@@ -139,30 +145,66 @@ def test_clone_snapshot_skips_env_example_without_weakening_secret_file_validati
             return {"object": {"sha": commit_sha}}
         if path == f"/repos/acme/widget/git/commits/{commit_sha}":
             return {"tree": {"sha": tree_sha}}
-        if path == f"/repos/acme/widget/git/trees/{tree_sha}?recursive=1":
-            return {
-                "truncated": False,
-                "tree": [
-                    {"path": ".env.example", "mode": "100644", "type": "blob", "sha": env_example_sha, "size": 12},
-                    {"path": "README.md", "mode": "100644", "type": "blob", "sha": readme_sha, "size": 12},
-                ],
-            }
-        if path == f"/repos/acme/widget/git/blobs/{readme_sha}":
-            return {
-                "encoding": "base64",
-                "content": base64.b64encode(b"# Example\n").decode("ascii"),
-            }
-        if path == f"/repos/acme/widget/git/blobs/{env_example_sha}":
-            raise AssertionError("The excluded environment template must not be fetched.")
-        raise AssertionError("Unexpected GitHub request: " + path)
+        raise AssertionError("Unexpected GitHub REST request: " + path)
+
+    archive_requests = []
+    async def fake_archive(token, repository, selected_sha):
+        archive_requests.append((token, repository, selected_sha))
+        return archive_buffer.getvalue()
 
     monkeypatch.setattr("app.github_git._request", fake_request)
+    monkeypatch.setattr("app.github_git._download_repository_archive", fake_archive)
 
     snapshot = asyncio.run(clone_github_repository(None, "acme/widget", "feature/test"))
 
-    assert snapshot["files"] == {"README.md": "# Example\n"}
+    assert snapshot["files"] == {
+        "README.md": "# Example\n",
+        "src/credential_store.py": "class CredentialStore: pass\n",
+    }
     assert snapshot["excluded_files"] == [".env.example"]
+    assert snapshot["commit_sha"] == commit_sha
+    assert snapshot["tree_sha"] == tree_sha
+    assert requests == [
+        "/repos/acme/widget",
+        "/repos/acme/widget/git/ref/heads/feature/test",
+        f"/repos/acme/widget/git/commits/{commit_sha}",
+    ]
+    assert archive_requests == [(None, "acme/widget", commit_sha)]
 
+
+def test_repository_archive_rejects_traversal_binary_and_oversized_files():
+    traversal = io.BytesIO()
+    with zipfile.ZipFile(traversal, "w") as archive:
+        archive.writestr("widget/../outside.py", "print('bad')\n")
+    with pytest.raises(ValueError, match="unsafe file path"):
+        _files_from_repository_archive(traversal.getvalue())
+
+    binary = io.BytesIO()
+    with zipfile.ZipFile(binary, "w") as archive:
+        archive.writestr("widget/image.png", b"\\x89PNG\\r\\n\\x1a\\n")
+    with pytest.raises(ValueError, match="binary"):
+        _files_from_repository_archive(binary.getvalue())
+
+    oversized = io.BytesIO()
+    with zipfile.ZipFile(oversized, "w") as archive:
+        archive.writestr("widget/large.txt", "x" * 300_001)
+    with pytest.raises(ValueError, match="text-file limit"):
+        _files_from_repository_archive(oversized.getvalue())
+
+
+def test_repository_archive_rejects_secret_paths_and_duplicate_entries():
+    unsafe = io.BytesIO()
+    with zipfile.ZipFile(unsafe, "w") as archive:
+        archive.writestr("widget/.env.production", "SECRET=value\n")
+    with pytest.raises(ValueError, match="Environment files"):
+        _files_from_repository_archive(unsafe.getvalue())
+
+    duplicate = io.BytesIO()
+    with zipfile.ZipFile(duplicate, "w") as archive:
+        archive.writestr("widget/README.md", "# first\n")
+        archive.writestr("widget/README.md", "# second\n")
+    with pytest.raises(ValueError, match="duplicate file path"):
+        _files_from_repository_archive(duplicate.getvalue())
 
 def test_github_reads_require_explicit_repository_or_account_discovery_intent():
     assert github_read_matches_task(

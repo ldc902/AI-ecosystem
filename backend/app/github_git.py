@@ -1,10 +1,13 @@
 from __future__ import annotations
 
 import base64
+import io
 import json
 import re
+import stat
+import zipfile
 from typing import Any
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 import httpx
 
@@ -27,6 +30,7 @@ from app.github_publish import (
 MAX_REMOTE_FILES = MAX_PRODUCT_FILES
 MAX_REMOTE_BYTES = MAX_PRODUCT_TOTAL_BYTES
 MAX_REMOTE_FILE_BYTES = MAX_PRODUCT_FILE_BYTES
+MAX_REMOTE_ARCHIVE_BYTES = 32_000_000
 MAX_BRANCHES = 100
 MAX_PULL_REQUESTS = 50
 
@@ -167,6 +171,155 @@ async def _repository_and_branch(
     return info, default_branch, selected_branch, sha
 
 
+async def _download_repository_archive(
+    token: str | None,
+    repository: str,
+    commit_sha: str,
+) -> bytes:
+    """Download one pinned GitHub ZIP archive instead of one REST call per file."""
+    if token is not None and (not token or len(token) > 4096):
+        raise ValueError("The saved GitHub credential is invalid.")
+    owner, repo = _validate_repository(repository)
+    if not re.fullmatch(r"[0-9a-fA-F]{40}", str(commit_sha or "")):
+        raise ValueError("GitHub archive downloads require a verified commit SHA.")
+
+    headers = {
+        "Accept": "application/vnd.github+json",
+        "X-GitHub-Api-Version": GITHUB_API_VERSION,
+        "User-Agent": "AI-Ecosystem",
+    }
+    if token:
+        headers["Authorization"] = "Bearer " + token
+    url = (
+        GITHUB_API_BASE_URL
+        + _repo_path(owner, repo)
+        + "/zipball/"
+        + quote(commit_sha, safe="")
+    )
+    try:
+        timeout = httpx.Timeout(60.0, connect=8.0)
+        async with httpx.AsyncClient(timeout=timeout, follow_redirects=True) as archive_client:
+            async with archive_client.stream("GET", url, headers=headers) as response:
+                for hop in (*response.history, response):
+                    parsed = urlsplit(str(hop.url))
+                    if (
+                        parsed.scheme != "https"
+                        or parsed.hostname not in {"api.github.com", "codeload.github.com"}
+                        or parsed.username is not None
+                        or parsed.password is not None
+                    ):
+                        raise RuntimeError("GitHub archive download redirected to an unsupported host.")
+
+                if response.status_code != 200:
+                    body = await response.aread()
+                    try:
+                        document = json.loads(body.decode("utf-8"))
+                        detail = document.get("message") if isinstance(document, dict) else None
+                    except (UnicodeDecodeError, json.JSONDecodeError):
+                        detail = None
+                    raise RuntimeError(_safe_error(
+                        f"GitHub returned HTTP {response.status_code}: {detail or 'archive download rejected'}",
+                        token or "",
+                    ))
+
+                declared_length = response.headers.get("content-length")
+                if declared_length:
+                    try:
+                        if int(declared_length) > MAX_REMOTE_ARCHIVE_BYTES:
+                            raise ValueError("GitHub repository archive exceeds the bounded download limit.")
+                    except ValueError as exc:
+                        if "bounded download limit" in str(exc):
+                            raise
+                        raise RuntimeError("GitHub returned an invalid archive size header.") from exc
+
+                archive_bytes = bytearray()
+                async for chunk in response.aiter_bytes():
+                    archive_bytes.extend(chunk)
+                    if len(archive_bytes) > MAX_REMOTE_ARCHIVE_BYTES:
+                        raise ValueError("GitHub repository archive exceeds the bounded download limit.")
+                if not archive_bytes:
+                    raise RuntimeError("GitHub returned an empty repository archive.")
+                return bytes(archive_bytes)
+    except httpx.TimeoutException as exc:
+        raise RuntimeError("GitHub repository archive download timed out.") from exc
+    except httpx.HTTPError as exc:
+        raise RuntimeError("GitHub repository archive download could not reach the official service.") from exc
+
+
+def _files_from_repository_archive(archive_bytes: bytes) -> tuple[dict[str, str], list[str]]:
+    """Read a bounded ZIP in memory; never extract archive paths to the filesystem."""
+    try:
+        archive = zipfile.ZipFile(io.BytesIO(archive_bytes))
+    except (OSError, zipfile.BadZipFile) as exc:
+        raise RuntimeError("GitHub returned an invalid repository ZIP archive.") from exc
+
+    files: dict[str, str] = {}
+    excluded_paths: list[str] = []
+    archive_root: str | None = None
+    total_declared = 0
+
+    with archive:
+        for entry in archive.infolist():
+            raw_name = str(entry.filename or "")
+            if not raw_name or "\\\\" in raw_name or "\\x00" in raw_name:
+                raise ValueError("GitHub archive contains an unsafe file path.")
+            path = raw_name.rstrip("/")
+            parts = path.split("/")
+            if (
+                len(parts) < 2
+                or any(part in {"", ".", ".."} for part in parts)
+                or ":" in parts[0]
+            ):
+                raise ValueError("GitHub archive contains an unsafe file path.")
+            if archive_root is None:
+                archive_root = parts[0]
+            elif parts[0] != archive_root:
+                raise ValueError("GitHub archive contains more than one repository root.")
+
+            # Directory records and non-regular entries (for example symlinks)
+            # are never imported as source files.
+            if entry.is_dir():
+                continue
+            unix_mode = (entry.external_attr >> 16) & 0xFFFF
+            file_type = stat.S_IFMT(unix_mode)
+            if file_type not in {0, stat.S_IFREG}:
+                continue
+
+            relative_path = "/".join(parts[1:])
+            if not relative_path:
+                continue
+            if relative_path.rsplit("/", 1)[-1].casefold() == ".env.example":
+                excluded_paths.append(relative_path)
+                continue
+            if entry.file_size < 0 or entry.file_size > MAX_REMOTE_FILE_BYTES:
+                raise ValueError(
+                    f"GitHub file '{relative_path}' exceeds the supported text-file limit."
+                )
+            total_declared += entry.file_size
+            if total_declared > MAX_REMOTE_BYTES or len(files) >= MAX_REMOTE_FILES:
+                raise ValueError(
+                    f"GitHub repository exceeds the supported {MAX_REMOTE_FILES}-file / "
+                    f"{MAX_REMOTE_BYTES}-byte source limit."
+                )
+            if relative_path in files:
+                raise ValueError(f"GitHub archive contains a duplicate file path: {relative_path}.")
+            try:
+                raw_content = archive.read(entry)
+                content = raw_content.decode("utf-8")
+            except (OSError, RuntimeError, zipfile.BadZipFile, UnicodeDecodeError) as exc:
+                raise ValueError(
+                    f"GitHub file '{relative_path}' is binary, corrupt, or not valid UTF-8 text."
+                ) from exc
+            if len(raw_content) != entry.file_size:
+                raise ValueError(f"GitHub file '{relative_path}' did not match its declared size.")
+            files[relative_path] = content
+
+    safe_files = _safe_snapshot(files)
+    if not safe_files:
+        raise ValueError("The GitHub repository archive contains no supported text source files.")
+    return safe_files, sorted(excluded_paths)
+
+
 async def _fetch_snapshot(
     client: httpx.AsyncClient,
     token: str | None,
@@ -184,66 +337,8 @@ async def _fetch_snapshot(
     tree_sha = str((commit.get("tree") or {}).get("sha") or "")
     if not re.fullmatch(r"[0-9a-fA-F]{40}", tree_sha):
         raise RuntimeError("GitHub did not return a valid source tree SHA.")
-    tree = await _request(
-        client,
-        "GET",
-        prefix + "/git/trees/" + quote(tree_sha, safe="") + "?recursive=1",
-        token=token,
-    )
-    if tree.get("truncated"):
-        raise ValueError("The GitHub repository tree is too large to synchronize safely.")
-    entries = tree.get("tree")
-    if not isinstance(entries, list):
-        raise RuntimeError("GitHub returned an invalid repository tree.")
-
-    selected: list[dict[str, Any]] = []
-    excluded_paths: list[str] = []
-    total_declared = 0
-    for entry in entries:
-        if not isinstance(entry, dict) or entry.get("type") != "blob":
-            continue
-        mode = str(entry.get("mode") or "")
-        if mode not in {"100644", "100755"}:
-            continue
-        path = str(entry.get("path") or "")
-        size = int(entry.get("size") or 0)
-        if not path or size < 0:
-            raise ValueError("GitHub repository contains an invalid file entry.")
-        # The shared product validator intentionally rejects all .env.* files.
-        # Keep that protection, but skip the conventional placeholder template.
-        if path.rsplit("/", 1)[-1].casefold() == ".env.example":
-            excluded_paths.append(path)
-            continue
-        if size > MAX_REMOTE_FILE_BYTES:
-            raise ValueError(f"GitHub file '{path}' is larger than the supported text-file limit.")
-        total_declared += size
-        if total_declared > MAX_REMOTE_BYTES or len(selected) >= MAX_REMOTE_FILES:
-            raise ValueError(
-                f"GitHub repository exceeds the supported {MAX_REMOTE_FILES}-file / "
-                f"{MAX_REMOTE_BYTES}-byte source limit."
-            )
-        selected.append({"path": path, "sha": str(entry.get("sha") or ""), "mode": mode, "size": size})
-
-    files: dict[str, str] = {}
-    for entry in selected:
-        blob_sha = entry["sha"]
-        if not re.fullmatch(r"[0-9a-fA-F]{40}", blob_sha):
-            raise RuntimeError("GitHub returned an invalid file blob SHA.")
-        blob = await _request(
-            client, "GET", prefix + "/git/blobs/" + quote(blob_sha, safe=""), token=token
-        )
-        if blob.get("encoding") != "base64" or not isinstance(blob.get("content"), str):
-            raise ValueError(f"GitHub file '{entry['path']}' is not available as a text blob.")
-        try:
-            raw = base64.b64decode(blob["content"], validate=False)
-            content = raw.decode("utf-8")
-        except (ValueError, UnicodeDecodeError) as exc:
-            raise ValueError(f"GitHub file '{entry['path']}' is binary or not valid UTF-8 text.") from exc
-        if len(raw) > MAX_REMOTE_FILE_BYTES:
-            raise ValueError(f"GitHub file '{entry['path']}' exceeds the supported text-file limit.")
-        files[entry["path"]] = content
-
-    safe_files = _safe_snapshot(files)
+    archive_bytes = await _download_repository_archive(token, repository, commit_sha)
+    safe_files, excluded_paths = _files_from_repository_archive(archive_bytes)
     return {
         "repository": f"{owner}/{repo}",
         "branch": selected_branch,
