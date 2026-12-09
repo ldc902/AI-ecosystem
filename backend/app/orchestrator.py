@@ -110,9 +110,9 @@ async def _create_workspace_product_for_local_tool(
         description=product_description,
         files={
             "README.md": (
-                f"# {product_name}\\n\\n"
+                f"# {product_name}\n\n"
                 "This workspace was initialized automatically for a new project. "
-                "Add the project's source files here.\\n"
+                "Add the project's source files here.\n"
             )
         },
         created_by_agent_id=agent.id,
@@ -122,7 +122,6 @@ async def _create_workspace_product_for_local_tool(
     session.add(product)
     await session.flush()
     return product
-
 
 class ServiceAuthPause(Exception):
     """Signal that a run must pause until a required service is connected."""
