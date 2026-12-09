@@ -104,14 +104,15 @@ def _is_secret_placeholder_or_reference(raw_value: str) -> bool:
 
 def _is_github_actions_id_token_permission(path: str, key: str, raw_value: str) -> bool:
     """Recognize GitHub Actions' id-token permission level, not a credential value."""
-    normalized_path = str(path or "").replace("\\", "/").casefold()
-    if not re.fullmatch(r"\\.github/workflows/.+\\.ya?ml", normalized_path):
+    normalized_path = str(path or "").casefold()
+    if not (
+        normalized_path.startswith(".github/workflows/")
+        and normalized_path.endswith((".yml", ".yaml"))
+    ):
         return False
     normalized_key = re.sub(r"[_-]+", "-", str(key or "").casefold())
-    normalized_value = str(raw_value or "").strip().strip("'\\\"").casefold()
+    normalized_value = str(raw_value or "").strip().strip(chr(34) + "'").casefold()
     return normalized_key == "id-token" and normalized_value in {"none", "read", "write"}
-
-
 def _embedded_secret_kind(content: str, path: str = "") -> str | None:
     """Return a safe description of a detected credential without echoing its value."""
     if not isinstance(content, str) or not content:
