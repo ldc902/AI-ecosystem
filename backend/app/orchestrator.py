@@ -121,11 +121,11 @@ def _is_explicit_local_only_powershell_task(query: str) -> bool:
     """Detect PowerShell work that explicitly rules out external services."""
     task = " ".join(str(query or "").split())
     excludes_external_services = bool(re.search(
-        r"\\b(?:do\\s+not|don't|never|without|no)\\b"
-        r"[\\w\\s,;:/.-]{0,120}"
-        r"\\b(?:external\\s+(?:services?|apis?|networks?)|"
-        r"third[- ]party\\s+(?:services?|apis?)|internet|"
-        r"network\\s+access|remote\\s+services?)\\b",
+        r"\b(?:do\s+not|don't|never|without|no)\b"
+        r"[\w\s,;:/.-]{0,120}"
+        r"\b(?:external\s+(?:services?|apis?|networks?)|"
+        r"third[- ]party\s+(?:services?|apis?)|internet|"
+        r"network\s+access|remote\s+services?)\b",
         task,
         re.IGNORECASE,
     ))
