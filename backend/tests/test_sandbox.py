@@ -457,6 +457,31 @@ def test_git_runner_collects_only_bounded_text_files(tmp_path):
     }
 
 
+def test_git_product_sync_removes_stale_untracked_files_and_preserves_history(tmp_path):
+    (tmp_path / ".git").mkdir()
+    git_config = tmp_path / ".git" / "config"
+    git_config.write_text("[core]\n", encoding="utf-8")
+
+    (tmp_path / "README.md").write_text("# Previous snapshot\n", encoding="utf-8")
+    (tmp_path / "generated.txt").write_text("untracked output\n", encoding="utf-8")
+    stale_nested = tmp_path / "scripts" / "obsolete.ps1"
+    stale_nested.parent.mkdir()
+    stale_nested.write_text("Write-Output obsolete\n", encoding="utf-8")
+
+    asyncio.run(
+        runner._sync_product_files(
+            tmp_path,
+            {"README.md": "# Current product snapshot\n"},
+        )
+    )
+
+    assert (tmp_path / "README.md").read_text(encoding="utf-8") == "# Current product snapshot\n"
+    assert not (tmp_path / "generated.txt").exists()
+    assert not stale_nested.exists()
+    assert not stale_nested.parent.exists()
+    assert git_config.read_text(encoding="utf-8") == "[core]\n"
+
+
 def test_backend_submits_a_bounded_persistent_git_job(tmp_path, monkeypatch):
     async def scenario():
         inbox = tmp_path / "inbox"
