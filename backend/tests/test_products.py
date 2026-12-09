@@ -346,6 +346,16 @@ def test_workspace_product_api_lists_more_than_five_saved_products():
         "Start a brand-new Git repo.",
     ],
 )
+@pytest.mark.parametrize(
+    "query",
+    [
+        "Initialize a Git repository for my codebase.",
+        "Create a new Git project.",
+        "Set up a fresh repository with Git.",
+        "Start a brand-new Git repo.",
+        "I need a new Git repository.",
+    ],
+)
 def test_new_git_workspace_intent_detects_initialization_requests(query):
     assert new_git_workspace_requested(query)
 
@@ -357,8 +367,20 @@ def test_new_git_workspace_intent_detects_initialization_requests(query):
         "Explain Git repositories.",
         "Check the status of my existing repository.",
         "Do not initialize a Git repository.",
+        "No new Git repo.",
+        "No new repository, just inspect the current status.",
+        "There is no need to initialize a new Git repository.",
+        "Create a new branch in the existing repository.",
+        "Create a feature branch in my existing Git repo.",
+        "Do not create a new repo; only inspect the existing branch.",
     ],
 )
 def test_new_git_workspace_intent_rejects_explanations_existing_repos_and_denials(query):
     assert not new_git_workspace_requested(query)
+
+
+def test_new_git_workspace_intent_accepts_affirmative_clause_after_denial():
+    assert new_git_workspace_requested(
+        "Do not initialize a Git repo, but create a separate Git repository for this project."
+    )
 

@@ -108,38 +108,53 @@ def new_workspace_product_requested(query: str) -> bool:
     return False
 
 def new_git_workspace_requested(query: str) -> bool:
-    """Detect an explicit request to create a new Git-backed workspace."""
-    task = " ".join(str(query or "").lower().split())
-    if not task:
+    """Detect explicit requests to initialize a new Git-backed workspace."""
+    raw_task = " ".join(str(query or "").casefold().split())
+    if not raw_task:
         return False
 
-    if re.match(
-        r"^(?:please\s+)?(?:explain|describe|teach(?:\s+me)?|show\s+me\s+how|how\s+(?:do\s+i|to)|what\s+(?:is|are))\b",
-        task,
-    ):
-        return False
-
-    creation = r"(?:create|initialize|initialise|init|start|set\s+up|setup|make|build)"
+    explanation_prefix = re.compile(
+        r"^(?:please\s+)?(?:explain|describe|teach(?:\s+me)?|show\s+me\s+how|"
+        r"how\s+(?:do\s+i|to)|what\s+(?:is|are))\b"
+    )
+    creation = (
+        r"(?:create|initialize|initialise|init|start|set\s+up|setup|make|build)"
+    )
     git_artifact = r"(?:git\s+(?:repository|repo|project|product)|repository|repo)"
-    direct_creation = re.search(
-        rf"\b{creation}\b.{{0,100}}\b{git_artifact}\b",
-        task,
+    direct_creation = (
+        r"\b" + creation + r"\s+"
+        r"(?:(?:a|an|the|new|fresh|git|local|brand[- ]new)\s+)*"
+        + git_artifact
+        + r"\b"
     )
-    explicit_new = re.search(
+    explicit_new = (
         r"\b(?:brand[- ]new|new|fresh|separate|independent|standalone)\s+"
-        r"(?:git\s+)?(?:repository|repo|project|product)\b",
-        task,
+        r"(?:git\s+)?(?:repository|repo|project|product)\b"
     )
-    if not (direct_creation or explicit_new):
-        return False
+    negative_creation = (
+        r"\b(?:do\s+not|don\s+t|never|avoid|without|must\s+not|should\s+not|"
+        r"prefer\s+not\s+to|no\s+need(?:\s+to)?|no\s+reason\s+to)\b"
+        r"[^.!?;]{0,120}\b"
+        + creation
+        + r"\b"
+    )
+    negative_new_artifact = (
+        r"\bno\s+(?:new|fresh|brand[- ]new|separate|independent|standalone)\s+"
+        r"(?:git\s+)?(?:repository|repo|project|product)\b"
+    )
 
-    if re.search(
-        r"\b(?:don't|do not|never|avoid|without|must not|should not)\b"
-        r"[^.!?;]{0,100}\b(?:create|initialize|initialise|init|start|set up|setup|make|build)\b",
-        task,
-    ):
-        return False
-    return True
+    # Evaluate each clause separately. A later affirmative request may follow
+    # an earlier prohibition, but a negated mention must never initialize a repo.
+    clauses = re.split(r"[.!?;]+|\b(?:but|however|instead)\b", raw_task)
+    for raw_clause in clauses:
+        task = " ".join(raw_clause.split())
+        if not task or explanation_prefix.search(task):
+            continue
+        if re.search(negative_creation, task) or re.search(negative_new_artifact, task):
+            continue
+        if re.search(direct_creation, task) or re.search(explicit_new, task):
+            return True
+    return False
 
 
 def workspace_product_write_matches_task(query: str) -> bool:
