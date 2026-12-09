@@ -461,6 +461,8 @@ class AgentOrchestrator:
                     await session.refresh(run, attribute_names=["steps"])
                     return run
 
+        authenticated_github_preflight: dict[str, dict] = {}
+
         # A browser GitHub session is not the same as a credential saved by this app.
         # When a saved credential exists, verify it can access the exact requested repo
         # and has push permission before the LLM starts doing any work.
@@ -494,6 +496,7 @@ class AgentOrchestrator:
                         repository_access = await inspect_github_repository(
                             github_token, public_repository
                         )
+                        authenticated_github_preflight[public_repository] = repository_access
                         permissions = repository_access.get("permissions") or {}
                         if permissions.get("push") is False:
                             pause_title, pause_message = _github_reconnect_notice(
@@ -1909,9 +1912,11 @@ class AgentOrchestrator:
                         original_user_text, "inspect_repository", public_repository
                     ):
                         try:
-                            public_repository_info = await inspect_github_repository(
-                                None, public_repository
-                            )
+                            public_repository_info = authenticated_github_preflight.get(public_repository)
+                            if public_repository_info is None:
+                                public_repository_info = await inspect_github_repository(
+                                    None, public_repository
+                                )
                             matching_products = list((await session.scalars(
                                 select(WorkspaceProduct).where(
                                     WorkspaceProduct.git_remote_repository == public_repository

@@ -1488,7 +1488,21 @@ def test_agent_publishes_workspace_product_to_explicit_github_repo_branch(monkey
                 "status": "published",
             }
 
+        async def fake_inspect(token, repository):
+            assert token == "decrypted-github-key"
+            return {
+                "repository": repository,
+                "private": False,
+                "archived": False,
+                "default_branch": "main",
+                "html_url": "https://github.com/" + repository,
+                "description": "Test repository",
+                "permissions": {"pull": True, "push": True},
+                "size_kb": 42,
+            }
+
         monkeypatch.setattr("app.orchestrator.decrypt_secret", lambda value: "decrypted-github-key")
+        monkeypatch.setattr("app.orchestrator.inspect_github_repository", fake_inspect)
         monkeypatch.setattr("app.orchestrator.publish_workspace_product", fake_publish)
         llm = GitHubToolLLM()
 
@@ -2830,7 +2844,21 @@ def test_agent_can_commit_one_explicitly_named_github_file_without_product_grant
                 "message": "Appended the test text to README.md on a new review branch.",
             }
 
+        async def fake_inspect(token, repository):
+            assert token == "decrypted-github-key"
+            return {
+                "repository": repository,
+                "private": False,
+                "archived": False,
+                "default_branch": "main",
+                "html_url": "https://github.com/" + repository,
+                "description": "Test repository",
+                "permissions": {"pull": True, "push": True},
+                "size_kb": 42,
+            }
+
         monkeypatch.setattr("app.orchestrator.decrypt_secret", lambda value: "decrypted-github-key")
+        monkeypatch.setattr("app.orchestrator.inspect_github_repository", fake_inspect)
         monkeypatch.setattr("app.orchestrator.commit_github_file", fake_commit)
         llm = CommitFileLLM()
 
