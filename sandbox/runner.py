@@ -736,7 +736,7 @@ def _command(job: dict, root: Path) -> list[str]:
     raise ValueError("Unsupported sandbox action.")
 
 
-def _limits(uid: int, gid: int, memory_limit: int = 512 * 1024 * 1024):
+def _limits(uid: int, gid: int, memory_limit: int | None = 512 * 1024 * 1024):
     def apply() -> None:
         import resource
 
@@ -744,7 +744,10 @@ def _limits(uid: int, gid: int, memory_limit: int = 512 * 1024 * 1024):
         os.setgid(gid)
         os.setuid(uid)
         resource.setrlimit(resource.RLIMIT_CPU, (25, 25))
-        resource.setrlimit(resource.RLIMIT_AS, (memory_limit, memory_limit))
+        # .NET reserves a large virtual address space at startup. Keep Docker's
+        # cgroup memory cap for PowerShell instead of imposing a small RLIMIT_AS.
+        if memory_limit is not None:
+            resource.setrlimit(resource.RLIMIT_AS, (memory_limit, memory_limit))
         resource.setrlimit(resource.RLIMIT_FSIZE, (32 * 1024 * 1024, 32 * 1024 * 1024))
         resource.setrlimit(resource.RLIMIT_NOFILE, (64, 64))
         resource.setrlimit(resource.RLIMIT_NPROC, (48, 48))
@@ -796,7 +799,6 @@ async def _execute_job_as_current_user(job: dict) -> dict:
             "NODE_OPTIONS": "--max-old-space-size=384",
             "POWERSHELL_TELEMETRY_OPTOUT": "1",
             "DOTNET_CLI_TELEMETRY_OPTOUT": "1",
-            "DOTNET_GCHeapHardLimit": "0x18000000",
             "CI": "1",
         }
         process = await asyncio.create_subprocess_exec(
@@ -859,7 +861,7 @@ async def _run_process(job: dict, uid: int, gid: int, timeout: int) -> dict:
     """Launch a separate Python helper that creates its workspace after UID demotion."""
     started = time.monotonic()
     memory_limit = (
-        1024 * 1024 * 1024 if job.get("action") == "powershell_run"
+        None if job.get("action") == "powershell_run"
         else 512 * 1024 * 1024
     )
     environment = {
