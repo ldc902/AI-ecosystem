@@ -8,11 +8,13 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates curl git nodejs npm \
-    && curl -fsSL https://packages.microsoft.com/config/debian/12/packages-microsoft-prod.deb -o /tmp/packages-microsoft-prod.deb \
+    && . /etc/os-release \
+    && test "$ID" = "debian" \
+    && curl -fsSL "https://packages.microsoft.com/config/debian/$VERSION_ID/packages-microsoft-prod.deb" -o /tmp/packages-microsoft-prod.deb \
     && dpkg -i /tmp/packages-microsoft-prod.deb \
+    && rm -f /tmp/packages-microsoft-prod.deb \
     && apt-get update \
     && apt-get install -y --no-install-recommends powershell \
-    && rm -f /tmp/packages-microsoft-prod.deb \
     && rm -rf /var/lib/apt/lists/* \
     && python -m pip install --no-cache-dir pytest \
     && adduser --disabled-password --gecos "" --uid 10001 sandbox \
