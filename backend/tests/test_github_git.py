@@ -950,3 +950,16 @@ def test_commit_github_file_appends_on_generated_review_branch_without_touching_
         for item in calls
     )
 
+
+def test_repository_archive_rejects_embedded_credentials_in_source_files():
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("widget-main/", "")
+        archive.writestr(
+            "widget-main/src/credential_store.py",
+            "API_KEY = 'hard-coded-api-key-value-123456'\n",
+        )
+
+    with pytest.raises(ValueError, match="embedded credential"):
+        _files_from_repository_archive(buffer.getvalue())
+

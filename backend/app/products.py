@@ -15,6 +15,99 @@ SAFE_CREDENTIAL_SOURCE_EXTENSIONS = {
     ".java", ".js", ".jsx", ".kt", ".md", ".mjs", ".cjs", ".php",
     ".ps1", ".py", ".rb", ".rs", ".sh", ".swift", ".ts", ".tsx",
 }
+
+# Detect obvious embedded credentials in source and documentation before accepting a
+# product bundle. This is intentionally local and dependency-free; it complements
+# filename checks, but is not a substitute for a full repository secret-scanning service.
+_SENSITIVE_ASSIGNMENT_PATTERN = re.compile(
+    r"""(?im)^[ \t]*(?:export[ \t]+)?"""
+    r"""(?:(?:const|let|var|final|static|val|readonly)[ \t]+)?"""
+    r"""["']?(?P<key>(?:[A-Za-z_][A-Za-z0-9.-]*[_-])?"""
+    r"""(?:api[_-]?key|access[_-]?(?:token|key)|auth[_-]?token|"""
+    r"""client[_-]?secret|private[_-]?key|password|passwd|"""
+    r"""secret(?:[_-]?key)?|token|credentials?|authorization)"""
+    r"""(?:[_-][A-Za-z0-9_.-]+)?)["']?[ \t]*"""
+    r"""(?::[ \t]*(?:str|SecretStr|Optional\[str\]|string)[ \t]*)?"""
+    r"""(?:=|:)[ \t]*"""
+    r"""(?P<value>"[^"\r\n]*"|'[^'\r\n]*'|[^\s,#;]+)"""
+)
+_SECRET_VALUE_REFERENCE_PATTERN = re.compile(
+    r"""(?i)^(?:os\.(?:getenv|environ)\b|process\.env\b|env\[|environ\[|"""
+    r"""settings\.|config\.|vault\.|secret_manager\.|secrets_manager\.|"""
+    r"""get_secret\(|load_secret\(|fetch_secret\(|secrets\.)"""
+)
+_SECRET_PLACEHOLDER_VALUES = {
+    "", "none", "null", "nil", "undefined", "false", "true",
+    "test", "test-token", "test_password", "example", "example-token",
+    "sample", "sample-token", "dummy", "dummy-token", "fake",
+    "placeholder", "placeholder-token", "redacted", "changeme",
+    "change-me", "replace-me", "your-token", "your_api_key",
+    "your_api_key_here", "api_key_here", "password", "secret",
+    "token", "not-set", "set-me", "todo", "...", "***",
+}
+_KNOWN_SECRET_PATTERNS = (
+    ("GitHub access token", re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b")),
+    ("AWS access key ID", re.compile(r"\bAKIA[0-9A-Z]{16}\b")),
+    ("Google API key", re.compile(r"\bAIza[0-9A-Za-z_-]{35}\b")),
+    ("Slack access token", re.compile(r"\bxox[baprs]-[A-Za-z0-9-]{10,}\b")),
+    ("Stripe secret key", re.compile(r"\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}\b")),
+    ("Twilio API key", re.compile(r"\bSK[0-9a-fA-F]{32}\b")),
+    ("SendGrid API key", re.compile(r"\bSG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}\b")),
+    ("JWT-like token", re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b")),
+    ("private key block", re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----")),
+    ("database URL with embedded password", re.compile(
+        r"\b(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis)://[^/\s:@]+:[^@\s/]+@[^/\s]+",
+        re.IGNORECASE,
+    )),
+    ("Bearer access token", re.compile(
+        r"\bBearer\s+[A-Za-z0-9._~+/-]{16,}={0,2}\b",
+        re.IGNORECASE,
+    )),
+)
+
+
+def _is_secret_placeholder_or_reference(raw_value: str) -> bool:
+    """Allow blank values, clear placeholders, and references to external secrets."""
+    raw = str(raw_value or "").strip()
+    if not raw:
+        return True
+
+    quoted = len(raw) >= 2 and raw[0] in {"'", '"'} and raw[-1] == raw[0]
+    value = raw[1:-1].strip() if quoted else raw.split("#", 1)[0].rstrip(",;").strip()
+    if not value:
+        return True
+
+    if not quoted and _SECRET_VALUE_REFERENCE_PATTERN.match(value):
+        return True
+    if re.search(r"\$\{[^}]+\}|\{\{[^}]+\}\}|<[^>\r\n]{1,100}>", value):
+        return True
+
+    normalized = value.casefold().strip()
+    if normalized in _SECRET_PLACEHOLDER_VALUES:
+        return True
+    if re.match(
+        r"(?i)^(?:your[_ -]|replace[_ -]|change[_ -]|example[_ -]|sample[_ -]|"
+        r"dummy[_ -]|fake[_ -]|placeholder[_ -]|redacted[_ -]|not[_ -]?set\b)",
+        normalized,
+    ):
+        return True
+    return False
+
+
+def _embedded_secret_kind(content: str) -> str | None:
+    """Return a safe description of a detected credential without echoing its value."""
+    if not isinstance(content, str) or not content:
+        return None
+
+    for description, pattern in _KNOWN_SECRET_PATTERNS:
+        if pattern.search(content):
+            return description
+
+    for match in _SENSITIVE_ASSIGNMENT_PATTERN.finditer(content):
+        if not _is_secret_placeholder_or_reference(match.group("value")):
+            return "hard-coded sensitive assignment"
+    return None
+
 MAX_PRODUCT_DESCRIPTION = 2_000
 
 
@@ -299,6 +392,13 @@ def validate_product_files(files: Any) -> dict[str, str]:
             raise ValueError("Private credentials and secret files are not allowed in product bundles.")
         if lowered.endswith((".pem", ".key", ".p12", ".pfx", ".keystore")):
             raise ValueError("Private key and certificate files are not allowed in product bundles.")
+
+        embedded_secret = _embedded_secret_kind(raw_content)
+        if embedded_secret:
+            raise ValueError(
+                f"File '{path}' contains an embedded credential ({embedded_secret}). "
+                "Load credentials from environment variables or a secret manager instead."
+            )
 
         encoded = raw_content.encode("utf-8")
         if len(encoded) > MAX_PRODUCT_FILE_BYTES:

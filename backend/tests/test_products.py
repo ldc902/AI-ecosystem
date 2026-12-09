@@ -422,3 +422,43 @@ def test_workspace_product_write_intent_rejects_multiple_negated_write_clauses()
         "Do not create a new app, and do not update the existing website."
     )
 
+
+@pytest.mark.parametrize(
+    ("path", "content"),
+    [
+        ("src/credential_store.py", "API_KEY = 'hard-coded-api-key-value-123456'\n"),
+        ("src/settings.py", "GITHUB_TOKEN = 'ghp_" + "A" * 36 + "'\n"),
+        ("docs/deployment.md", "DATABASE_URL: postgresql://deploy:hardcoded-password@db.example.com:5432/app\n"),
+        ("config/runtime.json", '{"api_key": "another-hardcoded-secret-value"}'),
+    ],
+)
+def test_product_file_tree_rejects_embedded_credentials_in_any_file(path, content):
+    with pytest.raises(ValueError, match="embedded credential"):
+        validate_product_files({path: content})
+
+
+def test_product_file_tree_rejects_private_key_material_in_a_source_file():
+    content = (
+        "PRIVATE_KEY = '''-----BEGIN PRIVATE KEY-----\n"
+        "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcw\n"
+        "-----END PRIVATE KEY-----'''\n"
+    )
+    with pytest.raises(ValueError, match="embedded credential"):
+        validate_product_files({"src/credential_store.py": content})
+
+
+def test_product_file_tree_allows_environment_references_and_documented_placeholders():
+    environment_reference = chr(36) + "{GITHUB_TOKEN}"
+    files = {
+        "src/credential_store.py": (
+            "API_KEY = os.getenv('API_KEY')\n"
+            "PASSWORD = settings.database_password\n"
+            "GITHUB_TOKEN = '" + environment_reference + "'\n"
+            "class CredentialStore: pass\n"
+        ),
+        "docs/deployment.md": (
+            "Set api_key: your_api_key_here in your local environment.\n"
+        ),
+    }
+    assert validate_product_files(files) == files
+

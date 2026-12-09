@@ -60,6 +60,7 @@ from app.github_git import (
     supports_github_remote,
 )
 from app.products import (
+    MAX_PRODUCT_FILES,
     new_git_workspace_requested, new_workspace_product_requested, product_check_matches_task,
     validate_product_description, validate_product_files, validate_product_name,
     workspace_product_write_matches_task,
@@ -1175,7 +1176,7 @@ class AgentOrchestrator:
                                     "description": {"type": "string", "maxLength": 2000},
                                     "files": {
                                         "type": "object",
-                                        "maxProperties": 100,
+                                        "maxProperties": MAX_PRODUCT_FILES,
                                         "additionalProperties": {"type": "string"},
                                         "description": "Relative POSIX file paths mapped to full UTF-8 text file contents.",
                                     },
@@ -1202,7 +1203,7 @@ class AgentOrchestrator:
                                     "description": {"type": "string", "maxLength": 2000},
                                     "files": {
                                         "type": "object",
-                                        "maxProperties": 100,
+                                        "maxProperties": MAX_PRODUCT_FILES,
                                         "additionalProperties": {"type": "string"},
                                         "description": "Relative POSIX file paths mapped to full UTF-8 text file contents.",
                                     },

@@ -13,6 +13,7 @@ from app.models import (
     IntegrationConnection, Provider, RunRecord, ServiceNotification, WorkspaceAsset, WorkspaceProduct,
 )
 from app.orchestrator import AgentOrchestrator
+from app.products import MAX_PRODUCT_FILES
 from app.schemas import RunCreate, WorkflowConnection
 from app.web_research import WebResearchResult, WebSource
 
@@ -3806,6 +3807,21 @@ def test_powershell_creates_a_workspace_product_only_for_explicit_new_projects(
                 if item["function"]["name"] == "run_workspace_powershell"
             )
             assert "product_id" not in powershell_tool["function"]["parameters"]["required"]
+
+            product_tool_schemas = {
+                item["function"]["name"]: item["function"]["parameters"]
+                for item in llm.tools
+                if item["function"]["name"] in {
+                    "create_workspace_product",
+                    "create_or_update_workspace_product",
+                }
+            }
+            assert set(product_tool_schemas) == {
+                "create_workspace_product",
+                "create_or_update_workspace_product",
+            }
+            for schema in product_tool_schemas.values():
+                assert schema["properties"]["files"]["maxProperties"] == MAX_PRODUCT_FILES
 
         await engine.dispose()
 
