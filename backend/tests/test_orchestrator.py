@@ -3119,3 +3119,130 @@ def test_explicit_readme_test_commit_executes_when_model_wrongly_requests_produc
         await engine.dispose()
 
     asyncio.run(scenario())
+
+    
+def test_agent_can_use_powerShell_on_a_saved_workspace_product(monkeypatch):
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        agent = Agent(
+            id="powershell-agent",
+            name="Automation engineer",
+            role="Developer and automation specialist",
+            query="Use PowerShell to create a maintenance script in this software project.",
+            model="stub/test-model",
+            system_prompt="Use the PowerShell sandbox for relevant local workspace automation.",
+            web_research_enabled=False,
+            max_research_searches=1,
+            research_instructions="",
+        )
+        product = WorkspaceProduct(
+            id="powershell-product",
+            name="PowerShell workspace",
+            description="Isolated PowerShell test workspace.",
+            files={"README.md": "# PowerShell workspace\\n"},
+            created_by_agent_id=agent.id,
+            created_by_agent_name=agent.name,
+        )
+
+        class PowerShellLLM:
+            def __init__(self):
+                self.tools = []
+                self.turn = 0
+
+            async def complete_with_tools(self, **kwargs):
+                self.tools = kwargs["tools"]
+                if self.turn == 0:
+                    self.turn += 1
+                    call = {
+                        "id": "powershell-run-call",
+                        "name": "run_workspace_powershell",
+                        "arguments": json.dumps({
+                            "product_id": "powershell-product",
+                            "script": (
+                                "New-Item -ItemType Directory -Force scripts | Out-Null\\n"
+                                "'Write-Output \\\"hello\\\"' | Set-Content scripts/maintenance.ps1\\n"
+                                "Write-Output 'PowerShell workspace updated.'"
+                            ),
+                            "timeout_seconds": 30,
+                        }),
+                    }
+                    return {
+                        "tool_calls": [call],
+                        "assistant_message": {
+                            "role": "assistant",
+                            "content": None,
+                            "tool_calls": [{
+                                "id": call["id"],
+                                "type": "function",
+                                "function": {"name": call["name"], "arguments": call["arguments"]},
+                            }],
+                        },
+                    }
+                return {
+                    "tool_calls": [],
+                    "content": "The PowerShell maintenance script was saved in the workspace product.",
+                    "assistant_message": {
+                        "role": "assistant",
+                        "content": "The PowerShell maintenance script was saved in the workspace product.",
+                    },
+                }
+
+        calls = []
+        updated_files = {
+            "README.md": "# PowerShell workspace\\n",
+            "scripts/maintenance.ps1": 'Write-Output "hello"\\n',
+        }
+
+        async def fake_run(files, script, timeout_seconds=None):
+            calls.append({"files": files, "script": script, "timeout_seconds": timeout_seconds})
+            return {
+                "action": "powershell_run",
+                "status": "passed",
+                "exit_code": 0,
+                "stdout": "PowerShell workspace updated.",
+                "stderr": "",
+                "duration_ms": 12,
+                "files": updated_files,
+            }
+
+        monkeypatch.setattr("app.orchestrator.settings.sandbox_enabled", True)
+        monkeypatch.setattr("app.orchestrator.run_product_powershell", fake_run)
+        llm = PowerShellLLM()
+
+        async with sessions() as session:
+            session.add_all([agent, product])
+            await session.commit()
+            run = await AgentOrchestrator(llm).execute(
+                session,
+                RunCreate(agent_ids=[agent.id]),
+            )
+            assert run.status == "completed"
+            assert "PowerShell maintenance script" in run.result
+            assert len(calls) == 1
+            assert calls[0]["files"] == {"README.md": "# PowerShell workspace\\n"}
+            assert "New-Item" in calls[0]["script"]
+            assert calls[0]["timeout_seconds"] == 30
+
+            saved = await session.get(WorkspaceProduct, "powershell-product")
+            assert saved is not None
+            assert saved.files == updated_files
+            assert "run_workspace_powershell" in {
+                item["function"]["name"] for item in llm.tools
+            }
+            action = await session.scalar(
+                select(AgentToolAction).where(
+                    AgentToolAction.run_id == run.id,
+                    AgentToolAction.operation_id == "powershell_run",
+                )
+            )
+            assert action is not None
+            assert action.status == "executed"
+            assert action.arguments["product_id"] == "powershell-product"
+            assert action.arguments["script_sha256"]
+
+        await engine.dispose()
+
+    asyncio.run(scenario())

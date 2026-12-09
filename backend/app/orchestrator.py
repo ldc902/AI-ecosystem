@@ -64,7 +64,8 @@ from app.products import (
 )
 from app.sandbox import (
     git_operation_matches_task, git_stage_all_matches_task,
-    run_product_git_operation, run_product_sandbox,
+    powershell_operation_matches_task,
+    run_product_git_operation, run_product_powershell, run_product_sandbox,
 )
 from app.mcp_registry import (
     call_mcp_tool, get_mcp_registry_server, initialize_mcp_server,
@@ -1226,6 +1227,30 @@ class AgentOrchestrator:
                         },
                     })
                 if settings.sandbox_enabled:
+                    product_tools.append({
+                        "type": "function",
+                        "function": {
+                            "name": "run_workspace_powershell",
+                            "description": (
+                                "Run a PowerShell 7 script inside the isolated, network-disabled sandbox against an existing saved workspace product. "
+                                "Use it for multi-step project inspection, file operations, build/test orchestration, text processing, JSON handling, pipelines, and local installed tools such as Python, Node.js, and Git. "
+                                "All validated file changes are saved back to the selected workspace product. "
+                                "This is NOT the user's Windows PowerShell: it cannot access host drives, personal folders/data, other products, application credentials, provider secrets, the registry, services, devices, Docker, or external networks. "
+                                "Do not attempt host access, privilege escalation, external network requests, or credential discovery. Such capabilities require a separate permissioned connector and explicit approval; they are not available through this tool. "
+                                "Use only for work within the product relevant to the user's task. Avoid broad deletion and preserve unrelated files."
+                            ),
+                            "parameters": {
+                                "type": "object",
+                                "properties": {
+                                    "product_id": {"type": "string", "minLength": 1, "maxLength": 36},
+                                    "script": {"type": "string", "minLength": 1, "maxLength": 32000},
+                                    "timeout_seconds": {"type": "integer", "minimum": 5, "maximum": 45, "default": 30},
+                                },
+                                "required": ["product_id", "script"],
+                                "additionalProperties": False,
+                            },
+                        },
+                    })
                     product_tools.append({
                         "type": "function",
                         "function": {
@@ -3695,6 +3720,95 @@ class AgentOrchestrator:
                                             research_notes.append(
                                                 f"Listed {len(assets)} shared {media_type} media asset(s)."
                                             )
+                                        elif tool_name == "run_workspace_powershell":
+                                            product_id = str(arguments.get("product_id") or "")
+                                            script = arguments.get("script")
+                                            timeout_seconds = arguments.get("timeout_seconds", 30)
+                                            task_for_powershell = str(run.prompt or "") + "\\n" + actual_prompt
+                                            if not powershell_operation_matches_task(task_for_powershell):
+                                                tool_result = {
+                                                    "blocked": True,
+                                                    "message": "The original task does not request PowerShell execution or a software implementation. No script was executed.",
+                                                }
+                                                await record_product_action(
+                                                    tool_name, "powershell_run", {"product_id": product_id},
+                                                    "blocked", json.dumps(tool_result, ensure_ascii=False),
+                                                    "PowerShell execution was not authorised by the workflow task.",
+                                                    integration_id="powershell-sandbox",
+                                                    integration_name="Isolated PowerShell 7",
+                                                    path=f"/products/{product_id}/powershell",
+                                                )
+                                            else:
+                                                product = await session.get(WorkspaceProduct, product_id)
+                                                if product is None:
+                                                    raise ValueError("Workspace product was not found.")
+                                                if not isinstance(script, str) or not script.strip():
+                                                    raise ValueError("Provide a non-empty PowerShell script.")
+                                                if len(script.encode("utf-8")) > 32_000:
+                                                    raise ValueError("PowerShell scripts are limited to 32 KB.")
+                                                product_files = validate_product_files(product.files or {})
+                                                try:
+                                                    powershell_result = await run_product_powershell(
+                                                        product_files,
+                                                        script,
+                                                        timeout_seconds=int(timeout_seconds or 30),
+                                                    )
+                                                except Exception as powershell_error:
+                                                    powershell_result = {
+                                                        "action": "powershell_run", "status": "unavailable",
+                                                        "exit_code": None, "stdout": "",
+                                                        "stderr": str(powershell_error)[:1000], "duration_ms": 0,
+                                                    }
+                                                returned_files = powershell_result.pop("files", None)
+                                                workspace_changes = {"added": [], "modified": [], "removed": []}
+                                                if isinstance(returned_files, dict) and powershell_result.get("status") in {"passed", "failed"}:
+                                                    safe_returned_files = validate_product_files(returned_files)
+                                                    before_paths = set(product_files)
+                                                    after_paths = set(safe_returned_files)
+                                                    workspace_changes = {
+                                                        "added": sorted(after_paths - before_paths),
+                                                        "modified": sorted(path for path in before_paths & after_paths if product_files[path] != safe_returned_files[path]),
+                                                        "removed": sorted(before_paths - after_paths),
+                                                    }
+                                                    if safe_returned_files != product_files:
+                                                        product.files = safe_returned_files
+                                                        product.updated_at = datetime.now(timezone.utc)
+                                                        await session.flush()
+                                                script_hash = hashlib.sha256(script.encode("utf-8")).hexdigest()
+                                                tool_result = {
+                                                    "product_id": product.id,
+                                                    "product_name": product.name,
+                                                    **powershell_result,
+                                                    "workspace_changes": workspace_changes,
+                                                    "execution_environment": (
+                                                        "Linux PowerShell 7 in an isolated, network-disabled container; "
+                                                        "workspace product files only; no host paths, personal data, credentials, or external network"
+                                                    ),
+                                                }
+                                                action_status = (
+                                                    "executed" if powershell_result.get("status") == "passed"
+                                                    else "failed" if powershell_result.get("status") in {"failed", "timed_out", "output_limit"}
+                                                    else "blocked"
+                                                )
+                                                await record_product_action(
+                                                    tool_name, "powershell_run",
+                                                    {
+                                                        "product_id": product.id,
+                                                        "script_sha256": script_hash,
+                                                        "script_bytes": len(script.encode("utf-8")),
+                                                        "timeout_seconds": int(timeout_seconds or 30),
+                                                    },
+                                                    action_status,
+                                                    json.dumps(tool_result, ensure_ascii=False, default=str),
+                                                    str(powershell_result.get("stderr") or "")[:1000] if action_status != "executed" else None,
+                                                    integration_id="powershell-sandbox",
+                                                    integration_name="Isolated PowerShell 7",
+                                                    path=f"/products/{product.id}/powershell",
+                                                )
+                                                research_notes.append(
+                                                    f"PowerShell execution for workspace product '{product.name}' returned "
+                                                    f"{powershell_result.get('status')}."
+                                                )
                                         elif tool_name == "run_workspace_product_check":
                                             product_id = str(arguments.get("product_id") or "")
                                             check_action = str(arguments.get("action") or "")

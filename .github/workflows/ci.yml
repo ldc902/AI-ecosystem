@@ -3,7 +3,7 @@ name: Build and test
 on:
   workflow_dispatch:
   push:
-    branches: [main, feat/agent-git-knowledge, feat/resumable-connection-pauses]
+    branches: [main, feat/agent-git-knowledge, feat/resumable-connection-pauses, ai_branch]
   pull_request:
     branches: [main]
 
@@ -226,6 +226,19 @@ jobs:
                   "arguments": {"branch": "feature/ci-git-smoke"},
               })
               assert switched.get("branch") == "feature/ci-git-smoke"
+              powershell_result = run_sandbox_job({
+                  "action": "powershell_run",
+                  "files": {"README.md": "# PowerShell sandbox smoke test\\n"},
+                  "script": (
+                      "New-Item -ItemType Directory -Force scripts | Out-Null\\n"
+                      "'Created by PowerShell 7' | Set-Content scripts/powershell-proof.txt\\n"
+                      "Get-Content scripts/powershell-proof.txt"
+                  ),
+                  "timeout_seconds": 25,
+              })
+              assert "Created by PowerShell 7" in powershell_result.get("stdout", "")
+              assert powershell_result.get("files", {}).get("scripts/powershell-proof.txt") == "Created by PowerShell 7" + chr(10)
+
               def run_git(action, arguments=None):
                   payload = {**git_base, "files": product_files, "action": action}
                   if arguments is not None:

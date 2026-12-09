@@ -14,6 +14,8 @@ from app.products import validate_product_files
 MAX_JOB_FILE_BYTES = 4_000_000
 MAX_RESULT_FILE_BYTES = 120_000
 MAX_GIT_RESULT_FILE_BYTES = 4_000_000
+MAX_POWERSHELL_RESULT_FILE_BYTES = 8_000_000
+MAX_POWERSHELL_SCRIPT_BYTES = 32_000
 SUPPORTED_GIT_ACTIONS = {
     "git_init", "git_status", "git_branches", "git_branch_create",
     "git_branch_switch", "git_add", "git_unstage", "git_commit",
@@ -30,6 +32,7 @@ SUPPORTED_ACTIONS = {
     "node_check",
     "node_run",
     "npm_build",
+    "powershell_run",
 }
 
 
@@ -37,12 +40,22 @@ async def run_product_sandbox(
     files: dict[str, str],
     action: str,
     path: str | None = None,
+    *,
+    script: str | None = None,
+    timeout_seconds: int | None = None,
 ) -> dict:
     """Submit a constrained project check to the network-disabled worker container."""
     if not settings.sandbox_enabled:
         raise RuntimeError("The isolated product sandbox is disabled.")
     if action not in SUPPORTED_ACTIONS:
         raise ValueError("Unsupported product check action.")
+    if action == "powershell_run":
+        if not isinstance(script, str) or not script.strip():
+            raise ValueError("A non-empty PowerShell script is required.")
+        if len(script.encode("utf-8")) > MAX_POWERSHELL_SCRIPT_BYTES:
+            raise ValueError("PowerShell scripts are limited to 32 KB.")
+    elif script is not None:
+        raise ValueError("Scripts are accepted only for the PowerShell sandbox action.")
 
     safe_files = validate_product_files(files)
     root = Path(settings.sandbox_jobs_path).resolve()
@@ -57,8 +70,17 @@ async def run_product_sandbox(
         "action": action,
         "path": path,
         "files": safe_files,
-        "timeout_seconds": max(5, min(settings.sandbox_timeout_seconds, 45)),
+        "timeout_seconds": max(
+            5,
+            min(
+                int(timeout_seconds or settings.sandbox_timeout_seconds),
+                int(settings.sandbox_timeout_seconds or 45),
+                45,
+            ),
+        ),
     }
+    if action == "powershell_run":
+        payload["script"] = script
     encoded = json.dumps(payload, ensure_ascii=False).encode("utf-8")
     if len(encoded) > MAX_JOB_FILE_BYTES:
         raise ValueError("Product check request exceeds the sandbox job size limit.")
@@ -82,7 +104,12 @@ async def run_product_sandbox(
     try:
         while time.monotonic() < deadline:
             if result_path.is_file():
-                if result_path.stat().st_size > MAX_RESULT_FILE_BYTES:
+                result_limit = (
+                    MAX_POWERSHELL_RESULT_FILE_BYTES
+                    if action == "powershell_run"
+                    else MAX_RESULT_FILE_BYTES
+                )
+                if result_path.stat().st_size > result_limit:
                     raise RuntimeError("Sandbox worker returned an oversized result.")
                 try:
                     result = json.loads(result_path.read_text(encoding="utf-8"))
@@ -101,6 +128,16 @@ async def run_product_sandbox(
                     value = result.get(field, "")
                     if not isinstance(value, str) or len(value.encode("utf-8")) > 48_000:
                         raise RuntimeError("Sandbox worker returned an invalid execution log.")
+                if action == "powershell_run":
+                    returned_files = result.get("files")
+                    if not isinstance(returned_files, dict):
+                        raise RuntimeError("PowerShell sandbox did not return its updated workspace.")
+                    try:
+                        result["files"] = validate_product_files(returned_files)
+                    except ValueError as exc:
+                        raise RuntimeError("PowerShell sandbox returned an unsafe workspace.") from exc
+                    if sum(len(value.encode("utf-8")) for value in result["files"].values()) > 3_000_000:
+                        raise RuntimeError("PowerShell sandbox returned an oversized workspace.")
                 return result
             await asyncio.sleep(0.2)
         raise TimeoutError("The isolated sandbox worker did not return before the job deadline.")
@@ -350,3 +387,43 @@ async def run_product_git_operation(
         return await _run_product_git_operation_unlocked(
             files, key, action, arguments
         )
+
+
+async def run_product_powershell(
+    files: dict[str, str],
+    script: str,
+    timeout_seconds: int | None = None,
+) -> dict:
+    """Execute PowerShell 7 against one temporary copy of a saved workspace product."""
+    return await run_product_sandbox(
+        files,
+        "powershell_run",
+        script=script,
+        timeout_seconds=timeout_seconds,
+    )
+
+
+def powershell_operation_matches_task(query: str) -> bool:
+    """Allow PowerShell for direct script requests and explicit software tasks."""
+    task = " ".join(str(query or "").lower().split())
+    if not task:
+        return False
+    if re.search(
+        r"\b(?:don't|do not|never|avoid|must not|should not)\b.{0,100}\b(?:powershell|pwsh|run (?:a )?script|execute (?:a )?script|run commands)\b",
+        task,
+    ):
+        return False
+    if re.match(r"^(?:please\s+)?(?:explain|describe|teach|what is|how do i|how to)\b", task):
+        return False
+    direct = bool(
+        re.search(r"\b(?:powershell|pwsh|\.ps1)\b", task)
+        and re.search(r"\b(?:run|execute|use|write|create|build|automate|operate|perform)\b", task)
+    )
+    software = bool(
+        re.search(r"\b(?:build|create|implement|write|develop|modify|update|fix|refactor|extend|improve|test|verify)\b", task)
+        and re.search(
+            r"\b(?:code|codebase|website|web app|application|app|script|program|feature|bug|api|backend|frontend|module|function|library|service|software|project|product|repository|repo)\b",
+            task,
+        )
+    )
+    return direct or software

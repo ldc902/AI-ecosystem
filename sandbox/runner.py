@@ -19,6 +19,8 @@ MAX_FILES = 100
 MAX_FILE_BYTES = 300_000
 MAX_TOTAL_BYTES = 3_000_000
 MAX_OUTPUT_BYTES = 48_000
+MAX_POWERSHELL_SCRIPT_BYTES = 32_000
+MAX_POWERSHELL_RESULT_BYTES = 8_000_000
 DEFAULT_TIMEOUT = 35
 ACTIONS = {
     "python_compile",
@@ -27,6 +29,7 @@ ACTIONS = {
     "node_check",
     "node_run",
     "npm_build",
+    "powershell_run",
 }
 GIT_ACTIONS = {
     "git_init", "git_status", "git_branches", "git_branch_create",
@@ -107,6 +110,7 @@ def _safe_relative_path(raw: object) -> PurePosixPath:
             ".npmrc", ".pypirc", ".netrc", ".htpasswd", "auth.json",
         }
         or basename.endswith((".pem", ".key", ".p12", ".pfx", ".keystore"))
+        or basename == "__ai_ecosystem_task.ps1"
     ):
         raise ValueError("Private credential files cannot be executed in the sandbox.")
     return path
@@ -688,6 +692,19 @@ def _command(job: dict, root: Path) -> list[str]:
         return ["/usr/local/bin/python", "-m", "compileall", "-q", "."]
     if action == "python_tests":
         return ["/usr/local/bin/python", "-m", "pytest", "-q", "-p", "no:cacheprovider"]
+    if action == "powershell_run":
+        script = job.get("script")
+        if not isinstance(script, str) or not script.strip():
+            raise ValueError("powershell_run requires a non-empty PowerShell script.")
+        if len(script.encode("utf-8")) > MAX_POWERSHELL_SCRIPT_BYTES:
+            raise ValueError("PowerShell scripts are limited to 32 KB.")
+        script_path = root / "__ai_ecosystem_task.ps1"
+        if not script_path.is_file() or script_path.is_symlink():
+            raise ValueError("The isolated PowerShell script file is missing.")
+        return [
+            "/usr/bin/pwsh", "-NoLogo", "-NoProfile", "-NonInteractive",
+            "-File", str(script_path),
+        ]
     if action == "npm_build":
         package_file = root / "package.json"
         if not package_file.is_file():
@@ -719,7 +736,7 @@ def _command(job: dict, root: Path) -> list[str]:
     raise ValueError("Unsupported sandbox action.")
 
 
-def _limits(uid: int, gid: int):
+def _limits(uid: int, gid: int, memory_limit: int = 512 * 1024 * 1024):
     def apply() -> None:
         import resource
 
@@ -727,7 +744,7 @@ def _limits(uid: int, gid: int):
         os.setgid(gid)
         os.setuid(uid)
         resource.setrlimit(resource.RLIMIT_CPU, (25, 25))
-        resource.setrlimit(resource.RLIMIT_AS, (512 * 1024 * 1024, 512 * 1024 * 1024))
+        resource.setrlimit(resource.RLIMIT_AS, (memory_limit, memory_limit))
         resource.setrlimit(resource.RLIMIT_FSIZE, (32 * 1024 * 1024, 32 * 1024 * 1024))
         resource.setrlimit(resource.RLIMIT_NOFILE, (64, 64))
         resource.setrlimit(resource.RLIMIT_NPROC, (48, 48))
@@ -754,6 +771,16 @@ async def _execute_job_as_current_user(job: dict) -> dict:
         workdir = Path(temporary)
         workdir.chmod(0o700)
         _write_product_files(workdir, job.get("files"), os.getuid(), os.getgid())
+        powershell_script_path = None
+        if job.get("action") == "powershell_run":
+            script = job.get("script")
+            if not isinstance(script, str) or not script.strip():
+                raise ValueError("powershell_run requires a non-empty PowerShell script.")
+            if len(script.encode("utf-8")) > MAX_POWERSHELL_SCRIPT_BYTES:
+                raise ValueError("PowerShell scripts are limited to 32 KB.")
+            powershell_script_path = workdir / "__ai_ecosystem_task.ps1"
+            powershell_script_path.write_text(script, encoding="utf-8")
+            powershell_script_path.chmod(0o600)
         command = _command(job, workdir)
         environment = {
             "PATH": "/usr/local/bin:/usr/bin:/bin",
@@ -767,6 +794,9 @@ async def _execute_job_as_current_user(job: dict) -> dict:
             "npm_config_offline": "true",
             "npm_config_update_notifier": "false",
             "NODE_OPTIONS": "--max-old-space-size=384",
+            "POWERSHELL_TELEMETRY_OPTOUT": "1",
+            "DOTNET_CLI_TELEMETRY_OPTOUT": "1",
+            "DOTNET_GCHeapHardLimit": "0x18000000",
             "CI": "1",
         }
         process = await asyncio.create_subprocess_exec(
@@ -785,13 +815,17 @@ async def _execute_job_as_current_user(job: dict) -> dict:
                 asyncio.gather(stdout_task, stderr_task, process.wait()),
                 timeout=max(1, min(int(job.get("timeout_seconds") or DEFAULT_TIMEOUT), 45)),
             )
-            return {
+            result = {
                 "exit_code": exit_code,
                 "status": "passed" if exit_code == 0 else "failed",
                 "stdout": stdout.decode("utf-8", errors="replace"),
                 "stderr": stderr.decode("utf-8", errors="replace"),
                 "duration_ms": int((time.monotonic() - started) * 1000),
             }
+            if powershell_script_path is not None:
+                powershell_script_path.unlink(missing_ok=True)
+                result["files"] = _collect_git_files(workdir)
+            return result
         except asyncio.TimeoutError:
             status = "timed_out"
             message = "Execution exceeded the sandbox time limit."
@@ -799,6 +833,8 @@ async def _execute_job_as_current_user(job: dict) -> dict:
             status = "output_limit"
             message = str(exc)
         finally:
+            if powershell_script_path is not None:
+                powershell_script_path.unlink(missing_ok=True)
             if process.returncode is None:
                 try:
                     os.killpg(process.pid, signal.SIGKILL)
@@ -822,6 +858,10 @@ async def _execute_job_as_current_user(job: dict) -> dict:
 async def _run_process(job: dict, uid: int, gid: int, timeout: int) -> dict:
     """Launch a separate Python helper that creates its workspace after UID demotion."""
     started = time.monotonic()
+    memory_limit = (
+        1024 * 1024 * 1024 if job.get("action") == "powershell_run"
+        else 512 * 1024 * 1024
+    )
     environment = {
         "PATH": "/usr/local/bin:/usr/bin:/bin",
         "HOME": "/tmp",
@@ -847,7 +887,7 @@ async def _run_process(job: dict, uid: int, gid: int, timeout: int) -> dict:
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
         start_new_session=True,
-        preexec_fn=_limits(uid, gid),
+        preexec_fn=_limits(uid, gid, memory_limit),
     )
     request = json.dumps(job, ensure_ascii=False).encode("utf-8")
     try:
@@ -856,9 +896,13 @@ async def _run_process(job: dict, uid: int, gid: int, timeout: int) -> dict:
             timeout=max(1, min(timeout, 45)) + 5,
         )
         stdout_limit = (
-            MAX_GIT_TOTAL_BYTES + MAX_GIT_OUTPUT_BYTES + 100_000
-            if job.get("action") in GIT_ACTIONS
-            else (MAX_OUTPUT_BYTES * 2) + 4_000
+            MAX_POWERSHELL_RESULT_BYTES
+            if job.get("action") == "powershell_run"
+            else (
+                MAX_GIT_TOTAL_BYTES + MAX_GIT_OUTPUT_BYTES + 100_000
+                if job.get("action") in GIT_ACTIONS
+                else (MAX_OUTPUT_BYTES * 2) + 4_000
+            )
         )
         if len(stdout) > stdout_limit or len(stderr) > 2_000:
             return {
