@@ -29,7 +29,7 @@ _SENSITIVE_ASSIGNMENT_PATTERN = re.compile(
     r"""(?:[_-][A-Za-z0-9_.-]+)?)["']?[ \t]*"""
     r"""(?::[ \t]*(?:str|SecretStr|Optional\[str\]|string)[ \t]*)?"""
     r"""(?:=|:)[ \t]*"""
-    r"""(?P<value>"[^"\r\n]*"|'[^'\r\n]*'|[^\s,#;]+)"""
+    r"""(?P<value>"[^"\r\n]*"|'[^'\r\n]*'|\$\{\{[^}\r\n]*\}\}|\$\{[^}\r\n]+\}|\{\{[^}\r\n]+\}\}|[^\s,#;]+)"""
 )
 _SENSITIVE_JSON_PROPERTY_PATTERN = re.compile(
     r"""(?i)["'](?P<key>(?:[A-Za-z_][A-Za-z0-9.-]*[_-])?"""
