@@ -3259,3 +3259,68 @@ def test_agent_can_use_powerShell_on_a_saved_workspace_product(monkeypatch):
         await engine.dispose()
 
     asyncio.run(scenario())
+
+
+
+def test_explicit_local_only_powershell_task_receives_only_workspace_tools(monkeypatch):
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        agent = Agent(
+            id="local-only-powershell-agent",
+            name="Automation engineer",
+            role="Developer and automation specialist",
+            query=(
+                "Use PowerShell 7 to inspect this workspace project and run a script. "
+                "Do not access my Windows computer, personal files, credentials, "
+                "or external services."
+            ),
+            model="stub/test-model",
+            system_prompt="Use the isolated PowerShell sandbox for workspace automation.",
+            web_research_enabled=False,
+            max_research_searches=1,
+            research_instructions="",
+        )
+
+        class CapturingToolLLM:
+            def __init__(self):
+                self.tool_names = []
+
+            async def complete_with_tools(self, **kwargs):
+                self.tool_names = [
+                    item["function"]["name"] for item in kwargs["tools"]
+                ]
+                return {
+                    "tool_calls": [],
+                    "content": "No tool call was requested in this test.",
+                }
+
+        monkeypatch.setattr("app.orchestrator.settings.sandbox_enabled", True)
+        llm = CapturingToolLLM()
+
+        async with sessions() as session:
+            session.add(agent)
+            await session.commit()
+            run = await AgentOrchestrator(llm).execute(
+                session,
+                RunCreate(agent_ids=[agent.id]),
+            )
+
+            assert run.status == "completed"
+            assert set(llm.tool_names) == {
+                "create_or_update_workspace_product",
+                "list_workspace_products",
+                "read_workspace_product_file",
+                "run_workspace_powershell",
+            }
+
+            actions = list((await session.scalars(
+                select(AgentToolAction).where(AgentToolAction.run_id == run.id)
+            )).all())
+            assert actions == []
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
