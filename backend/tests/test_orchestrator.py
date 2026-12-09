@@ -3087,7 +3087,7 @@ def test_explicit_readme_test_commit_executes_when_model_wrongly_requests_produc
                 "default_branch": "main",
                 "commit_sha": "b" * 40,
                 "files": {
-                    "README.md": "# AI Business Ecosystem\\n\\n## Test commit\\nCreated by the AI Ecosystem test.\\n",
+                    "README.md": "# AI Business Ecosystem\n\n## Test commit\nCreated by the AI Ecosystem test.\n",
                 },
             }
 
