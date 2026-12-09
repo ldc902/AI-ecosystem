@@ -916,6 +916,7 @@ def test_ollama_tool_completion_omits_unsupported_parallel_tool_calls(monkeypatc
         )
 
     monkeypatch.setattr("app.llm.acompletion", fake_acompletion)
+    monkeypatch.setattr("app.llm.settings.ollama_request_timeout_seconds", 317)
     agent = Agent(
         id="agent-ollama",
         name="PowerShell executor",
@@ -960,6 +961,7 @@ def test_ollama_tool_completion_omits_unsupported_parallel_tool_calls(monkeypatc
     assert captured["model"] == "ollama/qwen3:1.7b"
     assert captured["tools"] == tools
     assert captured["tool_choice"] == "auto"
+    assert captured["timeout"] == 317
     assert "parallel_tool_calls" not in captured
 
 
