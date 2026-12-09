@@ -41,3 +41,53 @@ def test_github_oauth_callback_rejects_state_mismatch_before_network_or_storage(
     session.scalar.assert_not_awaited()
     session.add.assert_not_called()
     session.commit.assert_not_awaited()
+
+
+def test_reconnecting_plugin_resolves_dismissed_pause_and_schedules_original_run(monkeypatch):
+    integration = SimpleNamespace(
+        id="calendar-integration",
+        credential_encrypted=None,
+        auth_type="none",
+        credential_header="Authorization",
+        credential_prefix="Bearer ",
+        connection_status="needs_auth",
+        enabled=True,
+        last_connected_at=None,
+        updated_at=None,
+    )
+    notifications = [
+        SimpleNamespace(id="active-notice", run_id="run-active", status="active"),
+        SimpleNamespace(id="dismissed-notice", run_id="run-dismissed", status="dismissed"),
+    ]
+    scheduled = []
+
+    class ScalarResults:
+        def all(self):
+            return notifications
+
+    session = SimpleNamespace(
+        get=AsyncMock(return_value=integration),
+        scalars=AsyncMock(return_value=ScalarResults()),
+        commit=AsyncMock(),
+        refresh=AsyncMock(),
+    )
+    monkeypatch.setattr(main, "encrypt_secret", lambda value: "encrypted:" + value)
+    monkeypatch.setattr(main, "integration_output", lambda value: value)
+    monkeypatch.setattr(main, "schedule_paused_run_resume", scheduled.append)
+    payload = SimpleNamespace(
+        credential="calendar-secret",
+        auth_type="bearer",
+        credential_header="Authorization",
+        credential_prefix="Bearer ",
+    )
+
+    result = asyncio.run(
+        main.reconnect_integration_credential("calendar-integration", payload, session)
+    )
+
+    assert result is integration
+    assert integration.credential_encrypted == "encrypted:calendar-secret"
+    assert integration.connection_status == "connected"
+    assert all(item.status == "resolved" for item in notifications)
+    assert scheduled == ["run-active", "run-dismissed"]
+    session.commit.assert_awaited_once()
