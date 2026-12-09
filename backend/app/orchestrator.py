@@ -124,6 +124,38 @@ async def _create_workspace_product_for_local_tool(
     return product
 
 
+def _explicit_github_clone_request(task_text: str) -> tuple[str, str] | None:
+    """Recognize a direct request to save one named GitHub branch as a new product."""
+    task = str(task_text or "")
+    lowered = task.lower()
+    if (
+        not re.search(r"\bclone\b", lowered)
+        or not re.search(r"\bnew\s+workspace\s+product\b", lowered)
+        or re.search(r"\b(?:don't|do not|never|avoid)\s+clone\b", lowered)
+    ):
+        return None
+
+    repository_match = re.search(
+        r"https?://(?:www\.)?github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)(?:\.git)?(?=$|[/\s?#\]\)},.;:!?])",
+        task,
+        re.IGNORECASE,
+    )
+    branch_match = re.search(
+        r"\bbranch\s*:\s*([A-Za-z0-9._/-]+)",
+        task,
+        re.IGNORECASE,
+    )
+    if repository_match is None or branch_match is None:
+        return None
+
+    owner = repository_match.group(1).strip()
+    repository_name = repository_match.group(2).removesuffix(".git").strip(".,;:!?)]}")
+    branch = branch_match.group(1).strip(".,;:!?)]}")
+    if not owner or not repository_name or not branch or branch.startswith("/") or ".." in branch.split("/"):
+        return None
+    return f"{owner}/{repository_name}", branch
+
+
 async def _create_github_workspace_product(
     session: AsyncSession,
     agent: Agent,
@@ -2213,6 +2245,101 @@ class AgentOrchestrator:
                 tool_execution_failed = False
                 tool_execution_error = ""
 
+                # Explicit GitHub branch-clone requests are deterministic data-transfer
+                # tasks. Do not rely on a small model to choose between GitHub and
+                # PowerShell tools for this operation.
+                direct_clone = (
+                    _explicit_github_clone_request(original_user_text)
+                    if resume_state is None and not pending_tool_calls
+                    else None
+                )
+                if direct_clone is not None:
+                    clone_repository, clone_branch = direct_clone
+                    existing_clone = await session.scalar(
+                        select(WorkspaceProduct).where(
+                            WorkspaceProduct.run_id == run.id,
+                            WorkspaceProduct.git_remote_repository == clone_repository,
+                            WorkspaceProduct.git_remote_branch == clone_branch,
+                        ).limit(1)
+                    )
+                    if existing_clone is not None:
+                        output = (
+                            f"Repository {clone_repository} branch {clone_branch} is already saved "
+                            f"as workspace product '{existing_clone.name}' (ID {existing_clone.id}). "
+                            "No remote changes were made."
+                        )
+                    else:
+                        clone_arguments = {
+                            "operation": "clone_repository",
+                            "repository": clone_repository,
+                            "branch": clone_branch,
+                            "product_id": None,
+                        }
+                        try:
+                            workspace_product, snapshot = await _create_github_workspace_product(
+                                session,
+                                agent,
+                                run,
+                                github_token,
+                                clone_repository,
+                                clone_branch,
+                            )
+                            clone_arguments["product_id"] = workspace_product.id
+                            clone_result = {
+                                "status": "cloned",
+                                "product_id": workspace_product.id,
+                                "product_name": workspace_product.name,
+                                "repository": clone_repository,
+                                "branch": clone_branch,
+                                "commit_sha": snapshot.get("commit_sha"),
+                                "file_count": len(snapshot.get("files") or {}),
+                                "file_paths": sorted((snapshot.get("files") or {}).keys()),
+                                "message": "The requested GitHub branch was saved as a new workspace product. No remote files or refs were changed.",
+                            }
+                            await record_product_action(
+                                "github_repository_operation",
+                                "clone_repository",
+                                clone_arguments,
+                                "executed",
+                                json.dumps(clone_result, ensure_ascii=False, default=str),
+                                integration_id="github-native-git",
+                                integration_name="GitHub remote repository operations",
+                                path=f"/repos/{clone_repository}/git/trees",
+                            )
+                            output = (
+                                f"Cloned {clone_repository} branch {clone_branch} into Products as "
+                                f"'{workspace_product.name}' (ID {workspace_product.id}). "
+                                f"Saved {len(snapshot.get('files') or {})} source file(s) at commit "
+                                f"{snapshot.get('commit_sha')}. No commits, pushes, or remote changes were made."
+                            )
+                            research_notes.append(
+                                f"Saved GitHub repository {clone_repository}@{clone_branch} "
+                                f"as workspace product {workspace_product.id}."
+                            )
+                        except Exception as clone_error:
+                            error_message = str(clone_error)[:1000]
+                            await record_product_action(
+                                "github_repository_operation",
+                                "clone_repository",
+                                clone_arguments,
+                                "failed",
+                                json.dumps({
+                                    "operation": "clone_repository",
+                                    "repository": clone_repository,
+                                    "branch": clone_branch,
+                                    "error": error_message,
+                                    "message": "The GitHub branch was not saved as a workspace product. No remote changes were made.",
+                                }, ensure_ascii=False),
+                                error_message,
+                                integration_id="github-native-git",
+                                integration_name="GitHub remote repository operations",
+                                path=f"/repos/{clone_repository}/git/trees",
+                            )
+                            output = (
+                                f"Could not save {clone_repository} branch {clone_branch} as a product: "
+                                f"{error_message}. No remote changes were made."
+                            )
+
                 def build_pause_state(pending_calls: list[dict]) -> dict:
                     return {
                         "actual_prompt": actual_prompt,
@@ -2243,7 +2370,7 @@ class AgentOrchestrator:
                         "generated_video_count": generated_video_count,
                         "generated_video_seconds": generated_video_seconds,
                     }
-                if available_tools and callable(getattr(self.llm, "complete_with_tools", None)):
+                if not output and available_tools and callable(getattr(self.llm, "complete_with_tools", None)):
                     tool_mode_started = True
                     try:
                         while tool_turns_used < 8 or pending_tool_calls:
