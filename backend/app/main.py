@@ -377,6 +377,13 @@ async def health(session: AsyncSession = Depends(get_session)):
     }
 
 
+@app.get("/api/v1/auth/check")
+async def check_application_authentication():
+    """Confirm the application bearer key without requiring a database query."""
+    # The application-key middleware protects this route before it reaches the handler.
+    return {"authenticated": True}
+
+
 @app.get("/api/v1/capabilities")
 async def capabilities():
     return {
@@ -786,7 +793,21 @@ def workspace_product_output(
     product: WorkspaceProduct,
     include_files: bool = False,
 ):
-    files = validate_product_files(product.files or {})
+    # Product summaries expose metadata only. Do not validate every file's
+    # contents here: one legacy source bundle must not break the whole listing.
+    stored_files = product.files or {}
+    if not isinstance(stored_files, dict):
+        raise ValueError("Stored product files are not a JSON object.")
+    if any(not isinstance(path, str) for path in stored_files):
+        raise ValueError("Stored product file paths must be strings.")
+
+    # Detailed reads still validate paths, credentials, file sizes and total
+    # size. The legacy file-count cap applies only to new writes.
+    files = (
+        validate_product_files(stored_files, enforce_file_count_limit=False)
+        if include_files
+        else stored_files
+    )
     payload = {
         "id": product.id,
         "name": product.name,
@@ -908,7 +929,11 @@ async def download_workspace_product(
     if product is None:
         raise HTTPException(status_code=404, detail="Product not found.")
     try:
-        archive = build_product_archive(product.name, product.files or {})
+        archive = build_product_archive(
+            product.name,
+            product.files or {},
+            enforce_file_count_limit=False,
+        )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     filename = re.sub(r"[^A-Za-z0-9._-]+", "-", product.name.strip()).strip("-._") or "product"

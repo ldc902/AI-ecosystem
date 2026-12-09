@@ -3,6 +3,7 @@ from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
+import httpx
 import pytest
 from fastapi import HTTPException
 
@@ -306,3 +307,25 @@ def test_product_github_automation_rejects_non_official_api_host():
 
     assert error.value.status_code == 409
     assert "official" in error.value.detail
+
+
+
+def test_application_key_check_is_protected_and_does_not_require_database(monkeypatch):
+    application_key = "test-application-key-that-is-long-enough"
+    monkeypatch.setattr(main.settings, "app_api_key", application_key)
+
+    async def make_requests():
+        transport = httpx.ASGITransport(app=main.app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            rejected = await client.get("/api/v1/auth/check")
+            accepted = await client.get(
+                "/api/v1/auth/check",
+                headers={"Authorization": "Bearer " + application_key},
+            )
+        return rejected, accepted
+
+    rejected, accepted = asyncio.run(make_requests())
+
+    assert rejected.status_code == 401
+    assert accepted.status_code == 200
+    assert accepted.json() == {"authenticated": True}

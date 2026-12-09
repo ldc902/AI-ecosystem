@@ -11,13 +11,22 @@ MAX_PRODUCT_NAME = 160
 MAX_PRODUCT_DESCRIPTION = 2_000
 
 
-def validate_product_files(files: Any) -> dict[str, str]:
-    """Validate a bounded source tree before it is stored or packaged."""
+def validate_product_files(
+    files: Any,
+    *,
+    enforce_file_count_limit: bool = True,
+) -> dict[str, str]:
+    """Validate a product tree.
+
+    New writes enforce the file-count cap. Existing persisted trees can be read
+    with that one legacy limit disabled while all path, credential, per-file,
+    and total-size checks remain active.
+    """
     if not isinstance(files, dict):
         raise ValueError("Product files must be a JSON object mapping relative paths to text content.")
     if not files:
         raise ValueError("A product must contain at least one file.")
-    if len(files) > MAX_PRODUCT_FILES:
+    if enforce_file_count_limit and len(files) > MAX_PRODUCT_FILES:
         raise ValueError(f"A product can contain at most {MAX_PRODUCT_FILES} files.")
 
     result: dict[str, str] = {}
@@ -86,9 +95,17 @@ def validate_product_description(value: str | None) -> str:
     return cleaned
 
 
-def build_product_archive(name: str, files: dict[str, str]) -> bytes:
-    """Build an in-memory ZIP after applying the same path and size policy as storage."""
-    safe_files = validate_product_files(files)
+def build_product_archive(
+    name: str,
+    files: dict[str, str],
+    *,
+    enforce_file_count_limit: bool = True,
+) -> bytes:
+    """Build an in-memory ZIP after applying product path and size validation."""
+    safe_files = validate_product_files(
+        files,
+        enforce_file_count_limit=enforce_file_count_limit,
+    )
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_DEFLATED) as archive:
         for path, content in sorted(safe_files.items()):

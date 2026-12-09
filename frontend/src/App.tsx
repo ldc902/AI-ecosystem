@@ -425,15 +425,26 @@ function App () {
   const [keyOpen, setKeyOpen] = useState(false)
   const [keyError, setKeyError] = useState('')
   const [error, setError] = useState('')
+  const [apiReachable, setApiReachable] = useState<boolean | null>(null)
   const [notice, setNotice] = useState('')
   const liveRefreshInFlight = useRef(false)
 
-  const load = useCallback(async (quiet = false) => {
+  const load = useCallback(async (quiet = false): Promise<string | null> => {
     if (quiet) setRefreshing(true)
     else setLoading(true)
     setError('')
     try {
-      const [providerData, agentData, integrationData, pendingActions, notificationData, productData, assetData, runData, metricData] = await Promise.all([
+      const [
+        providerResult,
+        agentResult,
+        integrationResult,
+        pendingActionResult,
+        notificationResult,
+        productResult,
+        assetResult,
+        runResult,
+        metricResult
+      ] = await Promise.allSettled([
         api.providers(),
         api.agents(),
         api.integrations(),
@@ -444,21 +455,43 @@ function App () {
         api.runs(),
         api.metrics()
       ])
-      setProviders(providerData)
-      setAgents(agentData)
-      setIntegrations(integrationData)
-      setPendingToolActions(pendingActions)
-      setServiceNotifications(notificationData)
-      setProducts(productData)
-      setAssets(assetData)
-      setRuns(runData)
-      setMetrics(metricData)
-    } catch (loadError) {
-      setError(
-        loadError instanceof Error
-          ? loadError.message
-          : 'Unable to reach the API.'
-      )
+
+      const failures: string[] = []
+      const applyResult = <T,>(
+        result: PromiseSettledResult<T>,
+        update: (value: T) => void
+      ) => {
+        if (result.status === 'fulfilled') {
+          update(result.value)
+        } else {
+          failures.push(
+            result.reason instanceof Error
+              ? result.reason.message
+              : 'An API request failed.'
+          )
+        }
+      }
+
+      applyResult(providerResult, setProviders)
+      applyResult(agentResult, setAgents)
+      applyResult(integrationResult, setIntegrations)
+      applyResult(pendingActionResult, setPendingToolActions)
+      applyResult(notificationResult, setServiceNotifications)
+      applyResult(productResult, setProducts)
+      applyResult(assetResult, setAssets)
+      applyResult(runResult, setRuns)
+      applyResult(metricResult, setMetrics)
+
+      const loadError = failures.length ? failures.join(' · ') : null
+      if (loadError) {
+        setError(loadError)
+        // A failing workspace endpoint does not mean the API itself is offline.
+        const healthy = await api.health().then(() => true, () => false)
+        setApiReachable(healthy)
+      } else {
+        setApiReachable(true)
+      }
+      return loadError
     } finally {
       setLoading(false)
       setRefreshing(false)
@@ -548,9 +581,13 @@ function App () {
     saveAppKey(appKey)
     setKeyError('')
     try {
-      // Health is intentionally public; use a protected endpoint to verify the access key.
-      await api.metrics()
-      await load(true)
+      // Verify the key on a protected endpoint that does not depend on database state.
+      await api.checkApplicationKey()
+      const loadError = await load(true)
+      if (loadError) {
+        setKeyError('The application key was accepted, but workspace data could not fully load: ' + loadError)
+        return
+      }
       setKeyOpen(false)
       setNotice('Application key saved for this browser session.')
     } catch (issue) {
@@ -668,12 +705,19 @@ function App () {
             <div className='connection-title'>
               <span className='pulse-dot' /> PLATFORM STATUS
             </div>
-            <strong>{error ? 'Connection issue' : 'Workspace ready'}</strong>
+            <strong>
+              {apiReachable === false
+                ? 'API unavailable'
+                : error
+                ? 'Workspace data incomplete'
+                : 'Workspace ready'}
+            </strong>
             <p>
-              {error
-                ? 'API unavailable or access denied.'
-                : configuredProviders.length +
-                  ' provider connections configured'}
+              {apiReachable === false
+                ? 'The backend health check failed.'
+                : error
+                ? error
+                : configuredProviders.length + ' provider connections configured'}
             </p>
           </div>
           <button className='nav-item' onClick={() => setKeyOpen(!keyOpen)}>
@@ -698,22 +742,22 @@ function App () {
             <div
               className={
                 'live-indicator ' +
-                (loading || refreshing
+                (loading || refreshing || apiReachable === null
                   ? 'checking'
-                  : error
-                  ? 'offline'
-                  : 'online')
+                  : apiReachable
+                  ? 'online'
+                  : 'offline')
               }
               role='status'
               aria-live='polite'
             >
               <span />
-              {loading
+              {loading || apiReachable === null
                 ? 'Checking API'
-                : error
-                ? 'API offline'
+                : apiReachable === false
+                ? 'API unavailable'
                 : refreshing
-                ? 'Refreshing API'
+                ? 'Refreshing workspace'
                 : 'API connected'}
             </div>
             <button
@@ -857,10 +901,10 @@ function App () {
                 />
               )}
               {tab === 'products' && (
-                <ProductsPage products={products} onRefresh={() => load(true)} />
+                <ProductsPage products={products} onRefresh={async () => { await load(true) }} />
               )}
               {tab === 'assets' && (
-                <AssetsPage assets={assets} onRefresh={() => load(true)} />
+                <AssetsPage assets={assets} onRefresh={async () => { await load(true) }} />
               )}
               {tab === 'workflow' && (
                 <WorkflowPage

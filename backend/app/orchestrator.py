@@ -2445,6 +2445,8 @@ class AgentOrchestrator:
                                                             repository,
                                                             branch or None,
                                                         )
+                                                        # Imported repositories must obey the same storage bounds as new products.
+                                                        snapshot_files = validate_product_files(snapshot["files"])
                                                         product_name = validate_product_name(
                                                             str(arguments.get("product_name") or repository.split("/", 1)[1])
                                                         )
@@ -2455,14 +2457,14 @@ class AgentOrchestrator:
                                                             id=str(uuid4()),
                                                             name=product_name,
                                                             description=product_description,
-                                                            files=snapshot["files"],
+                                                            files=snapshot_files,
                                                             created_by_agent_id=agent.id,
                                                             created_by_agent_name=agent.name,
                                                             run_id=run.id,
                                                             git_remote_repository=snapshot["repository"],
                                                             git_remote_branch=snapshot["branch"],
                                                             git_remote_sha=snapshot["commit_sha"],
-                                                            git_remote_base_files=snapshot["files"],
+                                                            git_remote_base_files=snapshot_files,
                                                         )
                                                         session.add(product)
                                                         await session.flush()

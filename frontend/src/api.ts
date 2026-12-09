@@ -195,19 +195,23 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
 
   const response = await fetch("/api/v1" + path, { ...init, headers });
   if (!response.ok) {
-    let message = "Request failed (" + response.status + ")";
+    const requestLabel = (init.method || "GET").toUpperCase() + " /api/v1" + path + " failed (" + response.status + ")";
+    let message = requestLabel;
     try {
       const body = await response.json();
       const detail = body?.detail;
-      if (typeof detail === "string") message = detail;
+      if (typeof detail === "string") message = requestLabel + ": " + detail;
       else if (Array.isArray(detail)) {
-        message = detail.map((item) => {
+        const validation = detail.map((item) => {
           const field = Array.isArray(item.loc) ? item.loc.filter((part: unknown) => part !== "body").join(".") : "";
           return field ? field + ": " + item.msg : item.msg;
         }).join(" ");
-      } else if (typeof body?.message === "string") message = body.message;
+        if (validation) message = requestLabel + ": " + validation;
+      } else if (typeof body?.message === "string") {
+        message = requestLabel + ": " + body.message;
+      }
     } catch {
-      // Keep the HTTP status as the diagnostic when the response is not JSON.
+      // Keep the method, endpoint and HTTP status as the diagnostic when the response is not JSON.
     }
     throw new Error(message);
   }
@@ -217,6 +221,7 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
 
 export const api = {
   health: () => request<{ status: string; database: string; service: string; version: string }>("/health"),
+  checkApplicationKey: () => request<{ authenticated: boolean }>("/auth/check"),
   capabilities: () => request<Capabilities>("/capabilities"),
   metrics: () => request<Metrics>("/metrics"),
   providers: () => request<Provider[]>("/providers"),
