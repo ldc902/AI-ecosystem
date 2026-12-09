@@ -61,6 +61,7 @@ from app.github_git import (
 from app.products import (
     new_workspace_product_requested, product_check_matches_task,
     validate_product_description, validate_product_files, validate_product_name,
+    workspace_product_write_matches_task,
 )
 from app.sandbox import (
     git_operation_matches_task, git_stage_all_matches_task,
@@ -85,6 +86,42 @@ def _bounded_github_page_size(value, default: int) -> int:
     except (TypeError, ValueError, OverflowError):
         requested = int(default)
     return max(1, min(requested, MAX_GITHUB_PAGE_SIZE))
+
+
+
+async def _create_workspace_product_for_local_tool(
+    session: AsyncSession,
+    agent: Agent,
+    run: RunRecord,
+    arguments: dict,
+) -> WorkspaceProduct:
+    """Create a small saved workspace before a local tool starts a new project."""
+    default_name = f"{agent.name[:80]} project {str(run.id)[:8]}"
+    product_name = validate_product_name(
+        str(arguments.get("product_name") or default_name)
+    )
+    product_description = validate_product_description(
+        arguments.get("product_description")
+        or "Workspace product initialized for a new project in this workflow."
+    )
+    product = WorkspaceProduct(
+        id=str(uuid4()),
+        name=product_name,
+        description=product_description,
+        files={
+            "README.md": (
+                f"# {product_name}\\n\\n"
+                "This workspace was initialized automatically for a new project. "
+                "Add the project's source files here.\\n"
+            )
+        },
+        created_by_agent_id=agent.id,
+        created_by_agent_name=agent.name,
+        run_id=run.id,
+    )
+    session.add(product)
+    await session.flush()
+    return product
 
 
 class ServiceAuthPause(Exception):
@@ -1270,11 +1307,13 @@ class AgentOrchestrator:
                             "parameters": {
                                 "type": "object",
                                 "properties": {
-                                    "product_id": {"type": "string", "minLength": 1, "maxLength": 36},
+                                    "product_id": {"type": "string", "minLength": 1, "maxLength": 36, "description": "Existing saved product to continue. Omit this for an explicitly requested new independent project; the tool will initialize a new saved product."},
+                                    "product_name": {"type": "string", "minLength": 1, "maxLength": 160, "description": "Optional name for a new product initialized by this tool."},
+                                    "product_description": {"type": "string", "maxLength": 2000, "description": "Optional description for a new product initialized by this tool."},
                                     "script": {"type": "string", "minLength": 1, "maxLength": 32000},
                                     "timeout_seconds": {"type": "integer", "minimum": 5, "maximum": 45, "default": 30},
                                 },
-                                "required": ["product_id", "script"],
+                                "required": ["script"],
                                 "additionalProperties": False,
                             },
                         },
@@ -1312,8 +1351,10 @@ class AgentOrchestrator:
                                         "type": "string",
                                         "minLength": 1,
                                         "maxLength": 36,
-                                        "description": "Existing workspace product ID whose persistent Git repository to use.",
+                                        "description": "Existing saved product to continue. Omit this for an explicitly requested new independent project; the tool will initialize a new saved product.",
                                     },
+                                    "product_name": {"type": "string", "minLength": 1, "maxLength": 160, "description": "Optional name for a new product initialized by this tool."},
+                                    "product_description": {"type": "string", "maxLength": 2000, "description": "Optional description for a new product initialized by this tool."},
                                     "branch": {
                                         "type": "string",
                                         "maxLength": 180,
@@ -1356,7 +1397,7 @@ class AgentOrchestrator:
                                         "description": "Existing stash selector, such as stash@{0}; apply leaves the stash entry intact.",
                                     },
                                 },
-                                "required": ["operation", "product_id"],
+                                "required": ["operation"],
                                 "additionalProperties": False,
                             },
                         },
@@ -2800,9 +2841,7 @@ class AgentOrchestrator:
                                             if git_action is None:
                                                 raise ValueError("Unsupported Git workspace operation.")
                                             product_id = str(arguments.get("product_id") or "").strip()
-                                            product = await session.get(WorkspaceProduct, product_id)
-                                            if product is None:
-                                                raise ValueError("Workspace product was not found.")
+                                            product = await session.get(WorkspaceProduct, product_id) if product_id else None
 
                                             task_for_git = "\n".join(
                                                 part for part in (
@@ -2815,11 +2854,31 @@ class AgentOrchestrator:
                                                 not bool(arguments.get("all", False))
                                                 or git_stage_all_matches_task(task_for_git)
                                             )
-                                            if not git_operation_matches_task(task_for_git, git_action) or not allow_all_stage:
+                                            git_allowed = (
+                                                git_operation_matches_task(task_for_git, git_action)
+                                                and allow_all_stage
+                                            )
+                                            product_created_this_call = False
+                                            if git_allowed and new_workspace_product_requested(task_for_git) and (
+                                                product is None or product.run_id != run.id
+                                            ):
+                                                product = await _create_workspace_product_for_local_tool(
+                                                    session, agent, run, arguments
+                                                )
+                                                product_created_this_call = True
+                                            elif git_allowed and product is None:
+                                                raise ValueError(
+                                                    "Workspace product was not found. For a new independent project, omit product_id; "
+                                                    "for an existing project, provide its saved product_id."
+                                                )
+                                            if product is not None:
+                                                product_id = product.id
+
+                                            if not git_allowed:
                                                 tool_result = {
                                                     "blocked": True,
                                                     "operation": operation,
-                                                    "product_id": product.id,
+                                                    "product_id": product.id if product is not None else product_id,
                                                     "message": (
                                                         f"Git {operation} was not run because it is neither a routine local action permitted by this coding task nor an explicitly authorised advanced operation. "
                                                         "No Git state was changed."
@@ -2829,7 +2888,7 @@ class AgentOrchestrator:
                                                     tool_name,
                                                     git_action,
                                                     {
-                                                        "product_id": product.id,
+                                                        "product_id": product.id if product is not None else product_id,
                                                         "operation": operation,
                                                         "branch": str(arguments.get("branch") or "")[:180],
                                                         "paths": arguments.get("paths") or [],
@@ -2839,7 +2898,7 @@ class AgentOrchestrator:
                                                     "The current user task did not explicitly authorize this Git write operation.",
                                                     integration_id="workspace-git",
                                                     integration_name="Isolated workspace Git",
-                                                    path=f"/products/{product.id}/git/{operation}",
+                                                    path=f"/products/{product.id if product is not None else product_id}/git/{operation}",
                                                 )
                                             else:
                                                 try:
@@ -2882,6 +2941,7 @@ class AgentOrchestrator:
                                                         "operation": operation,
                                                         "product_id": product.id,
                                                         "product_name": product.name,
+                                                        "product_created": product_created_this_call,
                                                         "status": git_status,
                                                         "exit_code": git_result.get("exit_code"),
                                                         "branch": git_result.get("branch"),
@@ -3767,9 +3827,21 @@ class AgentOrchestrator:
                                                     path=f"/products/{product_id}/powershell",
                                                 )
                                             else:
-                                                product = await session.get(WorkspaceProduct, product_id)
-                                                if product is None:
-                                                    raise ValueError("Workspace product was not found.")
+                                                product = await session.get(WorkspaceProduct, product_id) if product_id else None
+                                                product_created_this_call = False
+                                                if new_workspace_product_requested(task_for_powershell) and (
+                                                    product is None or product.run_id != run.id
+                                                ):
+                                                    product = await _create_workspace_product_for_local_tool(
+                                                        session, agent, run, arguments
+                                                    )
+                                                    product_created_this_call = True
+                                                elif product is None:
+                                                    raise ValueError(
+                                                        "Workspace product was not found. For a new independent project, omit product_id; "
+                                                        "for an existing project, provide its saved product_id."
+                                                    )
+                                                product_id = product.id
                                                 if not isinstance(script, str) or not script.strip():
                                                     raise ValueError("Provide a non-empty PowerShell script.")
                                                 if len(script.encode("utf-8")) > 32_000:
@@ -3806,6 +3878,7 @@ class AgentOrchestrator:
                                                 tool_result = {
                                                     "product_id": product.id,
                                                     "product_name": product.name,
+                                                    "product_created": product_created_this_call,
                                                     **powershell_result,
                                                     "workspace_changes": workspace_changes,
                                                     "execution_environment": (
@@ -3945,16 +4018,7 @@ class AgentOrchestrator:
                                             )
                                         elif tool_name in {"create_workspace_product", "create_or_update_workspace_product"}:
                                             task_for_write = str(run.prompt or "") + "\n" + actual_prompt
-                                            intent_allowed = mcp_write_matches_task(
-                                                task_for_write,
-                                                {
-                                                    "name": "create_or_update_product",
-                                                    "description": (
-                                                        "Create or modify a software product, website, web page, landing page, web application, "
-                                                        "mobile app, game, dashboard, API, utility, source code, files, scripts or documentation."
-                                                    ),
-                                                },
-                                            )
+                                            intent_allowed = workspace_product_write_matches_task(task_for_write)
                                             if not intent_allowed:
                                                 tool_result = {
                                                     "blocked": True,
@@ -3981,11 +4045,13 @@ class AgentOrchestrator:
                                                 # A clear new-project request takes precedence over a stale
                                                 # product_id supplied by the model. This prevents a new task
                                                 # from silently overwriting an existing product.
-                                                product_id = (
-                                                    ""
-                                                    if requested_new_product
-                                                    else str(arguments.get("product_id") or "").strip()
-                                                )
+                                                product_id = str(arguments.get("product_id") or "").strip()
+                                                if requested_new_product and product_id:
+                                                    candidate = await session.get(WorkspaceProduct, product_id)
+                                                    if candidate is None or candidate.run_id != run.id:
+                                                        product_id = ""
+                                                if tool_name == "create_workspace_product":
+                                                    product_id = ""
                                                 product_name = validate_product_name(str(arguments.get("name") or ""))
                                                 product_description = validate_product_description(arguments.get("description"))
                                                 incoming_files = arguments.get("files")
