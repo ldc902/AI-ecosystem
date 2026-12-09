@@ -102,7 +102,17 @@ def _is_secret_placeholder_or_reference(raw_value: str) -> bool:
     return False
 
 
-def _embedded_secret_kind(content: str) -> str | None:
+def _is_github_actions_id_token_permission(path: str, key: str, raw_value: str) -> bool:
+    """Recognize GitHub Actions' id-token permission level, not a credential value."""
+    normalized_path = str(path or "").replace("\\", "/").casefold()
+    if not re.fullmatch(r"\\.github/workflows/.+\\.ya?ml", normalized_path):
+        return False
+    normalized_key = re.sub(r"[_-]+", "-", str(key or "").casefold())
+    normalized_value = str(raw_value or "").strip().strip("'\\\"").casefold()
+    return normalized_key == "id-token" and normalized_value in {"none", "read", "write"}
+
+
+def _embedded_secret_kind(content: str, path: str = "") -> str | None:
     """Return a safe description of a detected credential without echoing its value."""
     if not isinstance(content, str) or not content:
         return None
@@ -113,6 +123,8 @@ def _embedded_secret_kind(content: str) -> str | None:
 
     for pattern in (_SENSITIVE_ASSIGNMENT_PATTERN, _SENSITIVE_JSON_PROPERTY_PATTERN):
         for match in pattern.finditer(content):
+            if _is_github_actions_id_token_permission(path, match.group("key"), match.group("value")):
+                continue
             if not _is_secret_placeholder_or_reference(match.group("value")):
                 return "hard-coded sensitive assignment"
     return None
@@ -402,7 +414,7 @@ def validate_product_files(files: Any) -> dict[str, str]:
         if lowered.endswith((".pem", ".key", ".p12", ".pfx", ".keystore")):
             raise ValueError("Private key and certificate files are not allowed in product bundles.")
 
-        embedded_secret = _embedded_secret_kind(raw_content)
+        embedded_secret = _embedded_secret_kind(raw_content, path)
         if embedded_secret:
             raise ValueError(
                 f"File '{path}' contains an embedded credential ({embedded_secret}). "

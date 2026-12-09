@@ -150,6 +150,7 @@ def test_workspace_product_api_lists_reads_and_downloads_saved_source():
                     files={
                         "index.html": "<h1>Hello</h1>",
                         "src/app.js": "console.log('hello');",
+                        ".github/workflows/build-attestation.yml": "name: Build and attest\npermissions:\n  contents: read\n  id-token: write\n  attestations: write\njobs:\n  build:\n    permissions:\n      contents: read\n      id-token: write\n      attestations: write\n    steps:\n      - uses: actions/checkout@v4\n",
                     },
                     created_by_agent_id="agent-test-1",
                     created_by_agent_name="Web builder",
@@ -161,11 +162,12 @@ def test_workspace_product_api_lists_reads_and_downloads_saved_source():
             listed = await main.list_workspace_products(session=session)
             assert len(listed) == 1
             assert listed[0].id == "product-test-1"
-            assert listed[0].file_count == 2
+            assert listed[0].file_count == 3
 
             detail = await main.get_workspace_product("product-test-1", session=session)
             assert detail.files["index.html"] == "<h1>Hello</h1>"
             assert detail.files["src/app.js"] == "console.log('hello');"
+            assert detail.files[".github/workflows/build-attestation.yml"] == "name: Build and attest\npermissions:\n  contents: read\n  id-token: write\n  attestations: write\njobs:\n  build:\n    permissions:\n      contents: read\n      id-token: write\n      attestations: write\n    steps:\n      - uses: actions/checkout@v4\n"
 
             response = await main.download_workspace_product("product-test-1", session=session)
             archive_content = bytearray()
@@ -175,6 +177,7 @@ def test_workspace_product_api_lists_reads_and_downloads_saved_source():
             with zipfile.ZipFile(io.BytesIO(bytes(archive_content))) as archive:
                 assert archive.read("index.html").decode() == "<h1>Hello</h1>"
                 assert archive.read("src/app.js").decode() == "console.log('hello');"
+                assert archive.read(".github/workflows/build-attestation.yml").decode() == "name: Build and attest\npermissions:\n  contents: read\n  id-token: write\n  attestations: write\njobs:\n  build:\n    permissions:\n      contents: read\n      id-token: write\n      attestations: write\n    steps:\n      - uses: actions/checkout@v4\n"
 
         await engine.dispose()
 
@@ -436,6 +439,17 @@ def test_product_file_tree_rejects_embedded_credentials_in_any_file(path, conten
     with pytest.raises(ValueError, match="embedded credential"):
         validate_product_files({path: content})
 
+
+
+def test_product_file_tree_allows_github_actions_id_token_permission_in_workflow():
+    content = "name: Build and attest\npermissions:\n  contents: read\n  id-token: write\n  attestations: write\njobs:\n  build:\n    permissions:\n      contents: read\n      id-token: write\n      attestations: write\n    steps:\n      - uses: actions/checkout@v4\n"
+    files = {".github/workflows/build-attestation.yml": content}
+    assert validate_product_files(files) == files
+
+
+def test_product_file_tree_still_rejects_hard_coded_id_token_values_outside_workflow_permissions():
+    with pytest.raises(ValueError, match="embedded credential"):
+        validate_product_files({"src/config.yml": "id-token: hard-coded-token-value-123456\\n"})
 
 def test_product_file_tree_rejects_private_key_material_in_a_source_file():
     content = (
