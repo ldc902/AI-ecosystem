@@ -2858,6 +2858,10 @@ class AgentOrchestrator:
                                                 and allow_all_stage
                                             )
                                             product_created_this_call = False
+                                            read_only_git_actions = {
+                                                "git_status", "git_branches", "git_log", "git_diff",
+                                                "git_show", "git_tags", "git_stash_list",
+                                            }
                                             if git_allowed and new_workspace_product_requested(task_for_git) and (
                                                 product is None or product.run_id != run.id
                                             ):
@@ -2865,10 +2869,17 @@ class AgentOrchestrator:
                                                     session, agent, run, arguments
                                                 )
                                                 product_created_this_call = True
+                                            elif git_allowed and product is None and not product_id and git_action not in read_only_git_actions:
+                                                # A write-capable Git call with no product_id has no saved
+                                                # workspace to target. Initialize one instead of losing
+                                                # the product or failing the tool call.
+                                                product = await _create_workspace_product_for_local_tool(
+                                                    session, agent, run, arguments
+                                                )
+                                                product_created_this_call = True
                                             elif git_allowed and product is None:
                                                 raise ValueError(
-                                                    "Workspace product was not found. For a new independent project, omit product_id; "
-                                                    "for an existing project, provide its saved product_id."
+                                                    "Workspace product was not found. For an existing project, provide its saved product_id."
                                                 )
                                             if product is not None:
                                                 product_id = product.id
@@ -3835,10 +3846,18 @@ class AgentOrchestrator:
                                                         session, agent, run, arguments
                                                     )
                                                     product_created_this_call = True
+                                                elif product is None and not product_id:
+                                                    # PowerShell operates only on saved workspace products.
+                                                    # When an authorized script task has no target ID, create
+                                                    # a durable product rather than running against an
+                                                    # ephemeral workspace that cannot be listed afterward.
+                                                    product = await _create_workspace_product_for_local_tool(
+                                                        session, agent, run, arguments
+                                                    )
+                                                    product_created_this_call = True
                                                 elif product is None:
                                                     raise ValueError(
-                                                        "Workspace product was not found. For a new independent project, omit product_id; "
-                                                        "for an existing project, provide its saved product_id."
+                                                        "Workspace product was not found. Provide the saved product_id for an existing project."
                                                     )
                                                 product_id = product.id
                                                 if not isinstance(script, str) or not script.strip():
