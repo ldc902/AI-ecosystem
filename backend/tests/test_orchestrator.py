@@ -3077,9 +3077,24 @@ def test_explicit_readme_test_commit_executes_when_model_wrongly_requests_produc
                 "message": "Appended the test text to README.md on a new review branch.",
             }
 
+        async def fake_clone(token, repository, branch):
+            assert token == "decrypted-github-key"
+            assert repository == "ldc902/ai-business-ecosystem"
+            assert branch == "ai-ecosystem/ai-business-ecosystem-test-run"
+            return {
+                "repository": repository,
+                "branch": branch,
+                "default_branch": "main",
+                "commit_sha": "b" * 40,
+                "files": {
+                    "README.md": "# AI Business Ecosystem\\n\\n## Test commit\\nCreated by the AI Ecosystem test.\\n",
+                },
+            }
+
         monkeypatch.setattr("app.orchestrator.decrypt_secret", lambda value: "decrypted-github-key")
         monkeypatch.setattr("app.orchestrator.inspect_github_repository", fake_inspect)
         monkeypatch.setattr("app.orchestrator.commit_github_file", fake_commit)
+        monkeypatch.setattr("app.orchestrator.clone_github_repository", fake_clone)
         llm = RefusingLLM()
 
         async with sessions() as session:
@@ -3102,8 +3117,20 @@ def test_explicit_readme_test_commit_executes_when_model_wrongly_requests_produc
                 },
             )]
             assert inspect_calls
-            assert "created successfully without a workspace product ID" in run.result
+            assert "test commit was created successfully" in run.result
+            assert "Workspace product" in run.result
             assert "https://github.com/ldc902/ai-business-ecosystem/commit/" in run.result
+
+            product = await session.scalar(
+                select(WorkspaceProduct).where(
+                    WorkspaceProduct.git_remote_repository == "ldc902/ai-business-ecosystem",
+                    WorkspaceProduct.git_remote_branch == "ai-ecosystem/ai-business-ecosystem-test-run",
+                )
+            )
+            assert product is not None
+            assert product.git_remote_sha == "b" * 40
+            assert "## Test commit" in product.files["README.md"]
+            assert product.git_remote_base_files == product.files
 
             commit_action = await session.scalar(
                 select(AgentToolAction).where(
