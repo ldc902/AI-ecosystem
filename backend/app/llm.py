@@ -641,8 +641,13 @@ class LLMService:
                 completion_kwargs.update({
                     "tools": current_tools,
                     "tool_choice": "auto",
-                    "parallel_tool_calls": False,
                 })
+                if provider.provider_type.lower() == "ollama":
+                    # Ollama's LiteLLM adapter rejects parallel_tool_calls.
+                    # Drop unsupported OpenAI-style options for this provider only.
+                    completion_kwargs["drop_params"] = True
+                else:
+                    completion_kwargs["parallel_tool_calls"] = False
             if (
                 provider.provider_type.lower() == "groq"
                 and "openai/gpt-oss-" in agent.model.lower()

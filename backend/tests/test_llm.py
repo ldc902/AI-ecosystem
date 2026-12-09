@@ -777,6 +777,63 @@ def test_tool_completion_retries_tpm_with_reduced_context_and_keeps_tools(monkey
     assert calls[0]["num_retries"] == calls[1]["num_retries"] == 0
 
 
+def test_ollama_tool_completion_drops_unsupported_parallel_tool_parameter(monkeypatch):
+    captured = {}
+
+    async def fake_acompletion(**kwargs):
+        captured.update(kwargs)
+        return SimpleNamespace(
+            choices=[
+                SimpleNamespace(
+                    message=SimpleNamespace(
+                        content="I can now use workspace tools.",
+                        tool_calls=[],
+                    )
+                )
+            ]
+        )
+
+    monkeypatch.setattr("app.llm.acompletion", fake_acompletion)
+    agent = Agent(
+        id="agent-ollama",
+        name="Local executor",
+        role="Workspace automation",
+        model="qwen3:1.7b",
+        system_prompt="Use the available workspace tools safely.",
+    )
+    provider = ProviderRuntime(
+        provider_type="ollama",
+        api_base="http://localhost:11434",
+        api_key="",
+        enabled=True,
+    )
+    tools = [{
+        "type": "function",
+        "function": {
+            "name": "run_workspace_powershell",
+            "description": "Run a PowerShell script in the product workspace.",
+            "parameters": {"type": "object", "properties": {}, "additionalProperties": False},
+        },
+    }]
+
+    result = asyncio.run(
+        LLMService().complete_with_tools(
+            agent=agent,
+            provider=provider,
+            prompt="Create and run a small workspace script.",
+            context=None,
+            tools=tools,
+            max_tokens=512,
+        )
+    )
+
+    assert result["content"] == "I can now use workspace tools."
+    assert captured["tools"] == tools
+    assert captured["tool_choice"] == "auto"
+    assert captured["drop_params"] is True
+    assert "parallel_tool_calls" not in captured
+
+
 def test_tool_completion_compacts_system_tools_and_history_after_repeated_tpm_rejection(monkeypatch):
     calls = []
 
