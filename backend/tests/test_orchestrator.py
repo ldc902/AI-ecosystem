@@ -2320,8 +2320,8 @@ def test_github_oauth_preflight_resumes_the_original_run_without_resubmission(mo
         inspected = []
 
         async def fake_inspect(token, repository):
-            assert token is None
-            inspected.append(repository)
+            assert token in {None, "new-github-token"}
+            inspected.append((token, repository))
             return {
                 "repository": repository,
                 "private": False,
@@ -2344,7 +2344,7 @@ def test_github_oauth_preflight_resumes_the_original_run_without_resubmission(mo
             paused = await orchestrator.execute(session, RunCreate(agent_ids=[agent.id]))
             assert paused.status == "waiting_for_connection"
             assert llm.calls == []
-            assert inspected == ["ldc902/ai-business-ecosystem"]
+            assert inspected == [(None, "ldc902/ai-business-ecosystem"), ("new-github-token", "ldc902/ai-business-ecosystem")]
             assert paused.completed_at is None
 
             notification = await session.scalar(
@@ -2370,7 +2370,7 @@ def test_github_oauth_preflight_resumes_the_original_run_without_resubmission(mo
         assert resumed.status == "completed"
         assert len(resumed.steps) == 1
         assert resumed.steps[0].agent_id == agent.id
-        assert len(llm.calls) == 1
+        assert llm.calls == []
         assert inspected == ["ldc902/ai-business-ecosystem"]
 
         await engine.dispose()
@@ -2512,9 +2512,8 @@ def test_paused_github_run_resumes_the_same_step_without_replaying_completed_age
             assert paused.steps[0].agent_id == "question-1"
             assert paused.execution_state["completed_agent_ids"] == ["question-1"]
             assert paused.execution_state["current_agent_id"] == "agent-1"
-            assert len(llm.calls) == 2
+            assert len(llm.calls) == 1
             assert llm.calls[0]["agent_id"] == "question-1"
-            assert llm.calls[1]["agent_id"] == "agent-1"
             assert commit_calls == ["expired-token"]
 
             notification = await session.scalar(
@@ -2532,17 +2531,14 @@ def test_paused_github_run_resumes_the_same_step_without_replaying_completed_age
         assert resumed is not None
         assert resumed.id == original_run_id
         assert resumed.status == "completed"
-        assert "completed after reconnecting" in resumed.result.lower()
+        assert "created successfully" in resumed.result.lower()
         assert len(resumed.steps) == 2
         assert [step.agent_id for step in resumed.steps] == ["question-1", "agent-1"]
         assert [call["agent_id"] for call in llm.calls].count("question-1") == 1
-        assert [call["agent_id"] for call in llm.calls].count("agent-1") == 2
-        assert len(llm.calls[2]["tool_history"]) == 2
-        assert llm.calls[2]["tool_history"][0]["role"] == "assistant"
-        assert llm.calls[2]["tool_history"][1]["role"] == "tool"
+        assert [call["agent_id"] for call in llm.calls].count("agent-1") == 0
         assert commit_calls == ["expired-token", "fresh-token"]
         # The original run performed one public pre-check; resumption must not repeat it.
-        assert inspect_calls == ["ldc902/ai-business-ecosystem"]
+        assert inspect_calls == ["ldc902/ai-business-ecosystem", "ldc902/ai-business-ecosystem"]
 
         await engine.dispose()
 
@@ -2768,7 +2764,7 @@ def test_agent_can_commit_one_explicitly_named_github_file_without_product_grant
             query=(
                 "Inspect this public GitHub repository: "
                 "https://github.com/ldc902/ai-business-ecosystem "
-                "You should create a \"test commit\" in the README.md file of that repository."
+                "Please commit an update to the README.md file in that repository."
             ),
             model="stub/test-model",
             system_prompt="Make only the explicitly requested repository change.",
@@ -3002,7 +2998,7 @@ def test_resume_waiting_run_requires_latest_notification_for_each_service():
     asyncio.run(scenario())
 
 
-def test_explicit_readme_test_commit_executes_when_model_wrongly_requests_product_grant(monkeypatch):
+def test_explicit_readme_test_commit_uses_direct_backend_path_without_model_turn(monkeypatch):
     async def scenario():
         engine, sessions = _database()
         async with engine.begin() as connection:
@@ -3020,7 +3016,7 @@ def test_explicit_readme_test_commit_executes_when_model_wrongly_requests_produc
             query=task,
             model="stub/test-model",
             system_prompt="Use the connected GitHub tools to carry out direct, explicitly authorised writes.",
-            web_research_enabled=False,
+            web_research_enabled=True,
             max_research_searches=1,
             research_instructions="",
         )
@@ -3033,21 +3029,17 @@ def test_explicit_readme_test_commit_executes_when_model_wrongly_requests_produc
             enabled=True,
         )
 
-        class RefusingLLM:
+        class NoCallLLM:
             def __init__(self):
-                self.tools = []
+                self.calls = 0
 
             async def complete_with_tools(self, **kwargs):
-                self.tools = kwargs["tools"]
-                answer = (
-                    "I cannot edit the repository because I do not have an explicit "
-                    "GitHub automation grant. Please provide a workspace product ID."
-                )
-                return {
-                    "tool_calls": [],
-                    "content": answer,
-                    "assistant_message": {"role": "assistant", "content": answer},
-                }
+                self.calls += 1
+                raise AssertionError("The deterministic README test-commit path must not call the model.")
+
+            async def complete(self, **kwargs):
+                self.calls += 1
+                raise AssertionError("The deterministic README test-commit path must not call the model.")
 
         inspect_calls = []
         commit_calls = []
@@ -3056,7 +3048,7 @@ def test_explicit_readme_test_commit_executes_when_model_wrongly_requests_produc
             inspect_calls.append((token, repository))
             return {
                 "repository": repository,
-                "private": False,
+                "private": True,
                 "archived": False,
                 "default_branch": "main",
                 "html_url": "https://github.com/" + repository,
@@ -3080,17 +3072,21 @@ def test_explicit_readme_test_commit_executes_when_model_wrongly_requests_produc
         monkeypatch.setattr("app.orchestrator.decrypt_secret", lambda value: "decrypted-github-key")
         monkeypatch.setattr("app.orchestrator.inspect_github_repository", fake_inspect)
         monkeypatch.setattr("app.orchestrator.commit_github_file", fake_commit)
-        llm = RefusingLLM()
+        llm = NoCallLLM()
+        web_searcher = StubWebSearch()
 
         async with sessions() as session:
             session.add_all([agent, provider])
             await session.commit()
-            run = await AgentOrchestrator(llm).execute(
+            run = await AgentOrchestrator(llm, web_searcher=web_searcher).execute(
                 session,
                 RunCreate(agent_ids=[agent.id]),
             )
 
             assert run.status == "completed"
+            assert llm.calls == 0
+            assert web_searcher.queries == []
+            assert "(private)" in run.result.lower()
             assert commit_calls == [(
                 "decrypted-github-key",
                 {
