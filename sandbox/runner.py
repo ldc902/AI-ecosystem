@@ -252,24 +252,35 @@ async def _sync_product_files(repo: Path, files: object) -> None:
             raise ValueError("Git workspace file path escaped its repository.")
         checked.append((target, raw_path, content))
 
-    # The database-backed product file tree is the agent-visible working tree.
-    # Synchronise it into the persistent .git checkout without touching .git.
-    try:
-        tracked_code, tracked_output, tracked_error = await _git_call(repo, ["ls-files", "-z"])
-    except Exception:
-        tracked_code, tracked_output = 128, ""
-    if tracked_code == 0:
-        incoming_paths = {raw_path for _, raw_path, _ in checked}
-        for tracked_path in tracked_output.split("\x00"):
-            if not tracked_path or tracked_path in incoming_paths:
+    # The database-backed product file tree is the authoritative source snapshot.
+    # Remove stale working-tree files whether or not Git has tracked them yet.
+    # Keep the persistent .git directory intact so commits and branches survive.
+    incoming_paths = {raw_path for _, raw_path, _ in checked}
+    for current_root, directories, names in os.walk(repo, followlinks=False):
+        current_directory = Path(current_root)
+        directories[:] = [
+            name for name in directories
+            if name != ".git" and not (current_directory / name).is_symlink()
+        ]
+        for name in names:
+            candidate = current_directory / name
+            if candidate.is_symlink() or not candidate.is_file():
+                continue
+            raw_path = candidate.relative_to(repo).as_posix()
+            if raw_path in incoming_paths:
                 continue
             try:
-                relative = _safe_relative_path(tracked_path)
+                _safe_relative_path(raw_path)
             except ValueError:
                 continue
-            candidate = repo.joinpath(*relative.parts)
-            if candidate.is_file() and not candidate.is_symlink():
-                candidate.unlink()
+            candidate.unlink()
+            parent = candidate.parent
+            while parent != repo:
+                try:
+                    parent.rmdir()
+                except OSError:
+                    break
+                parent = parent.parent
 
     for target, _, content in checked:
         target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
