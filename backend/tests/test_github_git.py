@@ -132,6 +132,7 @@ def test_clone_snapshot_uses_one_pinned_archive_and_skips_env_example(monkeypatc
     tree_sha = "b" * 40
     archive_buffer = io.BytesIO()
     with zipfile.ZipFile(archive_buffer, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("widget-commit/", "")
         archive.writestr("widget-commit/.env.example", "API_URL=http://localhost\n")
         archive.writestr("widget-commit/README.md", "# Example\n")
         archive.writestr("widget-commit/src/credential_store.py", "class CredentialStore: pass\n")

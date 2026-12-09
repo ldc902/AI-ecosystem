@@ -268,11 +268,17 @@ def _files_from_repository_archive(archive_bytes: bytes) -> tuple[dict[str, str]
                 raise ValueError("GitHub archive contains an unsafe file path.")
             path = raw_name.rstrip("/")
             parts = path.split("/")
-            if (
-                len(parts) < 2
-                or any(part in {"", ".", ".."} for part in parts)
-                or ":" in parts[0]
-            ):
+            if not path or any(part in {"", ".", ".."} for part in parts):
+                raise ValueError("GitHub archive contains an unsafe file path.")
+            if len(parts) == 1 and entry.is_dir():
+                if ":" in parts[0]:
+                    raise ValueError("GitHub archive contains an unsafe repository root.")
+                if archive_root is None:
+                    archive_root = parts[0]
+                elif parts[0] != archive_root:
+                    raise ValueError("GitHub archive contains more than one repository root.")
+                continue
+            if len(parts) < 2 or ":" in parts[0]:
                 raise ValueError("GitHub archive contains an unsafe file path.")
             if archive_root is None:
                 archive_root = parts[0]
