@@ -2781,7 +2781,7 @@ def test_agent_can_commit_one_explicitly_named_github_file_without_product_grant
             query=(
                 "Inspect this public GitHub repository: "
                 "https://github.com/ldc902/ai-business-ecosystem "
-                "Please commit an update to the README.md file in that repository."
+                "You should create a commit updating the README.md file in that repository."
             ),
             model="stub/test-model",
             system_prompt="Make only the explicitly requested repository change.",
