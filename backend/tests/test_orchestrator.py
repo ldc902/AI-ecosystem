@@ -3775,3 +3775,104 @@ def test_informational_answer_does_not_create_a_workspace_product():
         await engine.dispose()
 
     asyncio.run(scenario())
+
+
+def test_git_status_first_creates_a_workspace_for_an_explicit_new_git_repository(monkeypatch):
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        agent = Agent(
+            id="git-status-first-agent",
+            name="Git repository creator",
+            role="Developer",
+            query="Initialize a Git repository for my codebase.",
+            model="stub/test-model",
+            system_prompt="Use the persistent Git workspace tool.",
+            web_research_enabled=False,
+            max_research_searches=1,
+            research_instructions="",
+        )
+
+        class GitStatusFirstLLM:
+            def __init__(self):
+                self.turn = 0
+
+            async def complete_with_tools(self, **kwargs):
+                if self.turn == 0:
+                    self.turn += 1
+                    call = {
+                        "id": "git-status-before-init",
+                        "name": "git_workspace_operation",
+                        "arguments": json.dumps({
+                            "operation": "status",
+                            "product_name": "Codebase Git workspace",
+                        }),
+                    }
+                    return {
+                        "tool_calls": [call],
+                        "assistant_message": {
+                            "role": "assistant",
+                            "content": None,
+                            "tool_calls": [{
+                                "id": call["id"],
+                                "type": "function",
+                                "function": {
+                                    "name": call["name"],
+                                    "arguments": call["arguments"],
+                                },
+                            }],
+                        },
+                    }
+                answer = "The new Git workspace is initialized and saved."
+                return {
+                    "tool_calls": [],
+                    "content": answer,
+                    "assistant_message": {"role": "assistant", "content": answer},
+                }
+
+        calls = []
+
+        async def fake_git_operation(files, repository_id, action, arguments=None):
+            calls.append({
+                "files": files,
+                "repository_id": repository_id,
+                "action": action,
+            })
+            return {
+                "status": "passed",
+                "exit_code": 0,
+                "stdout": "On branch main\\nNo commits yet",
+                "stderr": "",
+                "files": files,
+                "branch": "main",
+                "duration_ms": 4,
+            }
+
+        monkeypatch.setattr("app.orchestrator.settings.sandbox_enabled", True)
+        monkeypatch.setattr("app.orchestrator.run_product_git_operation", fake_git_operation)
+
+        async with sessions() as session:
+            session.add(agent)
+            await session.commit()
+
+            run = await AgentOrchestrator(GitStatusFirstLLM()).execute(
+                session,
+                RunCreate(agent_ids=[agent.id]),
+            )
+            products = list((await session.scalars(
+                select(WorkspaceProduct).where(WorkspaceProduct.run_id == run.id)
+            )).all())
+
+            assert run.status == "completed"
+            assert len(products) == 1
+            assert products[0].name == "Codebase Git workspace"
+            assert products[0].files["README.md"].startswith("# Codebase Git workspace")
+            assert len(calls) == 1
+            assert calls[0]["repository_id"] == products[0].id
+            assert calls[0]["action"] == "git_status"
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
