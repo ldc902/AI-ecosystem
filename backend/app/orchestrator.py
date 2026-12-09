@@ -510,7 +510,7 @@ class AgentOrchestrator:
                 github_write_requested = any(
                     github_write_matches_task(original_user_text, operation)
                     for operation in (
-                        "clone_repository", "pull", "create_branch", "push", "commit_file",
+                        "pull", "create_branch", "push", "commit_file",
                         "create_pull_request", "submit_review", "merge_pull_request",
                     )
                 )
@@ -662,7 +662,7 @@ class AgentOrchestrator:
                 github_write_requested = any(
                     github_write_matches_task(original_user_text, operation)
                     for operation in (
-                        "clone_repository", "pull", "create_branch", "push", "commit_file",
+                        "pull", "create_branch", "push", "commit_file",
                         "create_pull_request", "submit_review", "merge_pull_request",
                     )
                 )
