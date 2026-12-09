@@ -378,3 +378,47 @@ def test_new_git_workspace_intent_accepts_affirmative_clause_after_denial():
         "Do not initialize a Git repo, but create a separate Git repository for this project."
     )
 
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "Create a new feature in the app.",
+        "Create a feature in an app.",
+        "Add a new module inside the application.",
+        "Create a new page for my website.",
+    ],
+)
+def test_new_workspace_product_intent_does_not_treat_in_app_changes_as_new_products(query):
+    assert not new_workspace_product_requested(query)
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "Create a repository branch.",
+        "Create a new repository branch.",
+        "Create a repo branch.",
+        "Create a new Git repo branch.",
+    ],
+)
+def test_new_git_workspace_intent_does_not_treat_branch_creation_as_repo_initialization(query):
+    assert not new_git_workspace_requested(query)
+
+
+def test_workspace_product_write_intent_allows_update_after_a_negated_creation_clause():
+    assert workspace_product_write_matches_task(
+        "Do not create a new app; update the existing website with a feature."
+    )
+
+
+def test_workspace_product_write_intent_allows_update_after_a_negated_creation_with_comma():
+    assert workspace_product_write_matches_task(
+        "Do not create a new app, but update the existing website with a feature."
+    )
+
+
+def test_workspace_product_write_intent_rejects_multiple_negated_write_clauses():
+    assert not workspace_product_write_matches_task(
+        "Do not create a new app, and do not update the existing website."
+    )
+

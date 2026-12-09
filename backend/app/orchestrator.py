@@ -1164,12 +1164,9 @@ class AgentOrchestrator:
                         "function": {
                             "name": "create_workspace_product",
                             "description": (
-                                "Create a BRAND-NEW, independent workspace product with a new product ID. "
-                                "Use this for each new website, web app, mobile app, game, dashboard, API, script, "
-                                "prototype, or other standalone software project the user asks you to build. "
-                                "This never overwrites an existing product. Do not list and reuse an old product ID "
-                                "for a new or separate project. If the task also needs PowerShell or local Git, "
-                                "call this tool first, then use its returned product_id in those tools."
+                                "Create a BRAND-NEW, independent workspace product with a new product ID only when the user explicitly requests a new standalone software project (for example, a new website, web app, mobile app, game, dashboard, API, script, or prototype). "
+                                "Do not use this tool for a new feature, page, component, module, or branch inside an existing app, website, or repository. "
+                                "This never overwrites an existing product. For a new project that also needs PowerShell or local Git, call this tool first and pass its returned product_id to those tools."
                             ),
                             "parameters": {
                                 "type": "object",
@@ -1193,16 +1190,14 @@ class AgentOrchestrator:
                         "function": {
                             "name": "create_or_update_workspace_product",
                             "description": (
-                                "Revise an EXISTING saved workspace product only. Use the exact product_id returned "
-                                "by list_workspace_products or create_workspace_product. For new or separate projects, "
-                                "use create_workspace_product instead; never overwrite an existing product just because "
-                                "it is similar to the requested project. Provide changed file contents and optionally "
-                                "delete_paths; files are merged unless replace_all is true."
+                                "Revise an EXISTING saved workspace product only. The product_id is required and must be the exact ID returned by list_workspace_products or create_workspace_product. "
+                                "Never create a product through this update tool or guess which existing product to change. For new or separate projects, use create_workspace_product instead. "
+                                "Provide changed file contents and optionally delete_paths; files are merged unless replace_all is true."
                             ),
                             "parameters": {
                                 "type": "object",
                                 "properties": {
-                                    "product_id": {"type": "string", "description": "Existing product ID to revise; omit to create a new product."},
+                                    "product_id": {"type": "string", "minLength": 1, "description": "Required ID of the existing saved product to revise."},
                                     "name": {"type": "string", "minLength": 1, "maxLength": 160},
                                     "description": {"type": "string", "maxLength": 2000},
                                     "files": {
@@ -1223,7 +1218,7 @@ class AgentOrchestrator:
                                         "description": "Replace the whole file tree instead of merging file changes.",
                                     },
                                 },
-                                "required": ["name", "files"],
+                                "required": ["product_id", "name", "files"],
                                 "additionalProperties": False,
                             },
                         },
@@ -1437,7 +1432,7 @@ class AgentOrchestrator:
                         "function": {
                             "name": "run_workspace_powershell",
                             "description": (
-                                "Run a PowerShell 7 script inside the isolated, network-disabled sandbox against a saved workspace product. For a new or separate software project, you may first call create_workspace_product. When starting directly with PowerShell, omit product_id and provide product_name; this tool initializes a saved product automatically. Do not repurpose an unrelated existing product. "
+                                "Run a PowerShell 7 script inside the isolated, network-disabled sandbox against a saved workspace product. When the user explicitly asks for a new independent project, omit product_id and provide product_name; the tool may initialize a new saved product for that request. For existing-project work, first call list_workspace_products and pass the chosen product_id. A missing ID alone never authorizes creating a new product. Do not repurpose an unrelated existing product. "
                                 "Use it for multi-step project inspection, file operations, build/test orchestration, text processing, JSON handling, pipelines, and local installed tools such as Python and Node.js. Use the separate `git_workspace_operation` tool for persistent workspace Git history. "
                                 "All validated file changes are saved back to the selected workspace product. "
                                 "This is NOT the user's Windows PowerShell: it cannot access host drives, personal folders/data, other products, application credentials, provider secrets, the registry, services, devices, Docker, or external networks. "
@@ -1463,7 +1458,7 @@ class AgentOrchestrator:
                         "function": {
                             "name": "git_workspace_operation",
                             "description": (
-                                "Perform real Git CLI operations on the persistent local Git repository associated with a saved workspace product. For a new or separate software project, you may first call create_workspace_product. When starting directly with Git, omit product_id and provide product_name; this tool initializes a saved product automatically. Do not repurpose an unrelated existing product. "
+                                "Perform real Git CLI operations on the persistent local Git repository associated with a saved workspace product. When the user explicitly asks to initialize a new standalone project or Git repository, omit product_id and provide product_name; the tool may initialize a new saved product for that request. For existing-project work, first call list_workspace_products and pass the chosen product_id. A missing ID alone never authorizes creating a new product. Do not repurpose an unrelated existing product. "
                                 "Supported operations: init, status, branches, create_branch, switch_branch, add, unstage, commit, log, diff, show, tags, tag_create, stash, stash_list, stash_apply, merge, merge_abort, rebase, rebase_continue, rebase_abort, cherry_pick, cherry_pick_continue, cherry_pick_abort, revert, revert_continue, revert_abort. "
                                 "Within an explicitly requested software coding task, routine local init/feature-branch/stage-changed-files/commit operations are automatically permitted after checks pass. Respect explicit instructions not to branch, stage, or commit; do not stage all files by default. "
                                 "Advanced history operations (merge, rebase, cherry-pick, revert, stash, and tag creation) still require a direct explicit user request. "
@@ -3178,17 +3173,9 @@ class AgentOrchestrator:
                                                     session, agent, run, arguments
                                                 )
                                                 product_created_this_call = True
-                                            elif git_allowed and product is None and not product_id and git_action not in read_only_git_actions:
-                                                # A write-capable Git call with no product_id has no saved
-                                                # workspace to target. Initialize one instead of losing
-                                                # the product or failing the tool call.
-                                                product = await _create_workspace_product_for_local_tool(
-                                                    session, agent, run, arguments
-                                                )
-                                                product_created_this_call = True
                                             elif git_allowed and product is None:
                                                 raise ValueError(
-                                                    "Workspace product was not found. For an existing project, provide its saved product_id."
+                                                    "No saved workspace product was selected. For an existing project, call list_workspace_products and retry with its product_id. A new workspace is created only when the task explicitly requests a new standalone project or Git repository."
                                                 )
                                             if product is not None:
                                                 product_id = product.id
@@ -4170,18 +4157,9 @@ class AgentOrchestrator:
                                                         session, agent, run, arguments
                                                     )
                                                     product_created_this_call = True
-                                                elif product is None and not product_id:
-                                                    # PowerShell operates only on saved workspace products.
-                                                    # When an authorized script task has no target ID, create
-                                                    # a durable product rather than running against an
-                                                    # ephemeral workspace that cannot be listed afterward.
-                                                    product = await _create_workspace_product_for_local_tool(
-                                                        session, agent, run, arguments
-                                                    )
-                                                    product_created_this_call = True
                                                 elif product is None:
                                                     raise ValueError(
-                                                        "Workspace product was not found. Provide the saved product_id for an existing project."
+                                                        "No saved workspace product was selected. For an existing project, call list_workspace_products and retry with its product_id. A new workspace is created only when the task explicitly requests a new independent project."
                                                     )
                                                 product_id = product.id
                                                 if not isinstance(script, str) or not script.strip():
@@ -4380,14 +4358,19 @@ class AgentOrchestrator:
                                                     "The current workflow query did not authorize product creation or modification.",
                                                 )
                                             else:
-                                                requested_new_product = (
-                                                    tool_name == "create_workspace_product"
-                                                    or new_workspace_product_requested(task_for_write)
-                                                )
-                                                # A clear new-project request takes precedence over a stale
-                                                # product_id supplied by the model. This prevents a new task
-                                                # from silently overwriting an existing product.
+                                                requested_new_product = new_workspace_product_requested(task_for_write)
                                                 product_id = str(arguments.get("product_id") or "").strip()
+                                                if tool_name == "create_workspace_product" and not requested_new_product:
+                                                    raise ValueError(
+                                                        "create_workspace_product is only for an explicitly requested new independent project. For a change inside an existing app or website, use list_workspace_products and revise the selected product_id."
+                                                    )
+                                                if tool_name == "create_or_update_workspace_product" and not product_id:
+                                                    raise ValueError(
+                                                        "An existing product_id is required for revisions. Call list_workspace_products to find the intended saved project; use create_workspace_product only for a new independent project."
+                                                    )
+                                                # A clear new-project request takes precedence over a stale
+                                                # product_id supplied by the model. Never overwrite a product
+                                                # from an earlier run just because the model supplied its ID.
                                                 if requested_new_product and product_id:
                                                     candidate = await session.get(WorkspaceProduct, product_id)
                                                     if candidate is None or candidate.run_id != run.id:

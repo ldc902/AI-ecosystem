@@ -19,11 +19,7 @@ MAX_PRODUCT_DESCRIPTION = 2_000
 
 
 def new_workspace_product_requested(query: str) -> bool:
-    """Identify requests for a new, independent workspace product.
-
-    Evaluate clauses independently so a negated or explanatory mention of a
-    new project cannot trigger product initialization for a separate tool call.
-    """
+    """Identify requests for a new, independent workspace product."""
     raw_task = " ".join(str(query or "").casefold().split())
     if not raw_task:
         return False
@@ -33,24 +29,45 @@ def new_workspace_product_requested(query: str) -> bool:
         r"web\s+apps?|applications?|apps?|mobile\s+apps?|games?|dashboards?|"
         r"apis?|scripts?|software|programs?|tools?|prototypes?)"
     )
+    explicit_prefix = (
+        r"(?:(?!(?:features?|functionality|components?|modules?|screens?|pages?|"
+        r"routes?|endpoints?|branches?|versions?|in|inside|within|on|for|to|of|"
+        r"the|a|an|my|our|this|that)\b)[a-z0-9-]+\s+){0,2}"
+    )
     explicit_pattern = (
         r"\b(?:brand-new|new|another|separate|independent|standalone)\s+"
-        r"(?:(?:[a-z0-9-]+\s+){0,2})?"
+        + explicit_prefix
         + product_type
-        + r"\b(?!\s+(?:feature|functionality|component|module|screen|page|"
-          r"route|endpoint|branch|version)\b)"
+        + r"\b"
     )
     independent_pattern = (
         r"\b(?:brand-new|separate|independent|standalone)\s+"
-        r"(?:(?:[a-z0-9-]+\s+){0,2})?"
+        + explicit_prefix
         + product_type
         + r"\b"
     )
     existing_context = (
-        r"\b(?:this|that|existing|current|previous|saved|selected|"
-        r"the existing|the current|my existing|my current|our existing|our current)\s+"
+        r"\b(?:this|that|the|my|our|existing|current|previous|saved|selected)\s+"
         r"(?:software\s+)?(?:projects?|apps?|applications?|websites?|sites?|"
         r"products?|repositories?|repos?|codebases?|workspaces?)\b"
+    )
+    local_feature_change = (
+        r"\b(?:create|make|build|develop|implement|design|write|generate|produce|"
+        r"add|update|edit|modify|revise|fix|refactor|extend|improve)\b"
+        r"[^.!?;]{0,45}\b(?:features?|functionality|components?|modules?|screens?|"
+        r"pages?|routes?|endpoints?|branches?|versions?)\b"
+        r".{0,80}\b(?:in|inside|within|on|for|to)\s+"
+        r"(?:(?:a|an|the|my|our|this|that|existing|current|previous|saved|selected)\s+)?"
+        + product_type
+        + r"\b"
+    )
+    local_product_change = (
+        r"\b(?:new|another|additional)\s+"
+        + product_type
+        + r"\b.{0,80}\b(?:in|inside|within|on|for|to)\s+"
+        r"(?:(?:a|an|the|my|our|this|that|existing|current|previous|saved|selected)\s+)?"
+        + product_type
+        + r"\b"
     )
     explanation_prefix = re.compile(
         r"^(?:please\s+)?(?:explain|describe|teach(?:\s+me)?|show\s+me\s+how|"
@@ -65,35 +82,23 @@ def new_workspace_product_requested(query: str) -> bool:
         r"\b(?:create|make|build|develop|design|generate|produce|prototype|write|"
         r"creating|making|building|developing|designing|generating|producing)\b"
     )
+    clause_pattern = (
+        r"[.!?;,]+|\b(?:but|however|instead)\b|"
+        r"\b(?:and|then)\s+(?=(?:please\s+)?(?:create|make|build|develop|design|"
+        r"generate|produce|prototype|write|update|edit|modify|revise|fix|refactor|"
+        r"extend|improve|add)\b)"
+    )
 
-    # A conjunction such as "but" starts a new intent clause: "don't create an
-    # app, but create a separate website" must still recognize the affirmative
-    # second request without treating the first clause as permission.
-    clauses = re.split(r"[.!?;]+|\b(?:but|however|instead)\b", raw_task)
-    for raw_clause in clauses:
-        task = re.sub(r"[^a-z0-9-]+", " ", raw_clause).strip()
+    for raw_clause in re.split(clause_pattern, raw_task):
+        task = re.sub(r"^(?:and|then)\s+", "", raw_clause.strip())
         if not task or explanation_prefix.search(task):
             continue
         if re.search(negative_intent + r"[^.!?;]{0,120}" + creation_action, task):
             continue
-        if re.search(
-            negative_intent
-            + r"[^.!?;]{0,120}\b(?:new|another|brand-new|separate|independent|standalone)\s+"
-            + r"(?:(?:[a-z0-9-]+\s+){0,2})?"
-            + product_type
-            + r"\b",
-            task,
-        ) or re.search(
-            r"\bno\s+(?:new|additional|separate|independent|standalone)\s+"
-            + r"(?:(?:[a-z0-9-]+\s+){0,2})?"
-            + product_type
-            + r"\b",
-            task,
-        ):
+        # A feature/page/branch inside an app or repository is a change to that
+        # existing workspace, not a request to create another product around it.
+        if re.search(local_feature_change, task) or re.search(local_product_change, task):
             continue
-
-        # An explicitly independent/standalone project takes precedence.
-        # Otherwise, references to the current/saved project keep work in place.
         if re.search(independent_pattern, task):
             return True
         if re.search(existing_context, task):
@@ -101,11 +106,12 @@ def new_workspace_product_requested(query: str) -> bool:
         if re.search(explicit_pattern, task):
             return True
 
-        # A direct standalone software build request is a new product when no
-        # existing workspace scope or negation is present.
+        # Preserve concise standalone build requests ("Build a dashboard") while
+        # avoiding matches against an application mentioned only as a container.
         if re.search(creation_action, task) and re.search(product_type, task):
             return True
     return False
+
 
 def new_git_workspace_requested(query: str) -> bool:
     """Detect explicit requests to initialize a new Git-backed workspace."""
@@ -121,15 +127,17 @@ def new_git_workspace_requested(query: str) -> bool:
         r"(?:create|initialize|initialise|init|start|set\s+up|setup|make|build)"
     )
     git_artifact = r"(?:git\s+(?:repository|repo|project|product)|repository|repo)"
+    artifact_not_branch = r"\b(?!\s+(?:branches?|commits?|tags?)\b)"
     direct_creation = (
         r"\b" + creation + r"\s+"
         r"(?:(?:a|an|the|new|fresh|git|local|brand[- ]new)\s+)*"
         + git_artifact
-        + r"\b"
+        + artifact_not_branch
     )
     explicit_new = (
         r"\b(?:brand[- ]new|new|fresh|separate|independent|standalone)\s+"
-        r"(?:git\s+)?(?:repository|repo|project|product)\b"
+        r"(?:git\s+)?(?:repository|repo|project|product)"
+        + artifact_not_branch
     )
     negative_creation = (
         r"\b(?:do\s+not|don\s+t|never|avoid|without|must\s+not|should\s+not|"
@@ -140,16 +148,20 @@ def new_git_workspace_requested(query: str) -> bool:
     )
     negative_new_artifact = (
         r"\b(?:do\s+not|don\s+t|never|avoid|without|must\s+not|should\s+not|"
-        r"prefer\s+not\s+to|no(?:\s+need(?:\s+(?:to|for))?|\s+reason(?:\s+(?:to|for))?)?)\b"
+        r"prefer\s+not\s+to|no(?:\s+need(?:\s+(?:to|for))?|"
+        r"\s+reason(?:\s+(?:to|for))?)?)\b"
         r"[^.!?;]{0,120}\b(?:new|fresh|brand[- ]new|separate|independent|standalone)\s+"
-        r"(?:git\s+)?(?:repository|repo|project|product)\b"
+        r"(?:git\s+)?(?:repository|repo|project|product)"
+        + artifact_not_branch
+    )
+    clause_pattern = (
+        r"[.!?;,]+|\b(?:but|however|instead)\b|"
+        r"\b(?:and|then)\s+(?=(?:please\s+)?(?:create|initialize|initialise|init|"
+        r"start|set\s+up|setup|make|build)\b)"
     )
 
-    # Evaluate each clause separately. A later affirmative request may follow
-    # an earlier prohibition, but a negated mention must never initialize a repo.
-    clauses = re.split(r"[.!?;]+|\b(?:but|however|instead)\b", raw_task)
-    for raw_clause in clauses:
-        task = re.sub(r"[^a-z0-9-]+", " ", raw_clause).strip()
+    for raw_clause in re.split(clause_pattern, raw_task):
+        task = re.sub(r"^(?:and|then)\s+", "", raw_clause.strip())
         if not task or explanation_prefix.search(task):
             continue
         if re.search(negative_creation, task) or re.search(negative_new_artifact, task):
@@ -161,7 +173,7 @@ def new_git_workspace_requested(query: str) -> bool:
 
 def workspace_product_write_matches_task(query: str) -> bool:
     """Authorize local workspace-product writes in direct and tool-assisted requests."""
-    task = " ".join(str(query or "").lower().split())
+    task = " ".join(str(query or "").casefold().split())
     if not task:
         return False
 
@@ -181,9 +193,6 @@ def workspace_product_write_matches_task(query: str) -> bool:
         r"software|programs?|tools?|prototypes?|codebases?|code|repositories?|repos?|"
         r"source\s+files?|files?|modules?|features?|components?|pages?|sites?|services?)\b"
     )
-    if not re.search(artifact, task):
-        return False
-
     actions = (
         rf"^(?:please\s+)?{action}\b",
         rf"^(?:can|could|would|will)\s+you\s+(?:please\s+)?{action}\b",
@@ -196,16 +205,31 @@ def workspace_product_write_matches_task(query: str) -> bool:
         rf"\bplease\s+{action}\b",
         rf"[.!?;]\s*(?:please\s+)?{action}\b",
     )
-    positive_request = any(re.search(pattern, task) for pattern in actions)
-    if not positive_request:
-        return False
+    negative_before_action = (
+        r"\b(?:don't|do not|never|avoid|without|must not|should not|"
+        r"prefer not to|no need(?: to)?|no reason to)\b"
+    )
+    clause_pattern = (
+        r"[.!?;,]+|\b(?:but|however|instead)\b|"
+        r"\b(?:and|then)\s+(?=(?:please\s+)?(?:create|make|build|develop|implement|"
+        r"design|write|generate|produce|prototype|update|edit|modify|revise|fix|"
+        r"refactor|extend|improve|add)\b)"
+    )
 
-    first_action = re.search(action, task)
-    if first_action:
-        before = task[max(0, first_action.start() - 100):first_action.start()]
-        if re.search(r"\b(?:don't|do not|never|avoid|without|must not|should not)\b", before):
-            return False
-    return True
+    for raw_clause in re.split(clause_pattern, task):
+        clause = re.sub(r"^(?:and|then|also)\s+", "", raw_clause.strip())
+        if not clause or not re.search(artifact, clause):
+            continue
+        if not any(re.search(pattern, clause) for pattern in actions):
+            continue
+        first_action = re.search(action, clause)
+        if first_action:
+            before = clause[max(0, first_action.start() - 120):first_action.start()]
+            if re.search(negative_before_action, before):
+                continue
+        return True
+    return False
+
 
 def validate_product_files(files: Any) -> dict[str, str]:
     """Validate a bounded source tree before it is stored or packaged."""
