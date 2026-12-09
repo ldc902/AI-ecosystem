@@ -793,12 +793,20 @@ def workspace_product_output(
     product: WorkspaceProduct,
     include_files: bool = False,
 ):
-    # Existing products may predate the current write-time file-count cap.
-    # Keep all other content-safety checks, but do not make legacy products
-    # disappear from the workspace merely because they contain more files.
-    files = validate_product_files(
-        product.files or {},
-        enforce_file_count_limit=False,
+    # Product summaries expose metadata only. Do not validate every file's
+    # contents here: one legacy source bundle must not break the whole listing.
+    stored_files = product.files or {}
+    if not isinstance(stored_files, dict):
+        raise ValueError("Stored product files are not a JSON object.")
+    if any(not isinstance(path, str) for path in stored_files):
+        raise ValueError("Stored product file paths must be strings.")
+
+    # Detailed reads still validate paths, credentials, file sizes and total
+    # size. The legacy file-count cap applies only to new writes.
+    files = (
+        validate_product_files(stored_files, enforce_file_count_limit=False)
+        if include_files
+        else stored_files
     )
     payload = {
         "id": product.id,
