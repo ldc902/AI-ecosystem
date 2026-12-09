@@ -2333,15 +2333,18 @@ class AgentOrchestrator:
                 direct_tool_result_as_final = False
                 direct_tool_result_content = None
                 if resume_state is None and not pending_tool_calls:
+                    explicit_tool_request_text = " ".join(dict.fromkeys(
+                        part.strip()
+                        for part in (actual_prompt, str(agent.user_question or ""))
+                        if part and part.strip()
+                    ))
                     direct_workspace_tool_call = _explicit_workspace_product_list_call(
-                        "\\n".join((actual_prompt, str(agent.user_question or ""))),
+                        explicit_tool_request_text,
                         available_tools,
                     )
                     direct_tool_result_as_final = (
                         direct_workspace_tool_call is not None
-                        and _requests_exact_tool_result(
-                            "\\n".join((actual_prompt, str(agent.user_question or "")))
-                        )
+                        and _requests_exact_tool_result(explicit_tool_request_text)
                     )
                     if direct_workspace_tool_call is not None:
                         pending_tool_calls = [direct_workspace_tool_call]
@@ -4637,7 +4640,12 @@ class AgentOrchestrator:
                                 tool_result_content = json.dumps(
                                     tool_result, ensure_ascii=False, default=str
                                 )
-                                if len(tool_result_content) > 6_000:
+                                preserve_exact_direct_result = (
+                                    direct_tool_result_as_final
+                                    and direct_workspace_tool_call is not None
+                                    and str(call.get("id") or "") == direct_workspace_tool_call["id"]
+                                )
+                                if len(tool_result_content) > 6_000 and not preserve_exact_direct_result:
                                     tool_result_content = (
                                         tool_result_content[:5_900]
                                         + "\n...[tool result truncated for model context]"
