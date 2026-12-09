@@ -2982,6 +2982,21 @@ class AgentOrchestrator:
                                                 )
                                             else:
                                                 try:
+                                                    if product_created_this_call and git_action in read_only_git_actions:
+                                                        initialized = await run_product_git_operation(
+                                                            validate_product_files(product.files or {}),
+                                                            product.id,
+                                                            "git_init",
+                                                            {},
+                                                        )
+                                                        if initialized.get("status") != "passed":
+                                                            raise RuntimeError(
+                                                                str(initialized.get("stderr") or "Could not initialize the new Git workspace.")[:1000]
+                                                            )
+                                                        product.files = validate_product_files(initialized.pop("files"))
+                                                        product.updated_at = datetime.now(timezone.utc)
+                                                        await session.flush()
+
                                                     git_result = await run_product_git_operation(
                                                         validate_product_files(product.files or {}),
                                                         product.id,
