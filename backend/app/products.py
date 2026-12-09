@@ -19,10 +19,15 @@ MAX_PRODUCT_DESCRIPTION = 2_000
 
 
 def new_workspace_product_requested(query: str) -> bool:
-    """Identify requests for a new, independent workspace product."""
-    task = re.sub(r"[^a-z0-9-]+", " ", str(query or "").lower()).strip()
-    if not task:
+    """Identify requests for a new, independent workspace product.
+
+    Evaluate clauses independently so a negated or explanatory mention of a
+    new project cannot trigger product initialization for a separate tool call.
+    """
+    raw_task = " ".join(str(query or "").casefold().split())
+    if not raw_task:
         return False
+
     product_type = (
         r"(?:products?|projects?|websites?|web\s+sites?|landing\s+pages?|"
         r"web\s+apps?|applications?|apps?|mobile\s+apps?|games?|dashboards?|"
@@ -47,30 +52,54 @@ def new_workspace_product_requested(query: str) -> bool:
         r"(?:software\s+)?(?:projects?|apps?|applications?|websites?|sites?|"
         r"products?|repositories?|repos?|codebases?|workspaces?)\b"
     )
-
-    # An explicitly independent/standalone project takes precedence. Otherwise,
-    # mentions of the current/saved project mean the new file or feature belongs
-    # inside that project, not in a second product record.
-    if re.search(independent_pattern, task):
-        return True
-    if re.search(existing_context, task):
-        return False
-    if re.search(explicit_pattern, task):
-        return True
-
-    # A standalone software build request is a new product when no existing
-    # workspace scope was mentioned.
-    creation_action = r"\b(?:create|make|build|develop|design|generate|produce|prototype|write)\b"
-    return bool(
-        re.search(creation_action, task)
-        and re.search(product_type, task)
-        and not re.search(
-            r"\b(?:don't|do not|never|avoid|without|must not|should not)\b.{0,80}\b"
-            r"(?:create|make|build|develop|design|generate|produce|prototype|write)\b",
-            task,
-        )
+    explanation_prefix = re.compile(
+        r"^(?:please\s+)?(?:explain|describe|teach(?:\s+me)?|show\s+me\s+how|"
+        r"how\s+(?:do\s+i|to|can\s+i)|what\s+(?:is|are)|what\s+if|"
+        r"should\s+i|could\s+you\s+explain)\b"
+    )
+    negative_intent = (
+        r"\b(?:do\s+not|don\s+t|never|avoid|without|must\s+not|should\s+not|"
+        r"prefer\s+not\s+to)\b"
+    )
+    creation_action = (
+        r"\b(?:create|make|build|develop|design|generate|produce|prototype|write|"
+        r"creating|making|building|developing|designing|generating|producing)\b"
     )
 
+    # A conjunction such as "but" starts a new intent clause: "don't create an
+    # app, but create a separate website" must still recognize the affirmative
+    # second request without treating the first clause as permission.
+    clauses = re.split(r"[.!?;]+|\b(?:but|however|instead)\b", raw_task)
+    for raw_clause in clauses:
+        task = re.sub(r"[^a-z0-9-]+", " ", raw_clause).strip()
+        if not task or explanation_prefix.search(task):
+            continue
+        if re.search(negative_intent + r"[^.!?;]{0,120}" + creation_action, task):
+            continue
+        if re.search(
+            negative_intent
+            + r"[^.!?;]{0,120}\b(?:new|another|brand-new|separate|independent|standalone)\s+"
+            + r"(?:(?:[a-z0-9-]+\s+){0,2})?"
+            + product_type
+            + r"\b",
+            task,
+        ):
+            continue
+
+        # An explicitly independent/standalone project takes precedence.
+        # Otherwise, references to the current/saved project keep work in place.
+        if re.search(independent_pattern, task):
+            return True
+        if re.search(existing_context, task):
+            continue
+        if re.search(explicit_pattern, task):
+            return True
+
+        # A direct standalone software build request is a new product when no
+        # existing workspace scope or negation is present.
+        if re.search(creation_action, task) and re.search(product_type, task):
+            return True
+    return False
 
 def new_git_workspace_requested(query: str) -> bool:
     """Detect an explicit request to create a new Git-backed workspace."""

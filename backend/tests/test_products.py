@@ -281,6 +281,27 @@ def test_new_product_intent_detects_new_standalone_product_without_existing_scop
 
 
 
+@pytest.mark.parametrize(
+    "query",
+    [
+        "Do not create a new website.",
+        "Please don't build a new application.",
+        "I don't want a new dashboard.",
+        "Explain how to build a new app.",
+        "How do I create a new website?",
+        "Do not create a new website; use Git only to inspect the current status.",
+    ],
+)
+def test_new_workspace_product_intent_rejects_negated_or_explanatory_mentions(query):
+    assert not new_workspace_product_requested(query)
+
+
+def test_new_workspace_product_intent_allows_a_clear_new_request_after_a_negation():
+    assert new_workspace_product_requested(
+        "Do not create a new app, but create a separate website for this business."
+    )
+
+
 def test_workspace_product_api_lists_more_than_five_saved_products():
     async def scenario():
         engine = create_async_engine("sqlite+aiosqlite:///:memory:")

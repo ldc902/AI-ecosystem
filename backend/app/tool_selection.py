@@ -115,18 +115,26 @@ def build_tool_selection_guidance(
         return instructions + "\n\nNo tools are enabled for this agent turn."
 
     query_tokens = _expanded_query_tokens(query)
-    scored: list[tuple[int, int, str, str, str]] = []
+    scored: list[tuple[int, int, str, str]] = []
     for index, definition in enumerate(safe_tools):
         name, description, schema = _tool_parts(definition)
-        if not name:
+        if not name or not re.fullmatch(r"[A-Za-z0-9_]{1,64}", name):
             continue
         score = _score_tool(query_tokens, definition)
         if score >= MIN_TOOL_CANDIDATE_SCORE:
             function = definition.get("function") or {}
             schema_obj = function.get("parameters") if isinstance(function, dict) else {}
             properties = schema_obj.get("properties") if isinstance(schema_obj, dict) else {}
-            parameters = list(properties.keys())[:8] if isinstance(properties, dict) else []
-            scored.append((score, index, name, description, ", ".join(parameters)))
+            parameters = (
+                [
+                    str(key) for key in list(properties.keys())[:8]
+                    if re.fullmatch(r"[A-Za-z0-9_-]{1,64}", str(key))
+                ]
+                if isinstance(properties, dict) else []
+            )
+            # Descriptions come from external integration metadata. Use them to
+            # rank candidates, but never copy that untrusted prose into the system prompt.
+            scored.append((score, index, name, ", ".join(parameters)))
     scored.sort(key=lambda item: (-item[0], item[1]))
     selected = scored[:safe_limit]
     if not selected:
@@ -136,10 +144,7 @@ def build_tool_selection_guidance(
         )
 
     candidates = []
-    for score, _, name, description, parameters in selected:
-        summary = description[:240].rstrip()
-        if len(description) > 240:
-            summary += "…"
+    for score, _, name, parameters in selected:
         parameter_note = f"; fields: {parameters}" if parameters else ""
-        candidates.append(f"- {name}: {summary}{parameter_note}")
+        candidates.append(f"- {name}{parameter_note}")
     return instructions + "\n\nCandidate capabilities (ranked hints):\n" + "\n".join(candidates)
