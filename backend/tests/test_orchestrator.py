@@ -2797,3 +2797,104 @@ def test_agent_can_commit_one_explicitly_named_github_file_without_product_grant
         await engine.dispose()
 
     asyncio.run(scenario())
+
+
+def test_resume_waiting_run_requires_latest_notification_for_each_service():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        run_id = "notification-gating-run"
+        created = datetime(2026, 12, 9, 0, 0, tzinfo=timezone.utc)
+        run = RunRecord(
+            id=run_id,
+            prompt="Continue the original task.",
+            strategy="workflow",
+            status="waiting_for_connection",
+            execution_state={
+                "version": 1,
+                "request": {"agent_ids": ["question-1"], "connections": []},
+                "completed_agent_ids": [],
+                "outputs": {},
+                "handoffs": {},
+                "current_agent_id": "question-1",
+                "current_agent_state": {"pending_tool_calls": []},
+            },
+        )
+        notifications = [
+            ServiceNotification(
+                id="github-old-resolved",
+                run_id=run_id,
+                service="github",
+                title="Sign in to GitHub",
+                message="Previous GitHub sign-in request.",
+                status="resolved",
+                login_path="/api/v1/auth/github/start",
+                created_at=created,
+            ),
+            ServiceNotification(
+                id="github-new-dismissed",
+                run_id=run_id,
+                service="github",
+                title="Sign in to GitHub again",
+                message="A newer GitHub sign-in is required.",
+                status="dismissed",
+                login_path="/api/v1/auth/github/start",
+                created_at=datetime(2026, 12, 9, 0, 1, tzinfo=timezone.utc),
+            ),
+            ServiceNotification(
+                id="calendar-active",
+                run_id=run_id,
+                service="integration:calendar",
+                title="Connect Calendar",
+                message="Calendar credentials are required.",
+                status="active",
+                login_path="/?tab=integrations",
+                created_at=datetime(2026, 12, 9, 0, 2, tzinfo=timezone.utc),
+            ),
+        ]
+        async with sessions() as session:
+            session.add_all([run, *notifications])
+            await session.commit()
+
+        orchestrator = AgentOrchestrator(StubLLM())
+        resumed_calls = []
+
+        async def record_resume(session, request, resume_run_id=None):
+            resumed_calls.append((request.agent_ids, resume_run_id))
+            return await session.get(RunRecord, resume_run_id)
+
+        orchestrator.execute = record_resume
+
+        # An older successful login must not override a newer dismissed
+        # request for the same service.
+        assert await orchestrator.resume_waiting_run(run_id, sessions) is None
+        assert resumed_calls == []
+
+        # Resolving GitHub alone is still insufficient while Calendar is active.
+        async with sessions() as session:
+            github_notice = await session.get(ServiceNotification, "github-new-dismissed")
+            github_notice.status = "resolved"
+            github_notice.resolved_at = datetime(2026, 12, 9, 0, 3, tzinfo=timezone.utc)
+            await session.commit()
+
+        assert await orchestrator.resume_waiting_run(run_id, sessions) is None
+        assert resumed_calls == []
+
+        # Once each service's latest request is resolved, resume the same run.
+        async with sessions() as session:
+            calendar_notice = await session.get(ServiceNotification, "calendar-active")
+            calendar_notice.status = "resolved"
+            calendar_notice.resolved_at = datetime(2026, 12, 9, 0, 4, tzinfo=timezone.utc)
+            await session.commit()
+
+        resumed = await orchestrator.resume_waiting_run(run_id, sessions)
+        assert resumed is not None
+        assert resumed.id == run_id
+        assert resumed.status == "running"
+        assert resumed_calls == [(["question-1"], run_id)]
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
