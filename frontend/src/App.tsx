@@ -469,13 +469,16 @@ function App () {
     if (liveRefreshInFlight.current) return
     liveRefreshInFlight.current = true
     try {
-      const [runResult, notificationResult] = await Promise.allSettled([
+      const [runResult, notificationResult, productResult] = await Promise.allSettled([
         api.runs(),
-        api.serviceNotifications()
+        api.serviceNotifications(),
+        api.products()
       ])
       if (runResult.status === 'fulfilled') setRuns(runResult.value)
       if (notificationResult.status === 'fulfilled')
         setServiceNotifications(notificationResult.value)
+      if (productResult.status === 'fulfilled')
+        setProducts(productResult.value)
     } finally {
       liveRefreshInFlight.current = false
     }
@@ -3345,6 +3348,29 @@ function ProductsPage ({
     () => selectedProduct ? buildSandboxedProductPreview(selectedProduct) : '',
     [selectedProduct]
   )
+  const selectedProductSummary = products.find(product => product.id === selectedProduct?.id)
+  const selectedProductSummaryUpdatedAt = selectedProductSummary?.updated_at ?? ''
+
+  useEffect(() => {
+    if (
+      !selectedProduct ||
+      !selectedProductSummaryUpdatedAt ||
+      selectedProduct.updated_at === selectedProductSummaryUpdatedAt
+    ) return
+
+    let active = true
+    api.product(selectedProduct.id)
+      .then(freshProduct => {
+        if (active) setSelectedProduct(freshProduct)
+      })
+      .catch(issue => {
+        if (active) {
+          setError(issue instanceof Error ? issue.message : 'Could not refresh the product source.')
+        }
+      })
+
+    return () => { active = false }
+  }, [selectedProduct?.id, selectedProduct?.updated_at, selectedProductSummaryUpdatedAt])
 
   const openProduct = async (product: WorkspaceProductSummary) => {
     setLoadingProduct(product.id)
