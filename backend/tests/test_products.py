@@ -232,3 +232,21 @@ def test_new_workspace_product_intent_detects_implicit_new_builds(query):
 )
 def test_new_workspace_product_intent_preserves_existing_projects(query):
     assert not new_workspace_product_requested(query)
+
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "Use PowerShell to create a maintenance script in this software project.",
+        "Create a new dashboard page in the existing website.",
+        "Build a feature in the current app.",
+        "Add another component to this project.",
+    ],
+)
+def test_new_product_intent_keeps_new_files_inside_existing_projects(query):
+    assert not new_workspace_product_requested(query)
+
+
+def test_new_product_intent_detects_new_standalone_product_without_existing_scope():
+    assert new_workspace_product_requested("Create a new website for my business.")
