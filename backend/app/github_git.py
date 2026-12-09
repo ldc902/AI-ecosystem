@@ -8,7 +8,12 @@ from urllib.parse import quote
 
 import httpx
 
-from app.products import validate_product_files
+from app.products import (
+    MAX_PRODUCT_FILES,
+    MAX_PRODUCT_FILE_BYTES,
+    MAX_PRODUCT_TOTAL_BYTES,
+    validate_product_files,
+)
 from app.github_publish import (
     GITHUB_API_BASE_URL,
     GITHUB_API_VERSION,
@@ -19,9 +24,9 @@ from app.github_publish import (
 )
 
 
-MAX_REMOTE_FILES = 100
-MAX_REMOTE_BYTES = 3_000_000
-MAX_REMOTE_FILE_BYTES = 300_000
+MAX_REMOTE_FILES = MAX_PRODUCT_FILES
+MAX_REMOTE_BYTES = MAX_PRODUCT_TOTAL_BYTES
+MAX_REMOTE_FILE_BYTES = MAX_PRODUCT_FILE_BYTES
 MAX_BRANCHES = 100
 MAX_PULL_REQUESTS = 50
 
@@ -133,7 +138,7 @@ def _safe_snapshot(files: Any) -> dict[str, str]:
             raise ValueError(f"GitHub file '{path}' exceeds the {MAX_REMOTE_FILE_BYTES}-byte synchronization limit.")
         total += len(encoded)
     if total > MAX_REMOTE_BYTES:
-        raise ValueError("GitHub source snapshot exceeds the 3 MB synchronization limit.")
+        raise ValueError(f"GitHub source snapshot exceeds the {MAX_REMOTE_BYTES}-byte synchronization limit.")
     return safe
 
 
@@ -192,6 +197,7 @@ async def _fetch_snapshot(
         raise RuntimeError("GitHub returned an invalid repository tree.")
 
     selected: list[dict[str, Any]] = []
+    excluded_paths: list[str] = []
     total_declared = 0
     for entry in entries:
         if not isinstance(entry, dict) or entry.get("type") != "blob":
@@ -203,11 +209,19 @@ async def _fetch_snapshot(
         size = int(entry.get("size") or 0)
         if not path or size < 0:
             raise ValueError("GitHub repository contains an invalid file entry.")
+        # The shared product validator intentionally rejects all .env.* files.
+        # Keep that protection, but skip the conventional placeholder template.
+        if path.rsplit("/", 1)[-1].casefold() == ".env.example":
+            excluded_paths.append(path)
+            continue
         if size > MAX_REMOTE_FILE_BYTES:
             raise ValueError(f"GitHub file '{path}' is larger than the supported text-file limit.")
         total_declared += size
         if total_declared > MAX_REMOTE_BYTES or len(selected) >= MAX_REMOTE_FILES:
-            raise ValueError("GitHub repository exceeds the supported 100-file / 3 MB source limit.")
+            raise ValueError(
+                f"GitHub repository exceeds the supported {MAX_REMOTE_FILES}-file / "
+                f"{MAX_REMOTE_BYTES}-byte source limit."
+            )
         selected.append({"path": path, "sha": str(entry.get("sha") or ""), "mode": mode, "size": size})
 
     files: dict[str, str] = {}
@@ -237,6 +251,7 @@ async def _fetch_snapshot(
         "commit_sha": commit_sha,
         "tree_sha": tree_sha,
         "files": safe_files,
+        "excluded_files": sorted(excluded_paths),
         "permissions": info.get("permissions") if isinstance(info.get("permissions"), dict) else {},
         "private": bool(info.get("private")),
         "html_url": str(info.get("html_url") or f"https://github.com/{owner}/{repo}"),

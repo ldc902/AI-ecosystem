@@ -8,13 +8,13 @@ import uuid
 from uuid import uuid4
 
 from app.config import settings
-from app.products import validate_product_files
+from app.products import MAX_PRODUCT_TOTAL_BYTES, validate_product_files
 
 
-MAX_JOB_FILE_BYTES = 4_000_000
+MAX_JOB_FILE_BYTES = 12_000_000
 MAX_RESULT_FILE_BYTES = 120_000
-MAX_GIT_RESULT_FILE_BYTES = 4_000_000
-MAX_POWERSHELL_RESULT_FILE_BYTES = 8_000_000
+MAX_GIT_RESULT_FILE_BYTES = 12_000_000
+MAX_POWERSHELL_RESULT_FILE_BYTES = 12_000_000
 MAX_POWERSHELL_SCRIPT_BYTES = 32_000
 SUPPORTED_GIT_ACTIONS = {
     "git_init", "git_status", "git_branches", "git_branch_create",
@@ -136,7 +136,7 @@ async def run_product_sandbox(
                         result["files"] = validate_product_files(returned_files)
                     except ValueError as exc:
                         raise RuntimeError("PowerShell sandbox returned an unsafe workspace.") from exc
-                    if sum(len(value.encode("utf-8")) for value in result["files"].values()) > 3_000_000:
+                    if sum(len(value.encode("utf-8")) for value in result["files"].values()) > MAX_PRODUCT_TOTAL_BYTES:
                         raise RuntimeError("PowerShell sandbox returned an oversized workspace.")
                 return result
             await asyncio.sleep(0.2)
@@ -352,7 +352,7 @@ async def _run_product_git_operation_unlocked(
                     result["files"] = validate_product_files(returned_files)
                 except ValueError as exc:
                     raise RuntimeError("Git sandbox returned an unsafe working tree.") from exc
-                if sum(len(value.encode("utf-8")) for value in result["files"].values()) > 3_000_000:
+                if sum(len(value.encode("utf-8")) for value in result["files"].values()) > MAX_PRODUCT_TOTAL_BYTES:
                     raise RuntimeError("Git sandbox returned an oversized working tree.")
                 return result
             await asyncio.sleep(0.2)

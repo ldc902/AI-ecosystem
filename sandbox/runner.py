@@ -14,13 +14,13 @@ INBOX = JOBS / "inbox"
 PROCESSING = JOBS / "processing"
 OUTBOX = JOBS / "outbox"
 
-MAX_JOB_BYTES = 4_000_000
-MAX_FILES = 100
+MAX_JOB_BYTES = 12_000_000
+MAX_FILES = 600
 MAX_FILE_BYTES = 300_000
-MAX_TOTAL_BYTES = 3_000_000
+MAX_TOTAL_BYTES = 8_000_000
 MAX_OUTPUT_BYTES = 48_000
 MAX_POWERSHELL_SCRIPT_BYTES = 32_000
-MAX_POWERSHELL_RESULT_BYTES = 8_000_000
+MAX_POWERSHELL_RESULT_BYTES = 12_000_000
 DEFAULT_TIMEOUT = 35
 ACTIONS = {
     "python_compile",
@@ -68,8 +68,8 @@ def _is_git_conflict(exit_code: int, stdout: str, stderr: str) -> bool:
     combined = (stdout + "\n" + stderr).upper()
     return "CONFLICT" in combined or "COULD NOT APPLY" in combined or "CONFLICTING" in combined
 
-MAX_GIT_FILES = 100
-MAX_GIT_TOTAL_BYTES = 3_000_000
+MAX_GIT_FILES = 600
+MAX_GIT_TOTAL_BYTES = 8_000_000
 MAX_GIT_OUTPUT_BYTES = 48_000
 SECRET_FILE_NAMES = {
     ".env", ".npmrc", ".pypirc", ".netrc", ".htpasswd",
@@ -118,7 +118,7 @@ def _safe_relative_path(raw: object) -> PurePosixPath:
 
 def _write_product_files(workdir: Path, files: object, uid: int, gid: int) -> None:
     if not isinstance(files, dict) or not files or len(files) > MAX_FILES:
-        raise ValueError("The product source bundle must contain 1 to 100 files.")
+        raise ValueError(f"The product source bundle must contain 1 to {MAX_FILES} files.")
     total = 0
     directories: set[Path] = {workdir}
     checked: list[tuple[Path, str]] = []
@@ -236,7 +236,7 @@ async def _git_call(repo: Path, arguments: list[str], timeout_seconds: int = 20)
 
 async def _sync_product_files(repo: Path, files: object) -> None:
     if not isinstance(files, dict) or not files or len(files) > MAX_GIT_FILES:
-        raise ValueError("Git workspace must contain between 1 and 100 text files.")
+        raise ValueError(f"Git workspace must contain between 1 and {MAX_GIT_FILES} text files.")
     checked: list[tuple[Path, str, str]] = []
     total = 0
     for raw_path, content in files.items():
@@ -317,7 +317,7 @@ def _collect_git_files(repo: Path) -> dict[str, str]:
                 raise ValueError(f"Git workspace file '{relative}' is not UTF-8 text.") from exc
             total += len(raw)
             if len(files) >= MAX_GIT_FILES or total > MAX_GIT_TOTAL_BYTES:
-                raise ValueError("Git workspace exceeds its 100-file or 3 MB limit.")
+                raise ValueError("Git workspace exceeds its 600-file or 8 MB source limit.")
             files[relative] = text
     if not files:
         raise ValueError("Git workspace cannot be synchronized because it contains no text files.")
@@ -923,7 +923,7 @@ async def _run_process(job: dict, uid: int, gid: int, timeout: int) -> dict:
             MAX_POWERSHELL_RESULT_BYTES
             if job.get("action") == "powershell_run"
             else (
-                MAX_GIT_TOTAL_BYTES + MAX_GIT_OUTPUT_BYTES + 100_000
+                (MAX_GIT_TOTAL_BYTES * 2) + MAX_GIT_OUTPUT_BYTES + 100_000
                 if job.get("action") in GIT_ACTIONS
                 else (MAX_OUTPUT_BYTES * 2) + 4_000
             )

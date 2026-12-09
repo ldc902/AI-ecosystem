@@ -2294,7 +2294,17 @@ class AgentOrchestrator:
                                 "commit_sha": snapshot.get("commit_sha"),
                                 "file_count": len(snapshot.get("files") or {}),
                                 "file_paths": sorted((snapshot.get("files") or {}).keys()),
-                                "message": "The requested GitHub branch was saved as a new workspace product. No remote files or refs were changed.",
+                                "excluded_files": sorted(snapshot.get("excluded_files") or []),
+                                "message": (
+                                    "The requested GitHub branch was saved as a new workspace product. "
+                                    "No remote files or refs were changed."
+                                    + (
+                                        " Excluded environment template(s): "
+                                        + ", ".join(sorted(snapshot.get("excluded_files") or []))
+                                        + "."
+                                        if snapshot.get("excluded_files") else ""
+                                    )
+                                ),
                             }
                             await record_product_action(
                                 "github_repository_operation",
@@ -2311,6 +2321,12 @@ class AgentOrchestrator:
                                 f"'{workspace_product.name}' (ID {workspace_product.id}). "
                                 f"Saved {len(snapshot.get('files') or {})} source file(s) at commit "
                                 f"{snapshot.get('commit_sha')}. No commits, pushes, or remote changes were made."
+                                + (
+                                    " Skipped environment template(s): "
+                                    + ", ".join(sorted(snapshot.get("excluded_files") or []))
+                                    + "."
+                                    if snapshot.get("excluded_files") else ""
+                                )
                             )
                             research_notes.append(
                                 f"Saved GitHub repository {clone_repository}@{clone_branch} "

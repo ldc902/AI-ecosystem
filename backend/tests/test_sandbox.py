@@ -123,6 +123,25 @@ def test_sandbox_runner_writes_product_files_with_restricted_permissions(tmp_pat
     assert (tmp_path / "src").stat().st_mode & 0o777 == 0o700
 
 
+def test_sandbox_runner_accepts_large_repository_source_snapshot(tmp_path):
+    files = {
+        f"src/module_{index:03d}.py": "x" * 10_500
+        for index in range(439)
+    }
+    assert len(json.dumps({"files": files}, ensure_ascii=False).encode("utf-8")) < runner.MAX_JOB_BYTES
+
+    product_workspace = tmp_path / "product"
+    product_workspace.mkdir()
+    runner._write_product_files(product_workspace, files, os.getuid(), os.getgid())
+    assert (product_workspace / "src" / "module_000.py").is_file()
+    assert (product_workspace / "src" / "module_438.py").is_file()
+
+    git_workspace = tmp_path / "git-product"
+    git_workspace.mkdir()
+    asyncio.run(runner._sync_product_files(git_workspace, files))
+    assert (git_workspace / "src" / "module_438.py").read_text(encoding="utf-8") == "x" * 10_500
+
+
 def test_backend_submits_a_bounded_job_and_receives_its_result(tmp_path, monkeypatch):
     async def scenario():
         inbox = tmp_path / "inbox"

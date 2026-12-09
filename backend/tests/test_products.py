@@ -62,6 +62,18 @@ def test_product_file_tree_rejects_unsafe_paths(path):
         validate_product_files({path: "not safe"})
 
 
+def test_product_file_tree_accepts_large_repository_source_snapshot():
+    files = {
+        f"src/module_{index:03d}.py": "x" * 10_500
+        for index in range(439)
+    }
+
+    result = validate_product_files(files)
+
+    assert len(result) == 439
+    assert sum(len(content.encode("utf-8")) for content in result.values()) > 3_000_000
+
+
 def test_product_file_tree_enforces_count_and_per_file_size_limits():
     with pytest.raises(ValueError, match="at most"):
         validate_product_files({f"file-{index}.txt": "" for index in range(MAX_PRODUCT_FILES + 1)})

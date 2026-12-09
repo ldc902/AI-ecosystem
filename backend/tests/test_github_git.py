@@ -6,7 +6,10 @@ from types import SimpleNamespace
 import pytest
 
 from app.github_git import (
+    MAX_REMOTE_BYTES,
+    MAX_REMOTE_FILES,
     supports_github_remote,
+    clone_github_repository,
     inspect_github_repository,
     list_github_commits,
     inspect_github_commit,
@@ -103,6 +106,62 @@ def test_safe_remote_snapshot_rejects_secret_paths_and_oversized_bundles():
         _safe_snapshot({".env": "API_KEY=secret"})
     with pytest.raises(ValueError, match="secret"):
         _safe_snapshot({"credentials.json": "{}"})
+
+
+def test_safe_remote_snapshot_accepts_repository_larger_than_previous_limit():
+    files = {
+        f"src/module_{index:03d}.py": "x" * 10_500
+        for index in range(439)
+    }
+    total_bytes = sum(len(content.encode("utf-8")) for content in files.values())
+
+    snapshot = _safe_snapshot(files)
+
+    assert len(snapshot) == 439
+    assert len(snapshot) > 100
+    assert total_bytes > 3_000_000
+    assert total_bytes <= MAX_REMOTE_BYTES
+    assert len(snapshot) <= MAX_REMOTE_FILES
+
+
+def test_clone_snapshot_skips_env_example_without_weakening_secret_file_validation(monkeypatch):
+    commit_sha = "a" * 40
+    tree_sha = "b" * 40
+    readme_sha = "c" * 40
+    env_example_sha = "d" * 40
+
+    async def fake_request(client, method, path, *, token, payload=None, accepted_statuses=None):
+        assert method == "GET"
+        assert token is None
+        if path == "/repos/acme/widget":
+            return {"default_branch": "main", "archived": False}
+        if path == "/repos/acme/widget/git/ref/heads/feature/test":
+            return {"object": {"sha": commit_sha}}
+        if path == f"/repos/acme/widget/git/commits/{commit_sha}":
+            return {"tree": {"sha": tree_sha}}
+        if path == f"/repos/acme/widget/git/trees/{tree_sha}?recursive=1":
+            return {
+                "truncated": False,
+                "tree": [
+                    {"path": ".env.example", "mode": "100644", "type": "blob", "sha": env_example_sha, "size": 12},
+                    {"path": "README.md", "mode": "100644", "type": "blob", "sha": readme_sha, "size": 12},
+                ],
+            }
+        if path == f"/repos/acme/widget/git/blobs/{readme_sha}":
+            return {
+                "encoding": "base64",
+                "content": base64.b64encode(b"# Example\n").decode("ascii"),
+            }
+        if path == f"/repos/acme/widget/git/blobs/{env_example_sha}":
+            raise AssertionError("The excluded environment template must not be fetched.")
+        raise AssertionError("Unexpected GitHub request: " + path)
+
+    monkeypatch.setattr("app.github_git._request", fake_request)
+
+    snapshot = asyncio.run(clone_github_repository(None, "acme/widget", "feature/test"))
+
+    assert snapshot["files"] == {"README.md": "# Example\n"}
+    assert snapshot["excluded_files"] == [".env.example"]
 
 
 def test_github_reads_require_explicit_repository_or_account_discovery_intent():
