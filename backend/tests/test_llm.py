@@ -834,6 +834,62 @@ def test_ollama_tool_completion_drops_unsupported_parallel_tool_parameter(monkey
     assert "parallel_tool_calls" not in captured
 
 
+def test_qwen3_ollama_tool_completion_disables_thinking(monkeypatch):
+    captured = {}
+
+    async def fake_acompletion(**kwargs):
+        captured.update(kwargs)
+        return SimpleNamespace(
+            choices=[
+                SimpleNamespace(
+                    message=SimpleNamespace(
+                        content="Tool-ready response",
+                        tool_calls=[],
+                    )
+                )
+            ]
+        )
+
+    monkeypatch.setattr("app.llm.acompletion", fake_acompletion)
+    agent = Agent(
+        id="agent-qwen3",
+        name="Local executor",
+        role="Workspace automation",
+        model="qwen3:1.7b",
+        system_prompt="Use available workspace tools.",
+    )
+    provider = ProviderRuntime(
+        provider_type="ollama",
+        api_base="http://host.docker.internal:11434",
+        api_key="",
+        enabled=True,
+    )
+    tools = [{
+        "type": "function",
+        "function": {
+            "name": "run_workspace_powershell",
+            "description": "Run PowerShell in the saved workspace.",
+            "parameters": {"type": "object", "properties": {}, "additionalProperties": False},
+        },
+    }]
+
+    result = asyncio.run(
+        LLMService().complete_with_tools(
+            agent=agent,
+            provider=provider,
+            prompt="Create and run a project script.",
+            context=None,
+            tools=tools,
+            max_tokens=512,
+        )
+    )
+
+    assert result["content"] == "Tool-ready response"
+    assert captured["reasoning_effort"] == "none"
+    assert captured["drop_params"] is True
+    assert "parallel_tool_calls" not in captured
+
+
 def test_tool_completion_compacts_system_tools_and_history_after_repeated_tpm_rejection(monkeypatch):
     calls = []
 

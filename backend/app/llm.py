@@ -646,6 +646,11 @@ class LLMService:
                     # Ollama's LiteLLM adapter rejects parallel_tool_calls.
                     # Drop unsupported OpenAI-style options for this provider only.
                     completion_kwargs["drop_params"] = True
+                    if "qwen3" in agent.model.lower():
+                        # Qwen3 defaults to thinking mode; through Ollama's OpenAI
+                        # endpoint, reasoning_effort="none" disables it for tool calls
+                        # so small local models can emit tool-call JSON promptly.
+                        completion_kwargs["reasoning_effort"] = "none"
                 else:
                     completion_kwargs["parallel_tool_calls"] = False
             if (
