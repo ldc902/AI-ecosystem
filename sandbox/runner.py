@@ -736,7 +736,12 @@ def _command(job: dict, root: Path) -> list[str]:
     raise ValueError("Unsupported sandbox action.")
 
 
-def _limits(uid: int, gid: int, memory_limit: int | None = 512 * 1024 * 1024):
+def _limits(
+    uid: int,
+    gid: int,
+    memory_limit: int | None = 512 * 1024 * 1024,
+    nofile_limit: int = 64,
+):
     def apply() -> None:
         import resource
 
@@ -749,7 +754,7 @@ def _limits(uid: int, gid: int, memory_limit: int | None = 512 * 1024 * 1024):
         if memory_limit is not None:
             resource.setrlimit(resource.RLIMIT_AS, (memory_limit, memory_limit))
         resource.setrlimit(resource.RLIMIT_FSIZE, (32 * 1024 * 1024, 32 * 1024 * 1024))
-        resource.setrlimit(resource.RLIMIT_NOFILE, (64, 64))
+        resource.setrlimit(resource.RLIMIT_NOFILE, (nofile_limit, nofile_limit))
         resource.setrlimit(resource.RLIMIT_NPROC, (48, 48))
         resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
         os.umask(0o077)
@@ -860,10 +865,12 @@ async def _execute_job_as_current_user(job: dict) -> dict:
 async def _run_process(job: dict, uid: int, gid: int, timeout: int) -> dict:
     """Launch a separate Python helper that creates its workspace after UID demotion."""
     started = time.monotonic()
-    memory_limit = (
-        None if job.get("action") == "powershell_run"
-        else 512 * 1024 * 1024
-    )
+    powershell = job.get("action") == "powershell_run"
+    memory_limit = None if powershell else 512 * 1024 * 1024
+    # .NET PowerShell loads more runtime assemblies than the smaller language
+    # runners. Raise only its descriptor allowance; Docker still enforces the
+    # container memory, CPU, process, filesystem, and network boundaries.
+    nofile_limit = 256 if powershell else 64
     environment = {
         "PATH": "/usr/local/bin:/usr/bin:/bin",
         "HOME": "/tmp",
@@ -889,7 +896,7 @@ async def _run_process(job: dict, uid: int, gid: int, timeout: int) -> dict:
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
         start_new_session=True,
-        preexec_fn=_limits(uid, gid, memory_limit),
+        preexec_fn=_limits(uid, gid, memory_limit, nofile_limit),
     )
     request = json.dumps(job, ensure_ascii=False).encode("utf-8")
     try:
