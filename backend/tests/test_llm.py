@@ -898,6 +898,73 @@ def test_tool_completion_compacts_system_tools_and_history_after_repeated_tpm_re
     assert len(history[1]["content"]) > len(calls[2]["messages"][3]["content"])
 
 
+def test_ollama_tool_completion_omits_unsupported_parallel_tool_calls(monkeypatch):
+    captured = {}
+
+    async def fake_acompletion(**kwargs):
+        captured.update(kwargs)
+        assert "parallel_tool_calls" not in kwargs
+        return SimpleNamespace(
+            choices=[
+                SimpleNamespace(
+                    message=SimpleNamespace(
+                        content="PowerShell script created and executed.",
+                        tool_calls=[],
+                    )
+                )
+            ]
+        )
+
+    monkeypatch.setattr("app.llm.acompletion", fake_acompletion)
+    monkeypatch.setattr("app.llm.settings.ollama_request_timeout_seconds", 317)
+    agent = Agent(
+        id="agent-ollama",
+        name="PowerShell executor",
+        role="Developer and tool executor",
+        model="ollama/qwen3:1.7b",
+        system_prompt="Execute authorized workspace tools.",
+    )
+    provider = ProviderRuntime(
+        provider_type="ollama",
+        api_base="http://localhost:11434",
+        api_key=None,
+        enabled=True,
+    )
+    tools = [
+        {
+            "type": "function",
+            "function": {
+                "name": "powershell_run",
+                "description": "Run a PowerShell script in the isolated workspace.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {"script": {"type": "string"}},
+                    "required": ["script"],
+                    "additionalProperties": False,
+                },
+            },
+        }
+    ]
+
+    result = asyncio.run(
+        LLMService().complete_with_tools(
+            agent=agent,
+            provider=provider,
+            prompt="Create and execute a PowerShell script in the workspace.",
+            context=None,
+            tools=tools,
+            max_tokens=512,
+        )
+    )
+
+    assert result["content"] == "PowerShell script created and executed."
+    assert captured["model"] == "ollama/qwen3:1.7b"
+    assert captured["tools"] == tools
+    assert captured["tool_choice"] == "auto"
+    assert captured["timeout"] == 317
+    assert "parallel_tool_calls" not in captured
+
+
 def test_tool_completion_omits_tool_choice_when_no_tools_are_available(monkeypatch):
     captured = {}
 

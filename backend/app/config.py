@@ -1,7 +1,7 @@
 from urllib.parse import urlsplit
 
 from cryptography.fernet import Fernet
-from pydantic import field_validator
+from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -16,6 +16,7 @@ class Settings(BaseSettings):
     public_app_url: str = "http://localhost:8080"
     database_url: str = "sqlite+aiosqlite:///./ecosystem.db"
     ollama_base_url: str = "http://localhost:11434"
+    ollama_request_timeout_seconds: int = Field(default=300, ge=1, le=1800)
     cors_origins: str = "http://localhost:5173,http://localhost:8080"
     sandbox_enabled: bool = False
     sandbox_jobs_path: str = "/sandbox_jobs"
