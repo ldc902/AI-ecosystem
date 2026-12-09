@@ -344,15 +344,6 @@ def test_workspace_product_api_lists_more_than_five_saved_products():
         "Create a new Git project.",
         "Set up a fresh repository with Git.",
         "Start a brand-new Git repo.",
-    ],
-)
-@pytest.mark.parametrize(
-    "query",
-    [
-        "Initialize a Git repository for my codebase.",
-        "Create a new Git project.",
-        "Set up a fresh repository with Git.",
-        "Start a brand-new Git repo.",
         "I need a new Git repository.",
     ],
 )
