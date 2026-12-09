@@ -114,6 +114,9 @@ def test_github_oauth_resolves_dismissed_pause_and_schedules_original_run(monkey
             return self.payload
 
     class FakeOAuthClient:
+        def __init__(self, **kwargs):
+            self.options = kwargs
+
         async def __aenter__(self):
             return self
 
