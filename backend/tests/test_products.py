@@ -149,3 +149,62 @@ def test_workspace_product_api_lists_reads_and_downloads_saved_source():
         await engine.dispose()
 
     asyncio.run(scenario())
+
+
+
+def test_workspace_product_api_reads_legacy_products_over_the_write_file_limit():
+    async def scenario():
+        engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+        sessions = async_sessionmaker(engine, expire_on_commit=False)
+        files = {
+            f"src/module-{index:03d}.txt": f"module {index}"
+            for index in range(MAX_PRODUCT_FILES + 1)
+        }
+
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        async with sessions() as session:
+            session.add(
+                WorkspaceProduct(
+                    id="legacy-large-product",
+                    name="Legacy large product",
+                    description="A saved product created before the current file-count limit.",
+                    files=files,
+                    created_by_agent_id="agent-test-1",
+                    created_by_agent_name="Web builder",
+                    run_id=None,
+                )
+            )
+            await session.commit()
+
+            listed = await main.list_workspace_products(session=session)
+            assert len(listed) == 1
+            assert listed[0].id == "legacy-large-product"
+            assert listed[0].file_count == MAX_PRODUCT_FILES + 1
+            assert len(listed[0].file_paths) == MAX_PRODUCT_FILES + 1
+
+            detail = await main.get_workspace_product(
+                "legacy-large-product",
+                session=session,
+            )
+            assert len(detail.files) == MAX_PRODUCT_FILES + 1
+            assert detail.files["src/module-100.txt"] == "module 100"
+
+            response = await main.download_workspace_product(
+                "legacy-large-product",
+                session=session,
+            )
+            archive_content = bytearray()
+            async for chunk in response.body_iterator:
+                archive_content.extend(
+                    chunk.encode() if isinstance(chunk, str) else chunk
+                )
+
+            with zipfile.ZipFile(io.BytesIO(bytes(archive_content))) as archive:
+                assert len(archive.namelist()) == MAX_PRODUCT_FILES + 1
+                assert archive.read("src/module-100.txt").decode() == "module 100"
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
