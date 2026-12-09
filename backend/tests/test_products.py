@@ -285,6 +285,9 @@ def test_new_product_intent_detects_new_standalone_product_without_existing_scop
     "query",
     [
         "Do not create a new website.",
+        "No new website.",
+        "No new dashboard, please.",
+        "There is no need to create a new app.",
         "Please don't build a new application.",
         "I don't want a new dashboard.",
         "Explain how to build a new app.",

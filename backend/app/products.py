@@ -59,7 +59,7 @@ def new_workspace_product_requested(query: str) -> bool:
     )
     negative_intent = (
         r"\b(?:do\s+not|don\s+t|never|avoid|without|must\s+not|should\s+not|"
-        r"prefer\s+not\s+to)\b"
+        r"prefer\s+not\s+to|no\s+need(?:\s+to)?|no\s+reason\s+to)\b"
     )
     creation_action = (
         r"\b(?:create|make|build|develop|design|generate|produce|prototype|write|"
@@ -79,6 +79,12 @@ def new_workspace_product_requested(query: str) -> bool:
         if re.search(
             negative_intent
             + r"[^.!?;]{0,120}\b(?:new|another|brand-new|separate|independent|standalone)\s+"
+            + r"(?:(?:[a-z0-9-]+\s+){0,2})?"
+            + product_type
+            + r"\b",
+            task,
+        ) or re.search(
+            r"\bno\s+(?:new|additional|separate|independent|standalone)\s+"
             + r"(?:(?:[a-z0-9-]+\s+){0,2})?"
             + product_type
             + r"\b",
