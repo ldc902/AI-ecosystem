@@ -3496,3 +3496,204 @@ def test_explicit_new_project_creates_a_distinct_product_even_if_model_supplies_
         await engine.dispose()
 
     asyncio.run(scenario())
+
+
+
+def test_powershell_creates_a_new_workspace_product_when_id_is_omitted(monkeypatch):
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        agent = Agent(
+            id="powershell-new-agent",
+            name="Website builder",
+            role="Developer",
+            query="Use PowerShell to build a new website for Launchpad.",
+            model="stub/test-model",
+            system_prompt="Create and save new software projects in workspace products.",
+            web_research_enabled=False,
+            max_research_searches=1,
+            research_instructions="",
+        )
+
+        class PowerShellNewProductLLM:
+            def __init__(self):
+                self.tools = []
+                self.turn = 0
+
+            async def complete_with_tools(self, **kwargs):
+                self.tools = kwargs["tools"]
+                if self.turn == 0:
+                    self.turn += 1
+                    call = {
+                        "id": "powershell-new-product-call",
+                        "name": "run_workspace_powershell",
+                        "arguments": json.dumps({
+                            "product_name": "Launchpad website",
+                            "script": "'<h1>Launchpad</h1>' | Set-Content index.html",
+                        }),
+                    }
+                    return {
+                        "tool_calls": [call],
+                        "assistant_message": {
+                            "role": "assistant",
+                            "content": None,
+                            "tool_calls": [{
+                                "id": call["id"],
+                                "type": "function",
+                                "function": {"name": call["name"], "arguments": call["arguments"]},
+                            }],
+                        },
+                    }
+                answer = "Created and saved the Launchpad website."
+                return {
+                    "tool_calls": [],
+                    "content": answer,
+                    "assistant_message": {"role": "assistant", "content": answer},
+                }
+
+        calls = []
+        async def fake_run(files, script, timeout_seconds=None):
+            calls.append({"files": files, "script": script})
+            return {
+                "action": "powershell_run",
+                "status": "passed",
+                "exit_code": 0,
+                "stdout": "Created index.html",
+                "stderr": "",
+                "duration_ms": 5,
+                "files": {
+                    "README.md": files["README.md"],
+                    "index.html": "<h1>Launchpad</h1>\n",
+                },
+            }
+
+        monkeypatch.setattr("app.orchestrator.settings.sandbox_enabled", True)
+        monkeypatch.setattr("app.orchestrator.run_product_powershell", fake_run)
+        llm = PowerShellNewProductLLM()
+
+        async with sessions() as session:
+            session.add(agent)
+            await session.commit()
+            run = await AgentOrchestrator(llm).execute(
+                session, RunCreate(agent_ids=[agent.id])
+            )
+            products = list((await session.scalars(
+                select(WorkspaceProduct).where(WorkspaceProduct.run_id == run.id)
+            )).all())
+            assert run.status == "completed"
+            assert len(products) == 1
+            assert products[0].name == "Launchpad website"
+            assert products[0].files["index.html"] == "<h1>Launchpad</h1>\n"
+            assert products[0].created_by_agent_id == agent.id
+            assert len(calls) == 1
+            assert "README.md" in calls[0]["files"]
+
+            powershell_tool = next(
+                item for item in llm.tools
+                if item["function"]["name"] == "run_workspace_powershell"
+            )
+            assert "product_id" not in powershell_tool["function"]["parameters"]["required"]
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_git_creates_a_new_workspace_product_when_id_is_omitted(monkeypatch):
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        agent = Agent(
+            id="git-new-agent",
+            name="Git website builder",
+            role="Developer",
+            query="Build a new website for Launchpad and initialize its Git repository.",
+            model="stub/test-model",
+            system_prompt="Save each new software project as a workspace product.",
+            web_research_enabled=False,
+            max_research_searches=1,
+            research_instructions="",
+        )
+
+        class GitNewProductLLM:
+            def __init__(self):
+                self.tools = []
+                self.turn = 0
+
+            async def complete_with_tools(self, **kwargs):
+                self.tools = kwargs["tools"]
+                if self.turn == 0:
+                    self.turn += 1
+                    call = {
+                        "id": "git-new-product-call",
+                        "name": "git_workspace_operation",
+                        "arguments": json.dumps({
+                            "operation": "init",
+                            "product_name": "Launchpad Git project",
+                        }),
+                    }
+                    return {
+                        "tool_calls": [call],
+                        "assistant_message": {
+                            "role": "assistant",
+                            "content": None,
+                            "tool_calls": [{
+                                "id": call["id"],
+                                "type": "function",
+                                "function": {"name": call["name"], "arguments": call["arguments"]},
+                            }],
+                        },
+                    }
+                answer = "Initialized Git and saved the Launchpad project."
+                return {
+                    "tool_calls": [],
+                    "content": answer,
+                    "assistant_message": {"role": "assistant", "content": answer},
+                }
+
+        calls = []
+        async def fake_git_operation(files, repository_id, action, arguments=None):
+            calls.append({"files": files, "repository_id": repository_id, "action": action})
+            return {
+                "status": "passed",
+                "exit_code": 0,
+                "stdout": "Initialized empty Git repository",
+                "stderr": "",
+                "files": files,
+                "branch": "main",
+                "duration_ms": 5,
+            }
+
+        monkeypatch.setattr("app.orchestrator.settings.sandbox_enabled", True)
+        monkeypatch.setattr("app.orchestrator.run_product_git_operation", fake_git_operation)
+        llm = GitNewProductLLM()
+
+        async with sessions() as session:
+            session.add(agent)
+            await session.commit()
+            run = await AgentOrchestrator(llm).execute(
+                session, RunCreate(agent_ids=[agent.id])
+            )
+            products = list((await session.scalars(
+                select(WorkspaceProduct).where(WorkspaceProduct.run_id == run.id)
+            )).all())
+            assert run.status == "completed"
+            assert len(products) == 1
+            assert products[0].name == "Launchpad Git project"
+            assert products[0].files["README.md"].startswith("# Launchpad Git project")
+            assert calls and calls[0]["repository_id"] == products[0].id
+            assert calls[0]["action"] == "git_init"
+
+            git_tool = next(
+                item for item in llm.tools
+                if item["function"]["name"] == "git_workspace_operation"
+            )
+            assert "product_id" not in git_tool["function"]["parameters"]["required"]
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
