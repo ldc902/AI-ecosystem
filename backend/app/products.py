@@ -31,6 +31,14 @@ _SENSITIVE_ASSIGNMENT_PATTERN = re.compile(
     r"""(?:=|:)[ \t]*"""
     r"""(?P<value>"[^"\r\n]*"|'[^'\r\n]*'|[^\s,#;]+)"""
 )
+_SENSITIVE_JSON_PROPERTY_PATTERN = re.compile(
+    r"""(?i)["'](?P<key>(?:[A-Za-z_][A-Za-z0-9.-]*[_-])?"""
+    r"""(?:api[_-]?key|access[_-]?(?:token|key)|auth[_-]?token|"""
+    r"""client[_-]?secret|private[_-]?key|password|passwd|"""
+    r"""secret(?:[_-]?key)?|token|credentials?|authorization)"""
+    r"""(?:[_-][A-Za-z0-9_.-]+)?)["'][ \t]*:[ \t]*"""
+    r"""(?P<value>"[^"\r\n]*"|'[^'\r\n]*')"""
+)
 _SECRET_VALUE_REFERENCE_PATTERN = re.compile(
     r"""(?i)^(?:os\.(?:getenv|environ)\b|process\.env\b|env\[|environ\[|"""
     r"""settings\.|config\.|vault\.|secret_manager\.|secrets_manager\.|"""
@@ -103,9 +111,10 @@ def _embedded_secret_kind(content: str) -> str | None:
         if pattern.search(content):
             return description
 
-    for match in _SENSITIVE_ASSIGNMENT_PATTERN.finditer(content):
-        if not _is_secret_placeholder_or_reference(match.group("value")):
-            return "hard-coded sensitive assignment"
+    for pattern in (_SENSITIVE_ASSIGNMENT_PATTERN, _SENSITIVE_JSON_PROPERTY_PATTERN):
+        for match in pattern.finditer(content):
+            if not _is_secret_placeholder_or_reference(match.group("value")):
+                return "hard-coded sensitive assignment"
     return None
 
 MAX_PRODUCT_DESCRIPTION = 2_000
