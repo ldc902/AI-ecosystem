@@ -139,7 +139,9 @@ def new_git_workspace_requested(query: str) -> bool:
         + r"\b"
     )
     negative_new_artifact = (
-        r"\bno\s+(?:new|fresh|brand[- ]new|separate|independent|standalone)\s+"
+        r"\b(?:do\s+not|don\s+t|never|avoid|without|must\s+not|should\s+not|"
+        r"prefer\s+not\s+to|no(?:\s+need(?:\s+(?:to|for))?|\s+reason(?:\s+(?:to|for))?)?)\b"
+        r"[^.!?;]{0,120}\b(?:new|fresh|brand[- ]new|separate|independent|standalone)\s+"
         r"(?:git\s+)?(?:repository|repo|project|product)\b"
     )
 
@@ -147,7 +149,7 @@ def new_git_workspace_requested(query: str) -> bool:
     # an earlier prohibition, but a negated mention must never initialize a repo.
     clauses = re.split(r"[.!?;]+|\b(?:but|however|instead)\b", raw_task)
     for raw_clause in clauses:
-        task = " ".join(raw_clause.split())
+        task = re.sub(r"[^a-z0-9-]+", " ", raw_clause).strip()
         if not task or explanation_prefix.search(task):
             continue
         if re.search(negative_creation, task) or re.search(negative_new_artifact, task):
