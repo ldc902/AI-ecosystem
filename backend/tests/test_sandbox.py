@@ -12,7 +12,9 @@ from app.sandbox import (
     git_operation_matches_task,
     git_stage_all_matches_task,
     run_product_git_operation,
+    run_product_powershell,
     run_product_sandbox,
+    powershell_operation_matches_task,
 )
 
 
@@ -49,6 +51,7 @@ def test_sandbox_runner_rejects_paths_that_could_escape_or_expose_secrets():
         "node_modules/pkg/index.js",
         "secrets.json",
         "credentials.json",
+        "__ai_ecosystem_task.ps1",
     ):
         with pytest.raises(ValueError):
             runner._safe_relative_path(raw_path)
@@ -72,6 +75,13 @@ def test_sandbox_runner_uses_only_fixed_commands(tmp_path):
     ]
     assert runner._command({"action": "node_run", "path": "main.js"}, tmp_path) == [
         "/usr/bin/node", str(tmp_path / "main.js")
+    ]
+
+    script_path = tmp_path / "__ai_ecosystem_task.ps1"
+    script_path.write_text("Write-Output 'PowerShell is ready'", encoding="utf-8")
+    assert runner._command({"action": "powershell_run", "script": "Write-Output 'ok'"}, tmp_path) == [
+        "/usr/bin/pwsh", "-NoLogo", "-NoProfile", "-NonInteractive",
+        "-File", str(script_path),
     ]
 
     (tmp_path / "package.json").write_text(
@@ -158,6 +168,78 @@ def test_backend_submits_a_bounded_job_and_receives_its_result(tmp_path, monkeyp
         assert list(outbox.iterdir()) == []
 
     asyncio.run(scenario())
+
+
+def test_powerShell_intent_is_limited_to_direct_script_or_software_tasks():
+    assert powershell_operation_matches_task("Use PowerShell to inspect the project files.")
+    assert powershell_operation_matches_task("Run this .ps1 maintenance script.")
+    assert powershell_operation_matches_task("Implement a new API endpoint in this software project.")
+    assert not powershell_operation_matches_task("Explain what PowerShell is.")
+    assert not powershell_operation_matches_task("Do not run PowerShell or execute scripts.")
+    assert not powershell_operation_matches_task("Do not run this .ps1 maintenance script.")
+    assert not powershell_operation_matches_task("Fix the project, but do not use PowerShell.")
+    assert not powershell_operation_matches_task("Research the history of PowerShell.")
+
+
+def test_powerShell_backend_submits_script_and_saves_validated_workspace_files(tmp_path, monkeypatch):
+    async def scenario():
+        inbox = tmp_path / "inbox"
+        outbox = tmp_path / "outbox"
+        inbox.mkdir()
+        outbox.mkdir()
+        monkeypatch.setattr("app.sandbox.settings.sandbox_enabled", True)
+        monkeypatch.setattr("app.sandbox.settings.sandbox_jobs_path", str(tmp_path))
+        monkeypatch.setattr("app.sandbox.settings.sandbox_timeout_seconds", 35)
+
+        original_files = {"README.md": "# PowerShell workspace\\n"}
+        updated_files = {
+            "README.md": "# PowerShell workspace\\n",
+            "scripts/created-by-agent.txt": "Created through PowerShell 7.\\n",
+        }
+        script = "New-Item -ItemType Directory -Force scripts | Out-Null"
+        async def fake_worker():
+            for _ in range(100):
+                jobs = list(inbox.glob("*.json"))
+                if jobs:
+                    request = json.loads(jobs[0].read_text(encoding="utf-8"))
+                    assert request["action"] == "powershell_run"
+                    assert request["files"] == original_files
+                    assert request["script"] == script
+                    assert request["timeout_seconds"] <= 35
+                    (outbox / (request["id"] + ".json")).write_text(
+                        json.dumps({
+                            "job_id": request["id"],
+                            "action": request["action"],
+                            "status": "passed",
+                            "exit_code": 0,
+                            "stdout": "Created through PowerShell 7.",
+                            "stderr": "",
+                            "duration_ms": 12,
+                            "files": updated_files,
+                        }),
+                        encoding="utf-8",
+                    )
+                    return
+                await asyncio.sleep(0.02)
+            raise AssertionError("Backend did not enqueue the PowerShell job.")
+
+        worker = asyncio.create_task(fake_worker())
+        result = await run_product_powershell(original_files, script, timeout_seconds=30)
+        await worker
+        assert result["status"] == "passed"
+        assert result["action"] == "powershell_run"
+        assert result["files"] == updated_files
+        assert result["stdout"] == "Created through PowerShell 7."
+        assert list(inbox.iterdir()) == []
+        assert list(outbox.iterdir()) == []
+
+    asyncio.run(scenario())
+
+
+def test_powerShell_script_size_is_bounded(monkeypatch):
+    monkeypatch.setattr("app.sandbox.settings.sandbox_enabled", True)
+    with pytest.raises(ValueError, match="32 KB"):
+        asyncio.run(run_product_powershell({"README.md": "# Test"}, "x" * 32_001))
 
 
 def test_sandbox_is_disabled_outside_the_containerized_runtime(monkeypatch):
