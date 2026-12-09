@@ -2114,6 +2114,13 @@ class AgentOrchestrator:
                             AgentToolAction.status == "executed",
                         ).limit(1)
                     )
+                    if existing_commit is not None and (
+                        str((existing_commit.arguments or {}).get("repository") or "").lower()
+                        != repository.lower()
+                        or str((existing_commit.arguments or {}).get("file_path") or "").lower()
+                        != "readme.md"
+                    ):
+                        existing_commit = None
                     if existing_commit is not None:
                         try:
                             previous_result = json.loads(existing_commit.result or "{}")
