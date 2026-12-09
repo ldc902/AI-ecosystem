@@ -12,7 +12,7 @@ MAX_PRODUCT_DESCRIPTION = 2_000
 
 
 def new_workspace_product_requested(query: str) -> bool:
-    """Identify requests to create a new, independent workspace product."""
+    """Identify requests for a new, independent workspace product."""
     task = re.sub(r"[^a-z0-9-]+", " ", str(query or "").lower()).strip()
     if not task:
         return False
@@ -28,21 +28,35 @@ def new_workspace_product_requested(query: str) -> bool:
         + r"\b(?!\s+(?:feature|functionality|component|module|screen|page|"
           r"route|endpoint|branch|version)\b)"
     )
+    independent_pattern = (
+        r"\b(?:brand-new|separate|independent|standalone)\s+"
+        r"(?:(?:[a-z0-9-]+\s+){0,2})?"
+        + product_type
+        + r"\b"
+    )
+    existing_context = (
+        r"\b(?:this|that|existing|current|previous|saved|selected|"
+        r"the existing|the current|my existing|my current|our existing|our current)\s+"
+        r"(?:software\s+)?(?:projects?|apps?|applications?|websites?|sites?|"
+        r"products?|repositories?|repos?|codebases?|workspaces?)\b"
+    )
+
+    # An explicitly independent/standalone project takes precedence. Otherwise,
+    # mentions of the current/saved project mean the new file or feature belongs
+    # inside that project, not in a second product record.
+    if re.search(independent_pattern, task):
+        return True
+    if re.search(existing_context, task):
+        return False
     if re.search(explicit_pattern, task):
         return True
 
-    # A build/create request for a standalone software artifact is itself a new
-    # product request unless the user clearly says to work in an existing one.
+    # A standalone software build request is a new product when no existing
+    # workspace scope was mentioned.
     creation_action = r"\b(?:create|make|build|develop|design|generate|produce|prototype|write)\b"
-    existing_scope = (
-        r"\b(?:existing|current|previous|saved|selected)\s+"
-        r"(?:workspace\s+)?(?:products?|projects?|websites?|web\s+apps?|"
-        r"applications?|apps?|games?|dashboards?|apis?|scripts?|software|programs?|tools?)\b"
-    )
     return bool(
         re.search(creation_action, task)
         and re.search(product_type, task)
-        and not re.search(existing_scope, task)
         and not re.search(
             r"\b(?:don't|do not|never|avoid|without|must not|should not)\b.{0,80}\b"
             r"(?:create|make|build|develop|design|generate|produce|prototype|write)\b",
