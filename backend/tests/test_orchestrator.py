@@ -3324,3 +3324,116 @@ def test_explicit_local_only_powershell_task_receives_only_workspace_tools(monke
         await engine.dispose()
 
     asyncio.run(scenario())
+
+
+
+def test_explicit_list_workspace_products_call_bypasses_model_tool_selection():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        query = (
+            "Call list_workspace_products exactly once with limit=3. "
+            "Do not execute PowerShell. Do not execute shell commands. "
+            "Do not create or modify files. Do not call any external services. "
+            "Return the exact result of list_workspace_products. "
+            "If the tool is unavailable, report that explicitly."
+        )
+        agent = Agent(
+            id="explicit-product-list-agent",
+            name="Workspace auditor",
+            role="Read-only workspace auditor",
+            query=query,
+            model="stub/test-model",
+            system_prompt="Use only tools required by the current task.",
+            web_research_enabled=False,
+            max_research_searches=1,
+            research_instructions="",
+        )
+        product = WorkspaceProduct(
+            id="explicit-list-product",
+            name="Local-only demo",
+            description="A test product for the read-only listing.",
+            files={"README.md": "# Local-only demo" + chr(10)},
+            created_by_agent_id=agent.id,
+            created_by_agent_name=agent.name,
+        )
+
+        class NoModelCallLLM:
+            def __init__(self):
+                self.calls = 0
+
+            async def complete_with_tools(self, **kwargs):
+                self.calls += 1
+                raise AssertionError(
+                    "An explicit exact-result read-only tool request must not depend on model tool selection."
+                )
+
+            async def complete(self, **kwargs):
+                self.calls += 1
+                raise AssertionError(
+                    "The exact tool result must be returned without a text-only model call."
+                )
+
+        llm = NoModelCallLLM()
+        async with sessions() as session:
+            session.add_all([agent, product])
+            await session.commit()
+
+            run = await AgentOrchestrator(llm).execute(
+                session,
+                RunCreate(agent_ids=[agent.id]),
+            )
+
+            assert run.status == "completed"
+            assert llm.calls == 0
+            result = json.loads(run.result)
+            assert len(result["products"]) == 1
+            assert result["products"][0]["id"] == "explicit-list-product"
+            assert result["products"][0]["name"] == "Local-only demo"
+
+            actions = list((await session.scalars(
+                select(AgentToolAction).where(
+                    AgentToolAction.run_id == run.id,
+                    AgentToolAction.operation_id == "list_workspace_products",
+                )
+            )).all())
+            assert len(actions) == 1
+            assert actions[0].status == "executed"
+            assert actions[0].arguments == {"limit": 3}
+            assert json.loads(actions[0].result) == result
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_explicit_list_workspace_products_helper_respects_negation_and_registry():
+    from app.orchestrator import _explicit_workspace_product_list_call
+
+    tool = {
+        "type": "function",
+        "function": {
+            "name": "list_workspace_products",
+            "parameters": {
+                "type": "object",
+                "properties": {"limit": {"type": "integer"}},
+            },
+        },
+    }
+    assert _explicit_workspace_product_list_call(
+        "Do not call list_workspace_products exactly once with limit=3.",
+        [tool],
+    ) is None
+    assert _explicit_workspace_product_list_call(
+        "Call list_workspace_products exactly once with limit=3.",
+        [],
+    ) is None
+    call = _explicit_workspace_product_list_call(
+        "Call list_workspace_products exactly once with limit=3.",
+        [tool],
+    )
+    assert call is not None
+    assert call["name"] == "list_workspace_products"
+    assert json.loads(call["arguments"]) == {"limit": 3}
