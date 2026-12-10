@@ -24,7 +24,8 @@ class Agent(Base):
     __tablename__ = "agents"
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
     name: Mapped[str] = mapped_column(String(120))
-    role: Mapped[str] = mapped_column(String(120))
+    # Legacy storage only: migration clears all historical values; runtime never reads this column.
+    role: Mapped[str] = mapped_column(String(120), default="", server_default="", nullable=False)
     config: Mapped[dict] = mapped_column(JSON, default=lambda: {"agent": ""}, nullable=False)
     description: Mapped[str] = mapped_column(String(500), default="")
     query: Mapped[str] = mapped_column(Text, default="", server_default="", nullable=False)
