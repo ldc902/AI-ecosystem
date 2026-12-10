@@ -75,6 +75,9 @@ def test_config_agent_default_context_is_injected_into_full_and_compact_prompts(
     assert expected_context in full_prompt
     assert expected_context in compact_prompt
     assert "Legacy role that is no longer used" not in full_prompt
+    assert "Reviews operational workflows." not in full_prompt
+    assert "Reviews operational workflows." not in compact_prompt
+    assert "Agent description:" not in full_prompt
     assert "Assigned specialist role" not in compact_prompt
 
 
@@ -137,7 +140,7 @@ def test_autonomous_execution_policy_is_injected_for_full_and_compact_model_cont
     assert "not a list of trigger words or an exact command format" in AUTONOMOUS_AGENT_POLICY
 
 
-def test_llm_call_includes_agent_description_and_evidence_guardrails(monkeypatch):
+def test_llm_call_excludes_agent_description_from_model_context(monkeypatch):
     captured = {}
 
     async def fake_acompletion(**kwargs):
@@ -177,7 +180,7 @@ def test_llm_call_includes_agent_description_and_evidence_guardrails(monkeypatch
     user_message = captured["messages"][1]["content"]
     assert "Agent name: Researcher" in system_message
     assert "Evidence analyst" not in system_message
-    assert "Separates verified facts from assumptions." in system_message
+    assert "Separates verified facts from assumptions." not in system_message
     assert "MUST actively search the official MCP Registry" in system_message
     assert "Automatically connect the best suitable public Streamable HTTP service" in system_message
     assert "stored for the whole workspace" in system_message
