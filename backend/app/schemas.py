@@ -172,12 +172,16 @@ class AgentCreate(BaseModel):
     @model_validator(mode="before")
     @classmethod
     def provide_legacy_query_when_omitted(cls, value):
-        # Older API clients did not send a per-box query. Give those records
-        # a useful role-based task while the UI requires an explicit query.
+        # Older API clients did not send a per-box query. Preserve an explicitly
+        # supplied legacy role, but do not invent a role for new agents.
         if isinstance(value, dict) and not str(value.get("query") or "").strip():
-            role = " ".join(str(value.get("role") or "specialist").split())
+            role = " ".join(str(value.get("role") or "Agent").split())
             description = " ".join(str(value.get("description") or "").split())
-            task = f"Use your {role} role to perform the task described in the workflow context."
+            task = (
+                f"Use your {role} role to perform the task described in the workflow context."
+                if role.casefold() != "agent"
+                else "Perform the task described in the workflow context."
+            )
             if description:
                 task += f" Focus: {description}"
             value = {**value, "query": task}
