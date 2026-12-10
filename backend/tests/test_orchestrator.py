@@ -3438,3 +3438,208 @@ def test_explicit_list_workspace_products_helper_respects_negation_and_registry(
     assert call is not None
     assert call["name"] == "list_workspace_products"
     assert json.loads(call["arguments"]) == {"limit": 3}
+
+
+def test_explicit_local_only_powershell_file_task_runs_without_model_or_remote_calls(monkeypatch):
+    from app.orchestrator import (
+        _explicit_local_powershell_file_task,
+        _is_explicit_local_only_powershell_task,
+    )
+
+    query = (
+        "Use PowerShell 7 to inspect this workspace project. "
+        "Create a folder named §automation-test§, create a PowerShell script named "
+        "§hello123.ps1§ inside it, and execute the script. "
+        "The script should print a success message and create a text file containing "
+        "the execution date. Save all project changes to the workspace product. "
+        "Do not access my Windows computer, personal files, credentials, or external services."
+    ).replace("§", chr(96))
+    assert _is_explicit_local_only_powershell_task(query)
+    assert _explicit_local_powershell_file_task(query) == {
+        "folder_name": "automation-test",
+        "script_name": "hello123.ps1",
+        "date_file_name": "execution-date.txt",
+    }
+    assert not _is_explicit_local_only_powershell_task(
+        "Call list_workspace_products exactly once. Do not execute PowerShell. "
+        "Do not execute shell commands. Do not call any external services."
+    )
+
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        agent = Agent(
+            id="local-powershell-file-agent",
+            name="Workspace automation agent",
+            role="Developer and tool executor",
+            query=query,
+            user_question=query,
+            model="ollama/qwen3:1.7b",
+            system_prompt="Execute only the user's local workspace task.",
+            web_research_enabled=True,
+            max_research_searches=3,
+            research_instructions="",
+        )
+        tracked_product = WorkspaceProduct(
+            id="tracked-workspace-project",
+            name="AI ecosystem project",
+            description="The unique tracked workspace project.",
+            files={"README.md": "# AI ecosystem project\n"},
+            created_by_agent_id="another-agent-id",
+            created_by_agent_name="Another agent",
+            git_remote_repository="ldc902/ai-business-ecosystem",
+        )
+        unrelated_product_a = WorkspaceProduct(
+            id="untracked-test-product-a",
+            name="automation-test-product",
+            description="Unrelated test bundle A.",
+            files={"README.md": "# Test A\n"},
+        )
+        unrelated_product_b = WorkspaceProduct(
+            id="untracked-test-product-b",
+            name="automation-test-product",
+            description="Unrelated test bundle B.",
+            files={"README.md": "# Test B\n"},
+        )
+        external_providers = [
+            Provider(
+                id="local-task-openai-provider",
+                provider_type="openai",
+                name="OpenAI provider not to be used",
+                api_base="https://api.openai.com",
+                api_key_encrypted="must-not-be-decrypted",
+                enabled=True,
+            ),
+            Provider(
+                id="local-task-github-provider",
+                provider_type="github",
+                name="GitHub provider not to be used",
+                api_base="https://api.github.com",
+                api_key_encrypted="must-not-be-decrypted",
+                enabled=True,
+            ),
+        ]
+
+        class NoCallLLM:
+            def __init__(self):
+                self.calls = []
+
+            async def plan_research(self, **kwargs):
+                self.calls.append("plan_research")
+                raise AssertionError("Local-only work must not invoke model research planning.")
+
+            async def complete_with_tools(self, **kwargs):
+                self.calls.append("complete_with_tools")
+                raise AssertionError("This deterministic task must not require model tool selection.")
+
+            async def complete(self, **kwargs):
+                self.calls.append("complete")
+                raise AssertionError("This deterministic task must not require a model final-answer turn.")
+
+        llm = NoCallLLM()
+        web_searcher = StubWebSearch()
+        powerShell_calls = []
+
+        async def fake_run_product_powershell(files, script, timeout_seconds=None):
+            powerShell_calls.append({
+                "files": dict(files),
+                "script": script,
+                "timeout_seconds": timeout_seconds,
+            })
+            return {
+                "action": "powershell_run",
+                "status": "passed",
+                "exit_code": 0,
+                "stdout": (
+                    "Inspecting the saved workspace product:\n"
+                    "PowerShell 7 automation test succeeded."
+                ),
+                "stderr": "",
+                "duration_ms": 18,
+                "files": {
+                    **files,
+                    "automation-test/hello123.ps1": (
+                        "$ErrorActionPreference = 'Stop'\n"
+                        "$executionDate = Get-Date -Format 'yyyy-MM-dd HH:mm:ss zzz'\n"
+                        "$dateFilePath = Join-Path -Path $PSScriptRoot -ChildPath 'execution-date.txt'\n"
+                        "Set-Content -LiteralPath $dateFilePath -Value $executionDate -Encoding utf8\n"
+                        "Write-Output 'PowerShell 7 automation test succeeded.'\n"
+                    ),
+                    "automation-test/execution-date.txt": "2026-12-10 07:17:00 +07:00\n",
+                },
+            }
+
+        monkeypatch.setattr("app.orchestrator.settings.sandbox_enabled", True)
+        monkeypatch.setattr("app.orchestrator.run_product_powershell", fake_run_product_powershell)
+        monkeypatch.setattr(
+            "app.orchestrator.decrypt_secret",
+            lambda _value: pytest.fail("Local-only file automation must not decrypt external-service credentials."),
+        )
+
+        async with sessions() as session:
+            session.add_all([
+                agent,
+                tracked_product,
+                unrelated_product_a,
+                unrelated_product_b,
+                *external_providers,
+            ])
+            await session.commit()
+
+            run = await AgentOrchestrator(
+                llm,
+                web_searcher=web_searcher,
+            ).execute(
+                session,
+                RunCreate(agent_ids=[agent.id]),
+            )
+
+            assert run.status == "completed"
+            assert llm.calls == []
+            assert web_searcher.queries == []
+            assert len(powerShell_calls) == 1
+            assert powerShell_calls[0]["files"] == {"README.md": "# AI ecosystem project\n"}
+            assert powerShell_calls[0]["timeout_seconds"] == 30
+
+            generated_script = powerShell_calls[0]["script"]
+            assert "Get-ChildItem -Force" in generated_script
+            assert "automation-test" in generated_script
+            assert "hello123.ps1" in generated_script
+            assert "$PSScriptRoot" in generated_script
+            assert "execution-date.txt" in generated_script
+            assert "PowerShell 7 automation test succeeded." in generated_script
+
+            saved_product = await session.get(WorkspaceProduct, tracked_product.id)
+            assert saved_product is not None
+            assert "automation-test/hello123.ps1" in saved_product.files
+            assert "automation-test/execution-date.txt" in saved_product.files
+            assert "2026-12-10" in saved_product.files["automation-test/execution-date.txt"]
+
+            actions = list((await session.scalars(
+                select(AgentToolAction).where(
+                    AgentToolAction.run_id == run.id,
+                    AgentToolAction.operation_id == "powershell_run",
+                )
+            )).all())
+            assert len(actions) == 1
+            assert actions[0].tool_name == "run_workspace_powershell"
+            assert actions[0].integration_id == "powershell-sandbox"
+            assert actions[0].status == "executed"
+            action_result = json.loads(actions[0].result)
+            assert action_result["product_id"] == tracked_product.id
+            assert action_result["workspace_changes"]["added"] == [
+                "automation-test/execution-date.txt",
+                "automation-test/hello123.ps1",
+            ]
+
+            assert "PowerShell 7 completed successfully" in run.result
+            assert "automation-test/hello123.ps1" in run.result
+            assert "automation-test/execution-date.txt" in run.result
+            assert "Skipped research planning and web search" in run.steps[0].input_summary
+            assert "directly in the sandbox" in run.steps[0].input_summary
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
