@@ -604,12 +604,49 @@ async def list_agents(session: AsyncSession = Depends(get_session)):
     )
 
 
+def _agent_name_conflict(name: str) -> HTTPException:
+    return HTTPException(
+        status_code=409,
+        detail=f"An agent named '{name}' already exists. Agent names must be unique, ignoring capitalization.",
+    )
+
+
+async def _ensure_agent_name_is_available(
+    session: AsyncSession,
+    name: str,
+    *,
+    exclude_agent_id: str | None = None,
+) -> None:
+    statement = select(Agent.id).where(
+        func.lower(func.trim(Agent.name)) == name.lower()
+    )
+    if exclude_agent_id is not None:
+        statement = statement.where(Agent.id != exclude_agent_id)
+    existing_id = await session.scalar(statement.limit(1))
+    if existing_id is not None:
+        raise _agent_name_conflict(name)
+
+
+def _raise_agent_name_conflict_from_integrity_error(
+    error: IntegrityError,
+    name: str,
+) -> None:
+    if "uq_agents_name_normalized" in str(error.orig):
+        raise _agent_name_conflict(name) from error
+    raise error
+
+
 @app.post("/api/v1/agents", response_model=AgentOut, status_code=201)
 async def create_agent(payload: AgentCreate, session: AsyncSession = Depends(get_session)):
+    await _ensure_agent_name_is_available(session, payload.name)
     await require_provider_for_model(payload.model, session)
     agent = Agent(id=str(uuid4()), **payload.model_dump())
     session.add(agent)
-    await session.commit()
+    try:
+        await session.commit()
+    except IntegrityError as exc:
+        await session.rollback()
+        _raise_agent_name_conflict_from_integrity_error(exc, payload.name)
     await session.refresh(agent)
     return agent
 
@@ -625,12 +662,25 @@ async def update_agent(
         raise HTTPException(status_code=404, detail="Agent not found.")
 
     changes = payload.model_dump(exclude_unset=True)
+    if "name" in changes:
+        await _ensure_agent_name_is_available(
+            session,
+            changes["name"],
+            exclude_agent_id=agent.id,
+        )
     if "model" in changes:
         await require_provider_for_model(changes["model"], session)
     for field, value in changes.items():
         setattr(agent, field, value)
     agent.updated_at = datetime.now(timezone.utc)
-    await session.commit()
+    try:
+        await session.commit()
+    except IntegrityError as exc:
+        await session.rollback()
+        _raise_agent_name_conflict_from_integrity_error(
+            exc,
+            changes.get("name", agent.name),
+        )
     await session.refresh(agent)
     return agent
 

@@ -2194,6 +2194,15 @@ function WorkflowPage ({
     setCreating(true)
     setError('')
     try {
+      const normalizedAgentName = name.trim().replace(/\s+/g, ' ')
+      const normalizedAgentNameKey = normalizedAgentName.toLowerCase()
+      const duplicateAgent = agents.find(agent =>
+        agent.id !== editingId &&
+        agent.name.trim().replace(/\s+/g, ' ').toLowerCase() === normalizedAgentNameKey
+      )
+      if (duplicateAgent) {
+        throw new Error(`The agent name "${duplicateAgent.name}" is already in use. Choose a unique name.`)
+      }
       const normalizedModelId = modelId.trim().replace(/^\/+|\/+$/g, '')
       if (!providerType) throw new Error('Select a provider.')
       if (!normalizedModelId) throw new Error('Enter a model ID.')
@@ -2216,7 +2225,7 @@ function WorkflowPage ({
       const model = providerType + '/' + normalizedModelId
       const existingAgent = editingId ? agentById.get(editingId) : undefined
       const payload = {
-        name,
+        name: normalizedAgentName,
         role,
         description,
         query: query.trim(),
@@ -2425,6 +2434,7 @@ function WorkflowPage ({
                 onChange={event => setName(event.target.value)}
                 placeholder='Financial analyst'
               />
+              <small>Agent names must be unique. Matching ignores capitalization and extra spaces.</small>
             </div>
             <div>
               <label className='field-label'>Specialist role</label>

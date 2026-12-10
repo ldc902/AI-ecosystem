@@ -142,10 +142,15 @@ class AgentCreate(BaseModel):
     research_instructions: str = Field(default="", max_length=2000)
     enabled: bool = True
 
-    @field_validator("name", "role")
+    @field_validator("name")
     @classmethod
-    def required_labels_are_not_blank(cls, value: str, info) -> str:
-        return _clean_text(value, info.field_name.replace("_", " ").title(), 2)
+    def agent_name_is_normalized(cls, value: str) -> str:
+        return _clean_text(" ".join(value.split()), "Agent name", 2)
+
+    @field_validator("role")
+    @classmethod
+    def role_is_not_blank(cls, value: str) -> str:
+        return _clean_text(value, "Role", 2)
 
     @field_validator("description")
     @classmethod
@@ -200,10 +205,15 @@ class AgentUpdate(BaseModel):
     research_instructions: str | None = Field(default=None, max_length=2000)
     enabled: bool | None = None
 
-    @field_validator("name", "role")
+    @field_validator("name")
     @classmethod
-    def required_labels_are_not_blank(cls, value: str | None, info) -> str | None:
-        return _clean_text(value, info.field_name.replace("_", " ").title(), 2) if value is not None else None
+    def agent_name_is_normalized(cls, value: str | None) -> str | None:
+        return _clean_text(" ".join(value.split()), "Agent name", 2) if value is not None else None
+
+    @field_validator("role")
+    @classmethod
+    def role_is_not_blank(cls, value: str | None) -> str | None:
+        return _clean_text(value, "Role", 2) if value is not None else None
 
     @field_validator("description")
     @classmethod
