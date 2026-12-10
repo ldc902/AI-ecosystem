@@ -390,3 +390,30 @@ def test_update_agent_configuration_saves_one_shared_context_for_all_agents():
     session.get.assert_awaited_once_with(WorkspaceAgentConfiguration, "workspace")
     session.commit.assert_awaited_once()
     session.refresh.assert_awaited_once_with(configuration)
+
+
+
+def test_agent_configuration_context_can_be_omitted_or_cleared():
+    omitted_payload = main.WorkspaceAgentConfigurationUpdate()
+    blank_payload = main.WorkspaceAgentConfigurationUpdate(common_context="   ")
+
+    assert omitted_payload.common_context == ""
+    assert blank_payload.common_context == ""
+
+    configuration = WorkspaceAgentConfiguration(
+        id="workspace",
+        common_context="Existing shared context",
+    )
+    session = SimpleNamespace(
+        get=AsyncMock(return_value=configuration),
+        add=Mock(),
+        commit=AsyncMock(),
+        refresh=AsyncMock(),
+    )
+
+    result = asyncio.run(
+        main.update_agent_configuration(blank_payload, session)
+    )
+
+    assert result.common_context == ""
+    session.commit.assert_awaited_once()
