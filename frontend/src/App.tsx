@@ -3558,8 +3558,9 @@ function ProductsPage ({
   const [loadingProduct, setLoadingProduct] = useState('')
   const [downloadingProduct, setDownloadingProduct] = useState('')
   const [savingGitPolicy, setSavingGitPolicy] = useState('')
-  const [resourceTypeFilters, setResourceTypeFilters] = useState<Record<string, WorkspaceResourceFilter>>({})
-  const [resourceQueries, setResourceQueries] = useState<Record<string, string>>({})
+  const [resourceTypeFilter, setResourceTypeFilter] = useState<WorkspaceResourceFilter>('all')
+  const [resourceSearch, setResourceSearch] = useState('')
+  const [selectedWarehouseId, setSelectedWarehouseId] = useState('all')
   const [error, setError] = useState('')
 
   const productWarehouses = useMemo(() => {
@@ -3599,6 +3600,34 @@ function ProductsPage ({
   }, [products, agents])
 
   const totalResources = products.reduce((total, product) => total + product.file_paths.length, 0)
+  const resourceTypeCounts = products.reduce<Record<WorkspaceResourceKind, number>>((counts, product) => {
+    product.file_paths.forEach(path => { counts[classifyWorkspaceResource(path)] += 1 })
+    return counts
+  }, { code: 0, documents: 0, data: 0, media: 0, configuration: 0, other: 0 })
+  const normalizedResourceSearch = resourceSearch.trim().toLowerCase()
+  const resourceMatches = (warehouseName: string, product: WorkspaceProductSummary, path: string) => {
+    const matchesType = resourceTypeFilter === 'all' || classifyWorkspaceResource(path) === resourceTypeFilter
+    const matchesSearch = !normalizedResourceSearch ||
+      path.toLowerCase().includes(normalizedResourceSearch) ||
+      product.name.toLowerCase().includes(normalizedResourceSearch) ||
+      product.created_by_agent_name.toLowerCase().includes(normalizedResourceSearch) ||
+      warehouseName.toLowerCase().includes(normalizedResourceSearch)
+    return matchesType && matchesSearch
+  }
+  const visibleWarehouses = productWarehouses.filter(warehouse => {
+    if (selectedWarehouseId !== 'all') return warehouse.id === selectedWarehouseId
+    if (!normalizedResourceSearch && resourceTypeFilter === 'all') return true
+    return warehouse.products.some(product =>
+      product.file_paths.some(path => resourceMatches(warehouse.name, product, path))
+    )
+  })
+  const visibleResourceCount = visibleWarehouses.reduce((total, warehouse) =>
+    total + warehouse.products.reduce((warehouseTotal, product) =>
+      warehouseTotal + product.file_paths.filter(path => resourceMatches(warehouse.name, product, path)).length,
+      0
+    ),
+    0
+  )
   const previewDocument = useMemo(
     () => selectedProduct ? buildSandboxedProductPreview(selectedProduct) : '',
     [selectedProduct]
@@ -3675,7 +3704,7 @@ function ProductsPage ({
       <PageTitle
         eyebrow='PRIVATE AGENT WORKSPACES'
         title='Repositories'
-        description='Each agent has its own repository space. Browse its files as typed resources, filter by kind, open source, and manage linked GitHub publishing without mixing another agent’s work.'
+        description='Explore every agent’s private repository from one place. Search across files, filter by resource type, and open source projects without mixing ownership or Git settings.'
         action={
           <button type='button' className='button button-secondary' onClick={() => void onRefresh()}>
             <RefreshCw size={14} /> Refresh repositories
@@ -3689,27 +3718,78 @@ function ProductsPage ({
       </section>
       <div className='repository-type-note'>
         <Settings2 size={14} />
-        Resource kinds are inferred from file extensions and names. Your saved files, Git history and agent ownership are unchanged.
+        Resource types are detected from file names and extensions. This is a browsing aid, not metadata written into your source files.
       </div>
+      <section className='panel repository-explorer-controls' aria-label='Workspace resource explorer'>
+        <div className='repository-explorer-heading'>
+          <div>
+            <div className='eyebrow'>RESOURCE EXPLORER</div>
+            <h2>Find a resource</h2>
+            <p>Search once across agent repositories, then narrow by resource type or owner.</p>
+          </div>
+          <div className='repository-explorer-result' role='status' aria-live='polite'>
+            <strong>{visibleResourceCount}</strong>
+            <span>of {totalResources} resources</span>
+          </div>
+        </div>
+        <div className='repository-explorer-toolbar'>
+          <div className='repository-search repository-search-global'>
+            <Search size={15} />
+            <input
+              type='search'
+              aria-label='Search all agent repositories'
+              placeholder='Search file paths, projects or agents'
+              value={resourceSearch}
+              onChange={event => setResourceSearch(event.target.value)}
+            />
+            {resourceSearch && (
+              <button type='button' className='repository-search-clear' aria-label='Clear search' onClick={() => setResourceSearch('')}>
+                <X size={13} />
+              </button>
+            )}
+          </div>
+          <label className='repository-agent-select'>
+            <span>Repository owner</span>
+            <select value={selectedWarehouseId} onChange={event => setSelectedWarehouseId(event.target.value)}>
+              <option value='all'>All agents</option>
+              {productWarehouses.map(warehouse => (
+                <option value={warehouse.id} key={warehouse.id}>{warehouse.name}</option>
+              ))}
+            </select>
+          </label>
+        </div>
+        <div className='repository-global-type-filters' role='group' aria-label='Filter all resources by type'>
+          {RESOURCE_FILTERS.map(filter => {
+            const count = filter.id === 'all' ? totalResources : resourceTypeCounts[filter.id]
+            return (
+              <button
+                key={filter.id}
+                type='button'
+                className={'repository-global-type-filter' + (resourceTypeFilter === filter.id ? ' active' : '')}
+                aria-pressed={resourceTypeFilter === filter.id}
+                disabled={filter.id !== 'all' && count === 0}
+                onClick={() => setResourceTypeFilter(filter.id)}
+              >
+                {filter.id === 'all' ? <Package size={14} /> : <WorkspaceResourceIcon kind={filter.id} size={14} />}
+                <span>{filter.label}</span>
+                <strong>{count}</strong>
+              </button>
+            )
+          })}
+        </div>
+      </section>
       {error && <div className='inline-error'>{error}</div>}
-      {productWarehouses.length ? productWarehouses.map(warehouse => {
+      {visibleWarehouses.length ? visibleWarehouses.map(warehouse => {
         const resources = warehouse.products.flatMap(product =>
           product.file_paths.map(path => ({ path, product, kind: classifyWorkspaceResource(path) }))
-        )
+        ).sort((left, right) => left.path.localeCompare(right.path))
         const counts = resources.reduce<Record<WorkspaceResourceKind, number>>((result, resource) => {
           result[resource.kind] += 1
           return result
         }, { code: 0, documents: 0, data: 0, media: 0, configuration: 0, other: 0 })
-        const selectedFilter = resourceTypeFilters[warehouse.id] ?? 'all'
-        const search = resourceQueries[warehouse.id] ?? ''
-        const filteredResources = resources.filter(resource => {
-          const matchesType = selectedFilter === 'all' || resource.kind === selectedFilter
-          const query = search.trim().toLowerCase()
-          const matchesSearch = !query ||
-            resource.path.toLowerCase().includes(query) ||
-            resource.product.name.toLowerCase().includes(query)
-          return matchesType && matchesSearch
-        })
+        const filteredResources = resources.filter(resource =>
+          resourceMatches(warehouse.name, resource.product, resource.path)
+        )
         const isLegacy = warehouse.id.startsWith('unassigned:')
         return (
           <section className='product-warehouse repository-workspace' key={warehouse.id}>
@@ -3728,43 +3808,35 @@ function ProductsPage ({
               </div>
             </div>
 
+            <div className='repository-agent-type-summary' aria-label={warehouse.name + ' resource type summary'}>
+              {RESOURCE_FILTERS.map(filter => {
+                if (filter.id === 'all' || counts[filter.id] === 0) return null
+                return (
+                  <button
+                    type='button'
+                    key={filter.id}
+                    className={'repository-agent-type-chip' + (resourceTypeFilter === filter.id ? ' active' : '')}
+                    aria-pressed={resourceTypeFilter === filter.id}
+                    onClick={() => setResourceTypeFilter(current => current === filter.id ? 'all' : filter.id)}
+                    title={'Show ' + filter.label + ' across agent repositories'}
+                  >
+                    <WorkspaceResourceIcon kind={filter.id} size={13} />
+                    <span>{filter.label}</span>
+                    <strong>{counts[filter.id]}</strong>
+                  </button>
+                )
+              })}
+              {!resources.length && <span className='repository-agent-empty-label'>No resources yet</span>}
+            </div>
+
             <section className='repository-resource-panel'>
               <div className='repository-section-heading'>
                 <div>
-                  <div className='eyebrow'>RESOURCE EXPLORER</div>
-                  <h3>Typed resources</h3>
-                  <p>{resources.length ? 'Files are grouped by their detected purpose. Select a type or search within this agent repository.' : 'This repository is ready for its first resource.'}</p>
+                  <div className='eyebrow'>RESOURCE FILES</div>
+                  <h3>Repository resources</h3>
+                  <p>{resources.length ? 'Each file has a detected type. Use the workspace filters above to find a specific resource.' : 'This private repository is ready for its first source project.'}</p>
                 </div>
-                <div className='repository-resource-total'>{resources.length} files</div>
-              </div>
-              <div className='repository-resource-toolbar'>
-                <div className='repository-type-filters' role='group' aria-label={'Filter ' + warehouse.name + ' resources by type'}>
-                  {RESOURCE_FILTERS.map(filter => {
-                    const count = filter.id === 'all' ? resources.length : counts[filter.id]
-                    return (
-                      <button
-                        key={filter.id}
-                        type='button'
-                        className={'repository-type-filter' + (selectedFilter === filter.id ? ' active' : '')}
-                        aria-pressed={selectedFilter === filter.id}
-                        disabled={filter.id !== 'all' && count === 0}
-                        onClick={() => setResourceTypeFilters(current => ({ ...current, [warehouse.id]: filter.id }))}
-                      >
-                        {filter.label}<span>{count}</span>
-                      </button>
-                    )
-                  })}
-                </div>
-                <label className='repository-search'>
-                  <Search size={14} />
-                  <input
-                    type='search'
-                    aria-label={'Search ' + warehouse.name + ' resources'}
-                    placeholder='Find a file or project'
-                    value={search}
-                    onChange={event => setResourceQueries(current => ({ ...current, [warehouse.id]: event.target.value }))}
-                  />
-                </label>
+                <div className='repository-resource-total'>{filteredResources.length} of {resources.length} files</div>
               </div>
               {filteredResources.length ? (
                 <div className='repository-resource-list'>
@@ -3796,7 +3868,7 @@ function ProductsPage ({
                 <div className='repository-no-resources'>
                   <Package size={18} />
                   <strong>{resources.length ? 'No matching resources' : 'No resources yet'}</strong>
-                  <span>{resources.length ? 'Try another type or a shorter search.' : 'When this agent creates a product, its files will appear here with a detected resource type.'}</span>
+                  <span>{resources.length ? 'Adjust the workspace search, owner or type filter above to see more files.' : 'When this agent creates a source project, its files will appear here with a detected resource type.'}</span>
                 </div>
               )}
             </section>
@@ -3876,8 +3948,15 @@ function ProductsPage ({
             </details>
           </section>
         )
-      }) : (
-        <Empty icon={<FolderGit2 size={23} />} title='No agent repositories yet' detail='Create an agent in Agent workflow. Its repository space will appear here automatically and will remain separate from every other agent.' />
+      }) : productWarehouses.length ? (
+        <Empty
+          icon={<Search size={23} />}
+          title='No resources match these filters'
+          detail='Try another resource type or search term, or reset the explorer to browse every agent repository.'
+          action={<button type='button' className='button button-secondary button-small' onClick={() => { setResourceTypeFilter('all'); setResourceSearch(''); setSelectedWarehouseId('all') }}>Reset filters</button>}
+        />
+      ) : (
+        <Empty icon={<FolderGit2 size={23} />} title='No agent repositories yet' detail='Create an agent in Agent workflow. Its private repository space will appear here automatically, separate from every other agent.' />
       )}
 
       {selectedProduct && (
