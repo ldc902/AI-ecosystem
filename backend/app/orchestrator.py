@@ -429,6 +429,60 @@ def _github_reconnect_notice(error: Exception | str) -> tuple[str, str]:
     )
 
 
+def _tool_call_fingerprint(name: str, arguments: Any) -> str:
+    """Return a stable identity for one exact tool invocation."""
+    normalized_arguments = arguments
+    if isinstance(normalized_arguments, str):
+        try:
+            normalized_arguments = json.loads(normalized_arguments)
+        except (TypeError, ValueError, json.JSONDecodeError):
+            pass
+    canonical = json.dumps(
+        {"name": str(name or ""), "arguments": normalized_arguments},
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=False,
+        default=str,
+    )
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def _completed_tool_call_results(tool_history: list[dict]) -> dict[str, str]:
+    """Recover completed invocations from assistant/tool messages, including resumed runs."""
+    pending: dict[str, str] = {}
+    completed: dict[str, str] = {}
+    for message in tool_history or []:
+        if not isinstance(message, dict):
+            continue
+        if message.get("role") == "assistant":
+            for call in message.get("tool_calls") or []:
+                if not isinstance(call, dict):
+                    continue
+                call_id = str(call.get("id") or "")
+                function = call.get("function") or {}
+                name = str(function.get("name") or "")
+                if not call_id or not name:
+                    continue
+                pending[call_id] = _tool_call_fingerprint(
+                    name, function.get("arguments") or "{}"
+                )
+        elif message.get("role") == "tool":
+            call_id = str(message.get("tool_call_id") or "")
+            fingerprint = pending.get(call_id)
+            if fingerprint:
+                completed[fingerprint] = str(message.get("content") or "")
+    return completed
+
+
+class DuplicateToolCall(RuntimeError):
+    """Raised when a model repeats an invocation that already has a tool result."""
+
+    def __init__(self, tool_name: str, previous_result: str):
+        super().__init__(f"The identical {tool_name} invocation has already completed.")
+        self.tool_name = tool_name
+        self.previous_result = previous_result
+
+
 class AgentOrchestrator:
     def __init__(
         self,
@@ -2085,6 +2139,9 @@ class AgentOrchestrator:
                 generated_video_seconds = int((resume_state or {}).get("generated_video_seconds", 0))
                 tool_turns_used = int((resume_state or {}).get("tool_turns_used", 0))
                 tool_history: list[dict] = list((resume_state or {}).get("tool_history") or [])
+                completed_tool_call_results = _completed_tool_call_results(tool_history)
+                duplicate_tool_call_detected = False
+                duplicate_tool_call_summary = ""
                 pending_tool_calls: list[dict] = list((resume_state or {}).get("pending_tool_calls") or [])
                 pending_tool_calls_counted = int((resume_state or {}).get("pending_tool_calls_counted", 0))
                 tool_context = list(context)
@@ -2606,6 +2663,7 @@ class AgentOrchestrator:
                                     tool_call_count += 1
                                 tool_name = str(call.get("name") or "")
                                 tool_result: dict[str, Any]
+                                tool_fingerprint = None
                                 if tool_call_count > 12:
                                     tool_result = {
                                         "error": "The agent reached its limit of 12 external tool calls for this run step."
@@ -2620,6 +2678,12 @@ class AgentOrchestrator:
                                         )
                                         if not isinstance(arguments, dict):
                                             raise ValueError("Tool arguments must be a JSON object.")
+                                        tool_fingerprint = _tool_call_fingerprint(tool_name, arguments)
+                                        if tool_fingerprint in completed_tool_call_results:
+                                            raise DuplicateToolCall(
+                                                tool_name,
+                                                completed_tool_call_results[tool_fingerprint],
+                                            )
 
                                         if tool_name == "github_repository_operation":
                                             operation = str(arguments.get("operation") or "").strip().lower()
@@ -4690,6 +4754,30 @@ class AgentOrchestrator:
                                                     else None
                                                 )
                                                 await session.flush()
+                                    except DuplicateToolCall as repeated_tool_call:
+                                        duplicate_tool_call_detected = True
+                                        duplicate_tool_call_summary = (
+                                            f"The model repeated the completed tool action "
+                                            f"{repeated_tool_call.tool_name}. The repeated invocation "
+                                            "was not executed. The verified result from the prior "
+                                            f"invocation is: {repeated_tool_call.previous_result[:5000]}"
+                                        )
+                                        research_notes.append(
+                                            f"Prevented an identical repeat of tool {repeated_tool_call.tool_name}; "
+                                            "the existing result was reused and no second execution occurred."
+                                        )
+                                        logger.warning(
+                                            "Agent duplicate tool call suppressed run_id=%s agent_id=%s tool=%s",
+                                            run.id,
+                                            agent.id,
+                                            repeated_tool_call.tool_name,
+                                        )
+                                        tool_result = {
+                                            "duplicate": True,
+                                            "executed": False,
+                                            "message": "This exact tool invocation already completed. Do not call it again; use the previous verified result.",
+                                            "previous_result": repeated_tool_call.previous_result[:5000],
+                                        }
                                     except ServiceAuthPause:
                                         raise
                                     except Exception as tool_error:
@@ -4718,6 +4806,45 @@ class AgentOrchestrator:
                                     "tool_call_id": str(call.get("id") or ""),
                                     "content": tool_result_content,
                                 })
+                                if tool_fingerprint and not duplicate_tool_call_detected:
+                                    completed_tool_call_results[tool_fingerprint] = tool_result_content
+                                if duplicate_tool_call_detected:
+                                    break
+                            if duplicate_tool_call_detected:
+                                tool_context.append((
+                                    "Autonomous action loop prevention",
+                                    duplicate_tool_call_summary
+                                    + "\nProduce the final answer to the original user request using this verified result. "
+                                    "Do not invoke tools or claim that the repeated action was executed again.",
+                                ))
+                                finalizer = getattr(self.llm, "complete", None)
+                                if callable(finalizer):
+                                    try:
+                                        async with self._llm_semaphore:
+                                            final_output = await finalizer(
+                                                agent=agent,
+                                                provider=provider_for(agent),
+                                                prompt=actual_prompt,
+                                                context=tool_context,
+                                                max_tokens=agent.max_tokens,
+                                                web_evidence=web_evidence or None,
+                                                web_search_status=web_search_status,
+                                            )
+                                        output = str(final_output or "").strip()
+                                    except Exception as final_error:
+                                        logger.warning(
+                                            "Agent text finalization after duplicate suppression failed run_id=%s agent_id=%s (%s)",
+                                            run.id,
+                                            agent.id,
+                                            final_error.__class__.__name__,
+                                        )
+                                if not output:
+                                    output = (
+                                        "I stopped an identical repeated tool action to prevent duplicate execution. "
+                                        "The previous verified result is available: "
+                                        + duplicate_tool_call_summary
+                                    )
+                                break
                             if (
                                 direct_tool_result_as_final
                                 and direct_tool_result_content is not None
