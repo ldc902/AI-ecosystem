@@ -1,0 +1,212 @@
+import asyncio
+
+import pytest
+from fastapi import HTTPException
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+from app import main
+from app.models import (
+    Agent,
+    AgentExecution,
+    AgentToolAction,
+    Base,
+    RunRecord,
+    WorkspaceProduct,
+)
+
+
+def _agent(agent_id: str, name: str) -> Agent:
+    return Agent(
+        id=agent_id,
+        name=name,
+        role="Specialist",
+        description="",
+        query="",
+        model="openai/gpt-test",
+        system_prompt="You are a test agent.",
+        max_tokens=512,
+        enabled=True,
+    )
+
+
+def _run(run_id: str, *, status: str = "completed", execution_state=None) -> RunRecord:
+    return RunRecord(
+        id=run_id,
+        prompt="Test task",
+        strategy="workflow",
+        status=status,
+        execution_state=execution_state,
+        result="Combined result",
+    )
+
+
+def _execution(run_id: str, agent_id: str | None, agent_name: str) -> AgentExecution:
+    return AgentExecution(
+        run_id=run_id,
+        agent_id=agent_id,
+        agent_name=agent_name,
+        model="openai/gpt-test",
+        phase="work",
+        status="completed",
+        input_summary="Test input",
+        output="Test output",
+        duration_ms=12,
+    )
+
+
+def _tool_action(action_id: str, run_id: str, agent_id: str, agent_name: str) -> AgentToolAction:
+    return AgentToolAction(
+        id=action_id,
+        run_id=run_id,
+        agent_id=agent_id,
+        agent_name=agent_name,
+        integration_id="test-integration",
+        integration_name="Test integration",
+        tool_name="test_tool",
+        operation_id="test_operation",
+        http_method="POST",
+        path="/test",
+        arguments={},
+        status="executed",
+        result="ok",
+    )
+
+
+def _database():
+    engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+    return engine, async_sessionmaker(engine, expire_on_commit=False)
+
+
+def test_clear_agent_history_preserves_other_agents_in_shared_runs_and_workspace_products():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        async with sessions() as session:
+            session.add_all([
+                _agent("agent-a", "Research agent"),
+                _agent("agent-b", "Review agent"),
+            ])
+            session.add_all([
+                _run("shared-run"),
+                _run("single-agent-run"),
+                _run("legacy-run"),
+            ])
+            await session.flush()
+            session.add_all([
+                _execution("shared-run", "agent-a", "Research agent"),
+                _execution("shared-run", "agent-b", "Review agent"),
+                _execution("single-agent-run", "agent-a", "Research agent"),
+                # Older rows did not always persist agent_id; use the stable name fallback.
+                _execution("legacy-run", None, "Research agent"),
+            ])
+            session.add_all([
+                _tool_action("action-a", "shared-run", "agent-a", "Research agent"),
+                _tool_action("action-b", "shared-run", "agent-b", "Review agent"),
+            ])
+            session.add(WorkspaceProduct(
+                id="product-from-agent-a",
+                name="Agent output",
+                description="This generated product must survive history cleanup.",
+                files={"README.md": "# Preserved output"},
+                created_by_agent_id="agent-a",
+                created_by_agent_name="Research agent",
+                run_id="single-agent-run",
+            ))
+            await session.commit()
+
+            result = await main.delete_agent_run_history("agent-a", session)
+
+            assert result.deleted_executions == 3
+            assert result.deleted_tool_actions == 1
+            assert result.deleted_runs == 2
+            assert result.preserved_shared_runs == 1
+
+            remaining_runs = set((await session.scalars(select(RunRecord.id))).all())
+            assert remaining_runs == {"shared-run"}
+            remaining_steps = list((await session.scalars(
+                select(AgentExecution).where(AgentExecution.run_id == "shared-run")
+            )).all())
+            assert [(step.agent_id, step.agent_name) for step in remaining_steps] == [
+                ("agent-b", "Review agent")
+            ]
+            remaining_actions = list((await session.scalars(select(AgentToolAction))).all())
+            assert [action.id for action in remaining_actions] == ["action-b"]
+            assert await session.get(WorkspaceProduct, "product-from-agent-a") is not None
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_clear_agent_history_rejects_an_active_workflow_before_deleting_anything():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        async with sessions() as session:
+            session.add(_agent("agent-a", "Research agent"))
+            session.add(_run(
+                "active-run",
+                status="running",
+                execution_state={
+                    "request": {"agent_ids": ["agent-a"]},
+                    "current_agent_id": "agent-a",
+                },
+            ))
+            await session.commit()
+
+            with pytest.raises(HTTPException) as error:
+                await main.delete_agent_run_history("agent-a", session)
+
+            assert error.value.status_code == 409
+            assert await session.get(RunRecord, "active-run") is not None
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_clear_agent_history_rejects_unresolved_tool_approvals():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        async with sessions() as session:
+            session.add(_agent("agent-a", "Research agent"))
+            session.add(_run("approval-run"))
+            await session.flush()
+            action = _tool_action("pending-action", "approval-run", "agent-a", "Research agent")
+            action.status = "pending_approval"
+            session.add(action)
+            await session.commit()
+
+            with pytest.raises(HTTPException) as error:
+                await main.delete_agent_run_history("agent-a", session)
+
+            assert error.value.status_code == 409
+            assert await session.get(AgentToolAction, "pending-action") is not None
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_clear_agent_history_returns_not_found_for_unknown_agents():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        async with sessions() as session:
+            with pytest.raises(HTTPException) as error:
+                await main.delete_agent_run_history("missing-agent", session)
+            assert error.value.status_code == 404
+
+        await engine.dispose()
+
+    asyncio.run(scenario())

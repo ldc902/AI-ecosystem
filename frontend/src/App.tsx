@@ -27,6 +27,7 @@ import {
   LoaderCircle,
   LockKeyhole,
   LogIn,
+  LogOut,
   Network,
   Plus,
   RefreshCw,
@@ -58,6 +59,7 @@ import {
   getAppKey,
   saveAppKey,
   type Agent,
+  type AgentRunHistoryDeleteResult,
   type IntegrationConnection,
   type ToolAction,
   type WorkspaceProductSummary,
@@ -603,6 +605,27 @@ function App () {
       setKeyError(issue instanceof Error ? issue.message : 'Key check failed.')
     }
   }
+  const signOut = () => {
+    saveAppKey('')
+    setAppKey('')
+    setKeyError('')
+    setKeyOpen(true)
+    setError('')
+    setApiReachable(null)
+    setLoading(false)
+    setRefreshing(false)
+    setProviders([])
+    setAgents([])
+    setIntegrations([])
+    setPendingToolActions([])
+    setServiceNotifications([])
+    setProducts([])
+    setAssets([])
+    setRuns([])
+    setMetrics(emptyMetrics)
+    setTab('overview')
+    setNotice('Signed out. The application key and loaded workspace data were cleared from this browser tab.')
+  }
   const flash = (message: string) => {
     setNotice(message)
     window.setTimeout(() => setNotice(''), 3200)
@@ -642,6 +665,17 @@ function App () {
     await load(true)
     flash('Agent deleted.')
     return true
+  }
+  const clearAgentHistory = async (agentId: string): Promise<AgentRunHistoryDeleteResult> => {
+    const result = await api.clearAgentRunHistory(agentId)
+    const loadError = await load(true)
+    flash(
+      'Cleared ' + result.deleted_executions + ' execution entries and ' +
+      result.deleted_tool_actions + ' tool actions. ' +
+      result.preserved_shared_runs + ' shared runs were preserved.'
+    )
+    if (loadError) setError('History was cleared, but the workspace could not fully refresh: ' + loadError)
+    return result
   }
   const nav = [
     { id: 'overview' as const, label: 'Overview', icon: LayoutDashboard },
@@ -779,6 +813,15 @@ function App () {
               )}{' '}
               Refresh
             </button>
+            {appKey.trim() && (
+              <button
+                className='button button-quiet button-small logout-button'
+                onClick={signOut}
+                title='Clear the application key from this browser tab'
+              >
+                <LogOut size={15} /> Log out
+              </button>
+            )}
             <button
               className='icon-button top-key'
               onClick={() => setKeyOpen(!keyOpen)}
@@ -796,8 +839,9 @@ function App () {
               <div>
                 <strong>Application access key</strong>
                 <p>
-                  Only needed when APP_API_KEY is configured on the server. Kept
-                  in this browser tab's session storage.
+                  Only needed when APP_API_KEY is configured on the server. The key is kept
+                  in this browser tab's session storage. Logging out clears this tab's copy;
+                  it does not revoke or rotate the server-side key.
                 </p>
               </div>
             </div>
@@ -934,7 +978,7 @@ function App () {
                   }}
                 />
               )}
-              {tab === 'runs' && <RunsPage runs={runs} />}
+              {tab === 'runs' && <RunsPage runs={runs} agents={agents} onDeleteAgentHistory={clearAgentHistory} />}
             </>
           )}
         </div>
@@ -3814,15 +3858,58 @@ function ProductsPage ({
   )
 }
 
-function RunsPage ({ runs }: { runs: Run[] }) {
+function runContainsAgent (run: Run, agent: Agent) {
+  return run.steps.some(
+    step => step.agent_id === agent.id ||
+      (!step.agent_id && step.agent_name === agent.name)
+  )
+}
+
+function stepBelongsToAgent (step: Run['steps'][number], agent: Agent) {
+  return step.agent_id === agent.id ||
+    (!step.agent_id && step.agent_name === agent.name)
+}
+
+function RunsPage ({
+  runs,
+  agents,
+  onDeleteAgentHistory
+}: {
+  runs: Run[]
+  agents: Agent[]
+  onDeleteAgentHistory: (agentId: string) => Promise<AgentRunHistoryDeleteResult>
+}) {
   const [selectedId, setSelectedId] = useState(runs[0]?.id ?? '')
-  const current = runs.find(run => run.id === selectedId) ?? runs[0]
+  const [selectedAgentId, setSelectedAgentId] = useState('all')
   const [toolActions, setToolActions] = useState<ToolAction[]>([])
   const [toolActionError, setToolActionError] = useState('')
+  const [deleteError, setDeleteError] = useState('')
+  const [deletingHistory, setDeletingHistory] = useState(false)
+  const selectedAgent = agents.find(agent => agent.id === selectedAgentId)
+  const filteredRuns = useMemo(
+    () => selectedAgent
+      ? runs.filter(run => runContainsAgent(run, selectedAgent))
+      : runs,
+    [agents, runs, selectedAgentId]
+  )
+  const current = filteredRuns.find(run => run.id === selectedId) ?? filteredRuns[0]
+  const visibleSteps = current
+    ? selectedAgent
+      ? current.steps.filter(step => stepBelongsToAgent(step, selectedAgent))
+      : current.steps
+    : []
+  const visibleToolActions = selectedAgent
+    ? toolActions.filter(action =>
+        action.agent_id === selectedAgent.id ||
+        (!action.agent_id && action.agent_name === selectedAgent.name)
+      )
+    : toolActions
+
   useEffect(() => {
-    if (!runs.some(run => run.id === selectedId))
-      setSelectedId(runs[0]?.id ?? '')
-  }, [runs, selectedId])
+    if (!filteredRuns.some(run => run.id === selectedId))
+      setSelectedId(filteredRuns[0]?.id ?? '')
+  }, [filteredRuns, selectedId])
+
   useEffect(() => {
     let active = true
     setToolActions([])
@@ -3841,29 +3928,95 @@ function RunsPage ({ runs }: { runs: Run[] }) {
     }
     return () => { active = false }
   }, [current?.id])
+
+  const clearSelectedAgentHistory = async () => {
+    if (!selectedAgent || !filteredRuns.length || deletingHistory) return
+    const confirmed = window.confirm(
+      'Permanently clear ' + selectedAgent.name + "'s run history?\n\n" +
+      'This removes that agent’s execution traces and completed tool-action records. ' +
+      'Other agents’ entries in shared runs and generated repositories/assets are retained. ' +
+      'Active workflows and pending tool approvals must finish first.'
+    )
+    if (!confirmed) return
+    setDeletingHistory(true)
+    setDeleteError('')
+    try {
+      await onDeleteAgentHistory(selectedAgent.id)
+      setToolActions(currentActions => currentActions.filter(action =>
+        action.agent_id !== selectedAgent.id &&
+        !(action.agent_id == null && action.agent_name === selectedAgent.name)
+      ))
+    } catch (issue) {
+      setDeleteError(
+        issue instanceof Error ? issue.message : 'Could not clear this agent’s run history.'
+      )
+    } finally {
+      setDeletingHistory(false)
+    }
+  }
+
   return (
     <>
       <PageTitle
         eyebrow='EXECUTION LOG'
         title='Run history'
-        description='Inspect task results, sign-in pauses, agent contributions, model choices, and execution timings.'
+        description='Inspect task results and categorize execution traces by the agent that produced them.'
       />
-      {!runs.length ? (
+      <div className='run-history-toolbar'>
+        <label className='run-history-filter'>
+          <span>HISTORY CATEGORY</span>
+          <select
+            value={selectedAgentId}
+            onChange={event => {
+              setSelectedAgentId(event.target.value)
+              setDeleteError('')
+            }}
+            aria-label='Filter run history by agent'
+          >
+            <option value='all'>All agents · {runs.length}</option>
+            {agents.map(agent => (
+              <option value={agent.id} key={agent.id}>
+                {agent.name} · {runs.filter(run => runContainsAgent(run, agent)).length}
+              </option>
+            ))}
+          </select>
+        </label>
+        {selectedAgent ? (
+          <button
+            className='run-history-delete'
+            onClick={() => void clearSelectedAgentHistory()}
+            disabled={!filteredRuns.length || deletingHistory}
+          >
+            {deletingHistory
+              ? <LoaderCircle className='spin' size={14} />
+              : <Trash2 size={14} />}
+            {deletingHistory ? 'Clearing history…' : "Clear " + selectedAgent.name + ' history'}
+          </button>
+        ) : (
+          <span className='run-history-help'>
+            Choose an agent to inspect or clear only its history.
+          </span>
+        )}
+      </div>
+      {deleteError && <div className='inline-error'>{deleteError}</div>}
+      {!filteredRuns.length ? (
         <Empty
           icon={<Activity size={24} />}
-          title='No execution history'
-          detail='When you launch a task, its result and per-agent trace will be saved here.'
+          title={selectedAgent ? 'No run history for ' + selectedAgent.name : 'No execution history'}
+          detail={selectedAgent
+            ? 'This agent has no saved execution traces to display.'
+            : 'When you launch a task, its result and per-agent trace will be saved here.'}
         />
       ) : (
         <div className='runs-layout'>
           <section className='panel run-list-panel'>
             <div className='panel-heading'>
               <div>
-                <div className='eyebrow'>RECENT EXECUTIONS</div>
-                <h2>{runs.length} runs</h2>
+                <div className='eyebrow'>{selectedAgent ? 'AGENT EXECUTIONS' : 'RECENT EXECUTIONS'}</div>
+                <h2>{filteredRuns.length} runs{selectedAgent ? ' · ' + selectedAgent.name : ''}</h2>
               </div>
             </div>
-            {runs.map(run => (
+            {filteredRuns.map(run => (
               <button
                 className={
                   'run-list-item ' +
@@ -3893,7 +4046,7 @@ function RunsPage ({ runs }: { runs: Run[] }) {
             <section className='panel run-detail'>
               <div className='panel-heading'>
                 <div>
-                  <div className='eyebrow'>RUN DETAIL</div>
+                  <div className='eyebrow'>{selectedAgent ? 'AGENT RUN DETAIL' : 'RUN DETAIL'}</div>
                   <h2>Execution trace</h2>
                 </div>
                 <Status good={current.status === 'completed'}>
@@ -3912,15 +4065,17 @@ function RunsPage ({ runs }: { runs: Run[] }) {
                     : current.strategy}
                 </span>
                 <span>
-                  <Bot size={14} /> {current.steps.length} agent steps
+                  <Bot size={14} /> {visibleSteps.length} agent steps
                 </span>
                 <span>
                   <Activity size={14} />{' '}
                   {new Date(current.created_at).toLocaleString()}
                 </span>
               </div>
-              <div className='trace-heading'>AGENT CONTRIBUTIONS</div>
-              {current.steps.map((step, index) => (
+              <div className='trace-heading'>
+                {selectedAgent ? selectedAgent.name.toUpperCase() + ' CONTRIBUTIONS' : 'AGENT CONTRIBUTIONS'}
+              </div>
+              {visibleSteps.map((step, index) => (
                 <div className='trace-item' key={step.id}>
                   <div className='trace-step-no'>
                     {String(index + 1).padStart(2, '0')}
@@ -3952,11 +4107,11 @@ function RunsPage ({ runs }: { runs: Run[] }) {
                 </div>
               ))}
               {toolActionError && <div className='inline-error'>{toolActionError}</div>}
-              {toolActions.length > 0 && (
+              {visibleToolActions.length > 0 && (
                 <>
-                  <div className='trace-heading'>EXTERNAL TOOL ACTIONS ({toolActions.length})</div>
+                  <div className='trace-heading'>EXTERNAL TOOL ACTIONS ({visibleToolActions.length})</div>
                   <div className='run-tool-actions'>
-                    {toolActions.map(action => (
+                    {visibleToolActions.map(action => (
                       <details className='run-tool-action' key={action.id}>
                         <summary>
                           <strong>{action.integration_name} · {action.operation_id}</strong>

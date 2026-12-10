@@ -153,6 +153,14 @@ export type WorkflowDiagram = {
 
 export type WorkflowDiagramUpdate = Omit<WorkflowDiagram, "updated_at">;
 
+export type AgentRunHistoryDeleteResult = {
+  agent_id: string;
+  deleted_executions: number;
+  deleted_tool_actions: number;
+  deleted_runs: number;
+  preserved_shared_runs: number;
+};
+
 export type Run = {
   id: string;
   prompt: string;
@@ -275,7 +283,9 @@ export const api = {
   updateAgent: (id: string, body: Partial<Agent>) =>
     request<Agent>("/agents/" + id, { method: "PUT", body: JSON.stringify(body) }),
   deleteAgent: (id: string) => request<void>("/agents/" + id, { method: "DELETE" }),
-  runs: () => request<Run[]>("/runs?limit=40"),
+  clearAgentRunHistory: (id: string) =>
+    request<AgentRunHistoryDeleteResult>("/agents/" + encodeURIComponent(id) + "/run-history", { method: "DELETE" }),
+  runs: () => request<Run[]>("/runs?limit=100"),
   runToolActions: (runId: string) => request<ToolAction[]>("/runs/" + runId + "/tool-actions"),
   assets: () => request<WorkspaceAssetSummary[]>("/assets?limit=200"),
   assetContent: async (id: string): Promise<Blob> => {

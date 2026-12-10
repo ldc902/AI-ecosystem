@@ -1982,3 +1982,72 @@ input::placeholder, textarea::placeholder { color: #586881; }
   .repository-kind-badge { margin-left: 38px; }
   .repository-open-resource { margin-left: auto; }
 }
+
+
+/* Agent-scoped run history controls */
+.run-history-toolbar {
+  display: flex;
+  align-items: end;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin: -3px 0 16px;
+  padding: 13px 15px;
+  border: 1px solid rgba(136,157,196,.14);
+  border-radius: 10px;
+  background: rgba(12,21,36,.56);
+}
+.run-history-filter {
+  display: grid;
+  gap: 6px;
+  min-width: min(100%, 280px);
+}
+.run-history-filter > span {
+  color: #8292ad;
+  font: 9px "DM Mono", monospace;
+  letter-spacing: .9px;
+}
+.run-history-filter select {
+  min-height: 36px;
+  width: min(100%, 360px);
+  padding: 7px 10px;
+  border: 1px solid rgba(136,157,196,.2);
+  border-radius: 7px;
+  color: #d7e2f5;
+  background: #111d30;
+  font-size: 11px;
+}
+.run-history-help {
+  color: #7f91ac;
+  font-size: 10px;
+}
+.run-history-delete {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-height: 36px;
+  padding: 8px 12px;
+  border: 1px solid rgba(240,112,124,.27);
+  border-radius: 7px;
+  color: #ffb5bb;
+  background: rgba(132,42,57,.15);
+  font-size: 10px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.run-history-delete:hover:not(:disabled) {
+  border-color: rgba(240,112,124,.48);
+  background: rgba(132,42,57,.24);
+}
+.run-history-delete:disabled {
+  opacity: .45;
+  cursor: not-allowed;
+}
+.logout-button { color: #b5c4da; }
+@media (max-width: 760px) {
+  .run-history-toolbar { align-items: stretch; flex-direction: column; }
+  .run-history-filter select { width: 100%; }
+  .run-history-delete { width: 100%; }
+  .logout-button { padding-inline: 8px; }
+}

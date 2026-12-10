@@ -14,7 +14,7 @@ import httpx
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, RedirectResponse, StreamingResponse
-from sqlalchemy import func, select, text
+from sqlalchemy import and_, delete, func, or_, select, text
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -22,13 +22,14 @@ from sqlalchemy.orm import selectinload
 from app.config import settings
 from app.database import SessionLocal, engine, get_session
 from app.models import (
-    Agent, AgentIntegrationAccess, AgentToolAction, Base, IntegrationConnection,
+    Agent, AgentExecution, AgentIntegrationAccess, AgentToolAction, Base, IntegrationConnection,
     Provider, RunRecord, ServiceNotification, WorkflowDiagram, WorkspaceAsset, WorkspaceProduct,
 )
 from app.orchestrator import AgentOrchestrator
 from app.schemas import (
     AgentCreate,
     AgentOut,
+    AgentRunHistoryDeleteOut,
     AgentUpdate,
     AgentIntegrationAccessOut,
     AgentIntegrationAccessUpsert,
@@ -662,6 +663,128 @@ async def delete_agent(agent_id: str, session: AsyncSession = Depends(get_sessio
     await session.delete(agent)
     await session.commit()
     return Response(status_code=204)
+
+
+@app.delete(
+    "/api/v1/agents/{agent_id}/run-history",
+    response_model=AgentRunHistoryDeleteOut,
+)
+async def delete_agent_run_history(
+    agent_id: str,
+    session: AsyncSession = Depends(get_session),
+):
+    """Clear one agent's trace without deleting other agents' shared-run history."""
+    agent = await session.get(Agent, agent_id)
+    if agent is None:
+        raise HTTPException(status_code=404, detail="Agent not found.")
+
+    execution_scope = or_(
+        AgentExecution.agent_id == agent.id,
+        and_(
+            AgentExecution.agent_id.is_(None),
+            AgentExecution.agent_name == agent.name,
+        ),
+    )
+    action_scope = or_(
+        AgentToolAction.agent_id == agent.id,
+        and_(
+            AgentToolAction.agent_id.is_(None),
+            AgentToolAction.agent_name == agent.name,
+        ),
+    )
+
+    # An approval is an outstanding operational decision, not disposable history.
+    pending_action_id = await session.scalar(
+        select(AgentToolAction.id)
+        .where(action_scope, AgentToolAction.status == "pending_approval")
+        .limit(1)
+    )
+    if pending_action_id is not None:
+        raise HTTPException(
+            status_code=409,
+            detail="Resolve this agent's pending tool approvals before clearing its run history.",
+        )
+
+    matched_run_ids = set(
+        (
+            await session.scalars(
+                select(AgentExecution.run_id)
+                .where(execution_scope)
+                .distinct()
+            )
+        ).all()
+    )
+
+    active_statuses = (
+        "queued",
+        "running",
+        "waiting_for_connection",
+        "waiting_for_auth",
+    )
+    active_runs = list(
+        (
+            await session.scalars(
+                select(RunRecord).where(RunRecord.status.in_(active_statuses))
+            )
+        ).all()
+    )
+    for run in active_runs:
+        state = run.execution_state if isinstance(run.execution_state, dict) else {}
+        request_state = state.get("request")
+        request_state = request_state if isinstance(request_state, dict) else {}
+        requested_agent_ids = request_state.get("agent_ids")
+        requested_agent_ids = requested_agent_ids if isinstance(requested_agent_ids, list) else []
+        completed_agent_ids = state.get("completed_agent_ids")
+        completed_agent_ids = completed_agent_ids if isinstance(completed_agent_ids, list) else []
+        belongs_to_agent = (
+            run.id in matched_run_ids
+            or agent.id in requested_agent_ids
+            or state.get("current_agent_id") == agent.id
+            or agent.id in completed_agent_ids
+        )
+        if belongs_to_agent:
+            raise HTTPException(
+                status_code=409,
+                detail="This agent is part of an active workflow. Wait for it to finish before clearing its history.",
+            )
+
+    deleted_executions = await session.execute(
+        delete(AgentExecution).where(execution_scope)
+    )
+    deleted_tool_actions = await session.execute(
+        delete(AgentToolAction).where(
+            action_scope,
+            AgentToolAction.status != "pending_approval",
+        )
+    )
+
+    # A run shared with other agents stays available with their trace intact.
+    # Remove only run containers that have no executions left after this purge.
+    remaining_run_ids: set[str] = set()
+    if matched_run_ids:
+        remaining_run_ids = set(
+            (
+                await session.scalars(
+                    select(AgentExecution.run_id).where(
+                        AgentExecution.run_id.in_(matched_run_ids)
+                    )
+                )
+            ).all()
+        )
+    orphaned_run_ids = matched_run_ids - remaining_run_ids
+    if orphaned_run_ids:
+        await session.execute(
+            delete(RunRecord).where(RunRecord.id.in_(orphaned_run_ids))
+        )
+
+    await session.commit()
+    return AgentRunHistoryDeleteOut(
+        agent_id=agent.id,
+        deleted_executions=int(deleted_executions.rowcount or 0),
+        deleted_tool_actions=int(deleted_tool_actions.rowcount or 0),
+        deleted_runs=len(orphaned_run_ids),
+        preserved_shared_runs=len(matched_run_ids - orphaned_run_ids),
+    )
 
 
 @app.post("/api/v1/runs", response_model=RunOut, status_code=201)
