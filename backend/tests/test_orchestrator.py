@@ -3387,7 +3387,7 @@ def test_explicit_list_workspace_products_call_bypasses_model_tool_selection():
 
         llm = NoModelCallLLM()
         async with sessions() as session:
-            session.add_all([agent, product])
+            session.add_all([agent, product, other_agent_product])
             await session.commit()
 
             run = await AgentOrchestrator(llm).execute(
