@@ -114,6 +114,12 @@ export type WorkspaceProductDetail = WorkspaceProductSummary & {
   files: Record<string, string>;
 };
 
+export type WorkspaceAgentConfiguration = {
+  id: string;
+  common_context: string;
+  updated_at: string;
+};
+
 export type Agent = {
   id: string;
   name: string;
@@ -250,6 +256,12 @@ export const api = {
   checkApplicationKey: () => request<{ authenticated: boolean }>("/auth/check"),
   capabilities: () => request<Capabilities>("/capabilities"),
   metrics: () => request<Metrics>("/metrics"),
+  agentConfiguration: () => request<WorkspaceAgentConfiguration>("/agent-configuration"),
+  updateAgentConfiguration: (body: { common_context: string }) =>
+    request<WorkspaceAgentConfiguration>("/agent-configuration", {
+      method: "PUT",
+      body: JSON.stringify(body)
+    }),
   providers: () => request<Provider[]>("/providers"),
   providerApiKey: (id: string) => request<{ api_key: string }>("/providers/" + id + "/api-key"),
   updateProvider: (id: string, body: { api_base?: string | null; api_key?: string; clear_api_key?: boolean; enabled?: boolean }) =>
