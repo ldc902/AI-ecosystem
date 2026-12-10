@@ -862,7 +862,7 @@ class AgentOrchestrator:
                             if search_index == 0:
                                 query_parts = [actual_prompt[:1000]]
                                 default_context = str(
-                                    ((agent.config or {}).get("agent") or agent.description or "")
+                                    ((agent.config or {}).get("agent") or "")
                                 ).strip()
                                 if default_context:
                                     query_parts.append(f"Agent default context: {default_context}"[:350])
@@ -902,7 +902,7 @@ class AgentOrchestrator:
                                 if not web_queries:
                                     query_parts = [actual_prompt[:1000]]
                                     default_context = str(
-                                        ((agent.config or {}).get("agent") or agent.description or "")
+                                        ((agent.config or {}).get("agent") or "")
                                     ).strip()
                                     if default_context:
                                         query_parts.append(f"Agent default context: {default_context}"[:350])
