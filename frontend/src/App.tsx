@@ -4068,6 +4068,23 @@ function ProductsPage ({
         const filteredResources = resources.filter(resource =>
           resourceMatches(warehouse.name, resource.product, resource.path)
         )
+        const selectedFilteredResourceCount = filteredResources.filter(resource =>
+          selectedResourceKeys.has(resourceSelectionKey(resource.product.id, resource.path))
+        ).length
+        const allFilteredResourcesSelected =
+          filteredResources.length > 0 &&
+          selectedFilteredResourceCount === filteredResources.length
+        const toggleAllWarehouseResources = () => {
+          setSelectedResourceKeys(current => {
+            const next = new Set(current)
+            filteredResources.forEach(resource => {
+              const key = resourceSelectionKey(resource.product.id, resource.path)
+              if (allFilteredResourcesSelected) next.delete(key)
+              else next.add(key)
+            })
+            return next
+          })
+        }
         const isLegacy = warehouse.id.startsWith('unassigned:')
         const isExpanded = expandedWarehouseIds.has(warehouse.id)
         const repositoryContentId = 'repository-resources-' + warehouseIndex
@@ -4125,10 +4142,28 @@ function ProductsPage ({
 
             <section className='repository-resource-panel'>
               <div className='repository-section-heading'>
-                <div>
-                  <div className='eyebrow'>RESOURCE FILES</div>
-                  <h3>Repository resources</h3>
-                  <p>{resources.length ? 'Select one or more files to delete, or manage an individual resource.' : 'This private repository currently has no resource files.'}</p>
+                <div className='repository-section-heading-main'>
+                  <label className='repository-select-all repository-agent-select-all'>
+                    <input
+                      type='checkbox'
+                      checked={allFilteredResourcesSelected}
+                      ref={element => {
+                        if (element) {
+                          element.indeterminate =
+                            selectedFilteredResourceCount > 0 && !allFilteredResourcesSelected
+                        }
+                      }}
+                      disabled={resourceActionKey !== null || filteredResources.length === 0}
+                      onChange={toggleAllWarehouseResources}
+                      aria-label={'Select or deselect all resources in ' + warehouse.name}
+                    />
+                    <span>{allFilteredResourcesSelected ? 'Deselect all' : 'Select all'}</span>
+                  </label>
+                  <div>
+                    <div className='eyebrow'>RESOURCE FILES</div>
+                    <h3>Repository resources</h3>
+                    <p>{resources.length ? 'Select one or more files to delete, or manage an individual resource.' : 'This private repository currently has no resource files.'}</p>
+                  </div>
                 </div>
                 <div className='repository-resource-total'>{filteredResources.length} of {resources.length} files</div>
               </div>

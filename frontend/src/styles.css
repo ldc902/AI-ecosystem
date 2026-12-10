@@ -1807,6 +1807,16 @@ input::placeholder, textarea::placeholder { color: #586881; }
   gap: 16px;
   margin-bottom: 13px;
 }
+.repository-section-heading-main {
+  display: flex;
+  align-items: flex-start;
+  gap: 11px;
+  min-width: 0;
+}
+.repository-agent-select-all {
+  flex: 0 0 auto;
+  padding-top: 2px;
+}
 .repository-section-heading h3 {
   margin: 5px 0 0;
   color: #e2eafa;
