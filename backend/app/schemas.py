@@ -282,6 +282,22 @@ class AgentOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
+class WorkspaceAgentConfigurationUpdate(BaseModel):
+    common_context: str = Field(default="", max_length=12000)
+
+    @field_validator("common_context")
+    @classmethod
+    def clean_common_context(cls, value: str) -> str:
+        return value.strip()
+
+
+class WorkspaceAgentConfigurationOut(BaseModel):
+    id: str
+    common_context: str
+    updated_at: datetime
+    model_config = ConfigDict(from_attributes=True)
+
+
 class WorkflowConnection(BaseModel):
     source_id: str
     target_id: str
