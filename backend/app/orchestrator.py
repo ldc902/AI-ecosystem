@@ -1,6 +1,7 @@
 import asyncio
 import hashlib
 import json
+import logging
 import re
 import time
 from email.utils import parseaddr
@@ -74,6 +75,8 @@ from app.mcp_registry import (
 )
 from app.public_api_registry import resolve_public_api_spec, search_public_apis
 from app.web_research import TavilyWebSearch, WebSource
+
+logger = logging.getLogger(__name__)
 
 
 MAX_GITHUB_PAGE_SIZE = 50
@@ -2063,6 +2066,10 @@ class AgentOrchestrator:
                 tool_history: list[dict] = list((resume_state or {}).get("tool_history") or [])
                 pending_tool_calls: list[dict] = list((resume_state or {}).get("pending_tool_calls") or [])
                 pending_tool_calls_counted = int((resume_state or {}).get("pending_tool_calls_counted", 0))
+                tool_context = list(context)
+                autonomy_reassessment_used = bool(
+                    (resume_state or {}).get("autonomy_reassessment_used", False)
+                )
                 output = ""
                 tool_mode_started = False
                 tool_execution_failed = False
@@ -2071,7 +2078,8 @@ class AgentOrchestrator:
                 def build_pause_state(pending_calls: list[dict]) -> dict:
                     return {
                         "actual_prompt": actual_prompt,
-                        "context": [[name, contribution] for name, contribution in context],
+                        "context": [[name, contribution] for name, contribution in tool_context],
+                        "autonomy_reassessment_used": autonomy_reassessment_used,
                         "web_evidence": [
                             {
                                 "source_id": source.source_id,
@@ -2493,7 +2501,7 @@ class AgentOrchestrator:
                                         agent=agent,
                                         provider=provider_for(agent),
                                         prompt=actual_prompt,
-                                        context=context,
+                                        context=tool_context,
                                         tools=available_tools,
                                         tool_history=tool_history,
                                         max_tokens=agent.max_tokens,
@@ -2516,6 +2524,18 @@ class AgentOrchestrator:
                                 research_notes.append(
                                     f"Tool schemas sent to the model on turn {tool_turns_used}: "
                                     + (", ".join(sent_tool_names[:60]) or "none")
+                                )
+                                logger.info(
+                                    "Agent tool decision run_id=%s agent_id=%s turn=%s schemas=%s returned_tools=%s",
+                                    run.id,
+                                    agent.id,
+                                    tool_turns_used,
+                                    len(sent_tool_names),
+                                    [
+                                        str(call.get("name") or "")
+                                        for call in calls
+                                        if isinstance(call, dict)
+                                    ][:12],
                                 )
                                 if calls:
                                     returned_tool_names = [
@@ -2547,6 +2567,12 @@ class AgentOrchestrator:
                                         ))
                                         research_notes.append(
                                             "The first model turn returned no structured tool call; requested one model-driven autonomy reassessment before finalizing."
+                                        )
+                                        logger.info(
+                                            "Agent autonomy reassessment run_id=%s agent_id=%s after turn=%s",
+                                            run.id,
+                                            agent.id,
+                                            tool_turns_used,
                                         )
                                         continue
                                     output = str(turn.get("content") or "").strip()
