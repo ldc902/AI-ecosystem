@@ -3539,6 +3539,12 @@ function classifyWorkspaceResource(path: string): WorkspaceResourceKind {
   return 'other'
 }
 
+function formatWorkspaceResourceTimestamp(value: string | undefined): string {
+  if (!value) return 'Unavailable'
+  const parsed = new Date(value)
+  return Number.isNaN(parsed.getTime()) ? 'Unavailable' : parsed.toLocaleString()
+}
+
 function WorkspaceResourceIcon({ kind, size = 15 }: { kind: WorkspaceResourceKind; size?: number }) {
   if (kind === 'images') return <ImageIcon size={size} />
   if (kind === 'videos') return <Film size={size} />
@@ -3855,6 +3861,9 @@ function ProductsPage ({
                       <div className='repository-resource-copy'>
                         <strong title={resource.path}>{resource.path}</strong>
                         <small>{resource.product.name} · {resource.product.created_by_agent_name}</small>
+                        <small className='repository-resource-timestamps'>
+                          Created {formatWorkspaceResourceTimestamp(resource.product.file_metadata[resource.path]?.created_at)} · Modified {formatWorkspaceResourceTimestamp(resource.product.file_metadata[resource.path]?.updated_at)}
+                        </small>
                       </div>
                       <span className={'repository-kind-badge kind-' + resource.kind}>
                         {RESOURCE_KIND_LABELS[resource.kind]}
@@ -3988,11 +3997,17 @@ function ProductsPage ({
           )}
           {Object.entries(selectedProduct.files).sort(([a], [b]) => a.localeCompare(b)).map(([path, content]) => {
             const kind = classifyWorkspaceResource(path)
+            const timestamps = selectedProduct.file_metadata[path]
             return (
               <details className='product-source-file' key={path} open={selectedFilePath === path}>
                 <summary>
                   <WorkspaceResourceIcon kind={kind} />
-                  {path}
+                  <span className='product-source-file-copy'>
+                    <span>{path}</span>
+                    <small>
+                      Created {formatWorkspaceResourceTimestamp(timestamps?.created_at)} · Modified {formatWorkspaceResourceTimestamp(timestamps?.updated_at)}
+                    </small>
+                  </span>
                   <span className={'repository-kind-badge kind-' + kind}>{RESOURCE_KIND_LABELS[kind]}</span>
                 </summary>
                 <pre>{content.length > 20000 ? content.slice(0, 20000) + '\n...[preview truncated]' : content}</pre>

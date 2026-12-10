@@ -1467,6 +1467,19 @@ input::placeholder, textarea::placeholder { color: #586881; }
   font: 10px "DM Mono", monospace;
   overflow-wrap: anywhere;
 }
+.product-source-file-copy {
+  display: grid;
+  gap: 3px;
+  flex: 1;
+  min-width: 0;
+}
+.product-source-file-copy > span {
+  overflow-wrap: anywhere;
+}
+.product-source-file-copy small {
+  color: #8296b3;
+  font: 8px/1.45 "DM Sans", sans-serif;
+}
 .product-source-file pre {
   max-height: 480px;
   overflow: auto;
@@ -1897,6 +1910,15 @@ input::placeholder, textarea::placeholder { color: #586881; }
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.repository-resource-copy small.repository-resource-timestamps {
+  color: #9aabc5;
+  font-size: 8px;
+  line-height: 1.45;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  overflow: visible;
+  text-overflow: clip;
 }
 .repository-kind-badge {
   display: inline-flex;

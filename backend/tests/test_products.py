@@ -76,6 +76,47 @@ def test_product_file_tree_enforces_total_size_limit():
         validate_product_files(files)
 
 
+def test_workspace_product_tracks_creation_and_modification_dates_per_resource():
+    product = WorkspaceProduct(
+        name="Timestamped project",
+        description="Per-file timestamp tracking.",
+        files={
+            "index.html": "<h1>Original</h1>",
+            "src/app.js": "console.log('unchanged');",
+            "remove.txt": "remove me",
+        },
+    )
+    product.file_metadata = {
+        "index.html": {
+            "created_at": "2025-01-01T00:00:00+00:00",
+            "updated_at": "2025-02-01T00:00:00+00:00",
+        },
+        "src/app.js": {
+            "created_at": "2025-01-02T00:00:00+00:00",
+            "updated_at": "2025-02-02T00:00:00+00:00",
+        },
+        "remove.txt": {
+            "created_at": "2025-01-03T00:00:00+00:00",
+            "updated_at": "2025-02-03T00:00:00+00:00",
+        },
+    }
+
+    product.files = {
+        "index.html": "<h1>Updated</h1>",
+        "src/app.js": "console.log('unchanged');",
+        "new.css": "body { margin: 0; }",
+    }
+
+    assert product.file_metadata["index.html"]["created_at"] == "2025-01-01T00:00:00+00:00"
+    assert product.file_metadata["index.html"]["updated_at"] != "2025-02-01T00:00:00+00:00"
+    assert product.file_metadata["src/app.js"] == {
+        "created_at": "2025-01-02T00:00:00+00:00",
+        "updated_at": "2025-02-02T00:00:00+00:00",
+    }
+    assert product.file_metadata["new.css"]["created_at"] == product.file_metadata["new.css"]["updated_at"]
+    assert "remove.txt" not in product.file_metadata
+
+
 def test_product_name_and_description_are_bounded_and_normalized():
     assert validate_product_name("  Demo   Website  ") == "Demo Website"
     assert validate_product_description("  A product.  ") == "A product."
@@ -132,9 +173,12 @@ def test_workspace_product_api_lists_reads_and_downloads_saved_source():
             assert len(listed) == 1
             assert listed[0].id == "product-test-1"
             assert listed[0].file_count == 2
+            assert listed[0].file_metadata["index.html"].created_at
+            assert listed[0].file_metadata["index.html"].updated_at
 
             detail = await main.get_workspace_product("product-test-1", session=session)
             assert detail.files["index.html"] == "<h1>Hello</h1>"
+            assert detail.file_metadata["index.html"].created_at == listed[0].file_metadata["index.html"].created_at
             assert detail.files["src/app.js"] == "console.log('hello');"
 
             response = await main.download_workspace_product("product-test-1", session=session)
