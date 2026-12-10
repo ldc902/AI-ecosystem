@@ -4451,28 +4451,21 @@ class AgentOrchestrator:
                                                 session.add(action)
                                                 await session.flush()
 
-                                                if is_write and not mcp_write_matches_task(
-                                                    str(run.prompt or "") + "\n" + actual_prompt,
-                                                    {
-                                                        "name": operation.get("name") or operation.get("operation_id"),
-                                                        "description": operation.get("description") or operation.get("summary") or "",
-                                                        "annotations": operation.get("annotations") or {},
-                                                    },
-                                                ):
+                                                if is_write and not access.allow_write:
                                                     action.status = "blocked"
                                                     action.error = (
-                                                        "The current agent query does not explicitly request this external write action."
+                                                        "This agent does not have a saved write grant for the connected service."
                                                     )
-                                                    action.result = "Blocked by the task-intent policy."
+                                                    action.result = "Blocked by the per-agent integration permission."
                                                     tool_result = {
                                                         "blocked": True,
                                                         "message": (
-                                                            "This write action is not explicitly requested by the current query. "
+                                                            "The agent's saved integration permissions do not grant this write operation. "
                                                             "Do not attempt an equivalent side effect through another tool."
                                                         ),
                                                     }
                                                     research_notes.append(
-                                                        f"Blocked unrequested external write action {integration.name}.{operation.get('name') or operation.get('operation_id')}."
+                                                        f"Blocked write action {integration.name}.{operation.get('name') or operation.get('operation_id')} because the agent has no write grant."
                                                     )
                                                 elif is_write and access.require_approval:
                                                     action.status = "pending_approval"
