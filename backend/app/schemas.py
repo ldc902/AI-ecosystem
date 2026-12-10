@@ -129,9 +129,20 @@ class ProviderOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
+class AgentConfig(BaseModel):
+    """Persistent defaults applied to every run of an agent."""
+
+    agent: str = Field(default="", max_length=12000)
+
+    @field_validator("agent")
+    @classmethod
+    def clean_default_context(cls, value: str) -> str:
+        return value.strip()
+
+
 class AgentCreate(BaseModel):
     name: str = Field(min_length=2, max_length=120)
-    role: str = Field(min_length=2, max_length=120)
+    role: str = Field(default="Agent", min_length=2, max_length=120)
     description: str = Field(default="", max_length=500)
     query: str = Field(default="", max_length=20000)
     model: str = Field(min_length=3, max_length=240)
@@ -140,6 +151,7 @@ class AgentCreate(BaseModel):
     web_research_enabled: bool = True
     max_research_searches: int = Field(default=2, ge=1, le=4)
     research_instructions: str = Field(default="", max_length=2000)
+    config: AgentConfig = Field(default_factory=AgentConfig)
     enabled: bool = True
 
     @field_validator("name")
@@ -203,6 +215,7 @@ class AgentUpdate(BaseModel):
     web_research_enabled: bool | None = None
     max_research_searches: int | None = Field(default=None, ge=1, le=4)
     research_instructions: str | None = Field(default=None, max_length=2000)
+    config: AgentConfig | None = None
     enabled: bool | None = None
 
     @field_validator("name")
@@ -253,6 +266,7 @@ class AgentUpdate(BaseModel):
             "web_research_enabled",
             "max_research_searches",
             "research_instructions",
+            "config",
             "enabled",
         ):
             if field_name in self.model_fields_set and getattr(self, field_name) is None:
@@ -272,6 +286,7 @@ class AgentOut(BaseModel):
     web_research_enabled: bool
     max_research_searches: int
     research_instructions: str
+    config: AgentConfig
     enabled: bool
     created_at: datetime
     model_config = ConfigDict(from_attributes=True)
