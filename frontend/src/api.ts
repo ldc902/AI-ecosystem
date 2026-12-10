@@ -117,7 +117,6 @@ export type WorkspaceProductDetail = WorkspaceProductSummary & {
 export type Agent = {
   id: string;
   name: string;
-  role: string;
   description: string;
   query: string;
   model: string;
@@ -126,6 +125,7 @@ export type Agent = {
   web_research_enabled: boolean;
   max_research_searches: number;
   research_instructions: string;
+  config: { agent: string };
   enabled: boolean;
   created_at: string;
 };
