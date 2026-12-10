@@ -249,6 +249,7 @@ def _compact_tool_definitions(
     prompt: str,
     tool_history: list[dict] | None,
     max_chars: int = TPM_RETRY_TOOL_SCHEMA_CHARS,
+    relevance_only: bool = False,
 ) -> list[dict]:
     """Keep schemas valid while trimming prose and, if needed, irrelevant tools."""
     prompt_words = {
@@ -269,7 +270,10 @@ def _compact_tool_definitions(
         ]
         candidate_size = len(json.dumps(candidate, ensure_ascii=False, default=str))
         if candidate_size <= max_chars:
-            return candidate
+            if not relevance_only:
+                return candidate
+            compacted = candidate
+            break
         compacted = candidate
 
     # If the schemas themselves are still too large, retain tools most relevant
@@ -296,6 +300,16 @@ def _compact_tool_definitions(
         elif name in used_names:
             score += 1_000
         scored.append((score, index, tool))
+
+    if relevance_only:
+        relevant = [
+            item for item in scored
+            if item[0] > 0
+            or str((item[2].get("function") or {}).get("name") or "") in used_names
+            or str((item[2].get("function") or {}).get("name") or "") == recent_used_name
+        ]
+        if relevant:
+            scored = relevant
 
     selected_indices: set[int] = set()
     selected_size = 2
@@ -659,6 +673,7 @@ class LLMService:
                 prompt,
                 tool_history,
                 max_chars=6_000,
+                relevance_only=True,
             )
             if qwen3_tool_mode
             else tools
