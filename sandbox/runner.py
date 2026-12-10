@@ -116,7 +116,7 @@ def _safe_relative_path(raw: object) -> PurePosixPath:
     return path
 
 
-def _write_product_files(workdir: Path, files: object, uid: int, gid: int) -> None:
+def _write_product_files(workdir: Path, files: object) -> None:
     if not isinstance(files, dict) or not files or len(files) > MAX_FILES:
         raise ValueError("The product source bundle must contain 1 to 100 files.")
     total = 0
@@ -778,7 +778,7 @@ async def _execute_job_as_current_user(job: dict) -> dict:
     with tempfile.TemporaryDirectory(prefix="product-check-", dir="/tmp") as temporary:
         workdir = Path(temporary)
         workdir.chmod(0o700)
-        _write_product_files(workdir, job.get("files"), os.getuid(), os.getgid())
+        _write_product_files(workdir, job.get("files"))
         powershell_script_path = None
         if job.get("action") == "powershell_run":
             script = job.get("script")
