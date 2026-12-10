@@ -230,35 +230,32 @@ def _build_explicit_local_powershell_file_script(request: dict) -> str:
     return "\n".join(lines) + "\n"
 
 
-def _select_local_powershell_workspace_product(
-    products: list[WorkspaceProduct],
-    agent_id: str,
-    preferred_name: str | None = None,
-) -> WorkspaceProduct | None:
-    """Select an agent-owned, task-specific product without falling back to unrelated projects."""
-    if preferred_name:
-        matches = [
-            product for product in products
-            if product.created_by_agent_id == agent_id
-            and product.name.casefold() == preferred_name.casefold()
-        ]
-        return matches[0] if len(matches) == 1 else None
+def _require_agent_product_ownership(
+    product: WorkspaceProduct,
+    agent: Agent,
+) -> WorkspaceProduct:
+    """Prevent an agent from reading or modifying another agent's product warehouse."""
+    if product.created_by_agent_id != agent.id:
+        raise ValueError(
+            "This product belongs to a different or unassigned agent warehouse. "
+            "Agents may only access products in their own warehouse."
+        )
+    return product
 
-    if len(products) == 1:
-        return products[0]
-    agent_owned = [
-        product for product in products
-        if product.created_by_agent_id == agent_id
-    ]
-    if len(agent_owned) == 1:
-        return agent_owned[0]
-    tracked = [
-        product for product in products
-        if product.git_remote_repository
-    ]
-    if len(tracked) == 1:
-        return tracked[0]
-    return None
+
+def _unique_local_powershell_product_name(
+    products: list[WorkspaceProduct],
+    preferred_name: str,
+) -> str:
+    """Choose a non-conflicting product name inside one agent's warehouse."""
+    existing_names = {str(product.name or "").casefold() for product in products}
+    if preferred_name.casefold() not in existing_names:
+        return preferred_name
+
+    suffix = 2
+    while f"{preferred_name} ({suffix})".casefold() in existing_names:
+        suffix += 1
+    return f"{preferred_name} ({suffix})"
 
 
 def _explicit_workspace_product_list_call(
@@ -1277,11 +1274,13 @@ class AgentOrchestrator:
                         "function": {
                             "name": "create_or_update_workspace_product",
                             "description": (
-                                "Create or revise a durable project in the internal product workspace. "
+                                "Create or revise a durable project in this agent's private product warehouse. "
                                 "Use this to build websites, web pages, mobile apps, games, dashboards, APIs, scripts, "
                                 "product prototypes, source code, documentation and project files without requiring GitHub or an external account. "
-                                "Provide complete file contents as a path-to-text object. On revision, provide only changed "
-                                "files and optionally delete_paths; files are merged unless replace_all is true. "
+                                "Each agent has a separate warehouse: never list, read, or revise another agent's products. "
+                                "Omit product_id to create a new product. Supply product_id only when the user explicitly asks to revise "
+                                "an existing product in this agent's own warehouse. Provide complete file contents as a path-to-text object. "
+                                "On revision, provide only changed files and optionally delete_paths; files are merged unless replace_all is true. "
                                 "Use only when the current query asks you to create or modify a product/project."
                             ),
                             "parameters": {
@@ -1317,7 +1316,7 @@ class AgentOrchestrator:
                         "type": "function",
                         "function": {
                             "name": "list_workspace_products",
-                            "description": "List products created by any agent in this ecosystem, including IDs, descriptions, file paths, and tracked GitHub repository/branch information. Use tracked upstream details to identify which local product, if any, corresponds to an explicitly named remote repository.",
+                            "description": "List products in this agent's own private product warehouse only, including IDs, descriptions, file paths, and tracked GitHub repository/branch information. Products created by other agents are not visible to this tool.",
                             "parameters": {
                                 "type": "object",
                                 "properties": {"limit": {"type": "integer", "minimum": 1, "maximum": 20, "default": 10}},
@@ -1329,7 +1328,7 @@ class AgentOrchestrator:
                         "type": "function",
                         "function": {
                             "name": "read_workspace_product_file",
-                            "description": "Read a text file from an existing workspace product so you can inspect and revise the project without external setup.",
+                            "description": "Read a text file only from a product in this agent's own private product warehouse. Products created by other agents cannot be read.",
                             "parameters": {
                                 "type": "object",
                                 "properties": {
@@ -2504,34 +2503,29 @@ class AgentOrchestrator:
                     and explicit_local_powershell_file_task is not None
                 ):
                     task_details = explicit_local_powershell_file_task
-                    products = list((await session.scalars(
-                        select(WorkspaceProduct).order_by(WorkspaceProduct.updated_at.desc())
+                    agent_products = list((await session.scalars(
+                        select(WorkspaceProduct)
+                        .where(WorkspaceProduct.created_by_agent_id == agent.id)
+                        .order_by(WorkspaceProduct.updated_at.desc())
                     )).all())
                     preferred_product_name = str(task_details["folder_name"])
-                    preferred_products = [
-                        item for item in products
-                        if item.created_by_agent_id == agent.id
-                        and item.name.casefold() == preferred_product_name.casefold()
-                    ]
-                    product = _select_local_powershell_workspace_product(
-                        products,
-                        agent.id,
-                        preferred_name=preferred_product_name,
+                    product_name = _unique_local_powershell_product_name(
+                        agent_products,
+                        preferred_product_name,
                     )
-                    if not preferred_products:
-                        # Create a clean, task-specific product. Never mount an unrelated
-                        # tracked repository or its existing files for this local-only task.
+                    # Every run receives a fresh product in this agent's warehouse.
+                    # Never mount or overwrite a product owned by this or another agent.
+                    product = None
+                    if settings.sandbox_enabled:
                         product = WorkspaceProduct(
-                            name=preferred_product_name,
+                            name=product_name,
                             description=(
-                                "Dedicated isolated workspace for the requested "
-                                "local PowerShell automation task."
+                                "Dedicated isolated workspace for this PowerShell automation run."
                             ),
                             files={
                                 "README.md": (
-                                    f"# {preferred_product_name}\n\n"
-                                    "Dedicated isolated workspace for the requested "
-                                    "PowerShell automation test.\n"
+                                    f"# {product_name}\n\n"
+                                    "Dedicated isolated workspace for a local PowerShell automation run.\n"
                                 )
                             },
                             created_by_agent_id=agent.id,
@@ -2547,23 +2541,6 @@ class AgentOrchestrator:
                         message = (
                             "The isolated PowerShell sandbox is disabled. No script was run "
                             "and no workspace files were changed."
-                        )
-                    elif product is None:
-                        status = "blocked"
-                        names = sorted({item.name for item in products})
-                        message = (
-                            (
-                                f"Multiple workspace products owned by this agent are named "
-                                f"'{preferred_product_name}'. No files were changed. "
-                                "Keep one task-specific product or rename the duplicates."
-                            )
-                            if len(preferred_products) > 1
-                            else (
-                                "I could not safely select a workspace product because the available "
-                                "projects are ambiguous. No files were changed. Candidates: "
-                                + ", ".join(names[:12])
-                                + ". Specify the exact product name and retry."
-                            )
                         )
                     else:
                         product_files = validate_product_files(product.files or {})
@@ -2976,6 +2953,7 @@ class AgentOrchestrator:
                                                 product = await session.get(WorkspaceProduct, product_id)
                                                 if product is None:
                                                     raise ValueError("Workspace product was not found.")
+                                                _require_agent_product_ownership(product, agent)
 
                                             repository = str(arguments.get("repository") or "").strip()
                                             branch = str(arguments.get("branch") or "").strip()
@@ -3470,6 +3448,7 @@ class AgentOrchestrator:
                                             product = await session.get(WorkspaceProduct, product_id)
                                             if product is None:
                                                 raise ValueError("Workspace product was not found.")
+                                            _require_agent_product_ownership(product, agent)
 
                                             task_for_git = "\n".join(
                                                 part for part in (
@@ -3708,6 +3687,7 @@ class AgentOrchestrator:
                                                 product = await session.get(WorkspaceProduct, product_id)
                                                 if product is None:
                                                     raise ValueError("Workspace product was not found.")
+                                                _require_agent_product_ownership(product, agent)
                                                 product_files = validate_product_files(product.files or {})
                                                 try:
                                                     publish_result = await publish_workspace_product(
@@ -4345,6 +4325,7 @@ class AgentOrchestrator:
                                             safe_limit = max(1, min(requested_limit, 20))
                                             products = list((await session.scalars(
                                                 select(WorkspaceProduct)
+                                                .where(WorkspaceProduct.created_by_agent_id == agent.id)
                                                 .order_by(WorkspaceProduct.updated_at.desc())
                                                 .limit(safe_limit)
                                             )).all())
@@ -4437,6 +4418,7 @@ class AgentOrchestrator:
                                                 product = await session.get(WorkspaceProduct, product_id)
                                                 if product is None:
                                                     raise ValueError("Workspace product was not found.")
+                                                _require_agent_product_ownership(product, agent)
                                                 if not isinstance(script, str) or not script.strip():
                                                     raise ValueError("Provide a non-empty PowerShell script.")
                                                 if len(script.encode("utf-8")) > 32_000:
@@ -4533,6 +4515,7 @@ class AgentOrchestrator:
                                                 product = await session.get(WorkspaceProduct, product_id)
                                                 if product is None:
                                                     raise ValueError("Workspace product was not found.")
+                                                _require_agent_product_ownership(product, agent)
                                                 product_files = validate_product_files(product.files or {})
                                                 try:
                                                     check_result = await run_product_sandbox(
@@ -4588,6 +4571,7 @@ class AgentOrchestrator:
                                             product = await session.get(WorkspaceProduct, product_id)
                                             if product is None:
                                                 raise ValueError("Workspace product was not found.")
+                                            _require_agent_product_ownership(product, agent)
                                             product_files = validate_product_files(product.files or {})
                                             if file_path not in product_files:
                                                 raise ValueError(f"Product file '{file_path}' was not found.")
@@ -4658,6 +4642,7 @@ class AgentOrchestrator:
                                                     product = await session.get(WorkspaceProduct, product_id)
                                                     if product is None:
                                                         raise ValueError("The product_id to revise was not found.")
+                                                    _require_agent_product_ownership(product, agent)
                                                 current_files = (
                                                     {} if replace_all or product is None
                                                     else validate_product_files(product.files or {})

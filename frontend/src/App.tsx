@@ -3385,6 +3385,27 @@ function ProductsPage ({
   const [downloadingProduct, setDownloadingProduct] = useState('')
   const [savingGitPolicy, setSavingGitPolicy] = useState('')
   const [error, setError] = useState('')
+  const productWarehouses = useMemo(() => {
+    const grouped = new Map<string, {
+      id: string
+      name: string
+      products: WorkspaceProductSummary[]
+    }>()
+    for (const product of products) {
+      const id = product.created_by_agent_id || 'unassigned:' + product.created_by_agent_name
+      const name = product.created_by_agent_id
+        ? product.created_by_agent_name || 'Unnamed agent'
+        : 'Unassigned / legacy products'
+      const warehouse = grouped.get(id) ?? { id, name, products: [] }
+      warehouse.products.push(product)
+      grouped.set(id, warehouse)
+    }
+    return [...grouped.values()].sort((left, right) => {
+      if (left.id.startsWith('unassigned:')) return 1
+      if (right.id.startsWith('unassigned:')) return -1
+      return left.name.localeCompare(right.name)
+    })
+  }, [products])
   const previewDocument = useMemo(
     () => selectedProduct ? buildSandboxedProductPreview(selectedProduct) : '',
     [selectedProduct]
@@ -3470,74 +3491,89 @@ function ProductsPage ({
       <section className='panel products-summary'>
         <div className='products-summary-stat'><strong>{products.length}</strong><span>saved products</span></div>
         <div className='products-summary-stat'><strong>{products.reduce((total, product) => total + product.file_count, 0)}</strong><span>project files</span></div>
-        <div className='products-summary-stat'><strong>{new Set(products.map(product => product.created_by_agent_name)).size}</strong><span>contributing agents</span></div>
+        <div className='products-summary-stat'><strong>{productWarehouses.filter(warehouse => !warehouse.id.startsWith('unassigned:')).length}</strong><span>agent warehouses</span></div>
       </section>
       {error && <div className='inline-error'>{error}</div>}
-      <section className='products-grid'>
-        {products.length ? products.map(product => (
-          <article className='panel product-card' key={product.id}>
-            <div className='product-card-heading'>
-              <div className='product-card-icon'><Package size={18} /></div>
-              <div><strong>{product.name}</strong><small>{product.created_by_agent_name} · {product.file_count} files</small></div>
+      {productWarehouses.length ? productWarehouses.map(warehouse => (
+        <section className='product-warehouse' key={warehouse.id}>
+          <div className='product-warehouse-heading'>
+            <div>
+              <div className='eyebrow'>PRIVATE AGENT WAREHOUSE</div>
+              <h2>{warehouse.name}</h2>
+              <p>Products created by this agent are stored separately from every other agent.</p>
             </div>
-            <p>{product.description || 'Agent-created product source bundle.'}</p>
-            <div className='product-file-list'>
-              {product.file_paths.slice(0, 5).map(path => <span key={path}><FileCode size={12} /> {path}</span>)}
-              {product.file_count > 5 && <small>and {product.file_count - 5} more files</small>}
+            <div className='product-warehouse-count'>
+              <strong>{warehouse.products.length}</strong>
+              <span>{warehouse.products.length === 1 ? 'product' : 'products'}</span>
             </div>
-            {product.git_remote_repository && (
-              <div className='product-git-automation'>
-                <div className='product-git-remote'>
-                  <GitBranch size={13} />
-                  <span>{product.git_remote_repository} · {product.git_remote_branch || 'untracked branch'}</span>
+          </div>
+          <section className='products-grid'>
+            {warehouse.products.map(product => (
+              <article className='panel product-card' key={product.id}>
+                <div className='product-card-heading'>
+                  <div className='product-card-icon'><Package size={18} /></div>
+                  <div><strong>{product.name}</strong><small>{product.created_by_agent_name} · {product.file_count} files</small></div>
                 </div>
-                <label>
-                  <input
-                    type='checkbox'
-                    checked={product.git_auto_push_enabled}
-                    disabled={savingGitPolicy === product.id}
-                    onChange={event => void updateGitAutomation(product, {
-                      git_auto_push_enabled: event.target.checked,
-                      git_auto_draft_pr_enabled: event.target.checked && product.git_auto_draft_pr_enabled
-                    })}
-                  />
-                  <span>Automatically publish feature branches</span>
-                </label>
-                <label className={!product.git_auto_push_enabled ? 'product-git-disabled' : ''}>
-                  <input
-                    type='checkbox'
-                    checked={product.git_auto_draft_pr_enabled}
-                    disabled={!product.git_auto_push_enabled || savingGitPolicy === product.id}
-                    onChange={event => void updateGitAutomation(product, {
-                      git_auto_push_enabled: product.git_auto_push_enabled,
-                      git_auto_draft_pr_enabled: event.target.checked
-                    })}
-                  />
-                  <span>Open draft PRs after publishing</span>
-                </label>
-                <small>
-                  Scope: this linked repository and ai-ecosystem/* branches only. Default-branch writes, force-pushes, reviews, merges and releases remain separately authorised.
-                </small>
-                {savingGitPolicy === product.id && <small>Saving permissions…</small>}
-              </div>
-            )}
-            <div className='product-card-meta'>
-              <span>Updated {new Date(product.updated_at).toLocaleString()}</span>
-              <span>{product.run_id ? 'Linked to workflow run' : 'Workspace product'}</span>
-            </div>
-            <div className='product-card-actions'>
-              <button type='button' className='button button-secondary button-small' disabled={loadingProduct === product.id} onClick={() => void openProduct(product)}>
-                {loadingProduct === product.id ? <LoaderCircle size={14} className='spin' /> : <FileCode size={14} />} View source
-              </button>
-              <button type='button' className='button button-primary button-small' disabled={downloadingProduct === product.id} onClick={() => void download(product)}>
-                {downloadingProduct === product.id ? <LoaderCircle size={14} className='spin' /> : <Download size={14} />} Download ZIP
-              </button>
-            </div>
-          </article>
-        )) : (
-          <Empty icon={<Package size={23} />} title='No agent-created products yet' detail='When an existing query asks an agent to build or revise a website, app, script or other product, the agent can save the source files here and continue the work in later queries.' />
-        )}
-      </section>
+                <p>{product.description || 'Agent-created product source bundle.'}</p>
+                <div className='product-file-list'>
+                  {product.file_paths.slice(0, 5).map(path => <span key={path}><FileCode size={12} /> {path}</span>)}
+                  {product.file_count > 5 && <small>and {product.file_count - 5} more files</small>}
+                </div>
+                {product.git_remote_repository && (
+                  <div className='product-git-automation'>
+                    <div className='product-git-remote'>
+                      <GitBranch size={13} />
+                      <span>{product.git_remote_repository} · {product.git_remote_branch || 'untracked branch'}</span>
+                    </div>
+                    <label>
+                      <input
+                        type='checkbox'
+                        checked={product.git_auto_push_enabled}
+                        disabled={savingGitPolicy === product.id}
+                        onChange={event => void updateGitAutomation(product, {
+                          git_auto_push_enabled: event.target.checked,
+                          git_auto_draft_pr_enabled: event.target.checked && product.git_auto_draft_pr_enabled
+                        })}
+                      />
+                      <span>Automatically publish feature branches</span>
+                    </label>
+                    <label className={!product.git_auto_push_enabled ? 'product-git-disabled' : ''}>
+                      <input
+                        type='checkbox'
+                        checked={product.git_auto_draft_pr_enabled}
+                        disabled={!product.git_auto_push_enabled || savingGitPolicy === product.id}
+                        onChange={event => void updateGitAutomation(product, {
+                          git_auto_push_enabled: product.git_auto_push_enabled,
+                          git_auto_draft_pr_enabled: event.target.checked
+                        })}
+                      />
+                      <span>Open draft PRs after publishing</span>
+                    </label>
+                    <small>
+                      Scope: this linked repository and ai-ecosystem/* branches only. Default-branch writes, force-pushes, reviews, merges and releases remain separately authorised.
+                    </small>
+                    {savingGitPolicy === product.id && <small>Saving permissions…</small>}
+                  </div>
+                )}
+                <div className='product-card-meta'>
+                  <span>Updated {new Date(product.updated_at).toLocaleString()}</span>
+                  <span>{product.run_id ? 'Linked to workflow run' : 'Workspace product'}</span>
+                </div>
+                <div className='product-card-actions'>
+                  <button type='button' className='button button-secondary button-small' disabled={loadingProduct === product.id} onClick={() => void openProduct(product)}>
+                    {loadingProduct === product.id ? <LoaderCircle size={14} className='spin' /> : <FileCode size={14} />} View source
+                  </button>
+                  <button type='button' className='button button-primary button-small' disabled={downloadingProduct === product.id} onClick={() => void download(product)}>
+                    {downloadingProduct === product.id ? <LoaderCircle size={14} className='spin' /> : <Download size={14} />} Download ZIP
+                  </button>
+                </div>
+              </article>
+            ))}
+          </section>
+        </section>
+      )) : (
+        <Empty icon={<Package size={23} />} title='No agent-created products yet' detail='When an existing query asks an agent to build or revise a website, app, script or other product, the agent can save the source files here and continue the work in later queries.' />
+      )}
       {selectedProduct && (
         <section className='panel product-source-panel'>
           <div className='panel-heading'>
