@@ -20,9 +20,7 @@ NEUTRAL_PROMPT = (
 )
 
 
-def upgrade() -> None:
-    connection = op.get_bind()
-
+def clear_legacy_role_data(connection) -> None:
     # Do not migrate or copy these values into config.agent. Erase every
     # specialist-role column value and keep new legacy-column writes blank.
     connection.execute(sa.text("UPDATE agents SET role = ''"))
@@ -54,6 +52,9 @@ def upgrade() -> None:
                 {**updates, "id": agent["id"]},
             )
 
+
+def upgrade() -> None:
+    clear_legacy_role_data(op.get_bind())
 
 def downgrade() -> None:
     # Historical specialist-role data is intentionally unrecoverable.
