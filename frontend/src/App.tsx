@@ -1428,7 +1428,7 @@ function WorkflowPage ({
   const [newAgentEnabled, setNewAgentEnabled] = useState(true)
   const [query, setQuery] = useState('')
   const [name, setName] = useState('')
-  const [role, setRole] = useState('')
+  const [agentDefaultContext, setAgentDefaultContext] = useState('')
   const [description, setDescription] = useState('')
   const [providerType, setProviderType] = useState(
     providers[0]?.provider_type ?? ''
@@ -1909,7 +1909,7 @@ function WorkflowPage ({
     setDuplicatingAgentName(null)
     setNewAgentEnabled(true)
     setName('')
-    setRole('')
+    setAgentDefaultContext('')
     setDescription('')
     setProviderType(
       providers.find(provider => provider.provider_type === 'openai')
@@ -1932,8 +1932,7 @@ function WorkflowPage ({
     setDuplicatingAgentName(null)
     setNewAgentEnabled(agent.enabled)
     setName(agent.name)
-    setRole(agent.role)
-    setDescription(agent.description)
+    setAgentDefaultContext(agent.config?.agent ?? '')    setDescription(agent.description)
     const [prefix, ...parts] = agent.model.split('/')
     setProviderType(prefix)
     setModelId(parts.join('/'))
@@ -1951,8 +1950,7 @@ function WorkflowPage ({
     setDuplicatingAgentName(agent.name)
     setNewAgentEnabled(agent.enabled)
     setName('')
-    setRole(agent.role)
-    setDescription(agent.description)
+    setAgentDefaultContext(agent.config?.agent ?? '')    setDescription(agent.description)
     const [prefix, ...parts] = agent.model.split('/')
     setProviderType(prefix)
     setModelId(parts.join('/'))
@@ -2255,14 +2253,13 @@ function WorkflowPage ({
       const existingAgent = editingId ? agentById.get(editingId) : undefined
       const payload = {
         name: normalizedAgentName,
-        role,
         description,
         query: query.trim(),
         model,
         system_prompt:
           systemPrompt.trim() ||
           [
-            `You are an AI agent whose specialist role is: ${role.trim()}.`,
+            'You are an AI agent responsible for carrying out the task configured in this workflow box.',
             description.trim()
               ? `Your remit: ${description.trim()}`
               : '',
@@ -2273,6 +2270,7 @@ function WorkflowPage ({
         web_research_enabled: webResearchEnabled,
         max_research_searches: maxResearchSearches,
         research_instructions: researchInstructions.trim(),
+        config: { agent: agentDefaultContext.trim() },
         enabled: existingAgent?.enabled ?? newAgentEnabled
       }
       const saved = editingId
