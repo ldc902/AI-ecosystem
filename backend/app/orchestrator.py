@@ -2557,6 +2557,7 @@ class AgentOrchestrator:
 
                                     if (
                                         available_tools
+                                        and not tool_history
                                         and not autonomy_reassessment_used
                                         and tool_turns_used < 8
                                     ):
