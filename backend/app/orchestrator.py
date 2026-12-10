@@ -233,8 +233,17 @@ def _build_explicit_local_powershell_file_script(request: dict) -> str:
 def _select_local_powershell_workspace_product(
     products: list[WorkspaceProduct],
     agent_id: str,
+    preferred_name: str | None = None,
 ) -> WorkspaceProduct | None:
-    """Select a project only when the workspace metadata makes it unambiguous."""
+    """Select an agent-owned, task-specific product without falling back to unrelated projects."""
+    if preferred_name:
+        matches = [
+            product for product in products
+            if product.created_by_agent_id == agent_id
+            and product.name.casefold() == preferred_name.casefold()
+        ]
+        return matches[0] if len(matches) == 1 else None
+
     if len(products) == 1:
         return products[0]
     agent_owned = [
@@ -2498,7 +2507,39 @@ class AgentOrchestrator:
                     products = list((await session.scalars(
                         select(WorkspaceProduct).order_by(WorkspaceProduct.updated_at.desc())
                     )).all())
-                    product = _select_local_powershell_workspace_product(products, agent.id)
+                    preferred_product_name = str(task_details["folder_name"])
+                    preferred_products = [
+                        item for item in products
+                        if item.created_by_agent_id == agent.id
+                        and item.name.casefold() == preferred_product_name.casefold()
+                    ]
+                    product = _select_local_powershell_workspace_product(
+                        products,
+                        agent.id,
+                        preferred_name=preferred_product_name,
+                    )
+                    if not preferred_products:
+                        # Create a clean, task-specific product. Never mount an unrelated
+                        # tracked repository or its existing files for this local-only task.
+                        product = WorkspaceProduct(
+                            name=preferred_product_name,
+                            description=(
+                                "Dedicated isolated workspace for the requested "
+                                "local PowerShell automation task."
+                            ),
+                            files={
+                                "README.md": (
+                                    f"# {preferred_product_name}\n\n"
+                                    "Dedicated isolated workspace for the requested "
+                                    "PowerShell automation test.\n"
+                                )
+                            },
+                            created_by_agent_id=agent.id,
+                            created_by_agent_name=agent.name,
+                            run_id=run.id,
+                        )
+                        session.add(product)
+                        await session.flush()
                     action_recorded = False
 
                     if not settings.sandbox_enabled:
@@ -2511,8 +2552,12 @@ class AgentOrchestrator:
                         status = "blocked"
                         names = sorted({item.name for item in products})
                         message = (
-                            "No saved workspace product exists."
-                            if not products
+                            (
+                                f"Multiple workspace products owned by this agent are named "
+                                f"'{preferred_product_name}'. No files were changed. "
+                                "Keep one task-specific product or rename the duplicates."
+                            )
+                            if len(preferred_products) > 1
                             else (
                                 "I could not safely select a workspace product because the available "
                                 "projects are ambiguous. No files were changed. Candidates: "
