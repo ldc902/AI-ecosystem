@@ -36,6 +36,7 @@ from app.resend_email import (
 from app.github_publish import publish_workspace_product, supports_github_publish
 from app.github_git import (
     autonomous_git_branch_name,
+    check_github_connection,
     clone_github_repository,
     create_github_branch,
     commit_github_file,
@@ -3346,12 +3347,7 @@ class AgentOrchestrator:
                                                 }
                                                 try:
                                                     if operation == "check_connection":
-                                                        tool_result = {
-                                                            "status": "connected",
-                                                            "authenticated": True,
-                                                            "connection": "workspace_github",
-                                                            "message": "The workspace has an active GitHub connection. The backend will provide the saved credential securely to GitHub operations."
-                                                        }
+                                                        tool_result = await check_github_connection(github_token)
                                                     elif operation == "list_repositories":
                                                         tool_result = await list_github_repositories(
                                                             github_token,
