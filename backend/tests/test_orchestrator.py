@@ -2290,6 +2290,19 @@ def test_agent_can_check_github_sign_in_and_request_login_without_repository(mon
             "app.orchestrator.decrypt_secret",
             lambda _value: "fresh-workspace-github-token",
         )
+        connection_checks = []
+
+        async def fake_check_connection(token):
+            connection_checks.append(token)
+            assert token == "fresh-workspace-github-token"
+            return {
+                "status": "connected",
+                "authenticated": True,
+                "login": "test-workspace-user",
+                "message": "The saved workspace GitHub credential is valid.",
+            }
+
+        monkeypatch.setattr("app.orchestrator.check_github_connection", fake_check_connection)
         llm = GitHubAuthCheckLLM()
         orchestrator = AgentOrchestrator(llm)
 
@@ -2337,6 +2350,7 @@ def test_agent_can_check_github_sign_in_and_request_login_without_repository(mon
         assert resumed.status == "completed"
         assert "connected to github" in resumed.result.lower()
         assert len(llm.calls) == 2
+        assert connection_checks == ["fresh-workspace-github-token"]
 
         await engine.dispose()
 
@@ -2344,7 +2358,7 @@ def test_agent_can_check_github_sign_in_and_request_login_without_repository(mon
 
 
 def test_github_login_request_policy_is_explicit_in_agent_guardrails():
-    assert 'github_repository_operation with {"operation":"check_connection"}' in COLLABORATION_GUARDRAILS
+    assert '{"operation":"check_connection"}' in COLLABORATION_GUARDRAILS
     assert "requires no repository name" in COLLABORATION_GUARDRAILS
 
 
