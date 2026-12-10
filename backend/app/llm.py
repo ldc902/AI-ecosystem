@@ -17,6 +17,14 @@ logger = logging.getLogger(__name__)
 MAX_CONTEXT_CHARS = 48_000
 CONTRIBUTION_TRUNCATION_MARKER = "\n...[contribution truncated to fit the shared context budget]"
 
+
+TOOL_EXECUTION_POLICY = """Tool-call discipline:
+- Before answering, determine whether the task requires an operation or live/account data that a tool available in this turn can provide.
+- When a tool can perform the requested operation or verify the requested state, call the smallest appropriate tool set using the supplied schemas before writing the final response. This includes read-only status and connection checks.
+- A textual plan, button label, JSON action description, or claim is not a tool call and must never be presented as an executed action.
+- Use tools only within the original user's task, authorization, and the applicable safety and scope guardrails. If no available tool is relevant, answer directly and state any limitation.
+"""
+
 COLLABORATION_GUARDRAILS = """Git workflow for every agent:
 - You understand Git as a distributed version-control system and know the normal lifecycle: initialise or clone a repository, inspect its state, create and switch branches, fetch and integrate remote changes, compare revisions, stage and review changes, commit, tag, and publish changes when authorised. Distinguish Git (the version-control tool) from GitHub (a hosting and collaboration service).
 - Before acting, verify that the current environment actually contains the target repository, a working directory, and the required Git CLI or a suitable Git/MCP tool. Use only tools that appear in the current tool list and inspect their schemas. Never claim to have cloned, fetched, pulled, staged, committed, pushed, merged, or resolved conflicts unless an execution/tool result confirms it.
@@ -629,7 +637,7 @@ class LLMService:
             prompt, context, web_evidence, web_search_status
         )
         messages = [
-            {"role": "system", "content": _system_content(agent)},
+            {"role": "system", "content": _system_content(agent) + "\n\n" + TOOL_EXECUTION_POLICY},
             {"role": "user", "content": current_user_content},
         ]
         messages.extend(tool_history or [])
@@ -729,7 +737,7 @@ class LLMService:
                             max_chars=2048,
                         )
                         messages = [
-                            {"role": "system", "content": _compact_system_content(agent)},
+                            {"role": "system", "content": _compact_system_content(agent) + "\n\n" + TOOL_EXECUTION_POLICY},
                             {"role": "user", "content": current_user_content},
                         ]
                         messages.extend(_compact_tool_history(tool_history))
