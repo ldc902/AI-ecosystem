@@ -13,7 +13,11 @@ from app.models import (
     Agent, AgentIntegrationAccess, AgentToolAction, Base,
     IntegrationConnection, Provider, RunRecord, ServiceNotification, WorkspaceAsset, WorkspaceProduct,
 )
-from app.orchestrator import AgentOrchestrator
+from app.orchestrator import (
+    AgentOrchestrator,
+    GITHUB_REPOSITORY_URL_PATTERN,
+    _explicit_readme_test_commit_repository,
+)
 from app.schemas import RunCreate, WorkflowConnection
 from app.web_research import WebResearchResult, WebSource
 
@@ -112,6 +116,18 @@ def _create_agents():
 def _database():
     engine = create_async_engine("sqlite+aiosqlite:///:memory:")
     return engine, async_sessionmaker(engine, expire_on_commit=False)
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        'Please create a test commit in the README.md file of the repository "https://github.com/ldc902/ai-business-ecosystem"',
+        'Inspect this public GitHub repository: https://github.com/ldc902/ai-business-ecosystem You should create a "test commit" in the README.md file of that repository.',
+    ],
+)
+def test_explicit_readme_test_commit_accepts_quoted_and_unquoted_repository_urls(query):
+    assert GITHUB_REPOSITORY_URL_PATTERN.search(query) is not None
+    assert _explicit_readme_test_commit_repository(query) == "ldc902/ai-business-ecosystem"
 
 
 def test_workflow_executes_in_arrow_order_and_passes_answer_with_working_context():
@@ -2186,26 +2202,9 @@ def test_explicit_github_commit_waits_for_oauth_before_calling_model(monkeypatch
 
         agent = _create_agents()[0]
         agent.query = (
-            "Inspect this public GitHub repository: "
-            "[https://github.com/ldc902/ai-business-ecosystem]"
-            "(https://github.com/ldc902/ai-business-ecosystem) "
-            "You should create a \"test commit\" in the README.md file of that repository."
+            'Please create a test commit in the README.md file of the repository '
+            '"https://github.com/ldc902/ai-business-ecosystem"'
         )
-        async def fake_inspect(token, repository):
-            assert token is None
-            assert repository == "ldc902/ai-business-ecosystem"
-            return {
-                "repository": repository,
-                "private": False,
-                "archived": False,
-                "default_branch": "main",
-                "html_url": "https://github.com/ldc902/ai-business-ecosystem",
-                "description": "Public example repository",
-                "permissions": {},
-                "size_kb": 42,
-            }
-
-        monkeypatch.setattr("app.orchestrator.inspect_github_repository", fake_inspect)
         llm = StubLLM()
         async with sessions() as session:
             session.add(agent)
