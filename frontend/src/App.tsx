@@ -4012,6 +4012,37 @@ function ProductsPage ({
       </section>
       {error && <div className='inline-error'>{error}</div>}
       {resourceNotice && <div className='repository-resource-notice' role='status'>{resourceNotice}</div>}
+      {visibleResources.length > 0 && (
+        <div className='repository-bulk-toolbar' aria-label='Bulk resource actions'>
+          <div>
+            <strong>{selectedVisibleResources.length} selected</strong>
+            <span> of {visibleResources.length} visible resources</span>
+          </div>
+          <div className='repository-resource-bulk-controls'>
+            <label className='repository-select-all'>
+              <input
+                type='checkbox'
+                checked={allVisibleResourcesSelected}
+                disabled={resourceActionKey !== null}
+                onChange={toggleAllVisibleResources}
+                aria-label='Select or deselect all visible resources'
+              />
+              <span>{allVisibleResourcesSelected ? 'Deselect all' : 'Select all visible'}</span>
+            </label>
+            <button
+              type='button'
+              className='button button-secondary button-small repository-bulk-delete'
+              disabled={!selectedVisibleResources.length || resourceActionKey !== null}
+              onClick={() => void bulkDeleteResources()}
+            >
+              {resourceActionKey === 'bulk-delete'
+                ? <LoaderCircle size={13} className='spin' />
+                : <Trash2 size={13} />}
+              Delete selected ({selectedVisibleResources.length})
+            </button>
+          </div>
+        </div>
+      )}
       {visibleWarehouses.length ? visibleWarehouses.map((warehouse, warehouseIndex) => {
         const resources = warehouse.products.flatMap(product =>
           product.file_paths.map(path => ({ path, product, kind: classifyWorkspaceResource(path) }))
@@ -4085,30 +4116,7 @@ function ProductsPage ({
                   <h3>Repository resources</h3>
                   <p>{resources.length ? 'Select one or more files to delete, or manage an individual resource.' : 'This private repository currently has no resource files.'}</p>
                 </div>
-                <div className='repository-resource-bulk-controls'>
-                  <label className='repository-select-all'>
-                    <input
-                      type='checkbox'
-                      checked={allVisibleResourcesSelected}
-                      disabled={!visibleResources.length || resourceActionKey !== null}
-                      onChange={toggleAllVisibleResources}
-                      aria-label='Select or deselect all visible resources'
-                    />
-                    <span>{allVisibleResourcesSelected ? 'Deselect all' : 'Select all'}</span>
-                  </label>
-                  <span className='repository-resource-total'>{filteredResources.length} of {resources.length} files</span>
-                  <button
-                    type='button'
-                    className='button button-secondary button-small repository-bulk-delete'
-                    disabled={!selectedVisibleResources.length || resourceActionKey !== null}
-                    onClick={() => void bulkDeleteResources()}
-                  >
-                    {resourceActionKey === 'bulk-delete'
-                      ? <LoaderCircle size={13} className='spin' />
-                      : <Trash2 size={13} />}
-                    Delete selected ({selectedVisibleResources.length})
-                  </button>
-                </div>
+                <div className='repository-resource-total'>{filteredResources.length} of {resources.length} files</div>
               </div>
               {filteredResources.length ? (
                 <div className='repository-resource-list'>
