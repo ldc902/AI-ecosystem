@@ -3,10 +3,12 @@ import io
 import zipfile
 
 import pytest
+from fastapi import HTTPException
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app import main
 from app.models import Base, WorkspaceProduct
+from app.schemas import WorkspaceProductFileRename
 
 from app.products import (
     MAX_PRODUCT_FILE_BYTES,
@@ -248,6 +250,149 @@ def test_workspace_product_api_reads_legacy_products_over_the_write_file_limit()
             with zipfile.ZipFile(io.BytesIO(bytes(archive_content))) as archive:
                 assert len(archive.namelist()) == MAX_PRODUCT_FILES + 1
                 assert archive.read("src/module-100.txt").decode() == "module 100"
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+
+def test_workspace_product_file_rename_preserves_content_and_creation_timestamp():
+    async def scenario():
+        engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+        sessions = async_sessionmaker(engine, expire_on_commit=False)
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        async with sessions() as session:
+            product = WorkspaceProduct(
+                id="product-rename-test",
+                name="Rename test",
+                description="Test resource file rename.",
+                files={
+                    "index.html": "<h1>Hello</h1>",
+                    "src/app.js": "console.log('hello');",
+                },
+                created_by_agent_id="agent-test-1",
+                created_by_agent_name="Web builder",
+                run_id=None,
+            )
+            product.file_metadata = {
+                "index.html": {
+                    "created_at": "2025-01-01T00:00:00+00:00",
+                    "updated_at": "2025-02-01T00:00:00+00:00",
+                },
+                "src/app.js": {
+                    "created_at": "2025-01-02T00:00:00+00:00",
+                    "updated_at": "2025-02-02T00:00:00+00:00",
+                },
+            }
+            session.add(product)
+            await session.commit()
+
+            renamed = await main.rename_workspace_product_file(
+                "product-rename-test",
+                WorkspaceProductFileRename(
+                    old_path="index.html",
+                    new_path="pages/home.html",
+                ),
+                session=session,
+            )
+            assert renamed.files == {
+                "pages/home.html": "<h1>Hello</h1>",
+                "src/app.js": "console.log('hello');",
+            }
+            assert "index.html" not in renamed.file_metadata
+            assert renamed.file_metadata["pages/home.html"].created_at.isoformat() == "2025-01-01T00:00:00+00:00"
+            assert renamed.file_metadata["pages/home.html"].updated_at.isoformat() != "2025-02-01T00:00:00+00:00"
+            assert renamed.file_metadata["src/app.js"].created_at.isoformat() == "2025-01-02T00:00:00+00:00"
+
+            with pytest.raises(HTTPException) as conflict:
+                await main.rename_workspace_product_file(
+                    "product-rename-test",
+                    WorkspaceProductFileRename(
+                        old_path="pages/home.html",
+                        new_path="src/app.js",
+                    ),
+                    session=session,
+                )
+            assert conflict.value.status_code == 409
+
+            with pytest.raises(HTTPException) as unsafe:
+                await main.rename_workspace_product_file(
+                    "product-rename-test",
+                    WorkspaceProductFileRename(
+                        old_path="pages/home.html",
+                        new_path="../outside.txt",
+                    ),
+                    session=session,
+                )
+            assert unsafe.value.status_code == 422
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_workspace_product_file_delete_supports_removing_the_last_resource():
+    async def scenario():
+        engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+        sessions = async_sessionmaker(engine, expire_on_commit=False)
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        async with sessions() as session:
+            session.add(
+                WorkspaceProduct(
+                    id="product-delete-test",
+                    name="Delete test",
+                    description="Test resource file deletion.",
+                    files={
+                        "index.html": "<h1>Delete me</h1>",
+                        "src/app.js": "console.log('keep briefly');",
+                    },
+                    created_by_agent_id="agent-test-1",
+                    created_by_agent_name="Web builder",
+                    run_id=None,
+                )
+            )
+            await session.commit()
+
+            remaining = await main.delete_workspace_product_file(
+                "product-delete-test",
+                path="index.html",
+                session=session,
+            )
+            assert remaining.files == {"src/app.js": "console.log('keep briefly');"}
+            assert "index.html" not in remaining.file_metadata
+
+            empty = await main.delete_workspace_product_file(
+                "product-delete-test",
+                path="src/app.js",
+                session=session,
+            )
+            assert empty.files == {}
+            assert empty.file_paths == []
+            assert empty.file_count == 0
+            assert empty.file_metadata == {}
+
+            # An empty project remains readable and can still be downloaded as an empty ZIP.
+            detail = await main.get_workspace_product("product-delete-test", session=session)
+            assert detail.files == {}
+            response = await main.download_workspace_product("product-delete-test", session=session)
+            archive_content = bytearray()
+            async for chunk in response.body_iterator:
+                archive_content.extend(chunk.encode() if isinstance(chunk, str) else chunk)
+            with zipfile.ZipFile(io.BytesIO(bytes(archive_content))) as archive:
+                assert archive.namelist() == []
+
+            with pytest.raises(HTTPException) as missing:
+                await main.delete_workspace_product_file(
+                    "product-delete-test",
+                    path="missing.txt",
+                    session=session,
+                )
+            assert missing.value.status_code == 404
 
         await engine.dispose()
 

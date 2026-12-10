@@ -327,6 +327,16 @@ export const api = {
   },
   products: () => request<WorkspaceProductSummary[]>("/products?limit=100"),
   product: (id: string) => request<WorkspaceProductDetail>("/products/" + encodeURIComponent(id)),
+  renameProductFile: (id: string, body: { old_path: string; new_path: string }) =>
+    request<WorkspaceProductDetail>(
+      "/products/" + encodeURIComponent(id) + "/files/rename",
+      { method: "PATCH", body: JSON.stringify(body) }
+    ),
+  deleteProductFile: (id: string, path: string) =>
+    request<WorkspaceProductDetail>(
+      "/products/" + encodeURIComponent(id) + "/files?path=" + encodeURIComponent(path),
+      { method: "DELETE" }
+    ),
   updateProductGitAutomation: (id: string, body: {
     git_auto_push_enabled: boolean;
     git_auto_draft_pr_enabled: boolean;

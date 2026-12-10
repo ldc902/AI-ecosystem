@@ -53,7 +53,8 @@ import {
   Image as ImageIcon,
   Film,
   FileAudio,
-  Search
+  Search,
+  Pencil
 } from 'lucide-react'
 import {
   api,
@@ -3640,6 +3641,8 @@ function ProductsPage ({
   const [resourceSearch, setResourceSearch] = useState('')
   const [selectedWarehouseId, setSelectedWarehouseId] = useState('all')
   const [expandedWarehouseIds, setExpandedWarehouseIds] = useState<Set<string>>(() => new Set())
+  const [resourceActionKey, setResourceActionKey] = useState<string | null>(null)
+  const [resourceNotice, setResourceNotice] = useState('')
   const [error, setError] = useState('')
 
   const toggleWarehouse = (warehouseId: string) => {
@@ -3692,9 +3695,9 @@ function ProductsPage ({
     product.file_paths.forEach(path => { counts[classifyWorkspaceResource(path)] += 1 })
     return counts
   }, { images: 0, videos: 0, audio: 0, documents: 0, other: 0 })
-  // Only repositories with at least one saved file resource belong in this view.
+  // Keep repositories visible after their final resource file is deleted.
   const resourceWarehouses = productWarehouses.filter(warehouse =>
-    warehouse.products.some(product => product.file_paths.length > 0)
+    warehouse.products.length > 0
   )
   const normalizedResourceSearch = resourceSearch.trim().toLowerCase()
   const resourceMatches = (warehouseName: string, product: WorkspaceProductSummary, path: string) => {
@@ -3735,6 +3738,57 @@ function ProductsPage ({
       setError(issue instanceof Error ? issue.message : 'Could not open this resource.')
     } finally {
       setLoadingProduct('')
+    }
+  }
+
+  const renameResource = async (product: WorkspaceProductSummary, oldPath: string) => {
+    const requestedPath = window.prompt('Enter the new relative file path:', oldPath)
+    if (requestedPath === null || requestedPath.trim() === oldPath) return
+
+    const actionKey = product.id + ':' + oldPath
+    setResourceActionKey(actionKey)
+    setError('')
+    setResourceNotice('')
+    try {
+      const updatedProduct = await api.renameProductFile(product.id, {
+        old_path: oldPath,
+        new_path: requestedPath
+      })
+      if (selectedProduct?.id === product.id) {
+        setSelectedProduct(updatedProduct)
+        setSelectedFilePath(current => current === oldPath ? requestedPath.trim() : current)
+      }
+      await onRefresh()
+      setResourceNotice('Renamed ' + oldPath + ' to ' + requestedPath.trim() + '.')
+    } catch (issue) {
+      setError(issue instanceof Error ? issue.message : 'Could not rename this resource.')
+    } finally {
+      setResourceActionKey(null)
+    }
+  }
+
+  const deleteResource = async (product: WorkspaceProductSummary, path: string) => {
+    const approved = window.confirm(
+      'Permanently delete "' + path + '" from ' + product.name + '? This cannot be undone.'
+    )
+    if (!approved) return
+
+    const actionKey = product.id + ':' + path
+    setResourceActionKey(actionKey)
+    setError('')
+    setResourceNotice('')
+    try {
+      const updatedProduct = await api.deleteProductFile(product.id, path)
+      if (selectedProduct?.id === product.id) {
+        setSelectedProduct(updatedProduct)
+        setSelectedFilePath(current => current === path ? '' : current)
+      }
+      await onRefresh()
+      setResourceNotice('Deleted ' + path + '.')
+    } catch (issue) {
+      setError(issue instanceof Error ? issue.message : 'Could not delete this resource.')
+    } finally {
+      setResourceActionKey(null)
     }
   }
 
@@ -3871,6 +3925,7 @@ function ProductsPage ({
         </div>
       </section>
       {error && <div className='inline-error'>{error}</div>}
+      {resourceNotice && <div className='repository-resource-notice' role='status'>{resourceNotice}</div>}
       {visibleWarehouses.length ? visibleWarehouses.map((warehouse, warehouseIndex) => {
         const resources = warehouse.products.flatMap(product =>
           product.file_paths.map(path => ({ path, product, kind: classifyWorkspaceResource(path) }))
@@ -3942,7 +3997,7 @@ function ProductsPage ({
                 <div>
                   <div className='eyebrow'>RESOURCE FILES</div>
                   <h3>Repository resources</h3>
-                  <p>{resources.length ? 'Each file has a detected type. Use the workspace filters above to find a specific resource.' : 'This private repository is ready for its first source project.'}</p>
+                  <p>{resources.length ? 'Each file has a detected type. Use the workspace filters above to find a specific resource.' : 'This private repository currently has no resource files.'}</p>
                 </div>
                 <div className='repository-resource-total'>{filteredResources.length} of {resources.length} files</div>
               </div>
@@ -3963,15 +4018,39 @@ function ProductsPage ({
                       <span className={'repository-kind-badge kind-' + resource.kind}>
                         {RESOURCE_KIND_LABELS[resource.kind]}
                       </span>
-                      <button
-                        type='button'
-                        className='button button-secondary button-small repository-open-resource'
-                        disabled={loadingProduct === resource.product.id}
-                        onClick={() => void openProduct(resource.product, resource.path)}
-                      >
-                        {loadingProduct === resource.product.id ? <LoaderCircle size={13} className='spin' /> : <ChevronRight size={13} />}
-                        Open
-                      </button>
+                      <div className='repository-resource-actions'>
+                        <button
+                          type='button'
+                          className='button button-secondary button-small'
+                          disabled={resourceActionKey !== null}
+                          onClick={() => void renameResource(resource.product, resource.path)}
+                          title={'Rename ' + resource.path}
+                        >
+                          {resourceActionKey === resource.product.id + ':' + resource.path
+                            ? <LoaderCircle size={13} className='spin' />
+                            : <Pencil size={13} />}
+                          Rename
+                        </button>
+                        <button
+                          type='button'
+                          className='button button-secondary button-small repository-delete-resource'
+                          disabled={resourceActionKey !== null}
+                          onClick={() => void deleteResource(resource.product, resource.path)}
+                          title={'Delete ' + resource.path}
+                        >
+                          <Trash2 size={13} />
+                          Delete
+                        </button>
+                        <button
+                          type='button'
+                          className='button button-secondary button-small repository-open-resource'
+                          disabled={loadingProduct === resource.product.id || resourceActionKey !== null}
+                          onClick={() => void openProduct(resource.product, resource.path)}
+                        >
+                          {loadingProduct === resource.product.id ? <LoaderCircle size={13} className='spin' /> : <ChevronRight size={13} />}
+                          Open
+                        </button>
+                      </div>
                     </div>
                   ))}
                 </div>
@@ -3979,7 +4058,11 @@ function ProductsPage ({
                 <div className='repository-no-resources'>
                   <Package size={18} />
                   <strong>{resources.length ? 'No matching resources' : 'No resources yet'}</strong>
-                  <span>{resources.length ? 'Adjust the workspace search, owner or type filter above to see more files.' : 'When this agent creates a source project, its files will appear here with a detected resource type.'}</span>
+                  <span>{resources.length
+                    ? 'Adjust the workspace search, owner or type filter above to see more files.'
+                    : warehouse.products.length
+                      ? 'This repository has source projects, but no resource files remain.'
+                      : 'When this agent creates a source project, its files will appear here with a detected resource type.'}</span>
                 </div>
               )}
             </section>

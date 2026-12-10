@@ -638,6 +638,19 @@ class WorkspaceProductGitAutomationUpdate(BaseModel):
         return self
 
 
+class WorkspaceProductFileRename(BaseModel):
+    old_path: str = Field(min_length=1, max_length=240)
+    new_path: str = Field(min_length=1, max_length=240)
+
+    @field_validator("old_path", "new_path")
+    @classmethod
+    def trim_file_path(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("File paths cannot be blank.")
+        return cleaned
+
+
 class WorkspaceProductDetailOut(WorkspaceProductSummaryOut):
     files: dict[str, str]
 

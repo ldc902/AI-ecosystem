@@ -15,6 +15,7 @@ def validate_product_files(
     files: Any,
     *,
     enforce_file_count_limit: bool = True,
+    allow_empty: bool = False,
 ) -> dict[str, str]:
     """Validate a product tree.
 
@@ -24,7 +25,7 @@ def validate_product_files(
     """
     if not isinstance(files, dict):
         raise ValueError("Product files must be a JSON object mapping relative paths to text content.")
-    if not files:
+    if not files and not allow_empty:
         raise ValueError("A product must contain at least one file.")
     if enforce_file_count_limit and len(files) > MAX_PRODUCT_FILES:
         raise ValueError(f"A product can contain at most {MAX_PRODUCT_FILES} files.")
@@ -100,11 +101,13 @@ def build_product_archive(
     files: dict[str, str],
     *,
     enforce_file_count_limit: bool = True,
+    allow_empty: bool = False,
 ) -> bytes:
     """Build an in-memory ZIP after applying product path and size validation."""
     safe_files = validate_product_files(
         files,
         enforce_file_count_limit=enforce_file_count_limit,
+        allow_empty=allow_empty,
     )
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_DEFLATED) as archive:
