@@ -2488,16 +2488,6 @@ function WorkflowPage ({
               </small>
             </div>
             <div>
-              <label className='field-label'>Specialist role</label>
-              <input
-                required
-                minLength={2}
-                value={role}
-                onChange={event => setRole(event.target.value)}
-                placeholder='Financial analysis'
-              />
-            </div>
-            <div>
               <label className='field-label'>Provider</label>
               <select
                 required
@@ -2530,6 +2520,19 @@ function WorkflowPage ({
                 onChange={event => setDescription(event.target.value)}
                 placeholder='What this agent is responsible for'
               />
+            </div>
+            <div className='span-two'>
+              <label className='field-label'>Default agent context (<code>config.agent</code>)</label>
+              <textarea
+                rows={4}
+                maxLength={12000}
+                value={agentDefaultContext}
+                onChange={event => setAgentDefaultContext(event.target.value)}
+                placeholder='Standing context, assumptions, preferences, and instructions this agent should carry into every run.'
+              />
+              <small>
+                Persistent context included in this agent’s model context on every run, including research planning and tool-enabled work.
+              </small>
             </div>
             <div className='span-two'>
               <label className='field-label'>Query</label>
@@ -2933,7 +2936,7 @@ function WorkflowPage ({
                       <Bot size={19} />
                       <div>
                         <strong>{agent.name}</strong>
-                        <span>{agent.role}</span>
+                        <span>{agent.config?.agent ? 'Default context configured' : 'Agent box'}</span>
                       </div>
                       <div className='workflow-node-actions'>
                         <button
@@ -3077,7 +3080,7 @@ function WorkflowPage ({
                     </span>
                     <div>
                       <strong>{agent.name}</strong>
-                      <small>{agent.role}</small>
+                      <small>{agent.description || 'Agent box'}</small>
                     </div>
                   </div>
                   <div className='workflow-library-actions'>
@@ -3684,7 +3687,7 @@ function ProductsPage ({
       grouped.set(agent.id, {
         id: agent.id,
         name: agent.name || 'Unnamed agent',
-        role: agent.role || 'Agent',
+        role: agent.description || 'Agent',
         products: []
       })
     }
