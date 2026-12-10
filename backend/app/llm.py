@@ -654,6 +654,18 @@ class LLMService:
                     "tools": current_tools,
                     "tool_choice": "auto",
                 })
+                # Qwen3 defaults to an extended thinking trace in Ollama. For
+                # tool-enabled turns, that trace can consume the small model's
+                # output budget before it emits a structured call. Ollama's
+                # top-level think=false setting is validated for Qwen3 and
+                # keeps the model focused on returning executable tool calls.
+                ollama_model_name = agent.model.split("/", 1)[-1].lower()
+                if (
+                    provider.provider_type.lower() == "ollama"
+                    and ollama_model_name.startswith("qwen3")
+                ):
+                    completion_kwargs["think"] = False
+
                 # LiteLLM's Ollama adapter rejects parallel_tool_calls rather
                 # than ignoring it. Tool execution is sequential in the
                 # orchestrator, so omit this OpenAI-specific option for Ollama.
