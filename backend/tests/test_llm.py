@@ -961,6 +961,7 @@ def test_ollama_tool_completion_omits_unsupported_parallel_tool_calls(monkeypatc
     assert captured["model"] == "ollama/qwen3:1.7b"
     assert captured["tools"] == tools
     assert captured["tool_choice"] == "auto"
+    assert captured["think"] is False
     assert captured["timeout"] == 317
     assert "parallel_tool_calls" not in captured
 
