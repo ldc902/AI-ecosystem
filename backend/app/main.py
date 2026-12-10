@@ -23,7 +23,8 @@ from app.config import settings
 from app.database import SessionLocal, engine, get_session
 from app.models import (
     Agent, AgentExecution, AgentIntegrationAccess, AgentToolAction, Base, IntegrationConnection,
-    Provider, RunRecord, ServiceNotification, WorkflowDiagram, WorkspaceAsset, WorkspaceProduct,
+    Provider, RunRecord, ServiceNotification, WorkflowDiagram, WorkspaceAgentConfiguration,
+    WorkspaceAsset, WorkspaceProduct,
 )
 from app.orchestrator import AgentOrchestrator
 from app.schemas import (
@@ -47,6 +48,8 @@ from app.schemas import (
     RunOut,
     WorkflowDiagramOut,
     WorkflowDiagramUpdate,
+    WorkspaceAgentConfigurationOut,
+    WorkspaceAgentConfigurationUpdate,
     WorkspaceProductBulkFileDelete,
     WorkspaceProductBulkFileDeleteOut,
     WorkspaceProductDetailOut,
@@ -477,6 +480,44 @@ async def capabilities():
         "web_search_configured": bool(settings.tavily_api_key),
         "web_search_provider": "Tavily",
     }
+
+
+@app.get(
+    "/api/v1/agent-configuration",
+    response_model=WorkspaceAgentConfigurationOut,
+)
+async def get_agent_configuration(
+    session: AsyncSession = Depends(get_session),
+):
+    configuration = await session.get(WorkspaceAgentConfiguration, "workspace")
+    if configuration is None:
+        configuration = WorkspaceAgentConfiguration(
+            id="workspace",
+            common_context="",
+        )
+        session.add(configuration)
+        await session.commit()
+        await session.refresh(configuration)
+    return configuration
+
+
+@app.put(
+    "/api/v1/agent-configuration",
+    response_model=WorkspaceAgentConfigurationOut,
+)
+async def update_agent_configuration(
+    payload: WorkspaceAgentConfigurationUpdate,
+    session: AsyncSession = Depends(get_session),
+):
+    configuration = await session.get(WorkspaceAgentConfiguration, "workspace")
+    if configuration is None:
+        configuration = WorkspaceAgentConfiguration(id="workspace")
+        session.add(configuration)
+    configuration.common_context = payload.common_context
+    configuration.updated_at = datetime.now(timezone.utc)
+    await session.commit()
+    await session.refresh(configuration)
+    return configuration
 
 
 @app.get("/api/v1/providers", response_model=list[ProviderOut])
