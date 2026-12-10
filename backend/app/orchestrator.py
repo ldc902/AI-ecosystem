@@ -466,6 +466,7 @@ class AgentOrchestrator:
         session: AsyncSession,
         request: RunCreate,
         resume_run_id: str | None = None,
+        queued_run_id: str | None = None,
     ) -> RunRecord:
         if not request.agent_ids:
             raise ValueError("Add at least one agent box to the workflow.")
@@ -606,13 +607,22 @@ class AgentOrchestrator:
                 enabled=row.enabled,
             )
 
-        if resume_run_id:
-            run = await session.get(RunRecord, resume_run_id)
+        if resume_run_id or queued_run_id:
+            existing_run_id = resume_run_id or queued_run_id
+            run = await session.get(RunRecord, existing_run_id)
             if run is None:
-                raise ValueError("The paused workflow run no longer exists.")
+                raise ValueError(
+                    "The paused workflow run no longer exists."
+                    if resume_run_id
+                    else "The queued workflow run no longer exists."
+                )
             execution_state = dict(run.execution_state or {})
             if not isinstance(execution_state.get("request"), dict):
-                raise ValueError("The paused workflow is missing its saved execution checkpoint.")
+                raise ValueError(
+                    "The paused workflow is missing its saved execution checkpoint."
+                    if resume_run_id
+                    else "The queued workflow is missing its saved execution request."
+                )
             run.status = "running"
             run.result = None
             run.completed_at = None
