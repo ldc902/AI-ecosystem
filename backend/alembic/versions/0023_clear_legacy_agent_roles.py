@@ -45,7 +45,7 @@ def upgrade() -> None:
         if system_prompt.startswith(LEGACY_PROMPT_PREFIX):
             lines = system_prompt.splitlines()
             lines[0] = NEUTRAL_PROMPT
-            updates["system_prompt"] = "\\n".join(lines)
+            updates["system_prompt"] = "\n".join(lines)
 
         if updates:
             assignments = ", ".join(f"{key} = :{key}" for key in updates)
