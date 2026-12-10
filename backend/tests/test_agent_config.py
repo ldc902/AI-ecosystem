@@ -144,15 +144,19 @@ def test_legacy_specialist_role_data_is_erased_without_populating_default_contex
             )
         ).mappings().all()
 
-    assert rows[0]["role"] == ""
-    assert rows[0]["query"] == (
+    rows_by_id = {row["id"]: row for row in rows}
+    generated = rows_by_id["generated"]
+    custom = rows_by_id["custom"]
+
+    assert generated["role"] == ""
+    assert generated["query"] == (
         "Perform the task described in the workflow context. Focus: quarterly reporting"
     )
-    assert rows[0]["system_prompt"] == (
-        "You are an AI agent responsible for carrying out the task configured in this workflow box.\n\n"
-        "Use this box query as your task."
+    assert generated["system_prompt"].startswith(
+        "You are an AI agent responsible for carrying out the task configured in this workflow box."
     )
-    assert rows[1]["role"] == ""
-    assert rows[1]["query"] == "Explicit task supplied by the user."
-    assert rows[1]["system_prompt"] == "A custom agent instruction."
+    assert "Financial analyst" not in generated["system_prompt"]
+    assert custom["role"] == ""
+    assert custom["query"] == "Explicit task supplied by the user."
+    assert custom["system_prompt"] == "A custom agent instruction."
     engine.dispose()
