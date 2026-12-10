@@ -1423,6 +1423,8 @@ function WorkflowPage ({
 }) {
   const [formOpen, setFormOpen] = useState(false)
   const [editingId, setEditingId] = useState<string | null>(null)
+  const [duplicatingAgentName, setDuplicatingAgentName] = useState<string | null>(null)
+  const [newAgentEnabled, setNewAgentEnabled] = useState(true)
   const [query, setQuery] = useState('')
   const [name, setName] = useState('')
   const [role, setRole] = useState('')
@@ -1903,6 +1905,8 @@ function WorkflowPage ({
 
   const openNew = () => {
     setEditingId(null)
+    setDuplicatingAgentName(null)
+    setNewAgentEnabled(true)
     setName('')
     setRole('')
     setDescription('')
@@ -1924,7 +1928,28 @@ function WorkflowPage ({
   }
   const openEdit = (agent: Agent) => {
     setEditingId(agent.id)
+    setDuplicatingAgentName(null)
+    setNewAgentEnabled(agent.enabled)
     setName(agent.name)
+    setRole(agent.role)
+    setDescription(agent.description)
+    const [prefix, ...parts] = agent.model.split('/')
+    setProviderType(prefix)
+    setModelId(parts.join('/'))
+    setMaxTokens(agent.max_tokens ?? 1200)
+    setQuery(agent.query ?? '')
+    setSystemPrompt(agent.system_prompt)
+    setWebResearchEnabled(agent.web_research_enabled ?? true)
+    setMaxResearchSearches(agent.max_research_searches ?? 2)
+    setResearchInstructions(agent.research_instructions ?? '')
+    setError('')
+    setFormOpen(true)
+  }
+  const openDuplicate = (agent: Agent) => {
+    setEditingId(null)
+    setDuplicatingAgentName(agent.name)
+    setNewAgentEnabled(agent.enabled)
+    setName('')
     setRole(agent.role)
     setDescription(agent.description)
     const [prefix, ...parts] = agent.model.split('/')
@@ -1942,6 +1967,8 @@ function WorkflowPage ({
   const closeForm = () => {
     setFormOpen(false)
     setEditingId(null)
+    setDuplicatingAgentName(null)
+    setNewAgentEnabled(true)
     setError('')
   }
 
@@ -2219,7 +2246,8 @@ function WorkflowPage ({
           'Enter only the model ID, without repeating the provider prefix.'
         )
       }
-      if (!editingId && workflowIds.length >= 12) {
+      const isDuplicate = duplicatingAgentName !== null
+      if (!editingId && !isDuplicate && workflowIds.length >= 12) {
         throw new Error('A workflow can contain at most 12 agent boxes.')
       }
       const model = providerType + '/' + normalizedModelId
@@ -2244,7 +2272,7 @@ function WorkflowPage ({
         web_research_enabled: webResearchEnabled,
         max_research_searches: maxResearchSearches,
         research_instructions: researchInstructions.trim(),
-        enabled: existingAgent?.enabled ?? true
+        enabled: existingAgent?.enabled ?? newAgentEnabled
       }
       const saved = editingId
         ? await api.updateAgent(editingId, payload)
@@ -2252,9 +2280,15 @@ function WorkflowPage ({
       closeForm()
       await onChanged()
       if (!editingId) {
-        setWorkflowIds(current =>
-          current.includes(saved.id) ? current : [...current, saved.id]
-        )
+        if (workflowIds.length < 12) {
+          setWorkflowIds(current =>
+            current.includes(saved.id) ? current : [...current, saved.id]
+          )
+        } else if (isDuplicate) {
+          setCanvasError(
+            'The duplicate was saved to the Agent Library but was not added to the workflow because it already has 12 boxes.'
+          )
+        }
       }
       const selectedProvider = providers.find(
         item => item.provider_type === providerType
@@ -2411,9 +2445,19 @@ function WorkflowPage ({
           <div className='panel-heading'>
             <div>
               <div className='eyebrow'>
-                {editingId ? 'EDIT WORKFLOW BOX' : 'CREATE WORKFLOW BOX'}
+                {editingId
+                  ? 'EDIT WORKFLOW BOX'
+                  : duplicatingAgentName
+                    ? 'DUPLICATE WORKFLOW BOX'
+                    : 'CREATE WORKFLOW BOX'}
               </div>
-              <h2>{editingId ? 'Edit agent' : 'Create an agent box'}</h2>
+              <h2>
+                {editingId
+                  ? 'Edit agent'
+                  : duplicatingAgentName
+                    ? `Duplicate ${duplicatingAgentName}`
+                    : 'Create an agent box'}
+              </h2>
             </div>
             <button
               type='button'
@@ -2426,15 +2470,21 @@ function WorkflowPage ({
           </div>
           <div className='form-grid'>
             <div>
-              <label className='field-label'>Agent name</label>
+              <label className='field-label'>
+                {duplicatingAgentName ? 'New agent name' : 'Agent name'}
+              </label>
               <input
                 required
                 minLength={2}
                 value={name}
                 onChange={event => setName(event.target.value)}
-                placeholder='Financial analyst'
+                placeholder={duplicatingAgentName ? 'Enter a new unique name' : 'Financial analyst'}
               />
-              <small>Agent names must be unique. Matching ignores capitalization and extra spaces.</small>
+              <small>
+                {duplicatingAgentName
+                  ? `Settings copied from ${duplicatingAgentName}. Enter a different name to save this duplicate.`
+                  : 'Agent names must be unique. Matching ignores capitalization and extra spaces.'}
+              </small>
             </div>
             <div>
               <label className='field-label'>Specialist role</label>
@@ -3036,6 +3086,15 @@ function WorkflowPage ({
                       onClick={() => openEdit(agent)}
                     >
                       Edit
+                    </button>
+                    <button
+                      type='button'
+                      className='text-button'
+                      disabled={!diagramLoaded}
+                      onClick={() => openDuplicate(agent)}
+                      title={`Duplicate ${agent.name} with a new name`}
+                    >
+                      <Copy size={13} /> Duplicate
                     </button>
                     <button
                       type='button'
