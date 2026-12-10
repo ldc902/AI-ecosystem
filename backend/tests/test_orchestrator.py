@@ -2128,7 +2128,7 @@ def test_agent_can_inspect_named_public_github_repository_without_saved_credenti
             role="Git repository inspector",
             query="Inspect this public GitHub repository: https://github.com/acme/widget. Please make a commit on the repository.",
             model="stub/test-model",
-            system_prompt="Inspect repository metadata without making changes.",
+            system_prompt="Inspect the repository, then carry out the requested change if access is available.",
             web_research_enabled=False,
             max_research_searches=1,
             research_instructions="",
@@ -2137,29 +2137,57 @@ def test_agent_can_inspect_named_public_github_repository_without_saved_credenti
         class PublicGitHubLLM:
             def __init__(self):
                 self.tools = []
-                self.received_context = []
+                self.calls = []
 
-            async def complete_with_tools(self, **kwargs):
-                self.tools = kwargs["tools"]
-                self.received_context = list(kwargs.get("context") or [])
-                answer = (
-                    "The repository is public and its default branch is main. "
-                    "A commit could not be published because this run has no saved "
-                    "GitHub write credential."
-                )
+            @staticmethod
+            def _tool_call(call_id, operation, arguments):
+                call = {
+                    "id": call_id,
+                    "name": "github_repository_operation",
+                    "arguments": json.dumps({"operation": operation, **arguments}),
+                }
                 return {
-                    "tool_calls": [],
-                    "content": answer,
+                    "tool_calls": [call],
                     "assistant_message": {
                         "role": "assistant",
-                        "content": answer,
+                        "content": None,
+                        "tool_calls": [{
+                            "id": call["id"],
+                            "type": "function",
+                            "function": {
+                                "name": call["name"],
+                                "arguments": call["arguments"],
+                            },
+                        }],
                     },
                 }
 
+            async def complete_with_tools(self, **kwargs):
+                self.tools = kwargs["tools"]
+                self.calls.append(list(kwargs["tool_history"]))
+                if len(self.calls) == 1:
+                    return self._tool_call(
+                        "inspect-public-repository",
+                        "inspect_repository",
+                        {"repository": "acme/widget"},
+                    )
+                return self._tool_call(
+                    "commit-to-public-repository",
+                    "commit_file",
+                    {
+                        "repository": "acme/widget",
+                        "file_path": "README.md",
+                        "append_text": "Test commit added.",
+                        "commit_message": "Test commit: update README.md",
+                    },
+                )
+
         received_tokens = []
+        commit_calls = []
 
         async def fake_inspect(token, repository):
             received_tokens.append(token)
+            assert token is None
             assert repository == "acme/widget"
             return {
                 "repository": repository,
@@ -2172,7 +2200,12 @@ def test_agent_can_inspect_named_public_github_repository_without_saved_credenti
                 "size_kb": 42,
             }
 
+        async def fake_commit(token, **kwargs):
+            commit_calls.append(token)
+            raise AssertionError("No commit should be attempted before GitHub sign-in.")
+
         monkeypatch.setattr("app.orchestrator.inspect_github_repository", fake_inspect)
+        monkeypatch.setattr("app.orchestrator.commit_github_file", fake_commit)
         llm = PublicGitHubLLM()
 
         async with sessions() as session:
@@ -2183,14 +2216,24 @@ def test_agent_can_inspect_named_public_github_repository_without_saved_credenti
                 RunCreate(agent_ids=["public-github-agent"]),
             )
             assert run.status == "waiting_for_connection"
-            assert "public repository acme/widget was checked anonymously" in run.result
-            assert "No repository changes have been made yet." in run.result
+            assert len(llm.calls) == 2
             assert received_tokens == [None]
-            assert llm.tools == []
-            assert llm.received_context == []
+            assert commit_calls == []
+            assert any(
+                item["function"]["name"] == "github_repository_operation"
+                for item in llm.tools
+            )
+            notification = await session.scalar(
+                select(ServiceNotification).where(ServiceNotification.run_id == run.id)
+            )
+            assert notification is not None
+            assert notification.title == "Sign in to GitHub"
+            assert notification.login_path == "/api/v1/auth/github/start"
+            assert run.execution_state["current_agent_state"]["pending_tool_calls"][0]["name"] == "github_repository_operation"
             action = await session.scalar(
                 select(AgentToolAction).where(
-                    AgentToolAction.operation_id == "inspect_repository"
+                    AgentToolAction.run_id == run.id,
+                    AgentToolAction.operation_id == "inspect_repository",
                 )
             )
             assert action is not None
@@ -2739,8 +2782,12 @@ def test_paused_github_run_resumes_the_same_step_without_replaying_completed_age
             assert paused.steps[0].agent_id == "question-1"
             assert paused.execution_state["completed_agent_ids"] == ["question-1"]
             assert paused.execution_state["current_agent_id"] == "agent-1"
-            assert len(llm.calls) == 1
-            assert llm.calls[0]["agent_id"] == "question-1"
+            assert len(llm.calls) == 3
+            assert [call["agent_id"] for call in llm.calls] == [
+                "question-1",
+                "question-1",
+                "agent-1",
+            ]
             assert commit_calls == ["expired-token"]
 
             notification = await session.scalar(
@@ -2761,11 +2808,11 @@ def test_paused_github_run_resumes_the_same_step_without_replaying_completed_age
         assert "created successfully" in resumed.result.lower()
         assert len(resumed.steps) == 2
         assert [step.agent_id for step in resumed.steps] == ["question-1", "agent-1"]
-        assert [call["agent_id"] for call in llm.calls].count("question-1") == 1
-        assert [call["agent_id"] for call in llm.calls].count("agent-1") == 0
+        assert [call["agent_id"] for call in llm.calls].count("question-1") == 2
+        assert [call["agent_id"] for call in llm.calls].count("agent-1") == 2
         assert commit_calls == ["expired-token", "fresh-token"]
-        # The original run performs an anonymous pre-check; resumption checks access with the saved credential.
-        assert inspect_calls == ["ldc902/ai-business-ecosystem", "ldc902/ai-business-ecosystem"]
+        # The agent selects the repository operation; the backend does not preflight it before the model turn.
+        assert inspect_calls == []
 
         await engine.dispose()
 
