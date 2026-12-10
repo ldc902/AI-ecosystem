@@ -643,9 +643,9 @@ class AgentOrchestrator:
             local_only_powershell_workflow or local_git_pdf_workflow
         )  # Local workspace tasks get no remote GitHub capability.
         github_write_credential_note = (
-            "An eligible workspace GitHub credential is available and will be supplied securely by the backend. When the user asks to check sign-in, use check_connection to validate it with GitHub; never ask for a PAT or a second credential confirmation. "
+            "An eligible workspace GitHub credential is available and will be supplied securely by the backend. When GitHub account state is an uncertain prerequisite, verify it with check_connection before the remote operation; never ask for a PAT or a second credential confirmation. "
             if github_remote_write_enabled
-            else "No eligible workspace GitHub credential is enabled. Public read-only inspection still works. When the user asks to check sign-in or show a login button, invoke check_connection so the runtime can initiate OAuth; otherwise do not ask for a PAT or claim authorization is missing. Report a credential blocker only when a requested repository write is attempted. "
+            else "No eligible workspace GitHub credential is enabled. Public read-only tools remain available. When an agent-selected GitHub operation requires authenticated access, the runtime creates a Sign in to GitHub notification and pauses this run for automatic resumption after OAuth. Use check_connection when account state is a prerequisite; never ask for a PAT. "
         )
         github_token = (
             str(github_provider.api_key or "")
@@ -1252,7 +1252,7 @@ class AgentOrchestrator:
                         "function": {
                             "name": "github_repository_operation",
                             "description": (
-                                "Use check_connection when the user asks whether this workspace is signed into GitHub or asks to show a login button if it is not; this operation needs no repository and checks only the saved workspace GitHub connection. If not connected, the runtime creates a Sign in to GitHub notification and pauses/resumes this same run after OAuth. If connected, it returns the connected state. " 
+                                "Before a GitHub operation that depends on account access, use check_connection when the saved connection state is unknown or may be stale; this operation needs no repository and checks only the saved workspace GitHub connection. If not connected, the runtime creates a Sign in to GitHub notification and pauses/resumes this same run after OAuth. If connected, it returns the connected state. Decide from the task's prerequisites, not exact login wording. " 
                                 "Inspect explicitly named public repositories with read-only GitHub API requests; these reads work without a saved GitHub credential. Read tools include repository metadata, branches, recent commits, commit changed files, pull requests, and CI checks. Private repositories and account-wide repository discovery require an enabled saved GitHub credential. "
                                 "Remote writes—including creating branches, pushing, opening pull requests, submitting reviews, and merging—require an enabled saved GitHub credential and the task-specific authorization checks below. "
                                 "A direct request such as “make a commit on/to this named repository” is explicit authorization for the requested commit; it does not need a second confirmation. "
