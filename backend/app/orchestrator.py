@@ -858,12 +858,14 @@ class AgentOrchestrator:
                     for search_index in range(max_searches):
                         query_text: str | None = None
                         if planner is None:
-                            # Compatibility fallback for simple LLM adapters: one role-scoped search.
+                            # Compatibility fallback for simple LLM adapters: one context-scoped search.
                             if search_index == 0:
-                                query_parts = [
-                                    actual_prompt[:1000],
-                                    f"Agent default context: {str(((agent.config or {}).get('agent') or agent.description or '')).strip()}"[:350],
-                                ]
+                                query_parts = [actual_prompt[:1000]]
+                                default_context = str(
+                                    ((agent.config or {}).get("agent") or agent.description or "")
+                                ).strip()
+                                if default_context:
+                                    query_parts.append(f"Agent default context: {default_context}"[:350])
                                 research_guidance = " ".join(
                                     str(agent.research_instructions or "").split()
                                 )[:300]
@@ -898,10 +900,12 @@ class AgentOrchestrator:
                                 query_text = getattr(decision, "query", None)
                             except Exception:
                                 if not web_queries:
-                                    query_parts = [
-                                        actual_prompt[:1000],
-                                        f"Agent default context: {str(((agent.config or {}).get('agent') or agent.description or '')).strip()}"[:350],
-                                    ]
+                                    query_parts = [actual_prompt[:1000]]
+                                    default_context = str(
+                                        ((agent.config or {}).get("agent") or agent.description or "")
+                                    ).strip()
+                                    if default_context:
+                                        query_parts.append(f"Agent default context: {default_context}"[:350])
                                     research_guidance = " ".join(
                                         str(agent.research_instructions or "").split()
                                     )[:300]
