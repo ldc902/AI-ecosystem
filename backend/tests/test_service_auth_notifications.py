@@ -7,6 +7,8 @@ import pytest
 from fastapi import HTTPException
 
 from app import main
+from app.models import Agent
+from app.schemas import RunCreate
 
 def test_github_oauth_start_redirects_with_repo_scope_and_http_only_state_cookie(monkeypatch):
     monkeypatch.setattr(main.settings, "github_oauth_client_id", "client-id")
@@ -208,3 +210,46 @@ def test_paused_run_resume_task_is_retained_and_deduplicated(monkeypatch):
         assert run_id not in main._paused_run_resume_tasks
 
     asyncio.run(scenario())
+
+
+def test_start_run_persists_a_queued_run_and_schedules_background_execution(monkeypatch):
+    agent = Agent(
+        id="queued-agent",
+        name="Decision maker",
+        role="Decision maker",
+        model="ollama/qwen3:1.7b",
+        system_prompt="You choose available tools.",
+        query="Check the connected GitHub account.",
+        enabled=True,
+        web_research_enabled=False,
+    )
+
+    class ScalarResults:
+        def all(self):
+            return [agent]
+
+    session = SimpleNamespace(
+        scalars=AsyncMock(return_value=ScalarResults()),
+        add=Mock(),
+        commit=AsyncMock(),
+        refresh=AsyncMock(),
+    )
+    scheduled = []
+    monkeypatch.setattr(
+        main,
+        "schedule_queued_run",
+        lambda run_id, payload: scheduled.append((run_id, payload)),
+    )
+
+    payload = RunCreate(agent_ids=["queued-agent"], connections=[])
+    run = asyncio.run(main.start_run(payload, session))
+    stored = session.add.call_args.args[0]
+
+    assert run is stored
+    assert run.id
+    assert run.status == "queued"
+    assert run.prompt == "Check the connected GitHub account."
+    assert run.execution_state["request"] == payload.model_dump(mode="json")
+    assert scheduled == [(run.id, payload)]
+    session.commit.assert_awaited_once()
+    session.refresh.assert_awaited_once_with(run, attribute_names=["steps"])
