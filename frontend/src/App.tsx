@@ -3680,14 +3680,14 @@ function ProductsPage ({
     const grouped = new Map<string, {
       id: string
       name: string
-      role: string
+      description: string
       products: WorkspaceProductSummary[]
     }>()
     for (const agent of agents) {
       grouped.set(agent.id, {
         id: agent.id,
         name: agent.name || 'Unnamed agent',
-        role: agent.description || 'Agent',
+        description: agent.description || '',
         products: []
       })
     }
@@ -3699,7 +3699,7 @@ function ProductsPage ({
       const warehouse = grouped.get(id) ?? {
         id,
         name,
-        role: 'Legacy workspace',
+        description: 'Legacy workspace',
         products: []
       }
       warehouse.products.push(product)
@@ -4099,7 +4099,7 @@ function ProductsPage ({
                 <div>
                   <div className='eyebrow'>{isLegacy ? 'LEGACY WORKSPACE' : 'PRIVATE AGENT REPOSITORY'}</div>
                   <h2>{warehouse.name}</h2>
-                  <p>{warehouse.role} · Files and source projects are scoped to this workspace.</p>
+                  <p>{warehouse.description || 'Agent workspace'} · Files and source projects are scoped to this workspace.</p>
                 </div>
               </div>
               <div className='repository-heading-actions'>
