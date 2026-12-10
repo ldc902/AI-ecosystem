@@ -409,6 +409,7 @@ function App () {
   const [tab, setTab] = useState<Tab>('overview')
   const [providers, setProviders] = useState<Provider[]>([])
   const [agents, setAgents] = useState<Agent[]>([])
+  const [commonAgentConfiguration, setCommonAgentConfiguration] = useState('')
   const [integrations, setIntegrations] = useState<IntegrationConnection[]>([])
   const [pendingToolActions, setPendingToolActions] = useState<ToolAction[]>([])
   const [serviceNotifications, setServiceNotifications] = useState<ServiceNotification[]>([])
@@ -478,7 +479,8 @@ function App () {
         productResult,
         assetResult,
         runResult,
-        metricResult
+        metricResult,
+        agentConfigurationResult
       ] = await Promise.allSettled([
         api.providers(),
         api.agents(),
@@ -488,7 +490,8 @@ function App () {
         api.products(),
         api.assets(),
         api.runs(),
-        api.metrics()
+        api.metrics(),
+        api.agentConfiguration()
       ])
 
       const failures: string[] = []
@@ -516,6 +519,9 @@ function App () {
       applyResult(assetResult, setAssets)
       applyResult(runResult, setRuns)
       applyResult(metricResult, setMetrics)
+      applyResult(agentConfigurationResult, value =>
+        setCommonAgentConfiguration(value.common_context)
+      )
 
       const loadError = failures.length ? failures.join(' · ') : null
       if (loadError) {
@@ -650,6 +656,7 @@ function App () {
     setRefreshing(false)
     setProviders([])
     setAgents([])
+    setCommonAgentConfiguration('')
     setIntegrations([])
     setPendingToolActions([])
     setServiceNotifications([])
@@ -663,6 +670,11 @@ function App () {
   const flash = (message: string) => {
     setNotice(message)
     window.setTimeout(() => setNotice(''), 3200)
+  }
+  const saveCommonAgentConfiguration = async (common_context: string) => {
+    const saved = await api.updateAgentConfiguration({ common_context })
+    setCommonAgentConfiguration(saved.common_context)
+    flash('Common agent configuration saved for all agents.')
   }
   const saveProvider = async (
     id: string,
@@ -1024,6 +1036,8 @@ function App () {
                 <WorkflowPage
                   agents={agents}
                   providers={providers}
+                  commonAgentConfiguration={commonAgentConfiguration}
+                  onSaveCommonAgentConfiguration={saveCommonAgentConfiguration}
                   workflowIds={workflowIds}
                   setWorkflowIds={setWorkflowIds}
                   onSaveKey={saveProviderKey}
@@ -1401,6 +1415,8 @@ function ProvidersPage ({
 function WorkflowPage ({
   agents,
   providers,
+  commonAgentConfiguration,
+  onSaveCommonAgentConfiguration,
   workflowIds,
   setWorkflowIds,
   onSaveKey,
@@ -1411,6 +1427,8 @@ function WorkflowPage ({
 }: {
   agents: Agent[]
   providers: Provider[]
+  commonAgentConfiguration: string
+  onSaveCommonAgentConfiguration: (value: string) => Promise<void>
   workflowIds: string[]
   setWorkflowIds: (update: string[] | ((current: string[]) => string[])) => void
   onSaveKey: (providerId: string, key: string) => Promise<void>
@@ -1422,6 +1440,9 @@ function WorkflowPage ({
     connections: WorkflowConnection[]
   }) => Promise<void>
 }) {
+  const [commonAgentConfigurationDraft, setCommonAgentConfigurationDraft] = useState(commonAgentConfiguration)
+  const [savingCommonAgentConfiguration, setSavingCommonAgentConfiguration] = useState(false)
+  const [commonAgentConfigurationError, setCommonAgentConfigurationError] = useState('')
   const [formOpen, setFormOpen] = useState(false)
   const [editingId, setEditingId] = useState<string | null>(null)
   const [duplicatingAgentName, setDuplicatingAgentName] = useState<string | null>(null)
@@ -1453,6 +1474,24 @@ function WorkflowPage ({
   const [diagramSyncState, setDiagramSyncState] = useState<
     'loading' | 'saved' | 'saving' | 'error'
   >('loading')
+  useEffect(() => {
+    setCommonAgentConfigurationDraft(commonAgentConfiguration)
+  }, [commonAgentConfiguration])
+
+  const saveCommonConfiguration = async () => {
+    setSavingCommonAgentConfiguration(true)
+    setCommonAgentConfigurationError('')
+    try {
+      await onSaveCommonAgentConfiguration(commonAgentConfigurationDraft)
+    } catch (issue) {
+      setCommonAgentConfigurationError(
+        issue instanceof Error ? issue.message : 'Could not save common agent configuration.'
+      )
+    } finally {
+      setSavingCommonAgentConfiguration(false)
+    }
+  }
+
   const diagramSaveQueue = useRef<Promise<void>>(Promise.resolve())
   const diagramSaveVersion = useRef(0)
   const diagramHydrated = useRef(false)
@@ -2361,6 +2400,49 @@ function WorkflowPage ({
           </button>
         }
       />
+
+      <section className='panel common-agent-configuration-panel'>
+        <div className='panel-heading'>
+          <div>
+            <div className='eyebrow'>WORKSPACE-WIDE DEFAULT</div>
+            <h2>Common agent configuration</h2>
+          </div>
+          <span className='count-bubble'>All agents</span>
+        </div>
+        <p className='panel-description'>
+          This context is included in every agent’s model instructions, alongside any individual default context configured for that agent.
+        </p>
+        <label className='field-label' htmlFor='common-agent-configuration'>
+          Common default context
+        </label>
+        <textarea
+          id='common-agent-configuration'
+          rows={4}
+          maxLength={12000}
+          value={commonAgentConfigurationDraft}
+          onChange={event => setCommonAgentConfigurationDraft(event.target.value)}
+          placeholder='Shared principles, assumptions, preferences, and instructions that should apply to every agent.'
+        />
+        {commonAgentConfigurationError && (
+          <div className='inline-error'>{commonAgentConfigurationError}</div>
+        )}
+        <div className='form-footer'>
+          <span>Saved once for the workspace; applies to every current and future agent.</span>
+          <button
+            type='button'
+            className='button button-primary button-small'
+            disabled={savingCommonAgentConfiguration || commonAgentConfigurationDraft.trim() === commonAgentConfiguration.trim()}
+            onClick={() => void saveCommonConfiguration()}
+          >
+            {savingCommonAgentConfiguration ? (
+              <LoaderCircle className='spin' size={14} />
+            ) : (
+              <Check size={14} />
+            )}{' '}
+            Save common configuration
+          </button>
+        </div>
+      </section>
 
       {keyDialogProvider && (
         <div className='modal-backdrop' role='presentation'>
