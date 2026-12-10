@@ -367,5 +367,5 @@ export const api = {
     return response.blob();
   },
   run: (body: { agent_ids: string[]; connections: WorkflowConnection[] }) =>
-    request<Run>("/runs", { method: "POST", body: JSON.stringify(body) })
+    request<Run>("/runs/start", { method: "POST", body: JSON.stringify(body) })
 };
