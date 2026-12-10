@@ -17,6 +17,17 @@ def test_new_agents_can_be_created_without_a_specialist_role():
     assert payload.model_dump()["config"] == {"agent": ""}
 
 
+def test_new_agent_query_fallback_does_not_invent_a_specialist_role():
+    payload = AgentCreate(
+        name="Context Agent",
+        description="",
+        model="ollama/qwen3:1.7b",
+        system_prompt="You are a careful agent.",
+    )
+
+    assert payload.query == "Perform the task described in the workflow context."
+
+
 def test_config_agent_is_trimmed_and_round_trips_through_update_schema():
     payload = AgentUpdate(config={"agent": "  Use the supplied glossary.  "})
 
