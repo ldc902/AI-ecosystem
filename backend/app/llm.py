@@ -21,6 +21,7 @@ CONTRIBUTION_TRUNCATION_MARKER = "\n...[contribution truncated to fit the shared
 TOOL_EXECUTION_POLICY = """Tool-call discipline:
 - Before answering, determine whether the task requires an operation or live/account data that a tool available in this turn can provide.
 - When a tool can perform the requested operation or verify the requested state, call the smallest appropriate tool set using the supplied schemas before writing the final response. This includes read-only status and connection checks.
+- For requested sign-in or connection status, use an available connection-check tool before reporting the state; never invent a login button or claim an account check occurred.
 - A textual plan, button label, JSON action description, or claim is not a tool call and must never be presented as an executed action.
 - Use tools only within the original user's task, authorization, and the applicable safety and scope guardrails. If no available tool is relevant, answer directly and state any limitation.
 """
@@ -273,6 +274,16 @@ def _compact_tool_definitions(
 
     # If the schemas themselves are still too large, retain tools most relevant
     # to this task, plus every tool already referenced by the conversation.
+    recent_used_name = None
+    for message in reversed(tool_history or []):
+        if message.get("role") != "assistant":
+            continue
+        calls = message.get("tool_calls") or []
+        if calls:
+            recent_function = calls[-1].get("function") or {}
+            recent_used_name = str(recent_function.get("name") or "").strip()
+            break
+
     scored = []
     for index, tool in enumerate(compacted or []):
         function = tool.get("function") or {}
@@ -285,16 +296,6 @@ def _compact_tool_definitions(
         elif name in used_names:
             score += 1_000
         scored.append((score, index, tool))
-
-    recent_used_name = None
-    for message in reversed(tool_history or []):
-        if message.get("role") != "assistant":
-            continue
-        calls = message.get("tool_calls") or []
-        if calls:
-            recent_function = calls[-1].get("function") or {}
-            recent_used_name = str(recent_function.get("name") or "").strip()
-            break
 
     selected_indices: set[int] = set()
     selected_size = 2
@@ -636,13 +637,32 @@ class LLMService:
         current_user_content = _user_content(
             prompt, context, web_evidence, web_search_status
         )
+        ollama_model_name = agent.model.split("/", 1)[-1].lower()
+        qwen3_tool_mode = (
+            provider.provider_type.lower() == "ollama"
+            and ollama_model_name.startswith("qwen3")
+        )
+        system_content = (
+            _compact_system_content(agent)
+            if qwen3_tool_mode
+            else _system_content(agent)
+        )
         messages = [
-            {"role": "system", "content": _system_content(agent) + "\n\n" + TOOL_EXECUTION_POLICY},
+            {"role": "system", "content": system_content + "\n\n" + TOOL_EXECUTION_POLICY},
             {"role": "user", "content": current_user_content},
         ]
         messages.extend(tool_history or [])
         current_max_tokens = max_tokens
-        current_tools = tools
+        current_tools = (
+            _compact_tool_definitions(
+                tools,
+                prompt,
+                tool_history,
+                max_chars=6_000,
+            )
+            if qwen3_tool_mode
+            else tools
+        )
         cooldown_waited = False
         tpm_compacted = False
         response = None
