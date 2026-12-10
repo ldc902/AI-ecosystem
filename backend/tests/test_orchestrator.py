@@ -375,6 +375,7 @@ def test_each_agent_runs_its_own_search_and_receives_its_own_sources():
         async with sessions() as session:
             agents = _create_agents()
             agents[1].web_research_enabled = True
+            agents[1].description = "Display-only label; never use as context."
             agents[1].config = {"agent": "Technical research"}
             agents[2].web_research_enabled = True
             session.add_all(agents)
@@ -389,6 +390,7 @@ def test_each_agent_runs_its_own_search_and_receives_its_own_sources():
             assert searcher.queries[0][1] == "Researcher-agent-1-R1"
             assert searcher.queries[1][1] == "Reviewer-agent-2-R1"
             assert "Agent default context: Technical research" in searcher.queries[0][0]
+            assert "Display-only label; never use as context." not in searcher.queries[0][0]
             assert [len(call["web_evidence"]) for call in llm.calls] == [0, 1, 1]
             reviewer_handoff = llm.calls[2]["context"][0][1]
             assert "Answer from Researcher" in reviewer_handoff
