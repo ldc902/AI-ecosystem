@@ -65,9 +65,14 @@ services:
   frontend:
     build:
       context: ./frontend
+      args:
+        BACKEND_INTERNAL_URL: http://backend:8000
     restart: unless-stopped
+    environment:
+      BACKEND_INTERNAL_URL: http://backend:8000
+      NEXT_TELEMETRY_DISABLED: "1"
     ports:
-      - "8080:80"
+      - "8080:3000"
     depends_on:
       backend:
         condition: service_healthy

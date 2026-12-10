@@ -21,3 +21,8 @@ frontend/dist/
 .DS_Store
 .idea/
 .vscode/
+frontend/.next/
+frontend/out/
+frontend/coverage/
+frontend/test-results/
+frontend/playwright-report/

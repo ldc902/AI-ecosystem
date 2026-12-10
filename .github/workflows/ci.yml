@@ -35,7 +35,7 @@ jobs:
         run: python -m pytest -q
 
   frontend:
-    name: Frontend TypeScript and production build
+    name: Next.js typecheck, production build and runtime smoke test
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -49,9 +49,68 @@ jobs:
           node-version: "22"
       - name: Install frontend dependencies
         run: npm install --no-audit --no-fund
-      - name: Run strict TypeScript and Vite build
+      - name: Type-check frontend
+        run: npm run typecheck
+      - name: Build Next.js production app
+        env:
+          BACKEND_INTERNAL_URL: http://127.0.0.1:8765
+          NEXT_TELEMETRY_DISABLED: "1"
         run: npm run build
+      - name: Smoke-test Next.js server and backend API rewrite
+        env:
+          BACKEND_INTERNAL_URL: http://127.0.0.1:8765
+          NEXT_TELEMETRY_DISABLED: "1"
+        run: |
+          node --input-type=module <<'NODE'
+          import assert from "node:assert/strict";
+          import { createServer } from "node:http";
+          import { spawn } from "node:child_process";
 
+          const backend = createServer((request, response) => {
+            response.writeHead(200, { "content-type": "application/json" });
+            response.end(JSON.stringify({ ok: true, path: request.url }));
+          });
+          await new Promise((resolve) => backend.listen(8765, "127.0.0.1", resolve));
+
+          const app = spawn("npm", ["run", "start"], {
+            env: { ...process.env, PORT: "3000", HOSTNAME: "127.0.0.1" },
+            stdio: "inherit",
+          });
+          const sleep = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
+
+          try {
+            let home = null;
+            for (let attempt = 0; attempt < 60; attempt += 1) {
+              if (app.exitCode !== null) throw new Error("Next.js server exited before becoming healthy.");
+              try {
+                const response = await fetch("http://127.0.0.1:3000/");
+                if (response.ok) {
+                  home = response;
+                  break;
+                }
+              } catch {
+                // Wait for the production server to finish starting.
+              }
+              await sleep(500);
+            }
+
+            assert.ok(home, "Next.js production server did not become ready.");
+            const html = await home.text();
+            assert.match(html, /AI Ecosystem/, "Dashboard metadata was not rendered.");
+            assert.equal(home.headers.get("x-content-type-options"), "nosniff");
+
+            const proxied = await fetch("http://127.0.0.1:3000/api/v1/__nextjs_proxy_smoke");
+            assert.equal(proxied.status, 200, "Next.js API rewrite did not proxy successfully.");
+            assert.deepEqual(await proxied.json(), {
+              ok: true,
+              path: "/api/v1/__nextjs_proxy_smoke",
+            });
+            console.log("Next.js page and backend API rewrite smoke tests passed.");
+          } finally {
+            app.kill("SIGTERM");
+            await new Promise((resolve) => backend.close(resolve));
+          }
+          NODE
   sandbox:
     name: Isolated sandbox container smoke test
     runs-on: ubuntu-latest

@@ -1640,3 +1640,32 @@ input::placeholder, textarea::placeholder { color: #586881; }
     align-items: flex-start;
   }
 }
+
+/* Next.js App Router loading state; the existing dashboard styles remain unchanged. */
+.app-loading-shell {
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  color: var(--muted);
+  background: var(--bg);
+}
+
+.app-loading-card {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font-size: 13px;
+}
+
+.app-loading-indicator {
+  width: 18px;
+  height: 18px;
+  border: 2px solid rgba(87, 213, 208, .2);
+  border-top-color: var(--cyan);
+  border-radius: 50%;
+  animation: app-loading-spin .8s linear infinite;
+}
+
+@keyframes app-loading-spin {
+  to { transform: rotate(360deg); }
+}
