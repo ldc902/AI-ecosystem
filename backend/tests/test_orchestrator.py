@@ -10,7 +10,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.llm import AUTONOMOUS_AGENT_POLICY, ResearchDecision
 from app.models import (
-    Agent, AgentIntegrationAccess, AgentToolAction, Base,
+    Agent, AgentExecution, AgentIntegrationAccess, AgentToolAction, Base,
     IntegrationConnection, Provider, RunRecord, ServiceNotification, WorkspaceAsset, WorkspaceProduct,
 )
 from app.orchestrator import AgentOrchestrator
