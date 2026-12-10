@@ -926,7 +926,7 @@ class LLMService:
             f"Queries already run (do not repeat them):\n{query_history[:5000]}\n\n"
             "Review the available evidence below. Decide whether another search would materially improve "
             "accuracy, freshness, coverage, or independent corroboration. If so, propose exactly one concise, "
-            "specific new web-search query tailored to the agent task and the evidence gap. Prefer primary 
+            "specific new web-search query tailored to the agent task and the evidence gap. Prefer primary "
             "and authoritative sources when appropriate. If the evidence is sufficient, or another search is "
             "unlikely to help, stop.\n\n"
             "Return exactly one JSON object and no markdown: "
