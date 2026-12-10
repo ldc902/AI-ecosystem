@@ -200,7 +200,7 @@ def test_legacy_description_is_removed_from_generated_prompt_and_fallback():
     spec.loader.exec_module(migration)
 
     engine = create_engine("sqlite://")
-    generated_prompt = "\\n\\n".join([
+    generated_prompt = "\n\n".join([
         migration.GENERATED_PROMPT_INTRO,
         "Your remit: Old display-only description",
         migration.GENERATED_QUERY_INSTRUCTIONS,
