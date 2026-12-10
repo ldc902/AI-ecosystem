@@ -673,14 +673,12 @@ async def update_agent(
     for field, value in changes.items():
         setattr(agent, field, value)
     agent.updated_at = datetime.now(timezone.utc)
+    conflict_name = changes.get("name", agent.name)
     try:
         await session.commit()
     except IntegrityError as exc:
         await session.rollback()
-        _raise_agent_name_conflict_from_integrity_error(
-            exc,
-            changes.get("name", agent.name),
-        )
+        _raise_agent_name_conflict_from_integrity_error(exc, conflict_name)
     await session.refresh(agent)
     return agent
 

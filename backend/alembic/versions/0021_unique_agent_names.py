@@ -13,7 +13,7 @@ def upgrade() -> None:
     connection = op.get_bind()
     agents = connection.execute(
         sa.text("SELECT id, name FROM agents ORDER BY created_at ASC, id ASC")
-    ).mappings()
+    ).mappings().all()
 
     used_names: set[str] = set()
     for agent in agents:
