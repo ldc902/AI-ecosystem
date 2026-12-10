@@ -1818,6 +1818,40 @@ input::placeholder, textarea::placeholder { color: #586881; }
   font-size: 10px;
   line-height: 1.5;
 }
+.repository-resource-bulk-controls {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+  flex: 0 0 auto;
+}
+.repository-select-all,
+.repository-resource-select {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  color: #a9bad3;
+  font-size: 9px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.repository-select-all input,
+.repository-resource-select input {
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  accent-color: #8da9ff;
+  cursor: pointer;
+}
+.repository-select-all input:disabled,
+.repository-resource-select input:disabled { cursor: not-allowed; }
+.repository-bulk-delete { white-space: nowrap; }
+.repository-resource-select {
+  justify-content: center;
+  flex: 0 0 auto;
+  padding: 0 2px;
+}
 .repository-resource-total {
   padding: 5px 8px;
   border: 1px solid rgba(138,160,199,.16);
@@ -2056,6 +2090,8 @@ input::placeholder, textarea::placeholder { color: #586881; }
   .repository-head-stats strong { font-size: 16px; }
   .repository-toggle { min-height: 30px; padding: 6px 8px; font-size: 9px; }
   .repository-resource-panel { padding: 10px; }
+  .repository-section-heading { flex-wrap: wrap; }
+  .repository-resource-bulk-controls { width: 100%; justify-content: flex-start; }
   .repository-resource-toolbar { align-items: stretch; }
   .repository-search { width: 100%; }
   .repository-resource-row { flex-wrap: wrap; gap: 7px; }

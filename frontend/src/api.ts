@@ -337,6 +337,11 @@ export const api = {
       "/products/" + encodeURIComponent(id) + "/files?path=" + encodeURIComponent(path),
       { method: "DELETE" }
     ),
+  bulkDeleteProductFiles: (resources: Array<{ product_id: string; path: string }>) =>
+    request<{ deleted_count: number; products: WorkspaceProductDetail[] }>(
+      "/products/bulk-delete-files",
+      { method: "POST", body: JSON.stringify({ resources }) }
+    ),
   updateProductGitAutomation: (id: string, body: {
     git_auto_push_enabled: boolean;
     git_auto_draft_pr_enabled: boolean;

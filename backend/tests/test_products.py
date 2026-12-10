@@ -8,7 +8,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app import main
 from app.models import Base, WorkspaceProduct
-from app.schemas import WorkspaceProductFileRename
+from app.schemas import WorkspaceProductBulkFileDelete, WorkspaceProductFileRename
 
 from app.products import (
     MAX_PRODUCT_FILE_BYTES,
@@ -397,3 +397,116 @@ def test_workspace_product_file_delete_supports_removing_the_last_resource():
         await engine.dispose()
 
     asyncio.run(scenario())
+
+
+
+def test_workspace_product_bulk_delete_removes_selected_files_across_projects():
+    async def scenario():
+        engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+        sessions = async_sessionmaker(engine, expire_on_commit=False)
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        async with sessions() as session:
+            session.add_all([
+                WorkspaceProduct(
+                    id="bulk-delete-project-a",
+                    name="Project A",
+                    files={
+                        "index.html": "<h1>A</h1>",
+                        "src/app.js": "console.log('A');",
+                    },
+                    created_by_agent_id="agent-a",
+                    created_by_agent_name="Agent A",
+                    run_id=None,
+                ),
+                WorkspaceProduct(
+                    id="bulk-delete-project-b",
+                    name="Project B",
+                    files={
+                        "README.md": "# B",
+                        "src/main.py": "print('B')",
+                    },
+                    created_by_agent_id="agent-b",
+                    created_by_agent_name="Agent B",
+                    run_id=None,
+                ),
+            ])
+            await session.commit()
+
+            result = await main.bulk_delete_workspace_product_files(
+                WorkspaceProductBulkFileDelete(resources=[
+                    {"product_id": "bulk-delete-project-a", "path": "index.html"},
+                    {"product_id": "bulk-delete-project-a", "path": "src/app.js"},
+                    {"product_id": "bulk-delete-project-b", "path": "README.md"},
+                ]),
+                session=session,
+            )
+
+            assert result.deleted_count == 3
+            products = {product.id: product for product in result.products}
+            assert products["bulk-delete-project-a"].files == {}
+            assert products["bulk-delete-project-a"].file_count == 0
+            assert products["bulk-delete-project-b"].files == {"src/main.py": "print('B')"}
+            assert products["bulk-delete-project-b"].file_count == 1
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_workspace_product_bulk_delete_is_atomic_when_one_resource_is_missing():
+    async def scenario():
+        engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+        sessions = async_sessionmaker(engine, expire_on_commit=False)
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        async with sessions() as session:
+            session.add_all([
+                WorkspaceProduct(
+                    id="bulk-atomic-project-a",
+                    name="Project A",
+                    files={"index.html": "<h1>A</h1>"},
+                    created_by_agent_id="agent-a",
+                    created_by_agent_name="Agent A",
+                    run_id=None,
+                ),
+                WorkspaceProduct(
+                    id="bulk-atomic-project-b",
+                    name="Project B",
+                    files={"README.md": "# B"},
+                    created_by_agent_id="agent-b",
+                    created_by_agent_name="Agent B",
+                    run_id=None,
+                ),
+            ])
+            await session.commit()
+
+            with pytest.raises(HTTPException) as missing:
+                await main.bulk_delete_workspace_product_files(
+                    WorkspaceProductBulkFileDelete(resources=[
+                        {"product_id": "bulk-atomic-project-a", "path": "index.html"},
+                        {"product_id": "bulk-atomic-project-b", "path": "missing.txt"},
+                    ]),
+                    session=session,
+                )
+            assert missing.value.status_code == 404
+            assert (await session.get(WorkspaceProduct, "bulk-atomic-project-a")).files == {
+                "index.html": "<h1>A</h1>"
+            }
+            assert (await session.get(WorkspaceProduct, "bulk-atomic-project-b")).files == {
+                "README.md": "# B"
+            }
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_workspace_product_bulk_delete_rejects_duplicate_targets():
+    with pytest.raises(ValueError, match="only be selected once"):
+        WorkspaceProductBulkFileDelete(resources=[
+            {"product_id": "project-id", "path": "index.html"},
+            {"product_id": "project-id", "path": "index.html"},
+        ])

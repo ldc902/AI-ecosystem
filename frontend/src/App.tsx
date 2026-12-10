@@ -3643,6 +3643,7 @@ function ProductsPage ({
   const [expandedWarehouseIds, setExpandedWarehouseIds] = useState<Set<string>>(() => new Set())
   const [resourceActionKey, setResourceActionKey] = useState<string | null>(null)
   const [resourceNotice, setResourceNotice] = useState('')
+  const [selectedResourceKeys, setSelectedResourceKeys] = useState<Set<string>>(() => new Set())
   const [error, setError] = useState('')
 
   const toggleWarehouse = (warehouseId: string) => {
@@ -3653,6 +3654,23 @@ function ProductsPage ({
       return next
     })
   }
+
+  const resourceSelectionKey = (productId: string, path: string) => productId + '::' + path
+  const toggleResourceSelection = (productId: string, path: string) => {
+    const key = resourceSelectionKey(productId, path)
+    setSelectedResourceKeys(current => {
+      const next = new Set(current)
+      if (next.has(key)) next.delete(key)
+      else next.add(key)
+      return next
+    })
+  }
+
+  // Changing the search or filters changes the select-all scope; clear stale
+  // hidden selections so bulk deletion always matches the visible list.
+  useEffect(() => {
+    setSelectedResourceKeys(new Set())
+  }, [resourceSearch, resourceTypeFilter, selectedWarehouseId])
 
   const productWarehouses = useMemo(() => {
     const grouped = new Map<string, {
@@ -3716,13 +3734,36 @@ function ProductsPage ({
       product.file_paths.some(path => resourceMatches(warehouse.name, product, path))
     )
   })
-  const visibleResourceCount = visibleWarehouses.reduce((total, warehouse) =>
-    total + warehouse.products.reduce((warehouseTotal, product) =>
-      warehouseTotal + product.file_paths.filter(path => resourceMatches(warehouse.name, product, path)).length,
-      0
-    ),
-    0
+  const visibleResources = visibleWarehouses.flatMap(warehouse =>
+    warehouse.products.flatMap(product =>
+      product.file_paths
+        .filter(path => resourceMatches(warehouse.name, product, path))
+        .map(path => ({ product, path }))
+    )
   )
+  const visibleResourceCount = visibleResources.length
+  const selectedVisibleResources = visibleResources.filter(resource =>
+    selectedResourceKeys.has(resourceSelectionKey(resource.product.id, resource.path))
+  )
+  const allVisibleResourcesSelected =
+    visibleResources.length > 0 && selectedVisibleResources.length === visibleResources.length
+
+  const toggleAllVisibleResources = () => {
+    setSelectedResourceKeys(current => {
+      const next = new Set(current)
+      if (allVisibleResourcesSelected) {
+        visibleResources.forEach(resource => next.delete(
+          resourceSelectionKey(resource.product.id, resource.path)
+        ))
+      } else {
+        visibleResources.forEach(resource => next.add(
+          resourceSelectionKey(resource.product.id, resource.path)
+        ))
+      }
+      return next
+    })
+  }
+
   const previewDocument = useMemo(
     () => selectedProduct ? buildSandboxedProductPreview(selectedProduct) : '',
     [selectedProduct]
@@ -3783,10 +3824,55 @@ function ProductsPage ({
         setSelectedProduct(updatedProduct)
         setSelectedFilePath(current => current === path ? '' : current)
       }
+      setSelectedResourceKeys(current => {
+        const next = new Set(current)
+        next.delete(resourceSelectionKey(product.id, path))
+        return next
+      })
       await onRefresh()
       setResourceNotice('Deleted ' + path + '.')
     } catch (issue) {
       setError(issue instanceof Error ? issue.message : 'Could not delete this resource.')
+    } finally {
+      setResourceActionKey(null)
+    }
+  }
+
+  const bulkDeleteResources = async () => {
+    if (!selectedVisibleResources.length) return
+    const approved = window.confirm(
+      'Permanently delete ' + selectedVisibleResources.length +
+      ' selected resource' + (selectedVisibleResources.length === 1 ? '' : 's') +
+      ' from ' + new Set(selectedVisibleResources.map(resource => resource.product.id)).size +
+      ' source project' +
+      (new Set(selectedVisibleResources.map(resource => resource.product.id)).size === 1 ? '' : 's') +
+      '? This cannot be undone.'
+    )
+    if (!approved) return
+
+    setResourceActionKey('bulk-delete')
+    setError('')
+    setResourceNotice('')
+    try {
+      const result = await api.bulkDeleteProductFiles(selectedVisibleResources.map(resource => ({
+        product_id: resource.product.id,
+        path: resource.path
+      })))
+      if (selectedProduct) {
+        const updatedProduct = result.products.find(product => product.id === selectedProduct.id)
+        if (updatedProduct) {
+          setSelectedProduct(updatedProduct)
+          setSelectedFilePath(current => current in updatedProduct.files ? current : '')
+        }
+      }
+      setSelectedResourceKeys(new Set())
+      await onRefresh()
+      setResourceNotice(
+        'Deleted ' + result.deleted_count + ' resource' +
+        (result.deleted_count === 1 ? '' : 's') + ' successfully.'
+      )
+    } catch (issue) {
+      setError(issue instanceof Error ? issue.message : 'Could not delete the selected resources.')
     } finally {
       setResourceActionKey(null)
     }
@@ -3997,14 +4083,46 @@ function ProductsPage ({
                 <div>
                   <div className='eyebrow'>RESOURCE FILES</div>
                   <h3>Repository resources</h3>
-                  <p>{resources.length ? 'Each file has a detected type. Use the workspace filters above to find a specific resource.' : 'This private repository currently has no resource files.'}</p>
+                  <p>{resources.length ? 'Select one or more files to delete, or manage an individual resource.' : 'This private repository currently has no resource files.'}</p>
                 </div>
-                <div className='repository-resource-total'>{filteredResources.length} of {resources.length} files</div>
+                <div className='repository-resource-bulk-controls'>
+                  <label className='repository-select-all'>
+                    <input
+                      type='checkbox'
+                      checked={allVisibleResourcesSelected}
+                      disabled={!visibleResources.length || resourceActionKey !== null}
+                      onChange={toggleAllVisibleResources}
+                      aria-label='Select or deselect all visible resources'
+                    />
+                    <span>{allVisibleResourcesSelected ? 'Deselect all' : 'Select all'}</span>
+                  </label>
+                  <span className='repository-resource-total'>{filteredResources.length} of {resources.length} files</span>
+                  <button
+                    type='button'
+                    className='button button-secondary button-small repository-bulk-delete'
+                    disabled={!selectedVisibleResources.length || resourceActionKey !== null}
+                    onClick={() => void bulkDeleteResources()}
+                  >
+                    {resourceActionKey === 'bulk-delete'
+                      ? <LoaderCircle size={13} className='spin' />
+                      : <Trash2 size={13} />}
+                    Delete selected ({selectedVisibleResources.length})
+                  </button>
+                </div>
               </div>
               {filteredResources.length ? (
                 <div className='repository-resource-list'>
                   {filteredResources.map(resource => (
                     <div className='repository-resource-row' key={resource.product.id + ':' + resource.path}>
+                      <label className='repository-resource-select'>
+                        <input
+                          type='checkbox'
+                          checked={selectedResourceKeys.has(resourceSelectionKey(resource.product.id, resource.path))}
+                          disabled={resourceActionKey !== null}
+                          onChange={() => toggleResourceSelection(resource.product.id, resource.path)}
+                          aria-label={'Select ' + resource.path}
+                        />
+                      </label>
                       <div className={'repository-resource-icon kind-' + resource.kind}>
                         <WorkspaceResourceIcon kind={resource.kind} />
                       </div>

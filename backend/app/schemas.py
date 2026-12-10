@@ -655,6 +655,34 @@ class WorkspaceProductDetailOut(WorkspaceProductSummaryOut):
     files: dict[str, str]
 
 
+class WorkspaceProductFileDeleteItem(BaseModel):
+    product_id: str = Field(min_length=1, max_length=36)
+    path: str = Field(min_length=1, max_length=240)
+
+    @field_validator("product_id", "path")
+    @classmethod
+    def trim_delete_target(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("Product IDs and resource paths cannot be blank.")
+        return cleaned
+
+
+class WorkspaceProductBulkFileDelete(BaseModel):
+    resources: list[WorkspaceProductFileDeleteItem] = Field(min_length=1, max_length=1000)
+
+    @model_validator(mode="after")
+    def resources_must_be_unique(self):
+        targets = [(resource.product_id, resource.path) for resource in self.resources]
+        if len(targets) != len(set(targets)):
+            raise ValueError("A resource can only be selected once per bulk-delete request.")
+        return self
+
+
+class WorkspaceProductBulkFileDeleteOut(BaseModel):
+    deleted_count: int
+    products: list[WorkspaceProductDetailOut]
+
 
 class WorkspaceAssetSummaryOut(BaseModel):
     id: str

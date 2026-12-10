@@ -47,6 +47,8 @@ from app.schemas import (
     RunOut,
     WorkflowDiagramOut,
     WorkflowDiagramUpdate,
+    WorkspaceProductBulkFileDelete,
+    WorkspaceProductBulkFileDeleteOut,
     WorkspaceProductDetailOut,
     WorkspaceProductFileRename,
     WorkspaceProductGitAutomationUpdate,
@@ -1303,6 +1305,74 @@ async def delete_workspace_product_file(
         return workspace_product_output(product, include_files=True)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@app.post(
+    "/api/v1/products/bulk-delete-files",
+    response_model=WorkspaceProductBulkFileDeleteOut,
+)
+async def bulk_delete_workspace_product_files(
+    payload: WorkspaceProductBulkFileDelete,
+    session: AsyncSession = Depends(get_session),
+):
+    products_by_id: dict[str, WorkspaceProduct] = {}
+    files_by_id: dict[str, dict[str, str]] = {}
+    paths_by_id: dict[str, set[str]] = {}
+
+    # Resolve and validate every target before mutating any product. A missing
+    # project or file therefore rejects the entire request without partial deletion.
+    for resource in payload.resources:
+        product = products_by_id.get(resource.product_id)
+        if product is None:
+            product = await session.get(WorkspaceProduct, resource.product_id)
+            if product is None:
+                raise HTTPException(
+                    status_code=404,
+                    detail="Product not found: " + resource.product_id,
+                )
+            try:
+                files_by_id[resource.product_id] = validate_product_files(
+                    product.files or {},
+                    enforce_file_count_limit=False,
+                    allow_empty=True,
+                )
+            except ValueError as exc:
+                raise HTTPException(status_code=422, detail=str(exc)) from exc
+            products_by_id[resource.product_id] = product
+            paths_by_id[resource.product_id] = set()
+
+        product_files = files_by_id[resource.product_id]
+        if resource.path not in product_files:
+            raise HTTPException(
+                status_code=404,
+                detail="Resource file not found: " + resource.path,
+            )
+        paths_by_id[resource.product_id].add(resource.path)
+
+    now = datetime.now(timezone.utc)
+    for product_id, product in products_by_id.items():
+        deleted_paths = paths_by_id[product_id]
+        product.files = {
+            path: content
+            for path, content in files_by_id[product_id].items()
+            if path not in deleted_paths
+        }
+        product.updated_at = now
+
+    await session.commit()
+
+    updated_products = []
+    for product in products_by_id.values():
+        await session.refresh(product)
+        try:
+            updated_products.append(workspace_product_output(product, include_files=True))
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    return WorkspaceProductBulkFileDeleteOut(
+        deleted_count=len(payload.resources),
+        products=updated_products,
+    )
 
 
 @app.put(
