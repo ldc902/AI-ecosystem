@@ -432,6 +432,7 @@ function App () {
   const [refreshing, setRefreshing] = useState(false)
   const [appKey, setAppKey] = useState(getAppKey())
   const [authRequired, setAuthRequired] = useState<boolean | null>(null)
+  const authRequiredRef = useRef<boolean | null>(null)
   const [keyOpen, setKeyOpen] = useState(false)
   const [keyError, setKeyError] = useState('')
   const [error, setError] = useState('')
@@ -440,7 +441,7 @@ function App () {
   const liveRefreshInFlight = useRef(false)
 
   const load = useCallback(async (quiet = false): Promise<string | null> => {
-    if (authRequired === true && !getAppKey()) {
+    if (authRequiredRef.current === true && !getAppKey()) {
       setError('')
       setApiReachable(true)
       setKeyOpen(true)
@@ -452,10 +453,11 @@ function App () {
     else setLoading(true)
     setError('')
     try {
-      let requiresApplicationKey = authRequired
+      let requiresApplicationKey = authRequiredRef.current
       if (requiresApplicationKey === null) {
         const authStatus = await api.authStatus()
         requiresApplicationKey = authStatus.required
+        authRequiredRef.current = requiresApplicationKey
         setAuthRequired(requiresApplicationKey)
       }
       if (requiresApplicationKey && !getAppKey()) {
@@ -532,12 +534,12 @@ function App () {
       setLoading(false)
       setRefreshing(false)
     }
-  }, [authRequired])
+  }, [])
 
   const refreshLiveState = useCallback(async () => {
     // Never call protected endpoints until the public auth-status check says
     // they are available without a key, or a key has been saved in this tab.
-    if (authRequired !== false && !getAppKey()) return
+    if (authRequiredRef.current !== false && !getAppKey()) return
     if (liveRefreshInFlight.current) return
     liveRefreshInFlight.current = true
     try {
@@ -551,7 +553,7 @@ function App () {
     } finally {
       liveRefreshInFlight.current = false
     }
-  }, [authRequired])
+  }, [])
 
   const hasActiveRuns = runs.some(run =>
     ['queued', 'running', 'waiting_for_connection', 'waiting_for_auth'].includes(run.status)
