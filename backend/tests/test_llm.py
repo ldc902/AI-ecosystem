@@ -961,6 +961,7 @@ def test_ollama_tool_completion_omits_unsupported_parallel_tool_calls(monkeypatc
     assert captured["model"] == "ollama/qwen3:1.7b"
     assert captured["tools"] == tools
     assert captured["tool_choice"] == "auto"
+    assert "A textual plan, button label, JSON action description, or claim is not a tool call" in captured["messages"][0]["content"]
     assert captured["think"] is False
     assert captured["timeout"] == 317
     assert "parallel_tool_calls" not in captured
