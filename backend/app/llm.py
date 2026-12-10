@@ -1,6 +1,5 @@
 import asyncio
 import copy
-- When account or service connection state is a prerequisite to the goal, use the relevant available status/connection tool before proceeding; never invent a login action or claim a check occurred.
 import json
 import logging
 import re
@@ -22,6 +21,7 @@ CONTRIBUTION_TRUNCATION_MARKER = "\n...[contribution truncated to fit the shared
 TOOL_EXECUTION_POLICY = """Tool-call discipline:
 - Before answering, determine whether the task requires an operation or live/account data that a tool available in this turn can provide.
 - When a tool can perform the requested operation or verify the requested state, call the smallest appropriate tool set using the supplied schemas before writing the final response. This includes read-only status and connection checks.
+- When account or service connection state is a prerequisite to the goal, use the relevant available status/connection tool before proceeding; never invent a login action or claim a check occurred.
 - A textual plan, button label, JSON action description, or claim is not a tool call and must never be presented as an executed action.
 - Use tools only within the original user's task, authorization, and the applicable safety and scope guardrails. If no available tool is relevant, answer directly and state any limitation.
 """
