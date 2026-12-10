@@ -65,15 +65,22 @@ def test_config_agent_default_context_is_injected_into_full_and_compact_prompts(
         config={"agent": "Use the approved operating assumptions and prefer primary sources."},
     )
 
+    agent.common_agent_configuration = "Use the shared workspace safety and quality standards."
     full_prompt = _system_content(agent)
     compact_prompt = _compact_system_content(agent)
 
+    expected_common_context = (
+        "Common agent configuration (all agents):\n"
+        "Use the shared workspace safety and quality standards."
+    )
     expected_context = (
         "Default agent context (config.agent):\n"
         "Use the approved operating assumptions and prefer primary sources."
     )
     assert expected_context in full_prompt
     assert expected_context in compact_prompt
+    assert expected_common_context in full_prompt
+    assert expected_common_context in compact_prompt
     assert "Legacy role that is no longer used" not in full_prompt
     assert "Reviews operational workflows." not in full_prompt
     assert "Reviews operational workflows." not in compact_prompt
@@ -243,6 +250,7 @@ def test_agent_research_planner_uses_configured_default_context(monkeypatch):
         config={"agent": "Lifecycle assessment"},
         research_instructions="Prioritize peer-reviewed lifecycle assessments and official datasets.",
     )
+    agent.common_agent_configuration = "Apply shared evidence and citation standards."
     provider = ProviderRuntime(
         provider_type="stub",
         api_base=None,
@@ -271,6 +279,7 @@ def test_agent_research_planner_uses_configured_default_context(monkeypatch):
     assert decision.stop is False
     user_message = captured["messages"][1]["content"]
     assert "Default agent context (config.agent):\nLifecycle assessment" in captured["messages"][0]["content"]
+    assert "Common agent configuration (all agents):\nApply shared evidence and citation standards." in captured["messages"][0]["content"]
     assert "Prioritize peer-reviewed lifecycle assessments" in user_message
     assert "battery recycling overview" in user_message
     assert "https://example.org/overview" in user_message
