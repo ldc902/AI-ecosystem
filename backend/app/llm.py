@@ -798,6 +798,14 @@ class LLMService:
             "content": str(content).strip() if content and str(content).strip() else "",
             "tool_calls": tool_calls,
             "assistant_message": assistant_message,
+            # Report the effective schemas used for this response, including any
+            # provider-token-limit compaction, so the orchestrator can diagnose
+            # a model response that contains no structured tool calls.
+            "tool_names_sent": [
+                str((item.get("function") or {}).get("name") or "")
+                for item in current_tools
+                if isinstance(item, dict)
+            ],
         }
 
     async def plan_research(

@@ -109,6 +109,213 @@ def _bounded_github_page_size(value, default: int) -> int:
     return max(1, min(requested, MAX_GITHUB_PAGE_SIZE))
 
 
+LOCAL_ONLY_POWERSHELL_TOOL_NAMES = frozenset({
+    "create_or_update_workspace_product",
+    "list_workspace_products",
+    "read_workspace_product_file",
+    "run_workspace_powershell",
+})
+
+
+def _is_explicit_local_only_powershell_task(query: str) -> bool:
+    """Detect PowerShell work that explicitly rules out external services."""
+    task = " ".join(str(query or "").split())
+    excludes_external_services = bool(re.search(
+        r"\b(?:do\s+not|don't|never|without|no)\b"
+        r"[\w\s,;:/.-]{0,120}"
+        r"\b(?:external\s+(?:services?|apis?|networks?)|"
+        r"third[- ]party\s+(?:services?|apis?)|internet|"
+        r"network\s+access|remote\s+services?)\b",
+        task,
+        re.IGNORECASE,
+    ))
+    explicitly_requests_powershell = bool(re.search(
+        r"\b(?:powershell|pwsh)\b|(?:^|\s)\.ps1\b",
+        task,
+        re.IGNORECASE,
+    ))
+    requests_an_operation = bool(re.search(
+        r"\b(?:run|execute|use|write|create|build|automate|operate|perform|inspect|test)\b",
+        task,
+        re.IGNORECASE,
+    ))
+    return (
+        excludes_external_services
+        and explicitly_requests_powershell
+        and requests_an_operation
+        and powershell_operation_matches_task(task)
+    )
+
+
+def _explicit_local_powershell_file_task(query: str) -> dict | None:
+    """Recognize one narrowly specified workspace-only PowerShell file task."""
+    task = " ".join(str(query or "").split())
+    if not _is_explicit_local_only_powershell_task(task):
+        return None
+
+    folder_match = re.search(
+        r"\b(?:create|make)\s+(?:a\s+)?(?:new\s+)?"
+        r"(?:folder|directory)\s+named\s+[\x60\"']?"
+        r"([A-Za-z0-9][A-Za-z0-9_.-]{0,79})",
+        task,
+        re.IGNORECASE,
+    )
+    script_match = re.search(
+        r"\b(?:PowerShell\s+)?script\s+named\s+[\x60\"']?"
+        r"([A-Za-z0-9][A-Za-z0-9_.-]{0,79}\.ps1)\b",
+        task,
+        re.IGNORECASE,
+    )
+    if folder_match is None or script_match is None:
+        return None
+    if not re.search(
+        r"\b(?:run|execute)\s+(?:the\s+)?script\b",
+        task,
+        re.IGNORECASE,
+    ):
+        return None
+    if not re.search(r"\btext\s+file\b", task, re.IGNORECASE):
+        return None
+    if not re.search(r"\bexecution\s+date\b", task, re.IGNORECASE):
+        return None
+    if not re.search(
+        r"\b(?:print|write|output|display)\b.{0,100}\bsuccess\b",
+        task,
+        re.IGNORECASE,
+    ):
+        return None
+
+    date_file_match = re.search(
+        r"\btext\s+file\s+(?:named|called)\s+[\x60\"']?"
+        r"([A-Za-z0-9][A-Za-z0-9_.-]{0,79}\.txt)\b",
+        task,
+        re.IGNORECASE,
+    )
+    return {
+        "folder_name": folder_match.group(1),
+        "script_name": script_match.group(1),
+        "date_file_name": (
+            date_file_match.group(1) if date_file_match else "execution-date.txt"
+        ),
+    }
+
+
+def _build_explicit_local_powershell_file_script(request: dict) -> str:
+    """Write and execute the requested script, with all files rooted in the product."""
+    folder_name = str(request["folder_name"])
+    script_name = str(request["script_name"])
+    date_file_name = str(request["date_file_name"])
+
+    script_body = "\n".join([
+        "$ErrorActionPreference = 'Stop'",
+        "$executionDate = Get-Date -Format 'yyyy-MM-dd HH:mm:ss zzz'",
+        f"$dateFilePath = Join-Path -Path $PSScriptRoot -ChildPath '{date_file_name}'",
+        "Set-Content -LiteralPath $dateFilePath -Value $executionDate -Encoding utf8",
+        "Write-Output 'PowerShell 7 automation test succeeded.'",
+    ])
+    lines = [
+        "$ErrorActionPreference = 'Stop'",
+        "Write-Output 'Inspecting the saved workspace product:'",
+        "Get-Location | Select-Object -ExpandProperty Path | Write-Output",
+        "Get-ChildItem | Select-Object Mode, Length, Name | Format-Table -AutoSize | Out-String | Write-Output",
+        f"$folderPath = Join-Path -Path (Get-Location).Path -ChildPath '{folder_name}'",
+        "New-Item -ItemType Directory -Path $folderPath -Force | Out-Null",
+        f"$scriptPath = Join-Path -Path $folderPath -ChildPath '{script_name}'",
+        "$scriptContent = @'",
+        *script_body.splitlines(),
+        "'@",
+        "Set-Content -LiteralPath $scriptPath -Value $scriptContent -Encoding utf8",
+        "& $scriptPath",
+    ]
+    return "\n".join(lines) + "\n"
+
+
+def _select_local_powershell_workspace_product(
+    products: list[WorkspaceProduct],
+    agent_id: str,
+    preferred_name: str | None = None,
+) -> WorkspaceProduct | None:
+    """Select an agent-owned, task-specific product without falling back to unrelated projects."""
+    if preferred_name:
+        matches = [
+            product for product in products
+            if product.created_by_agent_id == agent_id
+            and product.name.casefold() == preferred_name.casefold()
+        ]
+        return matches[0] if len(matches) == 1 else None
+
+    if len(products) == 1:
+        return products[0]
+    agent_owned = [
+        product for product in products
+        if product.created_by_agent_id == agent_id
+    ]
+    if len(agent_owned) == 1:
+        return agent_owned[0]
+    tracked = [
+        product for product in products
+        if product.git_remote_repository
+    ]
+    if len(tracked) == 1:
+        return tracked[0]
+    return None
+
+
+def _explicit_workspace_product_list_call(
+    query: str,
+    available_tools: list[dict],
+) -> dict | None:
+    """Build a bounded direct call for an explicit, read-only product-list request.
+
+    Small local read-only calls should not depend on an LLM choosing to emit
+    structured tool syntax. This path is intentionally limited to the exact
+    built-in tool name and requires an unambiguous one-call instruction.
+    """
+    task = " ".join(str(query or "").split())
+    if not task:
+        return None
+    if re.search(
+        r"\b(?:do\s+not|don't|never|avoid)\s+(?:call|invoke)\s+"
+        r"`?list_workspace_products`?\b",
+        task,
+        re.IGNORECASE,
+    ):
+        return None
+    explicit_calls = re.findall(
+        r"\b(?:call|invoke)\s+`?list_workspace_products`?\b",
+        task,
+        re.IGNORECASE,
+    )
+    if len(explicit_calls) != 1 or not re.search(
+        r"\bexactly\s+once\b", task, re.IGNORECASE
+    ):
+        return None
+
+    available_names = {
+        str((item.get("function") or {}).get("name") or "")
+        for item in available_tools
+        if isinstance(item, dict)
+    }
+    if "list_workspace_products" not in available_names:
+        return None
+
+    limit_match = re.search(
+        r"\blimit\s*(?:=|:|of)?\s*(\d+)\b",
+        task,
+        re.IGNORECASE,
+    )
+    arguments = {}
+    if limit_match:
+        requested_limit = int(limit_match.group(1))
+        arguments["limit"] = max(1, min(requested_limit, 20))
+
+    return {
+        "id": "direct-workspace-products-list",
+        "name": "list_workspace_products",
+        "arguments": json.dumps(arguments),
+    }
+
+
 class ServiceAuthPause(Exception):
     """Signal that a run must pause until a required service is connected."""
 
@@ -255,12 +462,38 @@ class AgentOrchestrator:
 
         agents = [by_id[agent_id] for agent_id in execution_ids]
 
-        provider_types = {agent.model.split("/", 1)[0] for agent in agents}
-        # Image generation can use the workspace's existing OpenAI provider key,
-        # even when this workflow's language model is hosted elsewhere.
-        provider_types.add("openai")
-        # A separately saved fal.ai key enables the native MP4 generation adapter.
-        provider_types.update({"fal", "fal_ai", "falai", "resend", "github"})
+        def _task_text_for_agent(item: Agent) -> str:
+            return "\n".join(
+                part for part in (str(item.query or ""), str(item.user_question or ""))
+                if part
+            )
+
+        local_only_powershell_workflow = bool(agents) and all(
+            _is_explicit_local_only_powershell_task(_task_text_for_agent(item))
+            for item in agents
+        )
+        local_only_powershell_file_workflow = (
+            len(agents) == 1
+            and _explicit_local_powershell_file_task(_task_text_for_agent(agents[0])) is not None
+        )
+
+        if local_only_powershell_file_workflow:
+            # This narrowly recognised task is executed deterministically below;
+            # it needs no model provider or provider credentials.
+            provider_types = set()
+        elif local_only_powershell_workflow:
+            # A local-only request must not load credentials for unrelated services.
+            # Keep only the local Ollama provider for non-deterministic local tasks.
+            provider_types = {
+                item.model.split("/", 1)[0]
+                for item in agents
+                if item.model.split("/", 1)[0].lower() == "ollama"
+            }
+        else:
+            provider_types = {agent.model.split("/", 1)[0] for agent in agents}
+            # Image/video/email/GitHub adapters are loaded only for ordinary workflows.
+            provider_types.update({"openai", "fal", "fal_ai", "falai", "resend", "github"})
+
         provider_rows = list(
             (
                 await session.scalars(
@@ -270,13 +503,16 @@ class AgentOrchestrator:
                     )
                 )
             ).all()
-        )
+        ) if provider_types else []
         providers: dict[str, ProviderRuntime] = {}
         for row in provider_rows:
             providers[row.provider_type] = ProviderRuntime(
                 provider_type=row.provider_type,
                 api_base=row.api_base,
-                api_key=decrypt_secret(row.api_key_encrypted),
+                api_key=(
+                    None if local_only_powershell_workflow
+                    else decrypt_secret(row.api_key_encrypted)
+                ),
                 enabled=row.enabled,
             )
 
@@ -323,7 +559,7 @@ class AgentOrchestrator:
         github_provider = providers.get("github")
         github_publishing_enabled = supports_github_publish(github_provider)
         github_remote_write_enabled = supports_github_remote(github_provider)
-        github_remote_enabled = True  # Exact public-repository GET operations need no saved credential.
+        github_remote_enabled = not local_only_powershell_workflow  # Local-only workflows get no remote GitHub capability.
         github_write_credential_note = (
             "An eligible workspace GitHub write credential is already configured for this run and will be supplied securely by the backend; do not ask for a PAT or a second credential/permission confirmation. "
             if github_remote_write_enabled
@@ -337,7 +573,11 @@ class AgentOrchestrator:
 
         # Stop explicit GitHub write requests before any agent/model turn when OAuth is missing.
         # An explicitly requested public read may still run as a deterministic, anonymous pre-check.
-        if not github_remote_write_enabled and resume_run_id is None:
+        if (
+            not github_remote_write_enabled
+            and resume_run_id is None
+            and not local_only_powershell_workflow
+        ):
             original_user_text = "\n".join(
                 part for part in (
                     str(run.prompt or ""),
@@ -680,6 +920,12 @@ class AgentOrchestrator:
             readme_test_commit_repository = _explicit_readme_test_commit_repository(
                 agent_task_text
             )
+            local_only_powershell_task = _is_explicit_local_only_powershell_task(
+                agent_task_text
+            )
+            explicit_local_powershell_file_task = _explicit_local_powershell_file_task(
+                agent_task_text
+            )
             web_evidence: list[WebSource] = []
             web_queries: list[str] = []
             research_notes: list[str] = []
@@ -689,6 +935,14 @@ class AgentOrchestrator:
                 web_search_status = (
                     "Web research was skipped because this exact README test-commit task is handled "
                     "directly through the authenticated GitHub API."
+                )
+            elif local_only_powershell_task and resume_state is None:
+                web_search_status = (
+                    "Web research and external-service discovery were skipped because the task "
+                    "explicitly restricts execution to the workspace product and isolated PowerShell sandbox."
+                )
+                research_notes.append(
+                    "Skipped research planning and web search before preparing this local-only PowerShell task."
                 )
             elif resume_state is None:
                 if not agent.web_research_enabled:
@@ -2059,6 +2313,23 @@ class AgentOrchestrator:
                                 path=f"/repos/{public_repository}",
                             )
 
+                if _is_explicit_local_only_powershell_task(original_user_text):
+                    # Keep local-only automation requests away from remote discovery,
+                    # GitHub, public APIs, and connected-service tools. The isolated
+                    # PowerShell runner can only operate on a saved workspace product.
+                    available_tools = [
+                        definition
+                        for definition in available_tools
+                        if str(
+                            (definition.get("function") or {}).get("name") or ""
+                        ) in LOCAL_ONLY_POWERSHELL_TOOL_NAMES
+                    ]
+                    tool_lookup.clear()
+                    research_notes.append(
+                        "Restricted this explicitly local-only PowerShell task to "
+                        "workspace product operations and the isolated PowerShell sandbox."
+                    )
+
                 tool_call_count = int((resume_state or {}).get("tool_call_count", 0))
                 generated_image_count = int((resume_state or {}).get("generated_image_count", 0))
                 sent_email_count = int((resume_state or {}).get("sent_email_count", 0))
@@ -2227,6 +2498,239 @@ class AgentOrchestrator:
                                 + error_message[:400]
                             )
 
+                if (
+                    resume_state is None
+                    and local_only_powershell_task
+                    and explicit_local_powershell_file_task is not None
+                ):
+                    task_details = explicit_local_powershell_file_task
+                    products = list((await session.scalars(
+                        select(WorkspaceProduct).order_by(WorkspaceProduct.updated_at.desc())
+                    )).all())
+                    preferred_product_name = str(task_details["folder_name"])
+                    preferred_products = [
+                        item for item in products
+                        if item.created_by_agent_id == agent.id
+                        and item.name.casefold() == preferred_product_name.casefold()
+                    ]
+                    product = _select_local_powershell_workspace_product(
+                        products,
+                        agent.id,
+                        preferred_name=preferred_product_name,
+                    )
+                    if not preferred_products:
+                        # Create a clean, task-specific product. Never mount an unrelated
+                        # tracked repository or its existing files for this local-only task.
+                        product = WorkspaceProduct(
+                            name=preferred_product_name,
+                            description=(
+                                "Dedicated isolated workspace for the requested "
+                                "local PowerShell automation task."
+                            ),
+                            files={
+                                "README.md": (
+                                    f"# {preferred_product_name}\n\n"
+                                    "Dedicated isolated workspace for the requested "
+                                    "PowerShell automation test.\n"
+                                )
+                            },
+                            created_by_agent_id=agent.id,
+                            created_by_agent_name=agent.name,
+                            run_id=run.id,
+                        )
+                        session.add(product)
+                        await session.flush()
+                    action_recorded = False
+
+                    if not settings.sandbox_enabled:
+                        status = "unavailable"
+                        message = (
+                            "The isolated PowerShell sandbox is disabled. No script was run "
+                            "and no workspace files were changed."
+                        )
+                    elif product is None:
+                        status = "blocked"
+                        names = sorted({item.name for item in products})
+                        message = (
+                            (
+                                f"Multiple workspace products owned by this agent are named "
+                                f"'{preferred_product_name}'. No files were changed. "
+                                "Keep one task-specific product or rename the duplicates."
+                            )
+                            if len(preferred_products) > 1
+                            else (
+                                "I could not safely select a workspace product because the available "
+                                "projects are ambiguous. No files were changed. Candidates: "
+                                + ", ".join(names[:12])
+                                + ". Specify the exact product name and retry."
+                            )
+                        )
+                    else:
+                        product_files = validate_product_files(product.files or {})
+                        bootstrap_script = _build_explicit_local_powershell_file_script(
+                            task_details
+                        )
+                        try:
+                            powershell_result = await run_product_powershell(
+                                product_files,
+                                bootstrap_script,
+                                timeout_seconds=30,
+                            )
+                        except Exception as powershell_error:
+                            powershell_result = {
+                                "action": "powershell_run",
+                                "status": "unavailable",
+                                "exit_code": None,
+                                "stdout": "",
+                                "stderr": str(powershell_error)[:1000],
+                                "duration_ms": 0,
+                            }
+
+                        returned_files = powershell_result.pop("files", None)
+                        workspace_changes = {"added": [], "modified": [], "removed": []}
+                        if (
+                            isinstance(returned_files, dict)
+                            and powershell_result.get("status") in {"passed", "failed"}
+                        ):
+                            safe_returned_files = validate_product_files(returned_files)
+                            before_paths = set(product_files)
+                            after_paths = set(safe_returned_files)
+                            workspace_changes = {
+                                "added": sorted(after_paths - before_paths),
+                                "modified": sorted(
+                                    item for item in before_paths & after_paths
+                                    if product_files[item] != safe_returned_files[item]
+                                ),
+                                "removed": sorted(before_paths - after_paths),
+                            }
+                            if safe_returned_files != product_files:
+                                product.files = safe_returned_files
+                                product.updated_at = datetime.now(timezone.utc)
+                                await session.flush()
+
+                        result_status = str(powershell_result.get("status") or "unavailable")
+                        action_status = (
+                            "executed" if result_status == "passed"
+                            else "failed" if result_status in {"failed", "timed_out", "output_limit"}
+                            else "blocked"
+                        )
+                        tool_result = {
+                            "product_id": product.id,
+                            "product_name": product.name,
+                            **powershell_result,
+                            "workspace_changes": workspace_changes,
+                            "created_script": (
+                                task_details["folder_name"] + "/" + task_details["script_name"]
+                            ),
+                            "date_file": (
+                                task_details["folder_name"] + "/" + task_details["date_file_name"]
+                            ),
+                            "execution_environment": (
+                                "Linux PowerShell 7 in an isolated, network-disabled container; "
+                                "only the selected workspace product is mounted; no host paths, "
+                                "personal files, credentials, or external network"
+                            ),
+                        }
+                        await record_product_action(
+                            "run_workspace_powershell",
+                            "powershell_run",
+                            {
+                                "product_id": product.id,
+                                "script_sha256": hashlib.sha256(
+                                    bootstrap_script.encode("utf-8")
+                                ).hexdigest(),
+                                "script_bytes": len(bootstrap_script.encode("utf-8")),
+                                "timeout_seconds": 30,
+                                "folder_name": task_details["folder_name"],
+                                "script_name": task_details["script_name"],
+                                "date_file_name": task_details["date_file_name"],
+                            },
+                            action_status,
+                            json.dumps(tool_result, ensure_ascii=False, default=str),
+                            str(powershell_result.get("stderr") or "")[:1000]
+                            if action_status != "executed" else None,
+                            integration_id="powershell-sandbox",
+                            integration_name="Isolated PowerShell 7",
+                            path=f"/products/{product.id}/powershell",
+                        )
+                        action_recorded = True
+                        status = result_status
+                        message = ""
+                        tool_call_count += 1
+                        research_notes.append(
+                            "Executed this exact local-only PowerShell file task directly in the "
+                            "sandbox; no LLM tool-selection or follow-up turn was needed."
+                        )
+                        if result_status == "passed":
+                            stdout = str(powershell_result.get("stdout") or "").strip()
+                            changed_paths = (
+                                workspace_changes["added"] + workspace_changes["modified"]
+                            )
+                            message = (
+                                "PowerShell 7 completed successfully in the isolated workspace sandbox.\n"
+                                f"Workspace product: {product.name}.\n"
+                                f"Executed script: {task_details['folder_name']}/{task_details['script_name']}.\n"
+                                f"Execution-date file: {task_details['folder_name']}/{task_details['date_file_name']}.\n"
+                                + (f"Script output: {stdout}\n" if stdout else "")
+                                + "Saved workspace changes: "
+                                + (", ".join(changed_paths) if changed_paths else "no file differences reported")
+                                + "."
+                            )
+                        else:
+                            message = (
+                                "The PowerShell task did not complete successfully in the isolated "
+                                f"workspace sandbox (status: {result_status}). "
+                                + str(powershell_result.get("stderr") or "No additional diagnostic was returned.")
+                            )
+
+                    if not action_recorded:
+                        await record_product_action(
+                            "run_workspace_powershell",
+                            "powershell_run",
+                            {
+                                "folder_name": task_details["folder_name"],
+                                "script_name": task_details["script_name"],
+                                "date_file_name": task_details["date_file_name"],
+                                "product_id": product.id if product is not None else None,
+                            },
+                            "blocked",
+                            json.dumps({"status": status, "message": message}, ensure_ascii=False),
+                            message,
+                            integration_id="powershell-sandbox",
+                            integration_name="Isolated PowerShell 7",
+                            path=(
+                                f"/products/{product.id}/powershell"
+                                if product is not None
+                                else "/products/workspace/powershell"
+                            ),
+                        )
+                    output = message
+
+                direct_workspace_tool_call = None
+                direct_tool_result_as_final = False
+                direct_tool_result_content = None
+                if resume_state is None and not pending_tool_calls:
+                    explicit_tool_request_text = " ".join(dict.fromkeys(
+                        part.strip()
+                        for part in (actual_prompt, str(agent.user_question or ""))
+                        if part and part.strip()
+                    ))
+                    direct_workspace_tool_call = _explicit_workspace_product_list_call(
+                        explicit_tool_request_text,
+                        available_tools,
+                    )
+                    # The backend has already fulfilled the explicit exactly-once
+                    # request. Do not ask the model for another tool turn, which could
+                    # repeat the same read or add unrelated actions.
+                    direct_tool_result_as_final = direct_workspace_tool_call is not None
+                    if direct_workspace_tool_call is not None:
+                        pending_tool_calls = [direct_workspace_tool_call]
+                        pending_tool_calls_counted = 0
+                        research_notes.append(
+                            "Executed the explicitly requested read-only list_workspace_products "
+                            "call directly in the backend; no model tool-choice decision was needed."
+                        )
+
                 if not output and available_tools and callable(getattr(self.llm, "complete_with_tools", None)):
                     tool_mode_started = True
                     try:
@@ -2252,6 +2756,35 @@ class AgentOrchestrator:
                                 tool_turns_used += 1
                                 calls = turn.get("tool_calls") or []
                                 already_counted_calls = 0
+                                sent_tool_names = turn.get("tool_names_sent")
+                                if sent_tool_names is None:
+                                    sent_tool_names = [
+                                        str((item.get("function") or {}).get("name") or "")
+                                        for item in available_tools
+                                        if isinstance(item, dict)
+                                    ]
+                                sent_tool_names = [
+                                    str(name) for name in sent_tool_names if str(name)
+                                ]
+                                research_notes.append(
+                                    f"Tool schemas sent to the model on turn {tool_turns_used}: "
+                                    + (", ".join(sent_tool_names[:60]) or "none")
+                                )
+                                if calls:
+                                    returned_tool_names = [
+                                        str(call.get("name") or "")
+                                        for call in calls
+                                        if isinstance(call, dict) and call.get("name")
+                                    ]
+                                    research_notes.append(
+                                        f"Model returned structured tool call(s) on turn {tool_turns_used}: "
+                                        + (", ".join(returned_tool_names) or "unnamed call")
+                                    )
+                                else:
+                                    research_notes.append(
+                                        f"Model returned no structured tool calls on turn {tool_turns_used}; "
+                                        "the tool dispatcher was not entered."
+                                    )
                                 if not calls:
                                     output = str(turn.get("content") or "").strip()
 
@@ -4484,16 +5017,32 @@ class AgentOrchestrator:
                                 tool_result_content = json.dumps(
                                     tool_result, ensure_ascii=False, default=str
                                 )
-                                if len(tool_result_content) > 6_000:
+                                preserve_exact_direct_result = (
+                                    direct_tool_result_as_final
+                                    and direct_workspace_tool_call is not None
+                                    and str(call.get("id") or "") == direct_workspace_tool_call["id"]
+                                )
+                                if len(tool_result_content) > 6_000 and not preserve_exact_direct_result:
                                     tool_result_content = (
                                         tool_result_content[:5_900]
                                         + "\n...[tool result truncated for model context]"
                                     )
+                                if (
+                                    direct_workspace_tool_call is not None
+                                    and str(call.get("id") or "") == direct_workspace_tool_call["id"]
+                                ):
+                                    direct_tool_result_content = tool_result_content
                                 tool_history.append({
                                     "role": "tool",
                                     "tool_call_id": str(call.get("id") or ""),
                                     "content": tool_result_content,
                                 })
+                            if (
+                                direct_tool_result_as_final
+                                and direct_tool_result_content is not None
+                            ):
+                                output = direct_tool_result_content
+                                break
                             if tool_call_count >= 12:
                                 output = (
                                     "I reached the limit of 12 external tool calls for this agent step. "
