@@ -215,8 +215,7 @@ def _compact_system_content(agent: Agent) -> str:
     if len(default_context) > 500:
         default_context = default_context[:470] + "\n...[default context truncated for TPM retry]"
     identity = (
-        f"Agent name: {agent.name}\n"
-        f"Agent description: {agent.description or 'Not provided'}"
+        f"Agent name: {agent.name}"
     )
     context_block = (
         "Default agent context (config.agent):\n" + default_context
@@ -509,8 +508,7 @@ def _system_content(agent: Agent, system_prompt_override: str | None = None) -> 
         if default_context else ""
     )
     identity = (
-        f"Agent name: {agent.name}\n"
-        f"Agent description: {agent.description or 'Not provided'}"
+        f"Agent name: {agent.name}"
     )
     return "\n\n".join(
         part for part in (
