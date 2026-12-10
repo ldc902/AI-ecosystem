@@ -89,7 +89,7 @@ def test_git_workflow_knowledge_is_injected_for_every_agent():
         )
         system_message = _system_content(agent)
 
-        assert f"Default agent context (config.agent):\\nDefault context {index}" in system_message
+        assert f"Default agent context (config.agent):\nDefault context {index}" in system_message
         assert "Git workflow for every agent" in system_message
         assert "git status --short --branch" in system_message
         assert "git switch -c feat/short-description" in system_message
@@ -113,14 +113,13 @@ def test_git_workflow_knowledge_is_injected_for_every_agent():
         assert "inspect_commit" in system_message
         assert "matching local workspace product" in system_message
         assert "local working-tree state is unavailable" in system_message
-        assert "A role-specific custom instruction." in system_message
+        assert "A custom agent instruction." in system_message
 
 
 def test_autonomous_execution_policy_is_injected_for_full_and_compact_model_contexts():
     agent = Agent(
         id="agent-autonomy-policy",
         name="Autonomous agent",
-        role="General problem solver",
         model="ollama/qwen3:1.7b",
         system_prompt="Follow the user's task.",
     )
