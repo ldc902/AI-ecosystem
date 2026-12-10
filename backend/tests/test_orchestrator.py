@@ -8,7 +8,7 @@ import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-from app.llm import AUTONOMOUS_AGENT_POLICY, COLLABORATION_GUARDRAILS, ResearchDecision
+from app.llm import AUTONOMOUS_AGENT_POLICY, ResearchDecision
 from app.models import (
     Agent, AgentIntegrationAccess, AgentToolAction, Base,
     IntegrationConnection, Provider, RunRecord, ServiceNotification, WorkspaceAsset, WorkspaceProduct,
@@ -2599,9 +2599,10 @@ def test_autonomous_agent_policy_is_not_limited_to_provider_specific_trigger_phr
     assert "Autonomy does not grant authority" in AUTONOMOUS_AGENT_POLICY
 
 
-def test_github_login_request_policy_is_explicit_in_agent_guardrails():
-    assert '{"operation":"check_connection"}' in COLLABORATION_GUARDRAILS
-    assert "requires no repository name" in COLLABORATION_GUARDRAILS
+def test_connection_checks_are_driven_by_prerequisites_not_provider_phrasing():
+    assert "When a prerequisite such as account sign-in" in AUTONOMOUS_AGENT_POLICY
+    assert "proactively use the relevant status or connection tool" in AUTONOMOUS_AGENT_POLICY
+    assert "Do not wait for the user to explicitly say" in AUTONOMOUS_AGENT_POLICY
 
 
 @pytest.mark.parametrize(
