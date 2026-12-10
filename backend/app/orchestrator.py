@@ -944,9 +944,9 @@ class AgentOrchestrator:
                 integration_accesses: list[AgentIntegrationAccess] = []
                 integrations_by_id: dict[str, IntegrationConnection] = {}
 
-                # A user query, rather than a per-agent settings screen, is the
-                # authorization boundary. Existing workspace connections are
-                # therefore made available to every enabled agent automatically.
+                # Connections are workspace-shared, but operation grants and write
+                # approval are per agent. Refresh current operation metadata without
+                # expanding an administrator's saved scope or elevating write access.
                 for integration in enabled_integrations:
                     try:
                         if integration.connector_type == "mcp":
@@ -982,7 +982,15 @@ class AgentOrchestrator:
                     else:
                         # Preserve an administrator's per-agent grant and approval policy.
                         # A runtime refresh must never silently elevate a connection.
-                        access.allowed_operations = operation_names
+                        granted_operations = set(access.allowed_operations or [])
+                        access.allowed_operations = (
+                            operation_names
+                            if "*" in granted_operations
+                            else [
+                                name for name in operation_names
+                                if name in granted_operations
+                            ]
+                        )
                         access.updated_at = datetime.now(timezone.utc)
                     integration_accesses.append(access)
                     integrations_by_id[integration.id] = integration
@@ -1908,7 +1916,15 @@ class AgentOrchestrator:
                     else:
                         # Preserve an administrator's per-agent grant and approval policy.
                         # A runtime refresh must never silently elevate a connection.
-                        access.allowed_operations = operation_names
+                        granted_operations = set(access.allowed_operations or [])
+                        access.allowed_operations = (
+                            operation_names
+                            if "*" in granted_operations
+                            else [
+                                name for name in operation_names
+                                if name in granted_operations
+                            ]
+                        )
                         access.updated_at = datetime.now(timezone.utc)
                     await session.flush()
                     return integration, access, discovered_tools
@@ -1981,7 +1997,15 @@ class AgentOrchestrator:
                     else:
                         # Preserve an administrator's per-agent grant and approval policy.
                         # A runtime refresh must never silently elevate a connection.
-                        access.allowed_operations = operation_names
+                        granted_operations = set(access.allowed_operations or [])
+                        access.allowed_operations = (
+                            operation_names
+                            if "*" in granted_operations
+                            else [
+                                name for name in operation_names
+                                if name in granted_operations
+                            ]
+                        )
                         access.updated_at = datetime.now(timezone.utc)
                     await session.flush()
                     return integration, access, discovered_operations
