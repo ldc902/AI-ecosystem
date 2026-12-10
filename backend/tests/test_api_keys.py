@@ -8,9 +8,10 @@ import pytest
 from fastapi import HTTPException
 
 from app import main
-from app.models import WorkflowDiagram, WorkspaceProduct
+from app.models import WorkflowDiagram, WorkspaceAgentConfiguration, WorkspaceProduct
 from app.schemas import (
-    WorkflowConnection, WorkflowDiagramUpdate, WorkspaceProductGitAutomationUpdate,
+    WorkflowConnection, WorkflowDiagramUpdate, WorkspaceAgentConfigurationUpdate,
+    WorkspaceProductGitAutomationUpdate,
 )
 
 
@@ -347,3 +348,45 @@ def test_application_key_check_is_protected_and_does_not_require_database(monkey
     assert rejected.status_code == 401
     assert accepted.status_code == 200
     assert accepted.json() == {"authenticated": True}
+
+
+
+def test_get_agent_configuration_initializes_shared_workspace_record():
+    session = SimpleNamespace(
+        get=AsyncMock(return_value=None),
+        add=Mock(),
+        commit=AsyncMock(),
+        refresh=AsyncMock(),
+    )
+
+    result = asyncio.run(main.get_agent_configuration(session))
+
+    assert result.id == "workspace"
+    assert result.common_context == ""
+    session.add.assert_called_once()
+    session.commit.assert_awaited_once()
+    session.refresh.assert_awaited_once_with(result)
+
+
+def test_update_agent_configuration_saves_one_shared_context_for_all_agents():
+    configuration = WorkspaceAgentConfiguration(
+        id="workspace",
+        common_context="Old context",
+    )
+    session = SimpleNamespace(
+        get=AsyncMock(return_value=configuration),
+        add=Mock(),
+        commit=AsyncMock(),
+        refresh=AsyncMock(),
+    )
+    payload = WorkspaceAgentConfigurationUpdate(
+        common_context="  Apply the shared quality standard.  "
+    )
+
+    result = asyncio.run(main.update_agent_configuration(payload, session))
+
+    assert result is configuration
+    assert result.common_context == "Apply the shared quality standard."
+    session.get.assert_awaited_once_with(WorkspaceAgentConfiguration, "workspace")
+    session.commit.assert_awaited_once()
+    session.refresh.assert_awaited_once_with(configuration)
