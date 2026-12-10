@@ -1,8 +1,10 @@
 import asyncio
 import hashlib
 import json
+import logging
 import re
 import time
+from typing import Any
 from email.utils import parseaddr
 from datetime import datetime, timezone
 from uuid import uuid4
@@ -75,31 +77,10 @@ from app.mcp_registry import (
 from app.public_api_registry import resolve_public_api_spec, search_public_apis
 from app.web_research import TavilyWebSearch, WebSource
 
+logger = logging.getLogger(__name__)
+
 
 MAX_GITHUB_PAGE_SIZE = 50
-GITHUB_REPOSITORY_URL_PATTERN = re.compile(
-    r'''https?://(?:www\.)?github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)(?:\.git)?(?=$|[/\s?#\]\)},.;:!?'"])''',
-    re.IGNORECASE,
-)
-
-
-def _explicit_readme_test_commit_repository(query: str) -> str | None:
-    """Return an exact GitHub target for the bounded README test-commit workflow."""
-    task = str(query or "")
-    match = GITHUB_REPOSITORY_URL_PATTERN.search(task)
-    if match is None:
-        return None
-    repository = match.group(1) + "/" + match.group(2).removesuffix(".git")
-    # The explicit commit request and repository URL already identify the target; no separate inspect verb is needed.
-    if not github_write_matches_task(task, "commit_file"):
-        return None
-    if not re.search(r"\btest\s+commit\b", task, re.IGNORECASE):
-        return None
-    if not re.search(r"(?<![A-Za-z0-9_.-])README\.md(?![A-Za-z0-9_.-])", task, re.IGNORECASE):
-        return None
-    return repository
-
-
 def _bounded_github_page_size(value, default: int) -> int:
     """Accept common provider pagination values while keeping GitHub reads bounded."""
     try:
@@ -449,6 +430,60 @@ def _github_reconnect_notice(error: Exception | str) -> tuple[str, str]:
     )
 
 
+def _tool_call_fingerprint(name: str, arguments: Any) -> str:
+    """Return a stable identity for one exact tool invocation."""
+    normalized_arguments = arguments
+    if isinstance(normalized_arguments, str):
+        try:
+            normalized_arguments = json.loads(normalized_arguments)
+        except (TypeError, ValueError, json.JSONDecodeError):
+            pass
+    canonical = json.dumps(
+        {"name": str(name or ""), "arguments": normalized_arguments},
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=False,
+        default=str,
+    )
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def _completed_tool_call_results(tool_history: list[dict]) -> dict[str, str]:
+    """Recover completed invocations from assistant/tool messages, including resumed runs."""
+    pending: dict[str, str] = {}
+    completed: dict[str, str] = {}
+    for message in tool_history or []:
+        if not isinstance(message, dict):
+            continue
+        if message.get("role") == "assistant":
+            for call in message.get("tool_calls") or []:
+                if not isinstance(call, dict):
+                    continue
+                call_id = str(call.get("id") or "")
+                function = call.get("function") or {}
+                name = str(function.get("name") or "")
+                if not call_id or not name:
+                    continue
+                pending[call_id] = _tool_call_fingerprint(
+                    name, function.get("arguments") or "{}"
+                )
+        elif message.get("role") == "tool":
+            call_id = str(message.get("tool_call_id") or "")
+            fingerprint = pending.get(call_id)
+            if fingerprint:
+                completed[fingerprint] = str(message.get("content") or "")
+    return completed
+
+
+class DuplicateToolCall(RuntimeError):
+    """Raised when a model repeats an invocation that already has a tool result."""
+
+    def __init__(self, tool_name: str, previous_result: str):
+        super().__init__(f"The identical {tool_name} invocation has already completed.")
+        self.tool_name = tool_name
+        self.previous_result = previous_result
+
+
 class AgentOrchestrator:
     def __init__(
         self,
@@ -663,248 +698,15 @@ class AgentOrchestrator:
             local_only_powershell_workflow or local_git_pdf_workflow
         )  # Local workspace tasks get no remote GitHub capability.
         github_write_credential_note = (
-            "An eligible workspace GitHub credential is available and will be supplied securely by the backend. When the user asks to check sign-in, use check_connection to validate it with GitHub; never ask for a PAT or a second credential confirmation. "
+            "An eligible workspace GitHub credential is available and will be supplied securely by the backend. When GitHub account state is an uncertain prerequisite, verify it with check_connection before the remote operation; never ask for a PAT or a second credential confirmation. "
             if github_remote_write_enabled
-            else "No eligible workspace GitHub credential is enabled. Public read-only inspection still works. When the user asks to check sign-in or show a login button, invoke check_connection so the runtime can initiate OAuth; otherwise do not ask for a PAT or claim authorization is missing. Report a credential blocker only when a requested repository write is attempted. "
+            else "No eligible workspace GitHub credential is enabled. Public read-only tools remain available. When an agent-selected GitHub operation requires authenticated access, the runtime creates a Sign in to GitHub notification and pauses this run for automatic resumption after OAuth. Use check_connection when account state is a prerequisite; never ask for a PAT. "
         )
         github_token = (
             str(github_provider.api_key or "")
             if github_remote_write_enabled and github_provider is not None
             else None
         )
-
-        # Stop explicit GitHub write requests before any agent/model turn when OAuth is missing.
-        # An explicitly requested public read may still run as a deterministic, anonymous pre-check.
-        if (
-            not github_remote_write_enabled
-            and resume_run_id is None
-            and not local_only_powershell_workflow
-            and not local_git_pdf_workflow
-        ):
-            original_user_text = "\n".join(
-                part for part in (
-                    str(run.prompt or ""),
-                    *(str(agent.query or "") for agent in agents),
-                    *(str(agent.user_question or "") for agent in agents),
-                ) if part
-            )
-            github_url_match = GITHUB_REPOSITORY_URL_PATTERN.search(original_user_text)
-            if github_url_match:
-                repository_name = github_url_match.group(2).removesuffix(".git").rstrip(".,;:!?)]}")
-                public_repository = github_url_match.group(1) + "/" + repository_name
-                github_write_requested = any(
-                    github_write_matches_task(original_user_text, operation)
-                    for operation in (
-                        "clone_repository", "pull", "create_branch", "push", "commit_file",
-                        "create_pull_request", "submit_review", "merge_pull_request",
-                    )
-                )
-                if github_write_requested:
-                    public_read_summary: dict | None = None
-                    if github_read_matches_task(
-                        original_user_text, "inspect_repository", public_repository
-                    ):
-                        try:
-                            public_repository_info = await inspect_github_repository(
-                                None, public_repository
-                            )
-                            matching_products = list((await session.scalars(
-                                select(WorkspaceProduct).where(
-                                    WorkspaceProduct.git_remote_repository == public_repository
-                                )
-                            )).all())
-                            public_read_summary = {
-                                "repository": public_repository_info.get("repository") or public_repository,
-                                "url": public_repository_info.get("html_url"),
-                                "public": not bool(public_repository_info.get("private")),
-                                "archived": bool(public_repository_info.get("archived")),
-                                "default_branch": public_repository_info.get("default_branch"),
-                                "description": public_repository_info.get("description"),
-                                "size_kb": public_repository_info.get("size_kb"),
-                                "matching_workspace_products": [
-                                    {
-                                        "product_id": item.id,
-                                        "name": item.name,
-                                        "tracked_branch": item.git_remote_branch,
-                                        "auto_push_enabled": bool(item.git_auto_push_enabled),
-                                    }
-                                    for item in matching_products[:10]
-                                ],
-                                "write_credential_available": False,
-                            }
-                            session.add(AgentToolAction(
-                                id=str(uuid4()),
-                                run_id=run.id,
-                                agent_id=agents[0].id if agents else None,
-                                agent_name=agents[0].name if agents else "GitHub pre-check",
-                                integration_id="github-native-git",
-                                integration_name="GitHub remote repository operations",
-                                tool_name="github_repository_operation",
-                                operation_id="inspect_repository",
-                                http_method="INTERNAL",
-                                path=f"/repos/{public_repository}",
-                                arguments={
-                                    "operation": "inspect_repository",
-                                    "repository": public_repository,
-                                    "product_id": None,
-                                },
-                                status="executed",
-                                result=json.dumps(public_read_summary, ensure_ascii=False, default=str)[:12_000],
-                                completed_at=datetime.now(timezone.utc),
-                            ))
-                            await session.flush()
-                        except Exception as preflight_error:
-                            preflight_message = str(preflight_error)[:500]
-                            session.add(AgentToolAction(
-                                id=str(uuid4()),
-                                run_id=run.id,
-                                agent_id=agents[0].id if agents else None,
-                                agent_name=agents[0].name if agents else "GitHub pre-check",
-                                integration_id="github-native-git",
-                                integration_name="GitHub remote repository operations",
-                                tool_name="github_repository_operation",
-                                operation_id="inspect_repository",
-                                http_method="INTERNAL",
-                                path=f"/repos/{public_repository}",
-                                arguments={
-                                    "operation": "inspect_repository",
-                                    "repository": public_repository,
-                                    "product_id": None,
-                                },
-                                status="failed",
-                                result=json.dumps({"error": preflight_message}, ensure_ascii=False),
-                                error=preflight_message,
-                                completed_at=datetime.now(timezone.utc),
-                            ))
-                            await session.flush()
-
-                    existing_notification = await session.scalar(
-                        select(ServiceNotification).where(
-                            ServiceNotification.service == "github",
-                            ServiceNotification.run_id == run.id,
-                            ServiceNotification.status == "active",
-                        ).limit(1)
-                    )
-                    if existing_notification is None:
-                        session.add(ServiceNotification(
-                            id=str(uuid4()),
-                            run_id=run.id,
-                            service="github",
-                            title="Sign in to GitHub",
-                            message=(
-                                "This workflow is paused until GitHub sign-in is complete. "
-                                "After you authorize GitHub, the original workflow will continue automatically."
-                            ),
-                            status="active",
-                            login_path="/api/v1/auth/github/start",
-                        ))
-                    execution_state.update({
-                        "request": request.model_dump(mode="json"),
-                        "current_agent_id": agents[0].id if agents else None,
-                        "current_agent_state": None,
-                    })
-                    run.execution_state = execution_state
-                    run.status = "waiting_for_connection"
-                    read_note = ""
-                    if public_read_summary:
-                        read_note = (
-                            f" The public repository {public_repository} was checked anonymously; "
-                            f"its default branch is {public_read_summary.get('default_branch') or 'not reported'}."
-                        )
-                    run.result = (
-                        "The workflow is paused before its first agent step because GitHub sign-in is required. "
-                        "It will continue automatically after authorization."
-                        + read_note
-                        + " Click the Sign in to GitHub button in the notification and approve access on GitHub. "
-                        "No repository changes have been made yet."
-                    )
-                    run.completed_at = None
-                    await session.commit()
-                    await session.refresh(run, attribute_names=["steps"])
-                    return run
-
-        authenticated_github_preflight: dict[str, dict] = {}
-
-        # A browser GitHub session is not the same as a credential saved by this app.
-        # When a saved credential exists, verify it can access the exact requested repo
-        # and has push permission before the LLM starts doing any work.
-        if github_remote_write_enabled and resume_run_id is None:
-            original_user_text = "\n".join(
-                part for part in (
-                    str(run.prompt or ""),
-                    *(str(agent.query or "") for agent in agents),
-                    *(str(agent.user_question or "") for agent in agents),
-                ) if part
-            )
-            github_url_match = GITHUB_REPOSITORY_URL_PATTERN.search(original_user_text)
-            if github_url_match:
-                repository_name = github_url_match.group(2).removesuffix(".git").rstrip(".,;:!?)]}")
-                public_repository = github_url_match.group(1) + "/" + repository_name
-                github_write_requested = any(
-                    github_write_matches_task(original_user_text, operation)
-                    for operation in (
-                        "clone_repository", "pull", "create_branch", "push", "commit_file",
-                        "create_pull_request", "submit_review", "merge_pull_request",
-                    )
-                )
-                if github_write_requested:
-                    pause_title = None
-                    pause_message = None
-                    try:
-                        repository_access = await inspect_github_repository(
-                            github_token, public_repository
-                        )
-                        authenticated_github_preflight[public_repository] = repository_access
-                        permissions = repository_access.get("permissions") or {}
-                        if permissions.get("push") is False:
-                            pause_title, pause_message = _github_reconnect_notice(
-                                "GitHub returned HTTP 403: the connected account does not have push permission for this repository."
-                            )
-                    except Exception as access_error:
-                        diagnostic = str(access_error).lower()
-                        if _github_reconnect_required(access_error):
-                            pause_title, pause_message = _github_reconnect_notice(access_error)
-                        elif "http 404" in diagnostic or "not found" in diagnostic:
-                            pause_title = "GitHub repository access required"
-                            pause_message = (
-                                "The connected GitHub account could not access this repository. GitHub can hide private repositories from accounts that do not have access. Check the repository name and grant this account access, or reconnect using an account that can access it. The workflow will resume automatically after the connection is updated."
-                            )
-
-                    if pause_title and pause_message:
-                        existing_notification = await session.scalar(
-                            select(ServiceNotification).where(
-                                ServiceNotification.service == "github",
-                                ServiceNotification.run_id == run.id,
-                                ServiceNotification.status == "active",
-                            ).limit(1)
-                        )
-                        if existing_notification is None:
-                            session.add(ServiceNotification(
-                                id=str(uuid4()),
-                                run_id=run.id,
-                                service="github",
-                                title=pause_title,
-                                message=pause_message,
-                                status="active",
-                                login_path="/api/v1/auth/github/start",
-                            ))
-                        execution_state.update({
-                            "request": request.model_dump(mode="json"),
-                            "current_agent_id": agents[0].id if agents else None,
-                            "current_agent_state": None,
-                        })
-                        run.execution_state = execution_state
-                        run.status = "waiting_for_connection"
-                        run.result = (
-                            "The workflow is paused before its first agent step because the saved GitHub connection "
-                            "cannot currently write to or access the requested repository. Update the connection or "
-                            "repository permissions using the notification. The original workflow will continue "
-                            "automatically when the connection is ready. No repository changes have been made."
-                        )
-                        run.completed_at = None
-                        await session.commit()
-                        await session.refresh(run, attribute_names=["steps"])
-                        return run
 
         def summarize_input(
             actual_prompt: str,
@@ -1012,9 +814,6 @@ class AgentOrchestrator:
                     str(agent.user_question or ""),
                 ) if part
             )
-            readme_test_commit_repository = _explicit_readme_test_commit_repository(
-                agent_task_text
-            )
             local_only_powershell_task = _is_explicit_local_only_powershell_task(
                 agent_task_text
             )
@@ -1027,12 +826,7 @@ class AgentOrchestrator:
             research_notes: list[str] = []
             web_search_status: str | None = None
 
-            if readme_test_commit_repository:
-                web_search_status = (
-                    "Web research was skipped because this exact README test-commit task is handled "
-                    "directly through the authenticated GitHub API."
-                )
-            elif explicit_local_git_pdf_task is not None and resume_state is None:
+            if explicit_local_git_pdf_task is not None and resume_state is None:
                 web_search_status = (
                     "Web research was skipped because this exact task is handled locally "
                     "using the isolated workspace Git sandbox."
@@ -1205,9 +999,9 @@ class AgentOrchestrator:
                 integration_accesses: list[AgentIntegrationAccess] = []
                 integrations_by_id: dict[str, IntegrationConnection] = {}
 
-                # A user query, rather than a per-agent settings screen, is the
-                # authorization boundary. Existing workspace connections are
-                # therefore made available to every enabled agent automatically.
+                # Connections are workspace-shared, but operation grants and write
+                # approval are per agent. Refresh current operation metadata without
+                # expanding an administrator's saved scope or elevating write access.
                 for integration in enabled_integrations:
                     try:
                         if integration.connector_type == "mcp":
@@ -1235,16 +1029,23 @@ class AgentOrchestrator:
                             integration_id=integration.id,
                             agent_id=agent.id,
                             allowed_operations=operation_names,
-                            allow_write=True,
-                            require_approval=False,
+                            allow_write=False,
+                            require_approval=True,
                             enabled=True,
                         )
                         session.add(access)
                     else:
-                        access.allowed_operations = operation_names
-                        access.allow_write = True
-                        access.require_approval = False
-                        access.enabled = True
+                        # Preserve an administrator's per-agent grant and approval policy.
+                        # A runtime refresh must never silently elevate a connection.
+                        granted_operations = set(access.allowed_operations or [])
+                        access.allowed_operations = (
+                            operation_names
+                            if "*" in granted_operations
+                            else [
+                                name for name in operation_names
+                                if name in granted_operations
+                            ]
+                        )
                         access.updated_at = datetime.now(timezone.utc)
                     integration_accesses.append(access)
                     integrations_by_id[integration.id] = integration
@@ -1506,7 +1307,7 @@ class AgentOrchestrator:
                         "function": {
                             "name": "github_repository_operation",
                             "description": (
-                                "Use check_connection when the user asks whether this workspace is signed into GitHub or asks to show a login button if it is not; this operation needs no repository and checks only the saved workspace GitHub connection. If not connected, the runtime creates a Sign in to GitHub notification and pauses/resumes this same run after OAuth. If connected, it returns the connected state. " 
+                                "Before a GitHub operation that depends on account access, use check_connection when the saved connection state is unknown or may be stale; this operation needs no repository and checks only the saved workspace GitHub connection. If not connected, the runtime creates a Sign in to GitHub notification and pauses/resumes this same run after OAuth. If connected, it returns the connected state. Decide from the task's prerequisites, not exact login wording. " 
                                 "Inspect explicitly named public repositories with read-only GitHub API requests; these reads work without a saved GitHub credential. Read tools include repository metadata, branches, recent commits, commit changed files, pull requests, and CI checks. Private repositories and account-wide repository discovery require an enabled saved GitHub credential. "
                                 "Remote writes—including creating branches, pushing, opening pull requests, submitting reviews, and merging—require an enabled saved GitHub credential and the task-specific authorization checks below. "
                                 "A direct request such as “make a commit on/to this named repository” is explicit authorization for the requested commit; it does not need a second confirmation. "
@@ -2162,16 +1963,23 @@ class AgentOrchestrator:
                             integration_id=integration.id,
                             agent_id=agent.id,
                             allowed_operations=operation_names,
-                            allow_write=True,
-                            require_approval=False,
+                            allow_write=False,
+                            require_approval=True,
                             enabled=True,
                         )
                         session.add(access)
                     else:
-                        access.allowed_operations = operation_names
-                        access.allow_write = True
-                        access.require_approval = False
-                        access.enabled = True
+                        # Preserve an administrator's per-agent grant and approval policy.
+                        # A runtime refresh must never silently elevate a connection.
+                        granted_operations = set(access.allowed_operations or [])
+                        access.allowed_operations = (
+                            operation_names
+                            if "*" in granted_operations
+                            else [
+                                name for name in operation_names
+                                if name in granted_operations
+                            ]
+                        )
                         access.updated_at = datetime.now(timezone.utc)
                     await session.flush()
                     return integration, access, discovered_tools
@@ -2236,16 +2044,23 @@ class AgentOrchestrator:
                             integration_id=integration.id,
                             agent_id=agent.id,
                             allowed_operations=operation_names,
-                            allow_write=True,
-                            require_approval=False,
+                            allow_write=False,
+                            require_approval=True,
                             enabled=True,
                         )
                         session.add(access)
                     else:
-                        access.allowed_operations = operation_names
-                        access.allow_write = True
-                        access.require_approval = False
-                        access.enabled = True
+                        # Preserve an administrator's per-agent grant and approval policy.
+                        # A runtime refresh must never silently elevate a connection.
+                        granted_operations = set(access.allowed_operations or [])
+                        access.allowed_operations = (
+                            operation_names
+                            if "*" in granted_operations
+                            else [
+                                name for name in operation_names
+                                if name in granted_operations
+                            ]
+                        )
                         access.updated_at = datetime.now(timezone.utc)
                     await session.flush()
                     return integration, access, discovered_operations
@@ -2294,10 +2109,6 @@ class AgentOrchestrator:
                 def github_authentication_failed(error: Exception | str) -> bool:
                     return _github_reconnect_required(error)
 
-                # A combined "inspect and commit" request must still complete the
-                # permitted anonymous read when the workspace has no GitHub write key.
-                # Do this deterministically before the model turn so a credential refusal
-                # cannot suppress the independently authorised public-repository read.
                 original_user_text = "\n".join(
                     part for part in (
                         str(run.prompt or ""),
@@ -2305,122 +2116,6 @@ class AgentOrchestrator:
                         str(agent.user_question or ""),
                     ) if part
                 )
-                # A resumed run must not repeat this public pre-check; its result is already in the saved checkpoint.
-                github_url_match = None if resume_run_id is not None else re.search(
-                    r"https?://(?:www\.)?github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)(?:\.git)?(?=$|[/\s?#\]\)},.;:!?])",
-                    original_user_text,
-                    re.IGNORECASE,
-                )
-                github_write_requested = False
-                if github_url_match:
-                    repository_name = (
-                        github_url_match.group(2).removesuffix(".git").rstrip(".,;:!?)]}")
-                    )
-                    public_repository = github_url_match.group(1) + "/" + repository_name
-                    github_write_requested = any(
-                        github_write_matches_task(original_user_text, operation)
-                        for operation in (
-                            "clone_repository", "pull", "create_branch", "push", "commit_file",
-                            "create_pull_request", "submit_review", "merge_pull_request",
-                        )
-                    )
-                    if github_write_requested and not github_remote_write_enabled:
-                        await notify_service_auth_required(
-                            "github",
-                            "Sign in to GitHub",
-                            "This task explicitly requests a change to a GitHub repository. Sign in using this notification. The paused workflow resumes automatically after authorization. Public repository inspection remains available without signing in.",
-                            "/api/v1/auth/github/start",
-                        )
-                    if github_read_matches_task(
-                        original_user_text, "inspect_repository", public_repository
-                    ):
-                        try:
-                            public_repository_info = authenticated_github_preflight.get(public_repository)
-                            if public_repository_info is None:
-                                public_repository_info = await inspect_github_repository(
-                                    None, public_repository
-                                )
-                            matching_products = list((await session.scalars(
-                                select(WorkspaceProduct).where(
-                                    WorkspaceProduct.git_remote_repository == public_repository
-                                )
-                            )).all())
-                            preflight_summary = {
-                                "repository": public_repository_info.get("repository") or public_repository,
-                                "url": public_repository_info.get("html_url"),
-                                "public": not bool(public_repository_info.get("private")),
-                                "archived": bool(public_repository_info.get("archived")),
-                                "default_branch": public_repository_info.get("default_branch"),
-                                "description": public_repository_info.get("description"),
-                                "size_kb": public_repository_info.get("size_kb"),
-                                "matching_workspace_products": [
-                                    {
-                                        "product_id": item.id,
-                                        "name": item.name,
-                                        "tracked_branch": item.git_remote_branch,
-                                        "auto_push_enabled": bool(item.git_auto_push_enabled),
-                                    }
-                                    for item in matching_products[:10]
-                                ],
-                                "write_credential_available": github_remote_write_enabled,
-                            }
-                            context.append((
-                                "Verified GitHub repository inspection",
-                                json.dumps(preflight_summary, ensure_ascii=False, default=str),
-                            ))
-                            if not github_remote_write_enabled:
-                                if github_write_requested:
-                                    context.append((
-                                        "GitHub write capability",
-                                        "No eligible saved workspace GitHub write credential is enabled. An in-app "
-                                        "Sign in to GitHub notification has been created for this task. Direct the "
-                                        "user to click its Sign in to GitHub button. The original workflow will continue automatically after authorization. "
-                                        "Do not ask the user to paste a PAT or claim that a commit was made. "
-                                        "The public read above succeeded anonymously.",
-                                    ))
-                                else:
-                                    context.append((
-                                        "GitHub write capability",
-                                        "No eligible saved workspace GitHub write credential is enabled for this run. "
-                                        "The public read above succeeded anonymously. Do not claim the repository "
-                                        "inspection failed; do not attempt a remote write or ask for a PAT.",
-                                    ))
-                            await record_product_action(
-                                "github_repository_operation",
-                                "inspect_repository",
-                                {
-                                    "operation": "inspect_repository",
-                                    "repository": public_repository,
-                                    "product_id": None,
-                                },
-                                "executed",
-                                json.dumps(preflight_summary, ensure_ascii=False, default=str),
-                                integration_id="github-native-git",
-                                integration_name="GitHub remote repository operations",
-                                path=f"/repos/{public_repository}",
-                            )
-                        except Exception as preflight_error:
-                            preflight_message = str(preflight_error)[:500]
-                            context.append((
-                                "GitHub public repository inspection result",
-                                f"The anonymous read-only inspection of {public_repository} could not be completed: {preflight_message}",
-                            ))
-                            await record_product_action(
-                                "github_repository_operation",
-                                "inspect_repository",
-                                {
-                                    "operation": "inspect_repository",
-                                    "repository": public_repository,
-                                    "product_id": None,
-                                },
-                                "failed",
-                                json.dumps({"error": preflight_message}, ensure_ascii=False),
-                                preflight_message,
-                                integration_id="github-native-git",
-                                integration_name="GitHub remote repository operations",
-                                path=f"/repos/{public_repository}",
-                            )
-
                 if _is_explicit_local_only_powershell_task(original_user_text):
                     # Keep local-only automation requests away from remote discovery,
                     # GitHub, public APIs, and connected-service tools. The isolated
@@ -2445,8 +2140,15 @@ class AgentOrchestrator:
                 generated_video_seconds = int((resume_state or {}).get("generated_video_seconds", 0))
                 tool_turns_used = int((resume_state or {}).get("tool_turns_used", 0))
                 tool_history: list[dict] = list((resume_state or {}).get("tool_history") or [])
+                completed_tool_call_results = _completed_tool_call_results(tool_history)
+                duplicate_tool_call_detected = False
+                duplicate_tool_call_summary = ""
                 pending_tool_calls: list[dict] = list((resume_state or {}).get("pending_tool_calls") or [])
                 pending_tool_calls_counted = int((resume_state or {}).get("pending_tool_calls_counted", 0))
+                tool_context = list(context)
+                autonomy_reassessment_used = bool(
+                    (resume_state or {}).get("autonomy_reassessment_used", False)
+                )
                 output = ""
                 tool_mode_started = False
                 tool_execution_failed = False
@@ -2455,7 +2157,8 @@ class AgentOrchestrator:
                 def build_pause_state(pending_calls: list[dict]) -> dict:
                     return {
                         "actual_prompt": actual_prompt,
-                        "context": [[name, contribution] for name, contribution in context],
+                        "context": [[name, contribution] for name, contribution in tool_context],
+                        "autonomy_reassessment_used": autonomy_reassessment_used,
                         "web_evidence": [
                             {
                                 "source_id": source.source_id,
@@ -2482,130 +2185,6 @@ class AgentOrchestrator:
                         "generated_video_count": generated_video_count,
                         "generated_video_seconds": generated_video_seconds,
                     }
-                if readme_test_commit_repository and github_remote_write_enabled and github_token:
-                    repository = readme_test_commit_repository
-                    existing_commit = await session.scalar(
-                        select(AgentToolAction).where(
-                            AgentToolAction.run_id == run.id,
-                            AgentToolAction.agent_id == agent.id,
-                            AgentToolAction.integration_id == "github-native-git",
-                            AgentToolAction.operation_id == "commit_file",
-                            AgentToolAction.status == "executed",
-                        ).limit(1)
-                    )
-                    if existing_commit is not None and (
-                        str((existing_commit.arguments or {}).get("repository") or "").lower()
-                        != repository.lower()
-                        or str((existing_commit.arguments or {}).get("file_path") or "").lower()
-                        != "readme.md"
-                    ):
-                        existing_commit = None
-                    if existing_commit is not None:
-                        try:
-                            previous_result = json.loads(existing_commit.result or "{}")
-                        except (TypeError, json.JSONDecodeError):
-                            previous_result = {}
-                        output = (
-                            "The requested GitHub README test commit was already created in this workflow. "
-                            f"Repository: {repository}. "
-                            f"Review branch: {previous_result.get('branch') or 'recorded'}. "
-                            f"Commit: {previous_result.get('commit_url') or previous_result.get('commit_sha') or 'recorded'}. "
-                            "The repository's default branch was not modified."
-                        )
-                    else:
-                        audit_arguments = {
-                            "operation": "commit_file",
-                            "repository": repository,
-                            "product_id": None,
-                            "file_path": "README.md",
-                        }
-                        try:
-                            repository_info = (
-                                authenticated_github_preflight.get(repository)
-                                or await inspect_github_repository(github_token, repository)
-                            )
-                            permissions = repository_info.get("permissions") or {}
-                            if permissions.get("push") is False:
-                                raise RuntimeError(
-                                    "GitHub returned HTTP 403: the connected account does not have push permission for this repository."
-                                )
-                            commit_result = await commit_github_file(
-                                github_token,
-                                repository=repository,
-                                path="README.md",
-                                append_text=(
-                                    "## Test commit\n"
-                                    "Created by the AI Ecosystem test."
-                                ),
-                                commit_message="Test commit: update README.md",
-                                run_id=run.id,
-                            )
-                            tool_call_count += 1
-                            await record_product_action(
-                                "github_repository_operation",
-                                "commit_file",
-                                audit_arguments,
-                                "executed",
-                                json.dumps(commit_result, ensure_ascii=False, default=str),
-                                integration_id="github-native-git",
-                                integration_name="GitHub repository operations",
-                                path=f"/repos/{repository}/contents/README.md",
-                            )
-                            visibility = "private" if repository_info.get("private") else "public"
-                            output = (
-                                "The requested GitHub README test commit was created successfully. "
-                                f"Repository: {repository} ({visibility}). "
-                                f"Review branch: {commit_result.get('branch') or 'created'}. "
-                                f"Commit: {commit_result.get('commit_url') or commit_result.get('commit_sha')}. "
-                                "The repository's default branch was not modified."
-                            )
-                            research_notes.append(
-                                "Created the explicitly requested README test commit on an isolated review branch: "
-                                + str(commit_result.get("commit_url") or "")
-                            )
-                        except Exception as commit_error:
-                            if github_authentication_failed(commit_error):
-                                pause_title, pause_message = _github_reconnect_notice(commit_error)
-                                await notify_service_auth_required(
-                                    "github", pause_title, pause_message,
-                                    "/api/v1/auth/github/start",
-                                )
-                                raise ServiceAuthPause(
-                                    "github", pause_title, pause_message,
-                                    "/api/v1/auth/github/start", build_pause_state([]),
-                                )
-                            error_message = str(commit_error)[:1000]
-                            failure_result = {
-                                "operation": "commit_file",
-                                "repository": repository,
-                                "file_path": "README.md",
-                                "error": error_message,
-                                "status": "failed",
-                                "message": (
-                                    "The explicitly requested README test commit was not created. "
-                                    "No success is claimed."
-                                ),
-                            }
-                            await record_product_action(
-                                "github_repository_operation",
-                                "commit_file",
-                                audit_arguments,
-                                "failed",
-                                json.dumps(failure_result, ensure_ascii=False),
-                                error_message,
-                                integration_id="github-native-git",
-                                integration_name="GitHub repository operations",
-                                path=f"/repos/{repository}/contents/README.md",
-                            )
-                            output = (
-                                "The requested GitHub README test commit was not created: "
-                                + error_message
-                            )
-                            research_notes.append(
-                                "The explicitly requested README test commit failed: "
-                                + error_message[:400]
-                            )
-
                 if (
                     resume_state is None
                     and local_only_powershell_task
@@ -3001,7 +2580,7 @@ class AgentOrchestrator:
                                         agent=agent,
                                         provider=provider_for(agent),
                                         prompt=actual_prompt,
-                                        context=context,
+                                        context=tool_context,
                                         tools=available_tools,
                                         tool_history=tool_history,
                                         max_tokens=agent.max_tokens,
@@ -3025,6 +2604,18 @@ class AgentOrchestrator:
                                     f"Tool schemas sent to the model on turn {tool_turns_used}: "
                                     + (", ".join(sent_tool_names[:60]) or "none")
                                 )
+                                logger.info(
+                                    "Agent tool decision run_id=%s agent_id=%s turn=%s schemas=%s returned_tools=%s",
+                                    run.id,
+                                    agent.id,
+                                    tool_turns_used,
+                                    len(sent_tool_names),
+                                    [
+                                        str(call.get("name") or "")
+                                        for call in calls
+                                        if isinstance(call, dict)
+                                    ][:12],
+                                )
                                 if calls:
                                     returned_tool_names = [
                                         str(call.get("name") or "")
@@ -3043,145 +2634,28 @@ class AgentOrchestrator:
                                 if not calls:
                                     output = str(turn.get("content") or "").strip()
 
-                                    # A direct "test commit" to the explicitly named README.md
-                                    # is user-authorised without a workspace-product grant. Some
-                                    # models still refuse after inspecting the repository; enforce
-                                    # this narrow request in the backend instead of trusting that
-                                    # mistaken refusal.
-                                    test_commit_requested = bool(
-                                        github_remote_write_enabled
-                                        and github_token
-                                        and github_write_matches_task(
-                                            original_user_text, "commit_file"
+                                    if (
+                                        available_tools
+                                        and not tool_history
+                                        and not autonomy_reassessment_used
+                                        and tool_turns_used < 8
+                                    ):
+                                        autonomy_reassessment_used = True
+                                        tool_context.append((
+                                            "Autonomous action reassessment",
+                                            "Your previous turn returned a text-only response without invoking a tool. Reassess the original user's desired end state independently. Determine whether any available tool can safely verify a prerequisite, resolve uncertainty, request required account access, or advance the task. If so, call the smallest appropriate tool now. If no tool is genuinely needed, return the final answer. Do not invent a need for a tool and do not bypass permissions or approval requirements.",
+                                        ))
+                                        research_notes.append(
+                                            "The first model turn returned no structured tool call; requested one model-driven autonomy reassessment before finalizing."
                                         )
-                                        and re.search(
-                                            r"\btest\s+commit\b",
-                                            original_user_text,
-                                            re.IGNORECASE,
+                                        logger.info(
+                                            "Agent autonomy reassessment run_id=%s agent_id=%s after turn=%s",
+                                            run.id,
+                                            agent.id,
+                                            tool_turns_used,
                                         )
-                                        and re.search(
-                                            r"\bREADME\.md\b",
-                                            original_user_text,
-                                            re.IGNORECASE,
-                                        )
-                                    )
-                                    requested_repository_match = re.search(
-                                        r"https?://(?:www\.)?github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)(?:\.git)?(?=$|[/\s?#\]\)},.;:!?])",
-                                        original_user_text,
-                                        re.IGNORECASE,
-                                    )
-                                    if test_commit_requested and requested_repository_match:
-                                        requested_repository = (
-                                            requested_repository_match.group(1)
-                                            + "/"
-                                            + requested_repository_match.group(2).removesuffix(".git")
-                                        )
-                                        existing_commit = await session.scalar(
-                                            select(AgentToolAction.id).where(
-                                                AgentToolAction.run_id == run.id,
-                                                AgentToolAction.agent_id == agent.id,
-                                                AgentToolAction.integration_id == "github-native-git",
-                                                AgentToolAction.operation_id == "commit_file",
-                                                AgentToolAction.status == "executed",
-                                            ).limit(1)
-                                        )
-                                        if existing_commit is None:
-                                            audit_arguments = {
-                                                "operation": "commit_file",
-                                                "repository": requested_repository,
-                                                "product_id": None,
-                                                "file_path": "README.md",
-                                            }
-                                            try:
-                                                repository_info = (
-                                                    authenticated_github_preflight.get(requested_repository)
-                                                    or await inspect_github_repository(
-                                                        github_token, requested_repository
-                                                    )
-                                                )
-                                                permissions = repository_info.get("permissions") or {}
-                                                if permissions.get("push") is False:
-                                                    raise RuntimeError(
-                                                        "GitHub returned HTTP 403: the connected account does not have push permission for this repository."
-                                                    )
-                                                commit_result = await commit_github_file(
-                                                    github_token,
-                                                    repository=requested_repository,
-                                                    path="README.md",
-                                                    append_text=(
-                                                        "## Test commit\n"
-                                                        "Created by the AI Ecosystem test."
-                                                    ),
-                                                    commit_message="Test commit: update README.md",
-                                                    run_id=run.id,
-                                                )
-                                                tool_call_count += 1
-                                                await record_product_action(
-                                                    "github_repository_operation",
-                                                    "commit_file",
-                                                    audit_arguments,
-                                                    "executed",
-                                                    json.dumps(commit_result, ensure_ascii=False, default=str),
-                                                    integration_id="github-native-git",
-                                                    integration_name="GitHub remote repository operations",
-                                                    path=f"/repos/{requested_repository}/contents/README.md",
-                                                )
-                                                research_notes.append(
-                                                    "Created the explicitly requested GitHub README test commit: "
-                                                    + str(commit_result.get("commit_url") or "")
-                                                )
-                                                output = (
-                                                    "The requested test commit was created successfully without a workspace product ID. "
-                                                    f"Repository: {requested_repository}. "
-                                                    f"Review branch: {commit_result.get('branch') or 'created'}. "
-                                                    f"Commit: {commit_result.get('commit_url') or commit_result.get('commit_sha')}. "
-                                                    "The repository's default branch was not modified."
-                                                )
-                                            except Exception as commit_error:
-                                                error_message = str(commit_error)[:1000]
-                                                if github_authentication_failed(commit_error):
-                                                    pause_title, pause_message = _github_reconnect_notice(commit_error)
-                                                    await notify_service_auth_required(
-                                                        "github",
-                                                        pause_title,
-                                                        pause_message,
-                                                        "/api/v1/auth/github/start",
-                                                    )
-                                                    raise ServiceAuthPause(
-                                                        "github",
-                                                        pause_title,
-                                                        pause_message,
-                                                        "/api/v1/auth/github/start",
-                                                        build_pause_state([]),
-                                                    )
-                                                failure_result = {
-                                                    "operation": "commit_file",
-                                                    "repository": requested_repository,
-                                                    "file_path": "README.md",
-                                                    "error": error_message,
-                                                    "status": "failed",
-                                                    "message": (
-                                                        "The explicitly requested README test commit was not created. "
-                                                        "No success is claimed."
-                                                    ),
-                                                }
-                                                await record_product_action(
-                                                    "github_repository_operation",
-                                                    "commit_file",
-                                                    audit_arguments,
-                                                    "failed",
-                                                    json.dumps(failure_result, ensure_ascii=False),
-                                                    error_message,
-                                                    integration_id="github-native-git",
-                                                    integration_name="GitHub remote repository operations",
-                                                    path=f"/repos/{requested_repository}/contents/README.md",
-                                                )
-                                                output = (
-                                                    (output + "\n\n") if output else ""
-                                                ) + (
-                                                    "The requested GitHub README test commit was not created: "
-                                                    + error_message
-                                                )
+                                        continue
+                                    output = str(turn.get("content") or "").strip()
                                     break
                                 tool_history.append(turn["assistant_message"])
 
@@ -3190,6 +2664,7 @@ class AgentOrchestrator:
                                     tool_call_count += 1
                                 tool_name = str(call.get("name") or "")
                                 tool_result: dict[str, Any]
+                                tool_fingerprint = None
                                 if tool_call_count > 12:
                                     tool_result = {
                                         "error": "The agent reached its limit of 12 external tool calls for this run step."
@@ -3204,6 +2679,12 @@ class AgentOrchestrator:
                                         )
                                         if not isinstance(arguments, dict):
                                             raise ValueError("Tool arguments must be a JSON object.")
+                                        tool_fingerprint = _tool_call_fingerprint(tool_name, arguments)
+                                        if tool_fingerprint in completed_tool_call_results:
+                                            raise DuplicateToolCall(
+                                                tool_name,
+                                                completed_tool_call_results[tool_fingerprint],
+                                            )
 
                                         if tool_name == "github_repository_operation":
                                             operation = str(arguments.get("operation") or "").strip().lower()
@@ -5057,28 +4538,21 @@ class AgentOrchestrator:
                                                 session.add(action)
                                                 await session.flush()
 
-                                                if is_write and not mcp_write_matches_task(
-                                                    str(run.prompt or "") + "\n" + actual_prompt,
-                                                    {
-                                                        "name": operation.get("name") or operation.get("operation_id"),
-                                                        "description": operation.get("description") or operation.get("summary") or "",
-                                                        "annotations": operation.get("annotations") or {},
-                                                    },
-                                                ):
+                                                if is_write and not access.allow_write:
                                                     action.status = "blocked"
                                                     action.error = (
-                                                        "The current agent query does not explicitly request this external write action."
+                                                        "This agent does not have a saved write grant for the connected service."
                                                     )
-                                                    action.result = "Blocked by the task-intent policy."
+                                                    action.result = "Blocked by the per-agent integration permission."
                                                     tool_result = {
                                                         "blocked": True,
                                                         "message": (
-                                                            "This write action is not explicitly requested by the current query. "
+                                                            "The agent's saved integration permissions do not grant this write operation. "
                                                             "Do not attempt an equivalent side effect through another tool."
                                                         ),
                                                     }
                                                     research_notes.append(
-                                                        f"Blocked unrequested external write action {integration.name}.{operation.get('name') or operation.get('operation_id')}."
+                                                        f"Blocked write action {integration.name}.{operation.get('name') or operation.get('operation_id')} because the agent has no write grant."
                                                     )
                                                 elif is_write and access.require_approval:
                                                     action.status = "pending_approval"
@@ -5281,6 +4755,30 @@ class AgentOrchestrator:
                                                     else None
                                                 )
                                                 await session.flush()
+                                    except DuplicateToolCall as repeated_tool_call:
+                                        duplicate_tool_call_detected = True
+                                        duplicate_tool_call_summary = (
+                                            f"The model repeated the completed tool action "
+                                            f"{repeated_tool_call.tool_name}. The repeated invocation "
+                                            "was not executed. The verified result from the prior "
+                                            f"invocation is: {repeated_tool_call.previous_result[:5000]}"
+                                        )
+                                        research_notes.append(
+                                            f"Prevented an identical repeat of tool {repeated_tool_call.tool_name}; "
+                                            "the existing result was reused and no second execution occurred."
+                                        )
+                                        logger.warning(
+                                            "Agent duplicate tool call suppressed run_id=%s agent_id=%s tool=%s",
+                                            run.id,
+                                            agent.id,
+                                            repeated_tool_call.tool_name,
+                                        )
+                                        tool_result = {
+                                            "duplicate": True,
+                                            "executed": False,
+                                            "message": "This exact tool invocation already completed. Do not call it again; use the previous verified result.",
+                                            "previous_result": repeated_tool_call.previous_result[:5000],
+                                        }
                                     except ServiceAuthPause:
                                         raise
                                     except Exception as tool_error:
@@ -5309,6 +4807,45 @@ class AgentOrchestrator:
                                     "tool_call_id": str(call.get("id") or ""),
                                     "content": tool_result_content,
                                 })
+                                if tool_fingerprint and not duplicate_tool_call_detected:
+                                    completed_tool_call_results[tool_fingerprint] = tool_result_content
+                                if duplicate_tool_call_detected:
+                                    break
+                            if duplicate_tool_call_detected:
+                                tool_context.append((
+                                    "Autonomous action loop prevention",
+                                    duplicate_tool_call_summary
+                                    + "\nProduce the final answer to the original user request using this verified result. "
+                                    "Do not invoke tools or claim that the repeated action was executed again.",
+                                ))
+                                finalizer = getattr(self.llm, "complete", None)
+                                if callable(finalizer):
+                                    try:
+                                        async with self._llm_semaphore:
+                                            final_output = await finalizer(
+                                                agent=agent,
+                                                provider=provider_for(agent),
+                                                prompt=actual_prompt,
+                                                context=tool_context,
+                                                max_tokens=agent.max_tokens,
+                                                web_evidence=web_evidence or None,
+                                                web_search_status=web_search_status,
+                                            )
+                                        output = str(final_output or "").strip()
+                                    except Exception as final_error:
+                                        logger.warning(
+                                            "Agent text finalization after duplicate suppression failed run_id=%s agent_id=%s (%s)",
+                                            run.id,
+                                            agent.id,
+                                            final_error.__class__.__name__,
+                                        )
+                                if not output:
+                                    output = (
+                                        "I stopped an identical repeated tool action to prevent duplicate execution. "
+                                        "The previous verified result is available: "
+                                        + duplicate_tool_call_summary
+                                    )
+                                break
                             if (
                                 direct_tool_result_as_final
                                 and direct_tool_result_content is not None

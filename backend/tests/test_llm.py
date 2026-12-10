@@ -4,10 +4,12 @@ import json
 from types import SimpleNamespace
 
 from app.llm import (
+    AUTONOMOUS_AGENT_POLICY,
     MAX_CONTEXT_CHARS,
     LLMService,
     ProviderRuntime,
     _safe_error,
+    _compact_system_content,
     _system_content,
     _user_content,
 )
@@ -89,6 +91,28 @@ def test_git_workflow_knowledge_is_injected_for_every_agent_role():
         assert "matching local workspace product" in system_message
         assert "local working-tree state is unavailable" in system_message
         assert "A role-specific custom instruction." in system_message
+
+
+def test_autonomous_execution_policy_is_injected_for_full_and_compact_model_contexts():
+    agent = Agent(
+        id="agent-autonomy-policy",
+        name="Autonomous agent",
+        role="General problem solver",
+        model="ollama/qwen3:1.7b",
+        system_prompt="Follow the user's task.",
+    )
+
+    full = _system_content(agent)
+    compact = _compact_system_content(agent)
+
+    assert "not a list of trigger words or an exact command format" in full
+    assert "proactively use the relevant status or connection tool" in full
+    assert "After each result, reassess the remaining goal" in full
+    assert "Autonomy does not grant authority" in full
+    assert "Interpret natural-language goals, not trigger phrases" in compact
+    assert "Reassess after every tool result" in compact
+    assert "Autonomy never grants authority" in compact
+    assert "not a list of trigger words or an exact command format" in AUTONOMOUS_AGENT_POLICY
 
 
 def test_llm_call_includes_agent_role_and_evidence_guardrails(monkeypatch):
