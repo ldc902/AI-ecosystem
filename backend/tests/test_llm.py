@@ -78,19 +78,18 @@ def test_config_agent_default_context_is_injected_into_full_and_compact_prompts(
     assert "Assigned specialist role" not in compact_prompt
 
 
-def test_git_workflow_knowledge_is_injected_for_every_agent_role():
-    for index, role in enumerate(
-        ("Research analyst", "Software engineer", "Creative specialist")
-    ):
+def test_git_workflow_knowledge_is_injected_for_every_agent():
+    for index in range(3):
         agent = Agent(
             id=f"agent-git-{index}",
             name=f"Agent {index}",
-            role=role,
             model="stub/test-model",
-            system_prompt="A role-specific custom instruction.",
+            system_prompt="A custom agent instruction.",
+            config={"agent": f"Default context {index}"},
         )
         system_message = _system_content(agent)
 
+        assert f"Default agent context (config.agent):\\nDefault context {index}" in system_message
         assert "Git workflow for every agent" in system_message
         assert "git status --short --branch" in system_message
         assert "git switch -c feat/short-description" in system_message
@@ -269,7 +268,7 @@ def test_agent_research_planner_uses_configured_default_context(monkeypatch):
     assert decision.query == "official battery recycling lifecycle analysis"
     assert decision.stop is False
     user_message = captured["messages"][1]["content"]
-    assert "Default agent context (config.agent):\\nLifecycle assessment" in captured["messages"][0]["content"]
+    assert "Default agent context (config.agent):\nLifecycle assessment" in captured["messages"][0]["content"]
     assert "Prioritize peer-reviewed lifecycle assessments" in user_message
     assert "battery recycling overview" in user_message
     assert "https://example.org/overview" in user_message
