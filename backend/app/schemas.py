@@ -166,8 +166,8 @@ class AgentCreate(BaseModel):
     @model_validator(mode="before")
     @classmethod
     def provide_legacy_query_when_omitted(cls, value):
-        # Older API clients did not send a per-box query. Generate a neutral
-        # task only; specialist-role data is intentionally ignored and never reused.
+        # Older API clients may omit a per-box query. Use config.agent as the
+        # optional focus; the display-only description is never task context.
         if isinstance(value, dict) and not str(value.get("query") or "").strip():
             config = value.get("config")
             if isinstance(config, dict):
