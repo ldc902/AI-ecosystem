@@ -36,6 +36,7 @@ from app.resend_email import (
 from app.github_publish import publish_workspace_product, supports_github_publish
 from app.github_git import (
     autonomous_git_branch_name,
+    check_github_connection,
     clone_github_repository,
     create_github_branch,
     commit_github_file,
@@ -77,7 +78,7 @@ from app.web_research import TavilyWebSearch, WebSource
 
 MAX_GITHUB_PAGE_SIZE = 50
 GITHUB_REPOSITORY_URL_PATTERN = re.compile(
-    r"https?://(?:www\.)?github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)(?:\.git)?(?=$|[/\s?#\]\)},.;:!?])",
+    r'''https?://(?:www\.)?github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)(?:\.git)?(?=$|[/\s?#\]\)},.;:!?'"])''',
     re.IGNORECASE,
 )
 
@@ -89,8 +90,7 @@ def _explicit_readme_test_commit_repository(query: str) -> str | None:
     if match is None:
         return None
     repository = match.group(1) + "/" + match.group(2).removesuffix(".git")
-    if not github_read_matches_task(task, "inspect_repository", repository):
-        return None
+    # The explicit commit request and repository URL already identify the target; no separate inspect verb is needed.
     if not github_write_matches_task(task, "commit_file"):
         return None
     if not re.search(r"\btest\s+commit\b", task, re.IGNORECASE):
@@ -466,6 +466,7 @@ class AgentOrchestrator:
         session: AsyncSession,
         request: RunCreate,
         resume_run_id: str | None = None,
+        queued_run_id: str | None = None,
     ) -> RunRecord:
         if not request.agent_ids:
             raise ValueError("Add at least one agent box to the workflow.")
@@ -606,13 +607,22 @@ class AgentOrchestrator:
                 enabled=row.enabled,
             )
 
-        if resume_run_id:
-            run = await session.get(RunRecord, resume_run_id)
+        if resume_run_id or queued_run_id:
+            existing_run_id = resume_run_id or queued_run_id
+            run = await session.get(RunRecord, existing_run_id)
             if run is None:
-                raise ValueError("The paused workflow run no longer exists.")
+                raise ValueError(
+                    "The paused workflow run no longer exists."
+                    if resume_run_id
+                    else "The queued workflow run no longer exists."
+                )
             execution_state = dict(run.execution_state or {})
             if not isinstance(execution_state.get("request"), dict):
-                raise ValueError("The paused workflow is missing its saved execution checkpoint.")
+                raise ValueError(
+                    "The paused workflow is missing its saved execution checkpoint."
+                    if resume_run_id
+                    else "The queued workflow is missing its saved execution request."
+                )
             run.status = "running"
             run.result = None
             run.completed_at = None
@@ -653,9 +663,9 @@ class AgentOrchestrator:
             local_only_powershell_workflow or local_git_pdf_workflow
         )  # Local workspace tasks get no remote GitHub capability.
         github_write_credential_note = (
-            "An eligible workspace GitHub write credential is already configured for this run and will be supplied securely by the backend; do not ask for a PAT or a second credential/permission confirmation. "
+            "An eligible workspace GitHub credential is available and will be supplied securely by the backend. When the user asks to check sign-in, use check_connection to validate it with GitHub; never ask for a PAT or a second credential confirmation. "
             if github_remote_write_enabled
-            else "No eligible workspace GitHub write credential is enabled for this run. Public read-only inspection still works; do not ask for a PAT or claim the user has not authorized the action. Report this exact credential blocker only if a requested write is attempted. "
+            else "No eligible workspace GitHub credential is enabled. Public read-only inspection still works. When the user asks to check sign-in or show a login button, invoke check_connection so the runtime can initiate OAuth; otherwise do not ask for a PAT or claim authorization is missing. Report a credential blocker only when a requested repository write is attempted. "
         )
         github_token = (
             str(github_provider.api_key or "")
@@ -678,11 +688,7 @@ class AgentOrchestrator:
                     *(str(agent.user_question or "") for agent in agents),
                 ) if part
             )
-            github_url_match = re.search(
-                r"https?://(?:www\.)?github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)(?:\.git)?(?=$|[/\s?#\]\)},.;:!?])",
-                original_user_text,
-                re.IGNORECASE,
-            )
+            github_url_match = GITHUB_REPOSITORY_URL_PATTERN.search(original_user_text)
             if github_url_match:
                 repository_name = github_url_match.group(2).removesuffix(".git").rstrip(".,;:!?)]}")
                 public_repository = github_url_match.group(1) + "/" + repository_name
@@ -830,11 +836,7 @@ class AgentOrchestrator:
                     *(str(agent.user_question or "") for agent in agents),
                 ) if part
             )
-            github_url_match = re.search(
-                r"https?://(?:www\.)?github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)(?:\.git)?(?=$|[/\s?#\]\)},.;:!?])",
-                original_user_text,
-                re.IGNORECASE,
-            )
+            github_url_match = GITHUB_REPOSITORY_URL_PATTERN.search(original_user_text)
             if github_url_match:
                 repository_name = github_url_match.group(2).removesuffix(".git").rstrip(".,;:!?)]}")
                 public_repository = github_url_match.group(1) + "/" + repository_name
@@ -1504,6 +1506,7 @@ class AgentOrchestrator:
                         "function": {
                             "name": "github_repository_operation",
                             "description": (
+                                "Use check_connection when the user asks whether this workspace is signed into GitHub or asks to show a login button if it is not; this operation needs no repository and checks only the saved workspace GitHub connection. If not connected, the runtime creates a Sign in to GitHub notification and pauses/resumes this same run after OAuth. If connected, it returns the connected state. " 
                                 "Inspect explicitly named public repositories with read-only GitHub API requests; these reads work without a saved GitHub credential. Read tools include repository metadata, branches, recent commits, commit changed files, pull requests, and CI checks. Private repositories and account-wide repository discovery require an enabled saved GitHub credential. "
                                 "Remote writes—including creating branches, pushing, opening pull requests, submitting reviews, and merging—require an enabled saved GitHub credential and the task-specific authorization checks below. "
                                 "A direct request such as “make a commit on/to this named repository” is explicit authorization for the requested commit; it does not need a second confirmation. "
@@ -1520,7 +1523,7 @@ class AgentOrchestrator:
                                     "operation": {
                                         "type": "string",
                                         "enum": [
-                                            "list_repositories", "inspect_repository", "list_branches",
+                                            "check_connection", "list_repositories", "inspect_repository", "list_branches",
                                             "list_commits", "inspect_commit",
                                             "clone_repository", "pull", "create_branch", "push", "commit_file",
                                             "list_pull_requests", "inspect_pull_request",
@@ -3205,7 +3208,7 @@ class AgentOrchestrator:
                                         if tool_name == "github_repository_operation":
                                             operation = str(arguments.get("operation") or "").strip().lower()
                                             supported_operations = {
-                                                "list_repositories", "inspect_repository", "list_branches",
+                                                "check_connection", "list_repositories", "inspect_repository", "list_branches",
                                                 "list_commits", "inspect_commit",
                                                 "clone_repository", "pull", "create_branch", "push", "commit_file",
                                                 "list_pull_requests", "inspect_pull_request",
@@ -3263,17 +3266,24 @@ class AgentOrchestrator:
                                             }
 
                                             credential_required = operation in {
-                                                "list_repositories", "create_branch", "push", "commit_file",
+                                                "check_connection", "list_repositories", "create_branch", "push", "commit_file",
                                                 "create_pull_request", "submit_review", "merge_pull_request",
                                             }
                                             if credential_required and not github_remote_write_enabled:
-                                                await notify_service_auth_required("github", "Sign in to GitHub",
-                                                    "This workflow is paused at its GitHub operation. Sign in using this notification; the same run will continue automatically.",
-                                                    "/api/v1/auth/github/start")
+                                                auth_pause_message = (
+                                                    "The agent checked the workspace GitHub connection and found no active sign-in. "
+                                                    "Sign in using this notification; the same run will continue automatically."
+                                                    if operation == "check_connection"
+                                                    else "This workflow is paused at its GitHub operation. Sign in using this notification; the same run will continue automatically."
+                                                )
+                                                await notify_service_auth_required(
+                                                    "github", "Sign in to GitHub", auth_pause_message,
+                                                    "/api/v1/auth/github/start"
+                                                )
                                                 raise ServiceAuthPause(
                                                     "github",
                                                     "Sign in to GitHub",
-                                                    "This workflow is paused at its GitHub operation. Sign in using this notification; the same run will continue automatically.",
+                                                    auth_pause_message,
                                                     "/api/v1/auth/github/start",
                                                     build_pause_state(calls[call_index:]),
                                                 )
@@ -3324,7 +3334,7 @@ class AgentOrchestrator:
                                                     "message": blocked_reason,
                                                 }
                                             else:
-                                                if operation not in {"list_repositories"}:
+                                                if operation not in {"check_connection", "list_repositories"}:
                                                     if not repository:
                                                         raise ValueError("Provide an explicit GitHub repository in owner/repository format.")
                                                     normalized_repository = "/".join(part.strip() for part in repository.split("/", 1))
@@ -3346,7 +3356,9 @@ class AgentOrchestrator:
                                                     "file_path": str(arguments.get("file_path") or "")[:500],
                                                 }
                                                 try:
-                                                    if operation == "list_repositories":
+                                                    if operation == "check_connection":
+                                                        tool_result = await check_github_connection(github_token)
+                                                    elif operation == "list_repositories":
                                                         tool_result = await list_github_repositories(
                                                             github_token,
                                                             _bounded_github_page_size(arguments.get("limit"), 20),

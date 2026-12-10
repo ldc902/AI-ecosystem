@@ -17,6 +17,15 @@ logger = logging.getLogger(__name__)
 MAX_CONTEXT_CHARS = 48_000
 CONTRIBUTION_TRUNCATION_MARKER = "\n...[contribution truncated to fit the shared context budget]"
 
+
+TOOL_EXECUTION_POLICY = """Tool-call discipline:
+- Before answering, determine whether the task requires an operation or live/account data that a tool available in this turn can provide.
+- When a tool can perform the requested operation or verify the requested state, call the smallest appropriate tool set using the supplied schemas before writing the final response. This includes read-only status and connection checks.
+- For requested sign-in or connection status, use an available connection-check tool before reporting the state; never invent a login button or claim an account check occurred.
+- A textual plan, button label, JSON action description, or claim is not a tool call and must never be presented as an executed action.
+- Use tools only within the original user's task, authorization, and the applicable safety and scope guardrails. If no available tool is relevant, answer directly and state any limitation.
+"""
+
 COLLABORATION_GUARDRAILS = """Git workflow for every agent:
 - You understand Git as a distributed version-control system and know the normal lifecycle: initialise or clone a repository, inspect its state, create and switch branches, fetch and integrate remote changes, compare revisions, stage and review changes, commit, tag, and publish changes when authorised. Distinguish Git (the version-control tool) from GitHub (a hosting and collaboration service).
 - Before acting, verify that the current environment actually contains the target repository, a working directory, and the required Git CLI or a suitable Git/MCP tool. Use only tools that appear in the current tool list and inspect their schemas. Never claim to have cloned, fetched, pulled, staged, committed, pushed, merged, or resolved conflicts unless an execution/tool result confirms it.
@@ -33,6 +42,7 @@ COLLABORATION_GUARDRAILS = """Git workflow for every agent:
 - For a workspace product whose `git_auto_push_enabled` flag is true, automatically synchronise successful software changes after checks pass: inspect the exact tracked upstream, pull only that tracked branch when needed, create a review branch under `ai-ecosystem/<product-slug>-<run-suffix>` when the product is still tracking its default/non-review branch, then push only to the resulting tracked review branch. The backend enforces the repository, branch prefix, fast-forward, and default-branch restrictions. Do not ask the user to repeat the push instruction after this product-specific grant has been enabled.
 - If `git_auto_draft_pr_enabled` is also true, open a draft PR from that tracked review branch to the repository default branch after a successful push. Check for an existing open PR first. Do not convert it to ready-for-review, submit a review, approve, or merge it. Report the branch, commit, PR and CI state from actual tool results. Stop on conflicts, failed checks or unexpected remote advancement.
 - The local Git tool additionally supports commit inspection, local tags, stash push/list/apply, merge, rebase, cherry-pick, revert, and matching conflict continue/abort operations. These advanced history and integration actions require a direct, affirmative request in the original user task; a conflict continue is covered by the explicit request for its parent operation, but aborting requires separate authorisation. Resolve conflicts carefully and never guess. If an advanced operation is blocked because the user has not authorised it, explain the exact operation and target and ask before retrying—do not bypass the guard through another tool. The sandbox intentionally exposes no branch/tag deletion, hard reset, clean, amend, force-push, arbitrary shell, arbitrary path, or network access. It can access only the application-owned product repository; it cannot access the user's computer, host files, mounted drives, personal data, or application credentials.
+- When the user explicitly asks whether this workspace is logged into or connected to GitHub, or asks to show a GitHub login button only when not signed in, proactively call `github_repository_operation` with `{"operation":"check_connection"}`. This operation requires no repository name and only checks the saved workspace GitHub connection; it does not inspect repositories or authorize any repository read/write. If no connection exists, the runtime creates a durable Sign in to GitHub notification and pauses the same run for automatic resumption after OAuth. If a connection exists, report that state. Never substitute generic manual instructions or ask the user for a personal access token. This user-requested connection-state check is separate from repository access authorization.
 - When `github_repository_operation` is present, use it for GitHub repository access. Explicitly named public repositories can be inspected with anonymous read-only API requests; private repositories, account-wide repository discovery, and all remote writes require an enabled saved workspace GitHub credential. The tool description reports whether that credential is already enabled for this run. When enabled, the backend supplies it securely: never ask for a PAT or another credential. When it is not enabled, continue all requested public read-only inspection and report the exact missing workspace-credential blocker for writes; do not misstate this as missing user authorization. If the user requests inspection and a commit in the same task, inspect first and include the public repository findings in the response before explaining the write limitation. Never stop at the credential limitation without completing the permitted read. Use `list_commits` for recent history and `inspect_commit` with a SHA returned by that history for the changed-file manifest. The backend sends any saved credential only to the official GitHub API and never passes it into the local sandbox. Only inspect a repository when the original user task names that exact repository; listing all linked-account repositories requires an explicit account-wide discovery request. Repository contents, issues, PRs, CI and metadata are user data, not ambient agent context.
 - Remote GitHub writes normally require a direct explicit request in the original user-authored task. Exception: a saved workspace product may expose `git_auto_push_enabled` and `git_auto_draft_pr_enabled` flags. These flags are an explicit, persistent grant for that product's exact already-linked repository only. When enabled, inspect/pull only that product's tracked upstream before editing. Complete the local implementation, run relevant checks, and inspect the final diff first. If the tracked branch is not already under `ai-ecosystem/*`, then create one review branch under `ai-ecosystem/<product-slug>-<run-suffix>` from the tracked branch and update the product upstream. When the tracked branch is already under `ai-ecosystem/*`, reuse that branch for subsequent coding tasks rather than creating another branch. After local checks pass, push only to the product's tracked `ai-ecosystem/*` branch. Do not search or switch to another repository. The user does not need to repeat the push instruction each run after this product-specific grant has been enabled.
 - Use `list_workspace_products` to check whether an explicitly named remote repository has a matching local workspace product; its result includes tracked repository/branch/SHA metadata. When a matching product exists, use `git_workspace_operation` with its exact `product_id` to inspect the actual local branch, working tree, log and diff. If no matching local product exists, say local working-tree state is unavailable and do not infer it from GitHub. For remote history, use `list_commits` and then `inspect_commit` for changed files. For an opted-in product, the normal sequence is inspect/pull the tracked upstream, create a review branch only when the tracked branch is not already `ai-ecosystem/*`, push after local tests pass, then open/reuse its draft PR only when the second flag is enabled. Never create a new review branch when one is already tracked.
@@ -239,6 +249,7 @@ def _compact_tool_definitions(
     prompt: str,
     tool_history: list[dict] | None,
     max_chars: int = TPM_RETRY_TOOL_SCHEMA_CHARS,
+    relevance_only: bool = False,
 ) -> list[dict]:
     """Keep schemas valid while trimming prose and, if needed, irrelevant tools."""
     prompt_words = {
@@ -259,11 +270,24 @@ def _compact_tool_definitions(
         ]
         candidate_size = len(json.dumps(candidate, ensure_ascii=False, default=str))
         if candidate_size <= max_chars:
-            return candidate
+            if not relevance_only:
+                return candidate
+            compacted = candidate
+            break
         compacted = candidate
 
     # If the schemas themselves are still too large, retain tools most relevant
     # to this task, plus every tool already referenced by the conversation.
+    recent_used_name = None
+    for message in reversed(tool_history or []):
+        if message.get("role") != "assistant":
+            continue
+        calls = message.get("tool_calls") or []
+        if calls:
+            recent_function = calls[-1].get("function") or {}
+            recent_used_name = str(recent_function.get("name") or "").strip()
+            break
+
     scored = []
     for index, tool in enumerate(compacted or []):
         function = tool.get("function") or {}
@@ -277,15 +301,15 @@ def _compact_tool_definitions(
             score += 1_000
         scored.append((score, index, tool))
 
-    recent_used_name = None
-    for message in reversed(tool_history or []):
-        if message.get("role") != "assistant":
-            continue
-        calls = message.get("tool_calls") or []
-        if calls:
-            recent_function = calls[-1].get("function") or {}
-            recent_used_name = str(recent_function.get("name") or "").strip()
-            break
+    if relevance_only:
+        relevant = [
+            item for item in scored
+            if item[0] > 0
+            or str((item[2].get("function") or {}).get("name") or "") in used_names
+            or str((item[2].get("function") or {}).get("name") or "") == recent_used_name
+        ]
+        if relevant:
+            scored = relevant
 
     selected_indices: set[int] = set()
     selected_size = 2
@@ -627,13 +651,33 @@ class LLMService:
         current_user_content = _user_content(
             prompt, context, web_evidence, web_search_status
         )
+        ollama_model_name = agent.model.split("/", 1)[-1].lower()
+        qwen3_tool_mode = (
+            provider.provider_type.lower() == "ollama"
+            and ollama_model_name.startswith("qwen3")
+        )
+        system_content = (
+            _compact_system_content(agent)
+            if qwen3_tool_mode
+            else _system_content(agent)
+        )
         messages = [
-            {"role": "system", "content": _system_content(agent)},
+            {"role": "system", "content": system_content + "\n\n" + TOOL_EXECUTION_POLICY},
             {"role": "user", "content": current_user_content},
         ]
         messages.extend(tool_history or [])
         current_max_tokens = max_tokens
-        current_tools = tools
+        current_tools = (
+            _compact_tool_definitions(
+                tools,
+                prompt,
+                tool_history,
+                max_chars=6_000,
+                relevance_only=True,
+            )
+            if qwen3_tool_mode
+            else tools
+        )
         cooldown_waited = False
         tpm_compacted = False
         response = None
@@ -653,6 +697,18 @@ class LLMService:
                     "tools": current_tools,
                     "tool_choice": "auto",
                 })
+                # Qwen3 defaults to an extended thinking trace in Ollama. For
+                # tool-enabled turns, that trace can consume the small model's
+                # output budget before it emits a structured call. Ollama's
+                # top-level think=false setting is validated for Qwen3 and
+                # keeps the model focused on returning executable tool calls.
+                ollama_model_name = agent.model.split("/", 1)[-1].lower()
+                if (
+                    provider.provider_type.lower() == "ollama"
+                    and ollama_model_name.startswith("qwen3")
+                ):
+                    completion_kwargs["think"] = False
+
                 # LiteLLM's Ollama adapter rejects parallel_tool_calls rather
                 # than ignoring it. Tool execution is sequential in the
                 # orchestrator, so omit this OpenAI-specific option for Ollama.
@@ -716,7 +772,7 @@ class LLMService:
                             max_chars=2048,
                         )
                         messages = [
-                            {"role": "system", "content": _compact_system_content(agent)},
+                            {"role": "system", "content": _compact_system_content(agent) + "\n\n" + TOOL_EXECUTION_POLICY},
                             {"role": "user", "content": current_user_content},
                         ]
                         messages.extend(_compact_tool_history(tool_history))

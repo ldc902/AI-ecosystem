@@ -107,18 +107,25 @@ def test_sandbox_runner_uses_only_fixed_commands(tmp_path):
         runner._command({"action": "node_run", "path": "missing.js"}, tmp_path)
 
 
-def test_sandbox_runner_writes_product_files_with_restricted_permissions(tmp_path):
-    uid = os.getuid()
-    gid = os.getgid()
+def test_sandbox_runner_writes_product_files(tmp_path):
     files = {
         "main.py": "print('ok')",
         "src/util.py": "VALUE = 42",
     }
 
-    runner._write_product_files(tmp_path, files, uid, gid)
+    runner._write_product_files(tmp_path, files)
 
     assert (tmp_path / "main.py").read_text(encoding="utf-8") == files["main.py"]
     assert (tmp_path / "src" / "util.py").read_text(encoding="utf-8") == files["src/util.py"]
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX permission bits are not portable to Windows")
+def test_sandbox_runner_restricts_product_file_permissions(tmp_path):
+    runner._write_product_files(
+        tmp_path,
+        {"main.py": "print('ok')", "src/util.py": "VALUE = 42"},
+    )
+
     assert (tmp_path / "main.py").stat().st_mode & 0o777 == 0o600
     assert (tmp_path / "src").stat().st_mode & 0o777 == 0o700
 
@@ -444,11 +451,11 @@ def test_git_revision_and_stash_inputs_reject_option_injection():
 
 
 def test_git_runner_collects_only_bounded_text_files(tmp_path):
-    (tmp_path / "README.md").write_text("# Repo\n", encoding="utf-8")
+    (tmp_path / "README.md").write_bytes(b"# Repo\n")
     (tmp_path / "src").mkdir()
-    (tmp_path / "src" / "main.py").write_text("print('ok')\n", encoding="utf-8")
+    (tmp_path / "src" / "main.py").write_bytes(b"print('ok')\n")
     (tmp_path / ".git").mkdir()
-    (tmp_path / ".git" / "config").write_text("internal git metadata", encoding="utf-8")
+    (tmp_path / ".git" / "config").write_bytes(b"internal git metadata")
 
     files = runner._collect_git_files(tmp_path)
     assert files == {

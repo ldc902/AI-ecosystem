@@ -84,6 +84,77 @@ orchestrator = AgentOrchestrator()
 # Keep strong references to background resume tasks until completion. The event
 # loop holds only weak references, so bare create_task() calls are not sufficient.
 _paused_run_resume_tasks: dict[str, asyncio.Task] = {}
+_queued_run_tasks: dict[str, asyncio.Task] = {}
+
+
+def _finish_queued_run(run_id: str, task: asyncio.Task) -> None:
+    if _queued_run_tasks.get(run_id) is task:
+        _queued_run_tasks.pop(run_id, None)
+    try:
+        task.result()
+    except asyncio.CancelledError:
+        return
+    except Exception:
+        logger.exception("Queued workflow execution failed for %s", run_id)
+
+
+async def _execute_queued_run(run_id: str, payload: RunCreate) -> None:
+    async with SessionLocal() as session:
+        try:
+            await orchestrator.execute(session, payload, queued_run_id=run_id)
+        except Exception as exc:
+            logger.exception("Could not execute queued workflow %s", run_id)
+            run = await session.get(RunRecord, run_id)
+            if run is not None and run.status in {"queued", "running"}:
+                run.status = "failed"
+                run.result = "Workflow execution failed: " + str(exc)[:1800]
+                run.execution_state = None
+                run.completed_at = datetime.now(timezone.utc)
+                await session.commit()
+
+
+def schedule_queued_run(run_id: str, payload: RunCreate) -> None:
+    existing = _queued_run_tasks.get(run_id)
+    if existing is not None and not existing.done():
+        return
+    task = asyncio.create_task(
+        _execute_queued_run(run_id, payload),
+        name=f"execute-queued-run-{run_id}",
+    )
+    _queued_run_tasks[run_id] = task
+    task.add_done_callback(
+        lambda finished: _finish_queued_run(run_id, finished)
+    )
+
+
+async def resume_queued_runs() -> None:
+    """Recover queued workflow runs after an application restart."""
+    async with SessionLocal() as session:
+        queued_runs = list((await session.scalars(
+            select(RunRecord).where(RunRecord.status == "queued")
+        )).all())
+        saved_requests = [
+            (run.id, (run.execution_state or {}).get("request"))
+            for run in queued_runs
+        ]
+
+    for run_id, saved_request in saved_requests:
+        try:
+            payload = RunCreate.model_validate(saved_request)
+        except Exception as exc:
+            async with SessionLocal() as session:
+                run = await session.get(RunRecord, run_id)
+                if run is not None and run.status == "queued":
+                    run.status = "failed"
+                    run.result = (
+                        "Queued workflow could not be recovered because its saved request "
+                        "is invalid: " + str(exc)[:1200]
+                    )
+                    run.execution_state = None
+                    run.completed_at = datetime.now(timezone.utc)
+                    await session.commit()
+            continue
+        schedule_queued_run(run_id, payload)
 
 
 def _finish_paused_run_resume(run_id: str, task: asyncio.Task) -> None:
@@ -175,6 +246,7 @@ async def lifespan(_: FastAPI):
             await connection.run_sync(Base.metadata.create_all)
     await seed_providers()
     asyncio.create_task(resume_ready_waiting_runs())
+    await resume_queued_runs()
     yield
     await engine.dispose()
 
@@ -971,6 +1043,109 @@ async def create_run(payload: RunCreate, session: AsyncSession = Depends(get_ses
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except RuntimeError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@app.post("/api/v1/runs/start", response_model=RunOut, status_code=202)
+async def start_run(payload: RunCreate, session: AsyncSession = Depends(get_session)):
+    """Create a durable queued run and return immediately; execution continues in a managed task."""
+    selected_agents = list((await session.scalars(
+        select(Agent).where(
+            Agent.enabled.is_(True),
+            Agent.id.in_(payload.agent_ids),
+        )
+    )).all())
+    by_id = {agent.id: agent for agent in selected_agents}
+    if set(by_id) != set(payload.agent_ids):
+        raise HTTPException(
+            status_code=400,
+            detail="One or more workflow agents do not exist or are disabled.",
+        )
+
+    edge_pairs = (
+        [
+            (payload.agent_ids[index], payload.agent_ids[index + 1])
+            for index in range(len(payload.agent_ids) - 1)
+        ]
+        if payload.connections is None
+        else [
+            (connection.source_id, connection.target_id)
+            for connection in payload.connections
+        ]
+    )
+    incoming: dict[str, list[str]] = {agent_id: [] for agent_id in payload.agent_ids}
+    outgoing: dict[str, list[str]] = {agent_id: [] for agent_id in payload.agent_ids}
+    for source_id, target_id in edge_pairs:
+        if source_id not in by_id or target_id not in by_id or source_id == target_id:
+            raise HTTPException(
+                status_code=400,
+                detail="Every workflow arrow must connect two different selected agents.",
+            )
+        if target_id not in outgoing[source_id]:
+            outgoing[source_id].append(target_id)
+            incoming[target_id].append(source_id)
+
+    indegree = {agent_id: len(incoming[agent_id]) for agent_id in payload.agent_ids}
+    ready = [agent_id for agent_id, degree in indegree.items() if degree == 0]
+    visited = 0
+    while ready:
+        current_id = ready.pop()
+        visited += 1
+        for target_id in outgoing[current_id]:
+            indegree[target_id] -= 1
+            if indegree[target_id] == 0:
+                ready.append(target_id)
+    if visited != len(payload.agent_ids):
+        raise HTTPException(
+            status_code=400,
+            detail="Workflow arrows cannot contain a cycle.",
+        )
+
+    source_agents = [
+        by_id[agent_id]
+        for agent_id in payload.agent_ids
+        if not incoming[agent_id]
+    ]
+    prompt_parts = [
+        (agent.name, " ".join(str(agent.query or "").split()))
+        for agent in source_agents
+        if str(agent.query or "").strip()
+    ]
+    if not prompt_parts:
+        raise HTTPException(
+            status_code=400,
+            detail="Every source box needs a query before the workflow can run.",
+        )
+    prompt = (
+        prompt_parts[0][1]
+        if len(prompt_parts) == 1
+        else "\n\n".join(
+            f"## {name}\n{query_text}"
+            for name, query_text in prompt_parts
+        )
+    )
+
+    run_id = str(uuid4())
+    execution_state = {
+        "version": 1,
+        "request": payload.model_dump(mode="json"),
+        "completed_agent_ids": [],
+        "outputs": {},
+        "handoffs": {},
+        "current_agent_id": None,
+        "current_agent_state": None,
+    }
+    run = RunRecord(
+        id=run_id,
+        prompt=prompt,
+        strategy="workflow",
+        status="queued",
+        execution_state=execution_state,
+    )
+    session.add(run)
+    await session.commit()
+    await session.refresh(run, attribute_names=["steps"])
+    schedule_queued_run(run.id, payload)
+    return run
 
 
 @app.get("/api/v1/runs", response_model=list[RunOut])
