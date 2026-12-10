@@ -1,5 +1,6 @@
 import asyncio
 import json
+import re
 from datetime import datetime, timezone
 
 import pytest
@@ -3772,6 +3773,206 @@ def test_explicit_local_only_powershell_file_task_runs_without_model_or_remote_c
                 "README.md": "# Another agent's automation workspace\n"
             }
             assert "Workspace product: automation-test (2)." in second_run.result
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_explicit_local_git_pdf_task_runs_without_model_or_web_research(monkeypatch):
+    from app.orchestrator import (
+        _build_minimal_workspace_pdf,
+        _explicit_local_git_pdf_task,
+    )
+
+    query = (
+        'Use Git to create a folder named "test_git", and inside that folder, '
+        "create a .pdf file"
+    )
+    assert _explicit_local_git_pdf_task(query) == {
+        "folder_name": "test_git",
+        "pdf_name": "document.pdf",
+    }
+    assert _explicit_local_git_pdf_task(
+        "Explain how Git can create a folder named test_git with a PDF inside."
+    ) is None
+    assert _explicit_local_git_pdf_task(
+        "Do not use Git to create a folder named test_git with a PDF inside."
+    ) is None
+
+    pdf_bytes = _build_minimal_workspace_pdf().encode("ascii")
+    assert pdf_bytes.startswith(b"%PDF-1.4\n")
+    assert pdf_bytes.endswith(b"%%EOF\n")
+    xref_match = re.search(rb"startxref\n(\d+)\n%%EOF", pdf_bytes)
+    assert xref_match is not None
+    xref_offset = int(xref_match.group(1))
+    assert pdf_bytes[xref_offset:].startswith(b"xref\n")
+    xref_lines = pdf_bytes[xref_offset:].splitlines()
+    object_count = int(xref_lines[1].split()[1])
+    for object_number in range(1, object_count):
+        object_offset = int(xref_lines[object_number + 2][:10])
+        assert pdf_bytes[object_offset:].startswith(
+            f"{object_number} 0 obj".encode("ascii")
+        )
+
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        agent = Agent(
+            id="local-git-pdf-agent",
+            name="Git product builder",
+            role="Developer and tool executor",
+            query=query,
+            user_question=query,
+            model="ollama/qwen3:1.7b",
+            system_prompt="Use the isolated local Git workspace for file tasks.",
+            web_research_enabled=False,
+            max_research_searches=1,
+            research_instructions="",
+        )
+        existing_owned_product = WorkspaceProduct(
+            id="existing-test-git-product",
+            name="test_git",
+            description="An earlier product belonging to this agent.",
+            files={"README.md": "# Keep this product unchanged\n"},
+            created_by_agent_id=agent.id,
+            created_by_agent_name=agent.name,
+        )
+        same_name_other_agent_product = WorkspaceProduct(
+            id="other-agent-test-git-product",
+            name="test_git",
+            description="A product belonging to a different agent.",
+            files={"README.md": "# Private to another agent\n"},
+            created_by_agent_id="another-agent-id",
+            created_by_agent_name="Another agent",
+        )
+
+        class NoCallLLM:
+            def __init__(self):
+                self.calls = 0
+
+            async def plan_research(self, **kwargs):
+                self.calls += 1
+                raise AssertionError("This local Git task must not plan web research.")
+
+            async def complete_with_tools(self, **kwargs):
+                self.calls += 1
+                raise AssertionError("The deterministic Git task must not depend on model tool selection.")
+
+            async def complete(self, **kwargs):
+                self.calls += 1
+                raise AssertionError("The deterministic Git task must not need a model answer turn.")
+
+        llm = NoCallLLM()
+        web_searcher = StubWebSearch()
+        git_calls = []
+
+        async def fake_run_product_git_operation(files, repository_id, action, arguments=None):
+            git_calls.append({
+                "repository_id": repository_id,
+                "action": action,
+                "arguments": dict(arguments or {}),
+                "files": dict(files),
+            })
+            return {
+                "status": "passed",
+                "exit_code": 0,
+                "branch": "main",
+                "stdout": f"{action} completed successfully",
+                "stderr": "",
+                "duration_ms": 2,
+                "files": dict(files),
+            }
+
+        monkeypatch.setattr("app.orchestrator.settings.sandbox_enabled", True)
+        monkeypatch.setattr(
+            "app.orchestrator.run_product_git_operation",
+            fake_run_product_git_operation,
+        )
+
+        async with sessions() as session:
+            session.add_all([
+                agent,
+                existing_owned_product,
+                same_name_other_agent_product,
+            ])
+            await session.commit()
+
+            run = await AgentOrchestrator(
+                llm,
+                web_searcher=web_searcher,
+            ).execute(
+                session,
+                RunCreate(agent_ids=[agent.id]),
+            )
+
+            assert run.status == "completed"
+            assert llm.calls == 0
+            assert web_searcher.queries == []
+            assert len(git_calls) == 3
+            assert [call["action"] for call in git_calls] == [
+                "git_init",
+                "git_add",
+                "git_commit",
+            ]
+            assert git_calls[1]["arguments"] == {
+                "paths": ["test_git/document.pdf"],
+            }
+            assert git_calls[2]["arguments"] == {
+                "message": "Add test_git/document.pdf",
+            }
+            assert all(
+                call["repository_id"] == git_calls[0]["repository_id"]
+                for call in git_calls
+            )
+
+            saved_products = list((await session.scalars(
+                select(WorkspaceProduct).where(
+                    WorkspaceProduct.created_by_agent_id == agent.id,
+                    WorkspaceProduct.name == "test_git (2)",
+                )
+            )).all())
+            assert len(saved_products) == 1
+            saved_product = saved_products[0]
+            assert saved_product.run_id == run.id
+            assert saved_product.files["test_git/document.pdf"].startswith("%PDF-1.4\n")
+            assert saved_product.files["test_git/document.pdf"].endswith("%%EOF\n")
+
+            unchanged_owned_product = await session.get(
+                WorkspaceProduct, existing_owned_product.id
+            )
+            assert unchanged_owned_product.files == {
+                "README.md": "# Keep this product unchanged\n"
+            }
+            unchanged_other_agent_product = await session.get(
+                WorkspaceProduct, same_name_other_agent_product.id
+            )
+            assert unchanged_other_agent_product.files == {
+                "README.md": "# Private to another agent\n"
+            }
+
+            actions = list((await session.scalars(
+                select(AgentToolAction).where(
+                    AgentToolAction.run_id == run.id,
+                ).order_by(AgentToolAction.completed_at.asc())
+            )).all())
+            assert [item.operation_id for item in actions] == [
+                "create_or_update_workspace_product",
+                "git_init",
+                "git_add",
+                "git_commit",
+            ]
+            assert all(item.status == "executed" for item in actions)
+            assert "Git product was created successfully" in run.result
+            assert "test_git/document.pdf" in run.result
+            assert "Web research was skipped because this exact task is handled locally" in (
+                run.steps[0].input_summary
+            )
+            assert "no LLM tool-selection or web-research turn was needed" in (
+                run.steps[0].input_summary
+            )
 
         await engine.dispose()
 

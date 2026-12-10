@@ -258,6 +258,95 @@ def _unique_local_powershell_product_name(
     return f"{preferred_name} ({suffix})"
 
 
+def _explicit_local_git_pdf_task(query: str) -> dict | None:
+    """Recognize a narrowly scoped request to create a PDF in a local Git product."""
+    task = " ".join(str(query or "").split())
+    if not task or re.search(
+        r"\b(?:don't|do not|never|avoid|without)\b.{0,80}\b(?:use|using|run|execute)\s+git\b",
+        task,
+        re.IGNORECASE,
+    ):
+        return None
+    if not re.search(r"\b(?:use|using|with)\s+git\b", task, re.IGNORECASE):
+        return None
+    # This deterministic workflow is for a local workspace repository, not a remote host.
+    if re.search(r"\bgithub\b|https?://", task, re.IGNORECASE):
+        return None
+
+    folder_match = re.search(
+        r"\b(?:create|make)\s+(?:a\s+)?(?:new\s+)?"
+        r"(?:folder|directory)\s+named\s+[\x22\x27]?"
+        r"([A-Za-z0-9][A-Za-z0-9_.-]{0,79})",
+        task,
+        re.IGNORECASE,
+    )
+    if folder_match is None:
+        return None
+    if not re.search(
+        r"\binside\s+(?:that|the|this)\s+(?:folder|directory)\b.{0,120}"
+        r"(?:\.pdf\s+file|pdf\s+file)\b",
+        task,
+        re.IGNORECASE,
+    ):
+        return None
+    if not re.search(
+        r"\b(?:create|make|generate|write)\b.{0,140}(?:\.pdf\s+file|pdf\s+file)\b",
+        task,
+        re.IGNORECASE,
+    ):
+        return None
+
+    pdf_name_match = re.search(
+        r"(?<![A-Za-z0-9_.-])([A-Za-z0-9][A-Za-z0-9_.-]{0,79}\.pdf)\b",
+        task,
+        re.IGNORECASE,
+    )
+    pdf_name = pdf_name_match.group(1) if pdf_name_match else "document.pdf"
+    return {"folder_name": folder_match.group(1), "pdf_name": pdf_name}
+
+
+def _build_minimal_workspace_pdf() -> str:
+    """Build a small, valid one-page PDF using only the Python standard library."""
+    stream = (
+        b"BT /F1 16 Tf 72 720 Td "
+        b"(Created by the AI Ecosystem local Git task) Tj ET\n"
+    )
+    objects = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        (
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] "
+            b"/Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>"
+        ),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+        (
+            b"<< /Length " + str(len(stream)).encode("ascii") + b" >>\n"
+            b"stream\n" + stream + b"endstream"
+        ),
+    ]
+
+    document = bytearray(b"%PDF-1.4\n")
+    offsets = [0]
+    for index, obj in enumerate(objects, start=1):
+        offsets.append(len(document))
+        document.extend(f"{index} 0 obj\n".encode("ascii"))
+        document.extend(obj)
+        document.extend(b"\nendobj\n")
+
+    xref_offset = len(document)
+    document.extend(f"xref\n0 {len(objects) + 1}\n".encode("ascii"))
+    document.extend(b"0000000000 65535 f \n")
+    for offset in offsets[1:]:
+        document.extend(f"{offset:010d} 00000 n \n".encode("ascii"))
+    document.extend(
+        (
+            f"trailer\n<< /Size {len(objects) + 1} /Root 1 0 R >>\n"
+            f"startxref\n{xref_offset}\n%%EOF\n"
+        ).encode("ascii")
+    )
+    return document.decode("ascii")
+
+
 def _explicit_workspace_product_list_call(
     query: str,
     available_tools: list[dict],
@@ -473,8 +562,12 @@ class AgentOrchestrator:
             len(agents) == 1
             and _explicit_local_powershell_file_task(_task_text_for_agent(agents[0])) is not None
         )
+        local_git_pdf_workflow = (
+            len(agents) == 1
+            and _explicit_local_git_pdf_task(_task_text_for_agent(agents[0])) is not None
+        )
 
-        if local_only_powershell_file_workflow:
+        if local_only_powershell_file_workflow or local_git_pdf_workflow:
             # This narrowly recognised task is executed deterministically below;
             # it needs no model provider or provider credentials.
             provider_types = set()
@@ -556,7 +649,9 @@ class AgentOrchestrator:
         github_provider = providers.get("github")
         github_publishing_enabled = supports_github_publish(github_provider)
         github_remote_write_enabled = supports_github_remote(github_provider)
-        github_remote_enabled = not local_only_powershell_workflow  # Local-only workflows get no remote GitHub capability.
+        github_remote_enabled = not (
+            local_only_powershell_workflow or local_git_pdf_workflow
+        )  # Local workspace tasks get no remote GitHub capability.
         github_write_credential_note = (
             "An eligible workspace GitHub write credential is already configured for this run and will be supplied securely by the backend; do not ask for a PAT or a second credential/permission confirmation. "
             if github_remote_write_enabled
@@ -574,6 +669,7 @@ class AgentOrchestrator:
             not github_remote_write_enabled
             and resume_run_id is None
             and not local_only_powershell_workflow
+            and not local_git_pdf_workflow
         ):
             original_user_text = "\n".join(
                 part for part in (
@@ -923,6 +1019,7 @@ class AgentOrchestrator:
             explicit_local_powershell_file_task = _explicit_local_powershell_file_task(
                 agent_task_text
             )
+            explicit_local_git_pdf_task = _explicit_local_git_pdf_task(agent_task_text)
             web_evidence: list[WebSource] = []
             web_queries: list[str] = []
             research_notes: list[str] = []
@@ -932,6 +1029,15 @@ class AgentOrchestrator:
                 web_search_status = (
                     "Web research was skipped because this exact README test-commit task is handled "
                     "directly through the authenticated GitHub API."
+                )
+            elif explicit_local_git_pdf_task is not None and resume_state is None:
+                web_search_status = (
+                    "Web research was skipped because this exact task is handled locally "
+                    "using the isolated workspace Git sandbox."
+                )
+                research_notes.append(
+                    "Skipped web research and external-service discovery; the requested "
+                    "folder and PDF are created and committed in the local workspace repository."
                 )
             elif local_only_powershell_task and resume_state is None:
                 web_search_status = (
@@ -2682,6 +2788,175 @@ class AgentOrchestrator:
                             ),
                         )
                     output = message
+
+                if resume_state is None and explicit_local_git_pdf_task is not None:
+                    task_details = explicit_local_git_pdf_task
+                    folder_name = str(task_details["folder_name"])
+                    pdf_name = str(task_details["pdf_name"])
+                    relative_pdf_path = f"{folder_name}/{pdf_name}"
+
+                    if not settings.sandbox_enabled:
+                        status = "unavailable"
+                        output = (
+                            "The isolated workspace Git sandbox is disabled. "
+                            "No product or files were created."
+                        )
+                        await record_product_action(
+                            "git_workspace_operation",
+                            "git_init",
+                            {"folder_name": folder_name, "pdf_path": relative_pdf_path},
+                            "blocked",
+                            json.dumps({"status": status, "message": output}, ensure_ascii=False),
+                            output,
+                            integration_id="workspace-git",
+                            integration_name="Isolated workspace Git",
+                            path="/products/workspace/git/init",
+                        )
+                    else:
+                        agent_products = list((await session.scalars(
+                            select(WorkspaceProduct)
+                            .where(WorkspaceProduct.created_by_agent_id == agent.id)
+                            .order_by(WorkspaceProduct.updated_at.desc())
+                        )).all())
+                        product_name = _unique_local_powershell_product_name(
+                            agent_products,
+                            folder_name,
+                        )
+                        product_files = validate_product_files({
+                            relative_pdf_path: _build_minimal_workspace_pdf(),
+                        })
+                        product = WorkspaceProduct(
+                            id=str(uuid4()),
+                            name=product_name,
+                            description=(
+                                "A local Git workspace containing the requested generated PDF file."
+                            ),
+                            files=product_files,
+                            created_by_agent_id=agent.id,
+                            created_by_agent_name=agent.name,
+                            run_id=run.id,
+                        )
+                        session.add(product)
+                        await session.flush()
+                        await record_product_action(
+                            "create_or_update_workspace_product",
+                            "create_or_update_workspace_product",
+                            {
+                                "product_id": product.id,
+                                "name": product.name,
+                                "paths": [relative_pdf_path],
+                            },
+                            "executed",
+                            json.dumps({
+                                "success": True,
+                                "product_id": product.id,
+                                "name": product.name,
+                                "file_count": len(product_files),
+                            }, ensure_ascii=False),
+                            integration_id="internal-products",
+                            integration_name="Internal product workspace",
+                            path="/api/v1/products",
+                        )
+
+                        git_operations = [
+                            ("git_init", {}),
+                            ("git_add", {"paths": [relative_pdf_path]}),
+                            ("git_commit", {"message": f"Add {relative_pdf_path}"}),
+                        ]
+                        completed_operations: list[str] = []
+                        git_failure: str | None = None
+                        commit_summary = ""
+                        for git_action, git_arguments in git_operations:
+                            try:
+                                git_result = await run_product_git_operation(
+                                    product_files,
+                                    product.id,
+                                    git_action,
+                                    git_arguments,
+                                )
+                            except Exception as git_error:
+                                git_result = {
+                                    "status": "failed",
+                                    "exit_code": None,
+                                    "stdout": "",
+                                    "stderr": str(git_error)[:1000],
+                                    "duration_ms": 0,
+                                }
+
+                            returned_files = git_result.pop("files", None)
+                            if isinstance(returned_files, dict):
+                                safe_returned_files = validate_product_files(returned_files)
+                                if safe_returned_files != product_files:
+                                    product_files = safe_returned_files
+                                    product.files = safe_returned_files
+                                    product.updated_at = datetime.now(timezone.utc)
+                                    await session.flush()
+
+                            git_status = str(git_result.get("status") or "failed")
+                            action_status = "executed" if git_status == "passed" else "failed"
+                            tool_result = {
+                                "operation": git_action,
+                                "product_id": product.id,
+                                "product_name": product.name,
+                                "status": git_status,
+                                "exit_code": git_result.get("exit_code"),
+                                "branch": git_result.get("branch"),
+                                "stdout": str(git_result.get("stdout") or "")[:12_000],
+                                "stderr": str(git_result.get("stderr") or "")[:4_000],
+                                "duration_ms": git_result.get("duration_ms", 0),
+                            }
+                            await record_product_action(
+                                "git_workspace_operation",
+                                git_action,
+                                {
+                                    "product_id": product.id,
+                                    "operation": git_action.removeprefix("git_"),
+                                    **git_arguments,
+                                },
+                                action_status,
+                                json.dumps(tool_result, ensure_ascii=False, default=str),
+                                (
+                                    str(git_result.get("stderr") or "")[:1000]
+                                    if action_status != "executed" else None
+                                ),
+                                integration_id="workspace-git",
+                                integration_name="Isolated workspace Git",
+                                path=f"/products/{product.id}/git/{git_action.removeprefix('git_')}",
+                            )
+                            if git_status != "passed":
+                                git_failure = (
+                                    f"Git {git_action.removeprefix('git_')} failed: "
+                                    + str(git_result.get("stderr") or git_result.get("stdout") or "No diagnostic was returned.")
+                                )
+                                break
+                            completed_operations.append(git_action.removeprefix("git_"))
+                            if git_action == "git_commit":
+                                commit_summary = str(git_result.get("stdout") or "").strip()
+
+                        tool_call_count += 1
+                        if git_failure is None:
+                            status = "passed"
+                            output = (
+                                "The local Git product was created successfully and committed in the isolated workspace repository.\n"
+                                f"Workspace product: {product.name}.\n"
+                                f"Created PDF: {relative_pdf_path}.\n"
+                                "Git operations completed: "
+                                + ", ".join(completed_operations)
+                                + ".\n"
+                                + (f"Commit result: {commit_summary}" if commit_summary else "The PDF is committed in the local Git history.")
+                            )
+                        else:
+                            status = "failed"
+                            output = (
+                                "The PDF source was saved in the workspace product, but the requested Git workflow did not complete.\n"
+                                f"Workspace product: {product.name}.\n"
+                                f"Saved PDF: {relative_pdf_path}.\n"
+                                f"{git_failure}"
+                            )
+                        research_notes.append(
+                            "Handled this exact local Git PDF task deterministically in the isolated workspace; "
+                            "no LLM tool-selection or web-research turn was needed."
+                        )
 
                 direct_workspace_tool_call = None
                 direct_tool_result_as_final = False
