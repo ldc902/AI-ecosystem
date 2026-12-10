@@ -3673,8 +3673,7 @@ def test_explicit_local_only_powershell_file_task_runs_without_model_or_remote_c
             assert powerShell_calls[0]["files"] == {
                 "README.md": (
                     "# automation-test\n\n"
-                    "Dedicated isolated workspace for the requested "
-                    "PowerShell automation test.\n"
+                    "Dedicated isolated workspace for a local PowerShell automation run.\n"
                 )
             }
             assert len(powerShell_calls[0]["files"]) == 1
@@ -3747,8 +3746,8 @@ def test_explicit_local_only_powershell_file_task_runs_without_model_or_remote_c
             assert len(powerShell_calls) == 2
             assert powerShell_calls[1]["files"] == {
                 "README.md": (
-                    "# automation-test (2)\\n\\n"
-                    "Dedicated isolated workspace for a local PowerShell automation run.\\n"
+                    "# automation-test (2)\n\n"
+                    "Dedicated isolated workspace for a local PowerShell automation run.\n"
                 )
             }
             assert "hello1234.ps1" in powerShell_calls[1]["script"]
@@ -3770,7 +3769,7 @@ def test_explicit_local_only_powershell_file_task_runs_without_model_or_remote_c
                 WorkspaceProduct, other_agent_same_name_product.id
             )
             assert unchanged_other_agent_product.files == {
-                "README.md": "# Another agent's automation workspace\\n"
+                "README.md": "# Another agent's automation workspace\n"
             }
             assert "Workspace product: automation-test (2)." in second_run.result
 
