@@ -4155,9 +4155,10 @@ function ProductsPage ({
                       }}
                       disabled={resourceActionKey !== null || filteredResources.length === 0}
                       onChange={toggleAllWarehouseResources}
-                      aria-label={'Select or deselect all resources in ' + warehouse.name}
+                      aria-label={(allFilteredResourcesSelected ? 'Deselect all resources in ' : 'Select all resources in ') + warehouse.name}
+                      title={allFilteredResourcesSelected ? 'Deselect all' : 'Select all'}
                     />
-                    <span>{allFilteredResourcesSelected ? 'Deselect all' : 'Select all'}</span>
+                    <span>All</span>
                   </label>
                   <div>
                     <div className='eyebrow'>RESOURCE FILES</div>
