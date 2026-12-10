@@ -3226,7 +3226,7 @@ def test_agent_can_use_powerShell_on_a_saved_workspace_product(monkeypatch):
         llm = PowerShellLLM()
 
         async with sessions() as session:
-            session.add_all([agent, product, other_agent_product])
+            session.add_all([agent, product])
             await session.commit()
             run = await AgentOrchestrator(llm).execute(
                 session,
