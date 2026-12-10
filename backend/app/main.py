@@ -101,7 +101,7 @@ def _finish_queued_run(run_id: str, task: asyncio.Task) -> None:
 async def _execute_queued_run(run_id: str, payload: RunCreate) -> None:
     async with SessionLocal() as session:
         try:
-            await orchestrator.execute(session, payload, resume_run_id=run_id)
+            await orchestrator.execute(session, payload, queued_run_id=run_id)
         except Exception as exc:
             logger.exception("Could not execute queued workflow %s", run_id)
             run = await session.get(RunRecord, run_id)
