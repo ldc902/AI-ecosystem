@@ -672,7 +672,9 @@ function App () {
     flash(
       'Cleared ' + result.deleted_executions + ' execution entries and ' +
       result.deleted_tool_actions + ' tool actions. ' +
-      result.preserved_shared_runs + ' shared runs were preserved.'
+      result.preserved_shared_runs + ' shared runs were preserved. ' +
+      result.preserved_active_runs + ' active/paused workflows and ' +
+      result.preserved_pending_tool_actions + ' pending approvals were kept intact.'
     )
     if (loadError) setError('History was cleared, but the workspace could not fully refresh: ' + loadError)
     return result
@@ -3935,7 +3937,7 @@ function RunsPage ({
       'Permanently clear ' + selectedAgent.name + "'s run history?\n\n" +
       'This removes that agent’s execution traces and completed tool-action records. ' +
       'Other agents’ entries in shared runs and generated repositories/assets are retained. ' +
-      'Active workflows and pending tool approvals must finish first.'
+      'Active/paused workflows and pending approvals are kept intact.'
     )
     if (!confirmed) return
     setDeletingHistory(true)

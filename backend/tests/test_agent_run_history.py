@@ -141,7 +141,7 @@ def test_clear_agent_history_preserves_other_agents_in_shared_runs_and_workspace
     asyncio.run(scenario())
 
 
-def test_clear_agent_history_rejects_an_active_workflow_before_deleting_anything():
+def test_clear_agent_history_clears_old_runs_but_preserves_active_workflow():
     async def scenario():
         engine, sessions = _database()
         async with engine.begin() as connection:
@@ -149,28 +149,42 @@ def test_clear_agent_history_rejects_an_active_workflow_before_deleting_anything
 
         async with sessions() as session:
             session.add(_agent("agent-a", "Research agent"))
-            session.add(_run(
-                "active-run",
-                status="running",
-                execution_state={
-                    "request": {"agent_ids": ["agent-a"]},
-                    "current_agent_id": "agent-a",
-                },
-            ))
+            session.add_all([
+                _run("old-run"),
+                _run(
+                    "active-run",
+                    status="waiting_for_connection",
+                    execution_state={
+                        "request": {"agent_ids": ["agent-a"]},
+                        "current_agent_id": "agent-a",
+                    },
+                ),
+            ])
+            await session.flush()
+            session.add_all([
+                _execution("old-run", "agent-a", "Research agent"),
+                _execution("active-run", "agent-a", "Research agent"),
+            ])
             await session.commit()
 
-            with pytest.raises(HTTPException) as error:
-                await main.delete_agent_run_history("agent-a", session)
+            result = await main.delete_agent_run_history("agent-a", session)
 
-            assert error.value.status_code == 409
+            assert result.deleted_executions == 1
+            assert result.deleted_tool_actions == 0
+            assert result.deleted_runs == 1
+            assert result.preserved_active_runs == 1
+            assert await session.get(RunRecord, "old-run") is None
             assert await session.get(RunRecord, "active-run") is not None
+            remaining_steps = list((await session.scalars(select(AgentExecution))).all())
+            assert len(remaining_steps) == 1
+            assert remaining_steps[0].run_id == "active-run"
 
         await engine.dispose()
 
     asyncio.run(scenario())
 
 
-def test_clear_agent_history_rejects_unresolved_tool_approvals():
+def test_clear_agent_history_preserves_pending_approval_and_its_run_context():
     async def scenario():
         engine, sessions = _database()
         async with engine.begin() as connection:
@@ -180,16 +194,21 @@ def test_clear_agent_history_rejects_unresolved_tool_approvals():
             session.add(_agent("agent-a", "Research agent"))
             session.add(_run("approval-run"))
             await session.flush()
+            session.add(_execution("approval-run", "agent-a", "Research agent"))
             action = _tool_action("pending-action", "approval-run", "agent-a", "Research agent")
             action.status = "pending_approval"
             session.add(action)
             await session.commit()
 
-            with pytest.raises(HTTPException) as error:
-                await main.delete_agent_run_history("agent-a", session)
+            result = await main.delete_agent_run_history("agent-a", session)
 
-            assert error.value.status_code == 409
+            assert result.deleted_executions == 0
+            assert result.deleted_tool_actions == 0
+            assert result.deleted_runs == 0
+            assert result.preserved_pending_tool_actions == 1
             assert await session.get(AgentToolAction, "pending-action") is not None
+            assert await session.get(RunRecord, "approval-run") is not None
+            assert len(list((await session.scalars(select(AgentExecution))).all())) == 1
 
         await engine.dispose()
 

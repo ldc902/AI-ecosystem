@@ -389,6 +389,8 @@ class AgentRunHistoryDeleteOut(BaseModel):
     deleted_tool_actions: int
     deleted_runs: int
     preserved_shared_runs: int
+    preserved_active_runs: int = 0
+    preserved_pending_tool_actions: int = 0
 
 
 class RunOut(BaseModel):

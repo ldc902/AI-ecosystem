@@ -159,6 +159,8 @@ export type AgentRunHistoryDeleteResult = {
   deleted_tool_actions: number;
   deleted_runs: number;
   preserved_shared_runs: number;
+  preserved_active_runs: number;
+  preserved_pending_tool_actions: number;
 };
 
 export type Run = {

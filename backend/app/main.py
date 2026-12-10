@@ -673,7 +673,7 @@ async def delete_agent_run_history(
     agent_id: str,
     session: AsyncSession = Depends(get_session),
 ):
-    """Clear one agent's trace without deleting other agents' shared-run history."""
+    """Clear completed history while retaining active runs and unresolved approvals."""
     agent = await session.get(Agent, agent_id)
     if agent is None:
         raise HTTPException(status_code=404, detail="Agent not found.")
@@ -693,19 +693,7 @@ async def delete_agent_run_history(
         ),
     )
 
-    # An approval is an outstanding operational decision, not disposable history.
-    pending_action_id = await session.scalar(
-        select(AgentToolAction.id)
-        .where(action_scope, AgentToolAction.status == "pending_approval")
-        .limit(1)
-    )
-    if pending_action_id is not None:
-        raise HTTPException(
-            status_code=409,
-            detail="Resolve this agent's pending tool approvals before clearing its run history.",
-        )
-
-    matched_run_ids = set(
+    matched_execution_run_ids = set(
         (
             await session.scalars(
                 select(AgentExecution.run_id)
@@ -714,6 +702,18 @@ async def delete_agent_run_history(
             )
         ).all()
     )
+    matched_action_run_ids = {
+        run_id
+        for run_id in (
+            await session.scalars(
+                select(AgentToolAction.run_id)
+                .where(action_scope, AgentToolAction.run_id.is_not(None))
+                .distinct()
+            )
+        ).all()
+        if run_id is not None
+    }
+    matched_run_ids = matched_execution_run_ids | matched_action_run_ids
 
     active_statuses = (
         "queued",
@@ -728,6 +728,7 @@ async def delete_agent_run_history(
             )
         ).all()
     )
+    active_run_ids: set[str] = set()
     for run in active_runs:
         state = run.execution_state if isinstance(run.execution_state, dict) else {}
         request_state = state.get("request")
@@ -743,35 +744,75 @@ async def delete_agent_run_history(
             or agent.id in completed_agent_ids
         )
         if belongs_to_agent:
-            raise HTTPException(
-                status_code=409,
-                detail="This agent is part of an active workflow. Wait for it to finish before clearing its history.",
+            active_run_ids.add(run.id)
+
+    pending_actions = list(
+        (
+            await session.scalars(
+                select(AgentToolAction).where(
+                    action_scope,
+                    AgentToolAction.status == "pending_approval",
+                )
             )
-
-    deleted_executions = await session.execute(
-        delete(AgentExecution).where(execution_scope)
+        ).all()
     )
-    deleted_tool_actions = await session.execute(
-        delete(AgentToolAction).where(
-            action_scope,
-            AgentToolAction.status != "pending_approval",
+    pending_action_run_ids = {
+        action.run_id for action in pending_actions if action.run_id is not None
+    }
+
+    # Preserve every record belonging to active/paused workflows or a run with
+    # outstanding approval. Historical records outside that protected set can
+    # be cleared without invalidating resumable execution checkpoints.
+    protected_run_ids = active_run_ids | pending_action_run_ids
+    deletable_run_ids = matched_run_ids - protected_run_ids
+
+    execution_delete = delete(AgentExecution).where(execution_scope)
+    if protected_run_ids:
+        execution_delete = execution_delete.where(
+            AgentExecution.run_id.not_in(protected_run_ids)
         )
-    )
+    deleted_executions = await session.execute(execution_delete)
 
-    # A run shared with other agents stays available with their trace intact.
-    # Remove only run containers that have no executions left after this purge.
+    action_delete = delete(AgentToolAction).where(
+        action_scope,
+        AgentToolAction.status != "pending_approval",
+    )
+    if protected_run_ids:
+        action_delete = action_delete.where(
+            or_(
+                AgentToolAction.run_id.is_(None),
+                AgentToolAction.run_id.not_in(protected_run_ids),
+            )
+        )
+    deleted_tool_actions = await session.execute(action_delete)
+
+    # Keep shared run containers and any run still referenced by a remaining
+    # execution/tool action. Artifacts and products are never deleted here.
     remaining_run_ids: set[str] = set()
-    if matched_run_ids:
-        remaining_run_ids = set(
+    if deletable_run_ids:
+        remaining_execution_ids = set(
             (
                 await session.scalars(
                     select(AgentExecution.run_id).where(
-                        AgentExecution.run_id.in_(matched_run_ids)
+                        AgentExecution.run_id.in_(deletable_run_ids)
                     )
                 )
             ).all()
         )
-    orphaned_run_ids = matched_run_ids - remaining_run_ids
+        remaining_action_ids = {
+            run_id
+            for run_id in (
+                await session.scalars(
+                    select(AgentToolAction.run_id).where(
+                        AgentToolAction.run_id.in_(deletable_run_ids)
+                    )
+                )
+            ).all()
+            if run_id is not None
+        }
+        remaining_run_ids = remaining_execution_ids | remaining_action_ids
+
+    orphaned_run_ids = deletable_run_ids - remaining_run_ids
     if orphaned_run_ids:
         await session.execute(
             delete(RunRecord).where(RunRecord.id.in_(orphaned_run_ids))
@@ -783,7 +824,9 @@ async def delete_agent_run_history(
         deleted_executions=int(deleted_executions.rowcount or 0),
         deleted_tool_actions=int(deleted_tool_actions.rowcount or 0),
         deleted_runs=len(orphaned_run_ids),
-        preserved_shared_runs=len(matched_run_ids - orphaned_run_ids),
+        preserved_shared_runs=len(deletable_run_ids - orphaned_run_ids),
+        preserved_active_runs=len(active_run_ids),
+        preserved_pending_tool_actions=len(pending_actions),
     )
 
 
