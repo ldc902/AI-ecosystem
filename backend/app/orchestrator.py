@@ -468,7 +468,11 @@ class AgentOrchestrator:
             and _explicit_local_powershell_file_task(_task_text_for_agent(agents[0])) is not None
         )
 
-        if local_only_powershell_workflow:
+        if local_only_powershell_file_workflow:
+            # This narrowly recognised task is executed deterministically below;
+            # it needs no model provider or provider credentials.
+            provider_types = set()
+        elif local_only_powershell_workflow:
             # A local-only request must not load credentials for unrelated services.
             # Keep only the local Ollama provider for non-deterministic local tasks.
             provider_types = {
@@ -560,7 +564,11 @@ class AgentOrchestrator:
 
         # Stop explicit GitHub write requests before any agent/model turn when OAuth is missing.
         # An explicitly requested public read may still run as a deterministic, anonymous pre-check.
-        if not github_remote_write_enabled and resume_run_id is None:
+        if (
+            not github_remote_write_enabled
+            and resume_run_id is None
+            and not local_only_powershell_workflow
+        ):
             original_user_text = "\n".join(
                 part for part in (
                     str(run.prompt or ""),
@@ -2491,6 +2499,7 @@ class AgentOrchestrator:
                         select(WorkspaceProduct).order_by(WorkspaceProduct.updated_at.desc())
                     )).all())
                     product = _select_local_powershell_workspace_product(products, agent.id)
+                    action_recorded = False
 
                     if not settings.sandbox_enabled:
                         status = "unavailable"
@@ -2599,7 +2608,7 @@ class AgentOrchestrator:
                             integration_name="Isolated PowerShell 7",
                             path=f"/products/{product.id}/powershell",
                         )
-                        result_status = result_status
+                        action_recorded = True
                         status = result_status
                         message = ""
                         tool_call_count += 1
@@ -2629,7 +2638,7 @@ class AgentOrchestrator:
                                 + str(powershell_result.get("stderr") or "No additional diagnostic was returned.")
                             )
 
-                    if product is None if "product" in locals() else True:
+                    if not action_recorded:
                         await record_product_action(
                             "run_workspace_powershell",
                             "powershell_run",
@@ -2637,13 +2646,18 @@ class AgentOrchestrator:
                                 "folder_name": task_details["folder_name"],
                                 "script_name": task_details["script_name"],
                                 "date_file_name": task_details["date_file_name"],
+                                "product_id": product.id if product is not None else None,
                             },
-                            "blocked" if status == "blocked" else "failed",
+                            "blocked",
                             json.dumps({"status": status, "message": message}, ensure_ascii=False),
-                            message if status != "passed" else None,
+                            message,
                             integration_id="powershell-sandbox",
                             integration_name="Isolated PowerShell 7",
-                            path="/products/workspace/powershell",
+                            path=(
+                                f"/products/{product.id}/powershell"
+                                if product is not None
+                                else "/products/workspace/powershell"
+                            ),
                         )
                     output = message
 
