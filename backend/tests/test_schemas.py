@@ -17,7 +17,6 @@ def test_agent_model_identifier_is_trimmed():
         system_prompt=" You are a careful analyst. ",
     )
     assert agent.name == "Market Analyst"
-    assert agent.role == "Research"
     assert agent.model == "groq/llama-3.3-70b-versatile"
 
 
@@ -61,7 +60,7 @@ def test_agent_research_profile_has_independent_defaults_and_limits():
     assert customized.web_research_enabled is False
     assert customized.max_research_searches == 4
     assert customized.research_instructions.startswith("Prioritize")
-    assert customized.query.startswith("Use your Risk role")
+    assert customized.query == "Perform the task described in the workflow context."
 
 
 def test_agent_output_token_budget_has_a_default_and_can_be_customized():

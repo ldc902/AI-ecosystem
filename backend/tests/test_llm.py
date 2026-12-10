@@ -54,19 +54,52 @@ def test_empty_collaboration_context_preserves_task():
     assert _user_content(prompt, []) == prompt
 
 
-def test_git_workflow_knowledge_is_injected_for_every_agent_role():
-    for index, role in enumerate(
-        ("Research analyst", "Software engineer", "Creative specialist")
-    ):
+def test_config_agent_default_context_is_injected_into_full_and_compact_prompts():
+    agent = Agent(
+        id="agent-default-context",
+        name="Operations analyst",
+        role="Legacy role that is no longer used",
+        description="Reviews operational workflows.",
+        model="ollama/qwen3:1.7b",
+        system_prompt="Follow the task and report evidence.",
+        config={"agent": "Use the approved operating assumptions and prefer primary sources."},
+    )
+
+    agent.common_agent_configuration = "Use the shared workspace safety and quality standards."
+    full_prompt = _system_content(agent)
+    compact_prompt = _compact_system_content(agent)
+
+    expected_common_context = (
+        "Common agent configuration (all agents):\n"
+        "Use the shared workspace safety and quality standards."
+    )
+    expected_context = (
+        "Default agent context (config.agent):\n"
+        "Use the approved operating assumptions and prefer primary sources."
+    )
+    assert expected_context in full_prompt
+    assert expected_context in compact_prompt
+    assert expected_common_context in full_prompt
+    assert expected_common_context in compact_prompt
+    assert "Legacy role that is no longer used" not in full_prompt
+    assert "Reviews operational workflows." not in full_prompt
+    assert "Reviews operational workflows." not in compact_prompt
+    assert "Agent description:" not in full_prompt
+    assert "Assigned specialist role" not in compact_prompt
+
+
+def test_git_workflow_knowledge_is_injected_for_every_agent():
+    for index in range(3):
         agent = Agent(
             id=f"agent-git-{index}",
             name=f"Agent {index}",
-            role=role,
             model="stub/test-model",
-            system_prompt="A role-specific custom instruction.",
+            system_prompt="A custom agent instruction.",
+            config={"agent": f"Default context {index}"},
         )
         system_message = _system_content(agent)
 
+        assert f"Default agent context (config.agent):\nDefault context {index}" in system_message
         assert "Git workflow for every agent" in system_message
         assert "git status --short --branch" in system_message
         assert "git switch -c feat/short-description" in system_message
@@ -90,14 +123,29 @@ def test_git_workflow_knowledge_is_injected_for_every_agent_role():
         assert "inspect_commit" in system_message
         assert "matching local workspace product" in system_message
         assert "local working-tree state is unavailable" in system_message
-        assert "A role-specific custom instruction." in system_message
+        assert "A custom agent instruction." in system_message
+
+
+def test_empty_common_agent_configuration_is_optional_and_not_injected():
+    agent = Agent(
+        id="agent-without-common-context",
+        name="Independent agent",
+        model="ollama/qwen3:1.7b",
+        system_prompt="Follow the task and report evidence.",
+        config={"agent": ""},
+    )
+
+    full_prompt = _system_content(agent)
+    compact_prompt = _compact_system_content(agent)
+
+    assert "Common agent configuration (all agents)" not in full_prompt
+    assert "Common agent configuration (all agents)" not in compact_prompt
 
 
 def test_autonomous_execution_policy_is_injected_for_full_and_compact_model_contexts():
     agent = Agent(
         id="agent-autonomy-policy",
         name="Autonomous agent",
-        role="General problem solver",
         model="ollama/qwen3:1.7b",
         system_prompt="Follow the user's task.",
     )
@@ -115,7 +163,7 @@ def test_autonomous_execution_policy_is_injected_for_full_and_compact_model_cont
     assert "not a list of trigger words or an exact command format" in AUTONOMOUS_AGENT_POLICY
 
 
-def test_llm_call_includes_agent_role_and_evidence_guardrails(monkeypatch):
+def test_llm_call_excludes_agent_description_from_model_context(monkeypatch):
     captured = {}
 
     async def fake_acompletion(**kwargs):
@@ -130,7 +178,6 @@ def test_llm_call_includes_agent_role_and_evidence_guardrails(monkeypatch):
     agent = Agent(
         id="agent-1",
         name="Researcher",
-        role="Evidence analyst",
         description="Separates verified facts from assumptions.",
         model="stub/research-model",
         system_prompt="You are a careful researcher.",
@@ -154,8 +201,9 @@ def test_llm_call_includes_agent_role_and_evidence_guardrails(monkeypatch):
     assert result == "Careful answer"
     system_message = captured["messages"][0]["content"]
     user_message = captured["messages"][1]["content"]
-    assert "Assigned specialist role: Evidence analyst" in system_message
-    assert "Separates verified facts from assumptions." in system_message
+    assert "Agent name: Researcher" in system_message
+    assert "Evidence analyst" not in system_message
+    assert "Separates verified facts from assumptions." not in system_message
     assert "MUST actively search the official MCP Registry" in system_message
     assert "Automatically connect the best suitable public Streamable HTTP service" in system_message
     assert "stored for the whole workspace" in system_message
@@ -193,7 +241,7 @@ def test_llm_call_includes_agent_role_and_evidence_guardrails(monkeypatch):
 
 
 
-def test_agent_research_planner_creates_a_role_specific_follow_up_query(monkeypatch):
+def test_agent_research_planner_uses_configured_default_context(monkeypatch):
     captured = {}
 
     async def fake_acompletion(**kwargs):
@@ -212,12 +260,13 @@ def test_agent_research_planner_creates_a_role_specific_follow_up_query(monkeypa
     agent = Agent(
         id="agent-researcher",
         name="Sustainability analyst",
-        role="Lifecycle assessment",
         description="Evaluates environmental impacts.",
         model="stub/research-model",
         system_prompt="You are a careful lifecycle analyst.",
+        config={"agent": "Lifecycle assessment"},
         research_instructions="Prioritize peer-reviewed lifecycle assessments and official datasets.",
     )
+    agent.common_agent_configuration = "Apply shared evidence and citation standards."
     provider = ProviderRuntime(
         provider_type="stub",
         api_base=None,
@@ -245,7 +294,8 @@ def test_agent_research_planner_creates_a_role_specific_follow_up_query(monkeypa
     assert decision.query == "official battery recycling lifecycle analysis"
     assert decision.stop is False
     user_message = captured["messages"][1]["content"]
-    assert "Lifecycle assessment" in captured["messages"][0]["content"]
+    assert "Default agent context (config.agent):\nLifecycle assessment" in captured["messages"][0]["content"]
+    assert "Common agent configuration (all agents):\nApply shared evidence and citation standards." in captured["messages"][0]["content"]
     assert "Prioritize peer-reviewed lifecycle assessments" in user_message
     assert "battery recycling overview" in user_message
     assert "https://example.org/overview" in user_message

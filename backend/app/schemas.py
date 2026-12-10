@@ -129,9 +129,19 @@ class ProviderOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
+class AgentConfig(BaseModel):
+    """Persistent defaults applied to every run of an agent."""
+
+    agent: str = Field(default="", max_length=12000)
+
+    @field_validator("agent")
+    @classmethod
+    def clean_default_context(cls, value: str) -> str:
+        return value.strip()
+
+
 class AgentCreate(BaseModel):
     name: str = Field(min_length=2, max_length=120)
-    role: str = Field(min_length=2, max_length=120)
     description: str = Field(default="", max_length=500)
     query: str = Field(default="", max_length=20000)
     model: str = Field(min_length=3, max_length=240)
@@ -140,17 +150,13 @@ class AgentCreate(BaseModel):
     web_research_enabled: bool = True
     max_research_searches: int = Field(default=2, ge=1, le=4)
     research_instructions: str = Field(default="", max_length=2000)
+    config: AgentConfig = Field(default_factory=AgentConfig)
     enabled: bool = True
 
     @field_validator("name")
     @classmethod
     def agent_name_is_normalized(cls, value: str) -> str:
         return _clean_text(" ".join(value.split()), "Agent name", 2)
-
-    @field_validator("role")
-    @classmethod
-    def role_is_not_blank(cls, value: str) -> str:
-        return _clean_text(value, "Role", 2)
 
     @field_validator("description")
     @classmethod
@@ -160,14 +166,18 @@ class AgentCreate(BaseModel):
     @model_validator(mode="before")
     @classmethod
     def provide_legacy_query_when_omitted(cls, value):
-        # Older API clients did not send a per-box query. Give those records
-        # a useful role-based task while the UI requires an explicit query.
+        # Older API clients may omit a per-box query. Use config.agent as the
+        # optional focus; the display-only description is never task context.
         if isinstance(value, dict) and not str(value.get("query") or "").strip():
-            role = " ".join(str(value.get("role") or "specialist").split())
-            description = " ".join(str(value.get("description") or "").split())
-            task = f"Use your {role} role to perform the task described in the workflow context."
-            if description:
-                task += f" Focus: {description}"
+            config = value.get("config")
+            if isinstance(config, dict):
+                default_context = config.get("agent", "")
+            else:
+                default_context = getattr(config, "agent", "")
+            default_context = " ".join(str(default_context or "").split())
+            task = "Perform the task described in the workflow context."
+            if default_context:
+                task += f" Focus: {default_context}"
             value = {**value, "query": task}
         return value
 
@@ -194,7 +204,6 @@ class AgentCreate(BaseModel):
 
 class AgentUpdate(BaseModel):
     name: str | None = Field(default=None, min_length=2, max_length=120)
-    role: str | None = Field(default=None, min_length=2, max_length=120)
     description: str | None = Field(default=None, max_length=500)
     query: str | None = Field(default=None, min_length=2, max_length=20000)
     model: str | None = Field(default=None, min_length=3, max_length=240)
@@ -203,17 +212,13 @@ class AgentUpdate(BaseModel):
     web_research_enabled: bool | None = None
     max_research_searches: int | None = Field(default=None, ge=1, le=4)
     research_instructions: str | None = Field(default=None, max_length=2000)
+    config: AgentConfig | None = None
     enabled: bool | None = None
 
     @field_validator("name")
     @classmethod
     def agent_name_is_normalized(cls, value: str | None) -> str | None:
         return _clean_text(" ".join(value.split()), "Agent name", 2) if value is not None else None
-
-    @field_validator("role")
-    @classmethod
-    def role_is_not_blank(cls, value: str | None) -> str | None:
-        return _clean_text(value, "Role", 2) if value is not None else None
 
     @field_validator("description")
     @classmethod
@@ -244,7 +249,6 @@ class AgentUpdate(BaseModel):
     def reject_null_for_required_fields(self):
         for field_name in (
             "name",
-            "role",
             "description",
             "query",
             "model",
@@ -253,6 +257,7 @@ class AgentUpdate(BaseModel):
             "web_research_enabled",
             "max_research_searches",
             "research_instructions",
+            "config",
             "enabled",
         ):
             if field_name in self.model_fields_set and getattr(self, field_name) is None:
@@ -263,7 +268,6 @@ class AgentUpdate(BaseModel):
 class AgentOut(BaseModel):
     id: str
     name: str
-    role: str
     description: str
     query: str
     model: str
@@ -272,8 +276,27 @@ class AgentOut(BaseModel):
     web_research_enabled: bool
     max_research_searches: int
     research_instructions: str
+    config: AgentConfig
     enabled: bool
     created_at: datetime
+    model_config = ConfigDict(from_attributes=True)
+
+
+class WorkspaceAgentConfigurationUpdate(BaseModel):
+    """Optional workspace-wide context; an omitted or blank value disables it."""
+
+    common_context: str = Field(default="", max_length=12000)
+
+    @field_validator("common_context")
+    @classmethod
+    def clean_common_context(cls, value: str) -> str:
+        return value.strip()
+
+
+class WorkspaceAgentConfigurationOut(BaseModel):
+    id: str
+    common_context: str
+    updated_at: datetime
     model_config = ConfigDict(from_attributes=True)
 
 

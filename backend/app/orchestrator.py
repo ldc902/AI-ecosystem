@@ -16,7 +16,8 @@ from app.config import settings
 from app.llm import LLMService, ProviderRuntime
 from app.models import (
     Agent, AgentExecution, AgentIntegrationAccess, AgentToolAction,
-    IntegrationConnection, Provider, RunRecord, ServiceNotification, WorkspaceAsset, WorkspaceProduct,
+    IntegrationConnection, Provider, RunRecord, ServiceNotification,
+    WorkspaceAgentConfiguration, WorkspaceAsset, WorkspaceProduct,
 )
 from app.schemas import RunCreate
 from app.security import decrypt_secret
@@ -516,6 +517,16 @@ class AgentOrchestrator:
             raise ValueError("One or more workflow agents do not exist or are disabled.")
 
         selected_agents = [by_id[agent_id] for agent_id in request.agent_ids]
+        workspace_agent_configuration = await session.get(
+            WorkspaceAgentConfiguration, "workspace"
+        )
+        common_agent_configuration = str(
+            getattr(workspace_agent_configuration, "common_context", "") or ""
+        ).strip()
+        for selected_agent in selected_agents:
+            # Runtime-only context: the shared workspace setting is not copied
+            # into individual agent records or their editable config.agent.
+            selected_agent.common_agent_configuration = common_agent_configuration
 
         # Explicit edges are the diagram. Older clients that omit connections
         # retain their previous ordered-chain behavior.
@@ -718,7 +729,7 @@ class AgentOrchestrator:
             agent: Agent,
         ) -> str:
             parts: list[str] = [
-                f"Agent role: {agent.role}",
+                f"Agent default context configured: {bool(str(((agent.config or {}).get('agent') or '')).strip())}",
                 f"Agent query: {actual_prompt[:1200]}",
                 f"Agent maximum output tokens: {agent.max_tokens}",
                 f"Agent research status: {web_search_status or 'No research status recorded.'}",
@@ -858,12 +869,21 @@ class AgentOrchestrator:
                     for search_index in range(max_searches):
                         query_text: str | None = None
                         if planner is None:
-                            # Compatibility fallback for simple LLM adapters: one role-scoped search.
+                            # Compatibility fallback for simple LLM adapters: one context-scoped search.
                             if search_index == 0:
-                                query_parts = [
-                                    actual_prompt[:1000],
-                                    f"Specialist research focus: {agent.role} {agent.description or ''}"[:350],
-                                ]
+                                query_parts = [actual_prompt[:1000]]
+                                common_context = str(
+                                    getattr(agent, "common_agent_configuration", "") or ""
+                                ).strip()
+                                if common_context:
+                                    query_parts.append(
+                                        f"Common agent configuration: {common_context}"[:350]
+                                    )
+                                default_context = str(
+                                    ((agent.config or {}).get("agent") or "")
+                                ).strip()
+                                if default_context:
+                                    query_parts.append(f"Agent default context: {default_context}"[:350])
                                 research_guidance = " ".join(
                                     str(agent.research_instructions or "").split()
                                 )[:300]
@@ -898,10 +918,19 @@ class AgentOrchestrator:
                                 query_text = getattr(decision, "query", None)
                             except Exception:
                                 if not web_queries:
-                                    query_parts = [
-                                        actual_prompt[:1000],
-                                        f"Specialist research focus: {agent.role} {agent.description or ''}"[:350],
-                                    ]
+                                    query_parts = [actual_prompt[:1000]]
+                                    common_context = str(
+                                        getattr(agent, "common_agent_configuration", "") or ""
+                                    ).strip()
+                                    if common_context:
+                                        query_parts.append(
+                                            f"Common agent configuration: {common_context}"[:350]
+                                        )
+                                    default_context = str(
+                                        ((agent.config or {}).get("agent") or "")
+                                    ).strip()
+                                    if default_context:
+                                        query_parts.append(f"Agent default context: {default_context}"[:350])
                                     research_guidance = " ".join(
                                         str(agent.research_instructions or "").split()
                                     )[:300]

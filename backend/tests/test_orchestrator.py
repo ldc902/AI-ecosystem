@@ -11,7 +11,8 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from app.llm import AUTONOMOUS_AGENT_POLICY, ResearchDecision
 from app.models import (
     Agent, AgentExecution, AgentIntegrationAccess, AgentToolAction, Base,
-    IntegrationConnection, Provider, RunRecord, ServiceNotification, WorkspaceAsset, WorkspaceProduct,
+    IntegrationConnection, Provider, RunRecord, ServiceNotification,
+    WorkspaceAgentConfiguration, WorkspaceAsset, WorkspaceProduct,
 )
 from app.orchestrator import AgentOrchestrator
 from app.schemas import RunCreate, WorkflowConnection
@@ -36,6 +37,7 @@ class StubLLM:
         self.calls.append(
             {
                 "agent": agent.name,
+                "common_agent_configuration": getattr(agent, "common_agent_configuration", ""),
                 "max_tokens": max_tokens,
                 "context": context or [],
                 "prompt": prompt,
@@ -364,7 +366,7 @@ def test_multiple_boxes_can_be_independent_sources():
 
     asyncio.run(scenario())
 
-def test_each_specialist_runs_its_own_search_and_receives_its_own_sources():
+def test_each_agent_runs_its_own_search_and_receives_its_own_sources():
     async def scenario():
         engine, sessions = _database()
         async with engine.begin() as connection:
@@ -375,8 +377,14 @@ def test_each_specialist_runs_its_own_search_and_receives_its_own_sources():
         async with sessions() as session:
             agents = _create_agents()
             agents[1].web_research_enabled = True
+            agents[1].description = "Display-only label; never use as context."
+            agents[1].config = {"agent": "Technical research"}
             agents[2].web_research_enabled = True
             session.add_all(agents)
+            session.add(WorkspaceAgentConfiguration(
+                id="workspace",
+                common_context="Apply the shared workspace-wide agent standard.",
+            ))
             await session.commit()
             run = await AgentOrchestrator(llm, web_searcher=searcher).execute(
                 session,
@@ -387,8 +395,12 @@ def test_each_specialist_runs_its_own_search_and_receives_its_own_sources():
             assert len(searcher.queries) == 2
             assert searcher.queries[0][1] == "Researcher-agent-1-R1"
             assert searcher.queries[1][1] == "Reviewer-agent-2-R1"
-            assert "Specialist research focus: Technical research" in searcher.queries[0][0]
+            assert "Agent default context: Technical research" in searcher.queries[0][0]
+            assert "Display-only label; never use as context." not in searcher.queries[0][0]
             assert [len(call["web_evidence"]) for call in llm.calls] == [0, 1, 1]
+            assert [
+                call["common_agent_configuration"] for call in llm.calls
+            ] == ["Apply the shared workspace-wide agent standard."] * 3
             reviewer_handoff = llm.calls[2]["context"][0][1]
             assert "Answer from Researcher" in reviewer_handoff
             assert "researcher-agent-1-r1-S1" in reviewer_handoff
