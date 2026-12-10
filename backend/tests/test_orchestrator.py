@@ -3486,7 +3486,13 @@ def test_explicit_local_only_powershell_file_task_runs_without_model_or_remote_c
             id="tracked-workspace-project",
             name="AI ecosystem project",
             description="The unique tracked workspace project.",
-            files={"README.md": "# AI ecosystem project\n"},
+            files={
+                **{
+                    f"src/existing-{index:03d}.txt": f"Existing project file {index}\n"
+                    for index in range(436)
+                },
+                "config/credentials.json": "placeholder that must never enter the test sandbox",
+            },
             created_by_agent_id="another-agent-id",
             created_by_agent_name="Another agent",
             git_remote_repository="ldc902/ai-business-ecosystem",
@@ -3600,7 +3606,15 @@ def test_explicit_local_only_powershell_file_task_runs_without_model_or_remote_c
             assert llm.calls == []
             assert web_searcher.queries == []
             assert len(powerShell_calls) == 1
-            assert powerShell_calls[0]["files"] == {"README.md": "# AI ecosystem project\n"}
+            assert powerShell_calls[0]["files"] == {
+                "README.md": (
+                    "# automation-test\n\n"
+                    "Dedicated isolated workspace for the requested "
+                    "PowerShell automation test.\n"
+                )
+            }
+            assert len(powerShell_calls[0]["files"]) == 1
+            assert "credentials.json" not in powerShell_calls[0]["files"]
             assert powerShell_calls[0]["timeout_seconds"] == 30
 
             generated_script = powerShell_calls[0]["script"]
@@ -3611,11 +3625,24 @@ def test_explicit_local_only_powershell_file_task_runs_without_model_or_remote_c
             assert "execution-date.txt" in generated_script
             assert "PowerShell 7 automation test succeeded." in generated_script
 
-            saved_product = await session.get(WorkspaceProduct, tracked_product.id)
-            assert saved_product is not None
+            saved_products = list((await session.scalars(
+                select(WorkspaceProduct).where(
+                    WorkspaceProduct.created_by_agent_id == agent.id,
+                    WorkspaceProduct.name == "automation-test",
+                )
+            )).all())
+            assert len(saved_products) == 1
+            saved_product = saved_products[0]
+            assert saved_product.id != tracked_product.id
             assert "automation-test/hello123.ps1" in saved_product.files
             assert "automation-test/execution-date.txt" in saved_product.files
             assert "2026-12-10" in saved_product.files["automation-test/execution-date.txt"]
+
+            unchanged_tracked_product = await session.get(
+                WorkspaceProduct, tracked_product.id
+            )
+            assert len(unchanged_tracked_product.files) == 437
+            assert "config/credentials.json" in unchanged_tracked_product.files
 
             actions = list((await session.scalars(
                 select(AgentToolAction).where(
@@ -3628,7 +3655,7 @@ def test_explicit_local_only_powershell_file_task_runs_without_model_or_remote_c
             assert actions[0].integration_id == "powershell-sandbox"
             assert actions[0].status == "executed"
             action_result = json.loads(actions[0].result)
-            assert action_result["product_id"] == tracked_product.id
+            assert action_result["product_id"] == saved_product.id
             assert action_result["workspace_changes"]["added"] == [
                 "automation-test/execution-date.txt",
                 "automation-test/hello123.ps1",
