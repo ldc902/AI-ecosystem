@@ -681,7 +681,7 @@ class WorkspaceProductBulkFileDelete(BaseModel):
 
 class WorkspaceProductBulkFileDeleteOut(BaseModel):
     deleted_count: int
-    products: list[WorkspaceProductDetailOut]
+    products: list[WorkspaceProductSummaryOut]
 
 
 class WorkspaceAssetSummaryOut(BaseModel):

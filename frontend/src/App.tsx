@@ -3869,8 +3869,13 @@ function ProductsPage ({
       if (selectedProduct) {
         const updatedProduct = result.products.find(product => product.id === selectedProduct.id)
         if (updatedProduct) {
-          setSelectedProduct(updatedProduct)
-          setSelectedFilePath(current => current in updatedProduct.files ? current : '')
+          const updatedDetail = await api.product(updatedProduct.id)
+          setSelectedProduct(updatedDetail)
+          setSelectedFilePath(current =>
+            current && Object.prototype.hasOwnProperty.call(updatedDetail.files, current)
+              ? current
+              : ''
+          )
         }
       }
       setSelectedResourceKeys(new Set())

@@ -445,9 +445,9 @@ def test_workspace_product_bulk_delete_removes_selected_files_across_projects():
 
             assert result.deleted_count == 3
             products = {product.id: product for product in result.products}
-            assert products["bulk-delete-project-a"].files == {}
+            assert products["bulk-delete-project-a"].file_paths == []
             assert products["bulk-delete-project-a"].file_count == 0
-            assert products["bulk-delete-project-b"].files == {"src/main.py": "print('B')"}
+            assert products["bulk-delete-project-b"].file_paths == ["src/main.py"]
             assert products["bulk-delete-project-b"].file_count == 1
 
         await engine.dispose()

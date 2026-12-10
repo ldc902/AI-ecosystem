@@ -1365,7 +1365,7 @@ async def bulk_delete_workspace_product_files(
     for product in products_by_id.values():
         await session.refresh(product)
         try:
-            updated_products.append(workspace_product_output(product, include_files=True))
+            updated_products.append(workspace_product_output(product))
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
 

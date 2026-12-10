@@ -338,7 +338,7 @@ export const api = {
       { method: "DELETE" }
     ),
   bulkDeleteProductFiles: (resources: Array<{ product_id: string; path: string }>) =>
-    request<{ deleted_count: number; products: WorkspaceProductDetail[] }>(
+    request<{ deleted_count: number; products: WorkspaceProductSummary[] }>(
       "/products/bulk-delete-files",
       { method: "POST", body: JSON.stringify({ resources }) }
     ),
