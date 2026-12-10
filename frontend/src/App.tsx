@@ -3963,7 +3963,7 @@ function ProductsPage ({
           action={<button type='button' className='button button-secondary button-small' onClick={() => { setResourceTypeFilter('all'); setResourceSearch(''); setSelectedWarehouseId('all') }}>Reset filters</button>}
         />
       ) : (
-        <Empty icon={<FolderGit2 size={23} />} title='No agent repositories yet' detail='Create an agent in Agent workflow. Its private repository space will appear here automatically, separate from every other agent.' />
+        <Empty icon={<FolderGit2 size={23} />} title='No repositories with resources yet' detail='Agents appear here once their private repository contains at least one saved file. Empty repositories stay out of this view until they have resources.' />
       )}
 
       {selectedProduct && (
