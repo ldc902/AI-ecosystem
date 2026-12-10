@@ -217,7 +217,7 @@ def _build_explicit_local_powershell_file_script(request: dict) -> str:
         "$ErrorActionPreference = 'Stop'",
         "Write-Output 'Inspecting the saved workspace product:'",
         "Get-Location | Select-Object -ExpandProperty Path | Write-Output",
-        "Get-ChildItem -Force | Select-Object Mode, Length, Name | Format-Table -AutoSize | Out-String | Write-Output",
+        "Get-ChildItem | Select-Object Mode, Length, Name | Format-Table -AutoSize | Out-String | Write-Output",
         f"$folderPath = Join-Path -Path (Get-Location).Path -ChildPath '{folder_name}'",
         "New-Item -ItemType Directory -Path $folderPath -Force | Out-Null",
         f"$scriptPath = Join-Path -Path $folderPath -ChildPath '{script_name}'",
