@@ -943,7 +943,12 @@ def test_agent_can_use_a_saved_mcp_write_grant_without_repeating_action_verbs(mo
                                 },
                             },
                             "responses": {"201": {"description": "Created"}},
-                        }
+                        },
+                        "get": {
+                            "operationId": "listRecords",
+                            "summary": "List customer records",
+                            "responses": {"200": {"description": "OK"}},
+                        },
                     }
                 },
             },
@@ -1047,6 +1052,11 @@ def test_agent_can_use_a_saved_mcp_write_grant_without_repeating_action_verbs(mo
             )
             assert action is not None
             assert action.status == "executed"
+            saved_access = await session.get(AgentIntegrationAccess, access.id)
+            assert saved_access is not None
+            assert saved_access.allowed_operations == ["createRecord"]
+            assert saved_access.allow_write is True
+            assert saved_access.require_approval is False
 
         await engine.dispose()
 
