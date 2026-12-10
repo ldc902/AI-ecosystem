@@ -2410,10 +2410,10 @@ function WorkflowPage ({
           <span className='count-bubble'>All agents</span>
         </div>
         <p className='panel-description'>
-          This context is included in every agent’s model instructions, alongside any individual default context configured for that agent.
+          Optional shared context included in every agent’s model instructions, alongside any individual default context. Leave it blank when agents do not need shared instructions.
         </p>
         <label className='field-label' htmlFor='common-agent-configuration'>
-          Common default context
+          Common agent configuration (optional)
         </label>
         <textarea
           id='common-agent-configuration'
@@ -2421,13 +2421,14 @@ function WorkflowPage ({
           maxLength={12000}
           value={commonAgentConfigurationDraft}
           onChange={event => setCommonAgentConfigurationDraft(event.target.value)}
-          placeholder='Shared principles, assumptions, preferences, and instructions that should apply to every agent.'
+          placeholder='Optional shared principles, assumptions, preferences, or instructions for every agent.'
         />
+        <small>Leave blank to disable the workspace-wide default context.</small>
         {commonAgentConfigurationError && (
           <div className='inline-error'>{commonAgentConfigurationError}</div>
         )}
         <div className='form-footer'>
-          <span>Saved once for the workspace; applies to every current and future agent.</span>
+          <span>Optional. Saved once for the workspace; applies to every current and future agent when populated.</span>
           <button
             type='button'
             className='button button-primary button-small'
