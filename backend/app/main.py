@@ -1056,12 +1056,35 @@ def workspace_product_output(
         if include_files
         else stored_files
     )
+    stored_metadata = product.file_metadata if isinstance(product.file_metadata, dict) else {}
+
+    def metadata_timestamp(value, fallback: datetime) -> datetime:
+        if isinstance(value, datetime):
+            return value
+        if isinstance(value, str):
+            try:
+                return datetime.fromisoformat(value)
+            except ValueError:
+                pass
+        return fallback
+
+    file_metadata = {}
+    for path in files:
+        entry = stored_metadata.get(path)
+        if not isinstance(entry, dict):
+            entry = {}
+        file_metadata[path] = {
+            "created_at": metadata_timestamp(entry.get("created_at"), product.created_at),
+            "updated_at": metadata_timestamp(entry.get("updated_at"), product.updated_at),
+        }
+
     payload = {
         "id": product.id,
         "name": product.name,
         "description": product.description or "",
         "file_count": len(files),
         "file_paths": sorted(files),
+        "file_metadata": file_metadata,
         "created_by_agent_id": product.created_by_agent_id,
         "created_by_agent_name": product.created_by_agent_name,
         "run_id": product.run_id,

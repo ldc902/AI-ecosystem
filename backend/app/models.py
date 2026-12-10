@@ -1,7 +1,7 @@
 from datetime import datetime, timezone
 from uuid import uuid4
 from sqlalchemy import JSON, Boolean, DateTime, ForeignKey, Index, Integer, LargeBinary, String, Text, UniqueConstraint, false
-from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship, validates
 
 def utcnow() -> datetime:
     return datetime.now(timezone.utc)
@@ -194,6 +194,7 @@ class WorkspaceProduct(Base):
     name: Mapped[str] = mapped_column(String(160), nullable=False)
     description: Mapped[str] = mapped_column(Text, default="", nullable=False)
     files: Mapped[dict] = mapped_column(JSON, default=dict, nullable=False)
+    file_metadata: Mapped[dict] = mapped_column(JSON, default=dict, server_default="{}", nullable=False)
     created_by_agent_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
     created_by_agent_name: Mapped[str] = mapped_column(String(120), default="Agent", nullable=False)
     run_id: Mapped[str | None] = mapped_column(ForeignKey("runs.id", ondelete="SET NULL"), nullable=True)
@@ -206,6 +207,52 @@ class WorkspaceProduct(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
 
+    @validates("files")
+    def track_file_timestamps(self, _key: str, files: dict) -> dict:
+        """Keep creation and modification dates for each saved resource path."""
+        if not isinstance(files, dict):
+            return files
+
+        now = utcnow().isoformat()
+        previous_files = self.__dict__.get("files")
+        if not isinstance(previous_files, dict):
+            previous_files = {}
+        stored_metadata = self.__dict__.get("file_metadata")
+        if not isinstance(stored_metadata, dict):
+            stored_metadata = {}
+
+        created_fallback = self.__dict__.get("created_at")
+        updated_fallback = self.__dict__.get("updated_at")
+        created_fallback_value = (
+            created_fallback.isoformat() if isinstance(created_fallback, datetime) else now
+        )
+        updated_fallback_value = (
+            updated_fallback.isoformat() if isinstance(updated_fallback, datetime) else now
+        )
+
+        next_metadata: dict[str, dict[str, str]] = {}
+        for path, content in files.items():
+            previous_entry = stored_metadata.get(path)
+            if not isinstance(previous_entry, dict):
+                previous_entry = {}
+
+            created_at = previous_entry.get("created_at") or created_fallback_value
+            updated_at = previous_entry.get("updated_at") or updated_fallback_value
+
+            if path not in previous_files:
+                created_at = now
+                updated_at = now
+            elif previous_files[path] != content:
+                updated_at = now
+
+            next_metadata[path] = {
+                "created_at": created_at,
+                "updated_at": updated_at,
+            }
+
+        # Assign a fresh JSON object so SQLAlchemy always persists the change.
+        self.file_metadata = next_metadata
+        return files
 
 
 class WorkspaceAsset(Base):

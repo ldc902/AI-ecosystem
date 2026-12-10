@@ -593,12 +593,18 @@ class ServiceNotificationOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
+class WorkspaceProductFileMetadataOut(BaseModel):
+    created_at: datetime
+    updated_at: datetime
+
+
 class WorkspaceProductSummaryOut(BaseModel):
     id: str
     name: str
     description: str
     file_count: int
     file_paths: list[str]
+    file_metadata: dict[str, WorkspaceProductFileMetadataOut]
     created_by_agent_id: str | None
     created_by_agent_name: str
     run_id: str | None

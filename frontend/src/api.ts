@@ -86,12 +86,18 @@ export type WorkspaceAssetSummary = {
   source_url: string | null;
 };
 
+export type WorkspaceProductFileMetadata = {
+  created_at: string;
+  updated_at: string;
+};
+
 export type WorkspaceProductSummary = {
   id: string;
   name: string;
   description: string;
   file_count: number;
   file_paths: string[];
+  file_metadata: Record<string, WorkspaceProductFileMetadata>;
   created_by_agent_id: string | null;
   created_by_agent_name: string;
   run_id: string | null;
