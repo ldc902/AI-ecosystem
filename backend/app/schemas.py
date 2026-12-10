@@ -169,10 +169,15 @@ class AgentCreate(BaseModel):
         # Older API clients did not send a per-box query. Generate a neutral
         # task only; specialist-role data is intentionally ignored and never reused.
         if isinstance(value, dict) and not str(value.get("query") or "").strip():
-            description = " ".join(str(value.get("description") or "").split())
+            config = value.get("config")
+            if isinstance(config, dict):
+                default_context = config.get("agent", "")
+            else:
+                default_context = getattr(config, "agent", "")
+            default_context = " ".join(str(default_context or "").split())
             task = "Perform the task described in the workflow context."
-            if description:
-                task += f" Focus: {description}"
+            if default_context:
+                task += f" Focus: {default_context}"
             value = {**value, "query": task}
         return value
 
