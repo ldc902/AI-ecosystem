@@ -77,7 +77,7 @@ from app.web_research import TavilyWebSearch, WebSource
 
 MAX_GITHUB_PAGE_SIZE = 50
 GITHUB_REPOSITORY_URL_PATTERN = re.compile(
-    r'''https?://(?:www\.)?github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)(?:\.git)?(?=$|[/\s?#\]\)},.;:!?'" ])''',
+    r'''https?://(?:www\.)?github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)(?:\.git)?(?=$|[/\s?#\]\)},.;:!?'"])''',
     re.IGNORECASE,
 )
 
@@ -677,7 +677,7 @@ class AgentOrchestrator:
                     *(str(agent.user_question or "") for agent in agents),
                 ) if part
             )
-            github_url_match = GITHUB_REPOSITORY_URL_PATTERN.search(
+            github_url_match = GITHUB_REPOSITORY_URL_PATTERN.search(original_user_text)
             if github_url_match:
                 repository_name = github_url_match.group(2).removesuffix(".git").rstrip(".,;:!?)]}")
                 public_repository = github_url_match.group(1) + "/" + repository_name
@@ -825,7 +825,7 @@ class AgentOrchestrator:
                     *(str(agent.user_question or "") for agent in agents),
                 ) if part
             )
-            github_url_match = GITHUB_REPOSITORY_URL_PATTERN.search(
+            github_url_match = GITHUB_REPOSITORY_URL_PATTERN.search(original_user_text)
             if github_url_match:
                 repository_name = github_url_match.group(2).removesuffix(".git").rstrip(".,;:!?)]}")
                 public_repository = github_url_match.group(1) + "/" + repository_name
