@@ -431,6 +431,7 @@ function App () {
   const [loading, setLoading] = useState(true)
   const [refreshing, setRefreshing] = useState(false)
   const [appKey, setAppKey] = useState(getAppKey())
+  const [authRequired, setAuthRequired] = useState<boolean | null>(null)
   const [keyOpen, setKeyOpen] = useState(false)
   const [keyError, setKeyError] = useState('')
   const [error, setError] = useState('')
@@ -439,10 +440,31 @@ function App () {
   const liveRefreshInFlight = useRef(false)
 
   const load = useCallback(async (quiet = false): Promise<string | null> => {
+    if (authRequired === true && !getAppKey()) {
+      setError('')
+      setApiReachable(true)
+      setKeyOpen(true)
+      setLoading(false)
+      setRefreshing(false)
+      return null
+    }
     if (quiet) setRefreshing(true)
     else setLoading(true)
     setError('')
     try {
+      let requiresApplicationKey = authRequired
+      if (requiresApplicationKey === null) {
+        const authStatus = await api.authStatus()
+        requiresApplicationKey = authStatus.required
+        setAuthRequired(requiresApplicationKey)
+      }
+      if (requiresApplicationKey && !getAppKey()) {
+        setError('')
+        setApiReachable(true)
+        setKeyOpen(true)
+        return null
+      }
+
       const [
         providerResult,
         agentResult,
@@ -501,13 +523,21 @@ function App () {
         setApiReachable(true)
       }
       return loadError
+    } catch (issue) {
+      const loadError = issue instanceof Error ? issue.message : 'Could not connect to the API.'
+      setError(loadError)
+      setApiReachable(false)
+      return loadError
     } finally {
       setLoading(false)
       setRefreshing(false)
     }
-  }, [])
+  }, [authRequired])
 
   const refreshLiveState = useCallback(async () => {
+    // Never call protected endpoints until the public auth-status check says
+    // they are available without a key, or a key has been saved in this tab.
+    if (authRequired !== false && !getAppKey()) return
     if (liveRefreshInFlight.current) return
     liveRefreshInFlight.current = true
     try {
@@ -521,7 +551,7 @@ function App () {
     } finally {
       liveRefreshInFlight.current = false
     }
-  }, [])
+  }, [authRequired])
 
   const hasActiveRuns = runs.some(run =>
     ['queued', 'running', 'waiting_for_connection', 'waiting_for_auth'].includes(run.status)
@@ -764,13 +794,17 @@ function App () {
             <strong>
               {apiReachable === false
                 ? 'API unavailable'
+                : authRequired === true && !getAppKey()
+                ? 'Application key required'
                 : error
                 ? 'Workspace data incomplete'
                 : 'Workspace ready'}
             </strong>
             <p>
               {apiReachable === false
-                ? 'The backend health check failed.'
+                ? 'The backend could not be reached.'
+                : authRequired === true && !getAppKey()
+                ? 'Enter the application key configured on the server to unlock workspace data.'
                 : error
                 ? error
                 : configuredProviders.length + ' provider connections configured'}
@@ -798,7 +832,7 @@ function App () {
             <div
               className={
                 'live-indicator ' +
-                (loading || refreshing || apiReachable === null
+                (loading || refreshing || apiReachable === null || (authRequired === true && !getAppKey())
                   ? 'checking'
                   : apiReachable
                   ? 'online'
@@ -810,6 +844,8 @@ function App () {
               <span />
               {loading || apiReachable === null
                 ? 'Checking API'
+                : authRequired === true && !getAppKey()
+                ? 'Application key required'
                 : apiReachable === false
                 ? 'API unavailable'
                 : refreshing
@@ -819,7 +855,7 @@ function App () {
             <button
               className='button button-quiet button-small'
               onClick={() => void load(true)}
-              disabled={refreshing}
+              disabled={refreshing || (authRequired === true && !getAppKey())}
             >
               {refreshing ? (
                 <LoaderCircle className='spin' size={15} />
@@ -828,7 +864,7 @@ function App () {
               )}{' '}
               Refresh
             </button>
-            {appKey.trim() && (
+            {getAppKey() && (
               <button
                 className='button button-quiet button-small logout-button'
                 onClick={signOut}
@@ -854,8 +890,9 @@ function App () {
               <div>
                 <strong>Application access key</strong>
                 <p>
-                  Only needed when APP_API_KEY is configured on the server. The key is kept
-                  in this browser tab's session storage. Logging out clears this tab's copy;
+                  {authRequired === true
+                    ? 'The server requires APP_API_KEY to access workspace data. The key is kept in this browser tab\'s session storage.'
+                    : 'Only needed when APP_API_KEY is configured on the server. The key is kept in this browser tab\'s session storage.'} Logging out clears this tab's copy;
                   it does not revoke or rotate the server-side key.
                 </p>
               </div>
@@ -927,7 +964,14 @@ function App () {
             (tab === 'workflow' ? 'page-content-workflow' : '')
           }
         >
-          {loading ? (
+          {authRequired === true && !getAppKey() ? (
+            <Empty
+              icon={<LockKeyhole size={24} />}
+              title='Application key required'
+              detail='This workspace is protected. Enter the application API key configured on the server in Access settings to load agents, providers, runs, repositories, and other workspace data.'
+              action={<button className='button button-primary button-small' onClick={() => setKeyOpen(true)}>Enter application key</button>}
+            />
+          ) : loading ? (
             <div className='loading-state'>
               <LoaderCircle className='spin' size={25} />
               <span>Connecting to your AI workspace…</span>

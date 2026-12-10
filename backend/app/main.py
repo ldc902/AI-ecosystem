@@ -197,7 +197,11 @@ async def require_application_key(request: Request, call_next):
     if request.method == "OPTIONS":
         return await call_next(request)
 
-    oauth_public_paths = {"/api/v1/auth/github/start", "/api/v1/auth/github/callback"}
+    oauth_public_paths = {
+        "/api/v1/auth/github/start",
+        "/api/v1/auth/github/callback",
+        "/api/v1/auth/status",
+    }
     protected = (
         request.url.path.startswith("/api/v1/")
         and request.url.path != "/api/v1/health"
@@ -377,6 +381,12 @@ async def health(session: AsyncSession = Depends(get_session)):
         "service": "ai-ecosystem-api",
         "version": "0.2.0",
     }
+
+
+@app.get("/api/v1/auth/status")
+async def application_auth_status():
+    """Expose whether a key is required without disclosing any credential."""
+    return {"required": bool(settings.app_api_key)}
 
 
 @app.get("/api/v1/auth/check")
