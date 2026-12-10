@@ -1873,11 +1873,11 @@ input::placeholder, textarea::placeholder { color: #586881; }
   color: #a8bcdf;
   background: rgba(74,99,143,.12);
 }
-.repository-resource-icon.kind-code { color: #8eb7ff; }
+.repository-resource-icon.kind-images { color: #8eb7ff; }
+.repository-resource-icon.kind-videos { color: #efbc8c; }
+.repository-resource-icon.kind-audio { color: #d4b3ff; }
 .repository-resource-icon.kind-documents { color: #8dd5cc; }
-.repository-resource-icon.kind-data { color: #d4b3ff; }
-.repository-resource-icon.kind-media { color: #efbc8c; }
-.repository-resource-icon.kind-configuration { color: #c1c9db; }
+.repository-resource-icon.kind-other { color: #c1c9db; }
 .repository-resource-copy {
   display: grid;
   gap: 4px;
@@ -1910,11 +1910,11 @@ input::placeholder, textarea::placeholder { color: #586881; }
   font-size: 8px;
   white-space: nowrap;
 }
-.repository-kind-badge.kind-code { color: #9ec4ff; border-color: rgba(105,157,255,.2); }
+.repository-kind-badge.kind-images { color: #9ec4ff; border-color: rgba(105,157,255,.2); }
+.repository-kind-badge.kind-videos { color: #f0c49d; border-color: rgba(227,165,105,.2); }
+.repository-kind-badge.kind-audio { color: #d5b7ff; border-color: rgba(183,137,255,.2); }
 .repository-kind-badge.kind-documents { color: #9fddd5; border-color: rgba(98,196,181,.2); }
-.repository-kind-badge.kind-data { color: #d5b7ff; border-color: rgba(183,137,255,.2); }
-.repository-kind-badge.kind-media { color: #f0c49d; border-color: rgba(227,165,105,.2); }
-.repository-kind-badge.kind-configuration { color: #bdc9df; }
+.repository-kind-badge.kind-other { color: #bdc9df; }
 .repository-open-resource { flex: 0 0 auto; }
 .repository-no-resources {
   display: grid;

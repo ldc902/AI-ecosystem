@@ -52,6 +52,8 @@ import {
   FileText,
   Database,
   Image as ImageIcon,
+  Film,
+  FileAudio,
   Search
 } from 'lucide-react'
 import {
@@ -3485,62 +3487,64 @@ function AssetsPage ({
   )
 }
 
-type WorkspaceResourceKind = 'code' | 'documents' | 'data' | 'media' | 'configuration' | 'other'
+type WorkspaceResourceKind = 'images' | 'videos' | 'audio' | 'documents' | 'other'
 type WorkspaceResourceFilter = 'all' | WorkspaceResourceKind
 
 const RESOURCE_KIND_LABELS: Record<WorkspaceResourceKind, string> = {
-  code: 'Code',
+  images: 'Images',
+  videos: 'Videos',
+  audio: 'Audio files',
   documents: 'Documents',
-  data: 'Data',
-  media: 'Media',
-  configuration: 'Configuration',
   other: 'Other'
 }
 
 const RESOURCE_FILTERS: Array<{ id: WorkspaceResourceFilter; label: string }> = [
-  { id: 'all', label: 'All resources' },
-  { id: 'code', label: 'Code' },
+  { id: 'all', label: 'All' },
+  { id: 'images', label: 'Images' },
+  { id: 'videos', label: 'Videos' },
+  { id: 'audio', label: 'Audio files' },
   { id: 'documents', label: 'Documents' },
-  { id: 'data', label: 'Data' },
-  { id: 'media', label: 'Media' },
-  { id: 'configuration', label: 'Config' },
   { id: 'other', label: 'Other' }
 ]
 
 function classifyWorkspaceResource(path: string): WorkspaceResourceKind {
   const fileName = path.split('/').pop()?.toLowerCase() ?? ''
   const extension = fileName.includes('.') ? fileName.slice(fileName.lastIndexOf('.')) : ''
+
+  if ([
+    '.apng', '.avif', '.bmp', '.dng', '.eps', '.gif', '.heic', '.heif',
+    '.ico', '.jfif', '.jpe', '.jpeg', '.jpg', '.png', '.psd', '.raw',
+    '.svg', '.tif', '.tiff', '.webp'
+  ].includes(extension)) return 'images'
+
+  if ([
+    '.3gp', '.avi', '.flv', '.m2ts', '.m4v', '.mkv', '.mov', '.mp4',
+    '.mpe', '.mpeg', '.mpg', '.mts', '.ogv', '.ts', '.webm', '.wmv'
+  ].includes(extension)) return 'videos'
+
+  if ([
+    '.aac', '.aif', '.aiff', '.alac', '.amr', '.ape', '.flac', '.m4a',
+    '.mid', '.midi', '.mp3', '.oga', '.ogg', '.opus', '.wav', '.wma'
+  ].includes(extension)) return 'audio'
+
   if (
-    ['.env', '.env.example', '.gitignore', '.dockerignore', 'dockerfile', 'makefile',
-      'package.json', 'package-lock.json', 'pnpm-lock.yaml', 'yarn.lock'].includes(fileName) ||
-    ['.yaml', '.yml', '.toml', '.ini', '.cfg', '.conf', '.properties', '.lock'].includes(extension)
-  ) return 'configuration'
-  if ([
-    '.c', '.cc', '.cpp', '.cs', '.go', '.h', '.hpp', '.java', '.js', '.jsx',
-    '.mjs', '.cjs', '.php', '.ps1', '.py', '.rb', '.rs', '.sh', '.sql',
-    '.swift', '.ts', '.tsx', '.vue', '.svelte', '.html', '.htm', '.css',
-    '.scss', '.sass', '.less', '.ipynb'
-  ].includes(extension)) return 'code'
-  if ([
-    '.md', '.mdx', '.txt', '.pdf', '.doc', '.docx', '.odt', '.rtf', '.ppt', '.pptx'
-  ].includes(extension)) return 'documents'
-  if ([
-    '.csv', '.tsv', '.json', '.jsonl', '.ndjson', '.parquet',
-    '.db', '.sqlite', '.sqlite3', '.xls', '.xlsx', '.xml'
-  ].includes(extension)) return 'data'
-  if ([
-    '.png', '.jpg', '.jpeg', '.gif', '.webp', '.svg', '.avif',
-    '.mp4', '.mov', '.webm', '.mp3', '.wav', '.m4a', '.ogg', '.flac'
-  ].includes(extension)) return 'media'
+    ['readme', 'license', 'changelog', 'contributing', 'notice'].includes(fileName) ||
+    [
+      '.csv', '.doc', '.docx', '.dot', '.dotx', '.epub', '.key', '.markdown',
+      '.md', '.mdx', '.numbers', '.odf', '.odp', '.ods', '.odt', '.pages',
+      '.pdf', '.ppt', '.pptx', '.ps', '.rtf', '.tex', '.tsv', '.txt',
+      '.xls', '.xlsx', '.xps'
+    ].includes(extension)
+  ) return 'documents'
+
   return 'other'
 }
 
 function WorkspaceResourceIcon({ kind, size = 15 }: { kind: WorkspaceResourceKind; size?: number }) {
-  if (kind === 'code') return <FileCode size={size} />
+  if (kind === 'images') return <ImageIcon size={size} />
+  if (kind === 'videos') return <Film size={size} />
+  if (kind === 'audio') return <FileAudio size={size} />
   if (kind === 'documents') return <FileText size={size} />
-  if (kind === 'data') return <Database size={size} />
-  if (kind === 'media') return <ImageIcon size={size} />
-  if (kind === 'configuration') return <Settings2 size={size} />
   return <Package size={size} />
 }
 
@@ -3603,7 +3607,7 @@ function ProductsPage ({
   const resourceTypeCounts = products.reduce<Record<WorkspaceResourceKind, number>>((counts, product) => {
     product.file_paths.forEach(path => { counts[classifyWorkspaceResource(path)] += 1 })
     return counts
-  }, { code: 0, documents: 0, data: 0, media: 0, configuration: 0, other: 0 })
+  }, { images: 0, videos: 0, audio: 0, documents: 0, other: 0 })
   const normalizedResourceSearch = resourceSearch.trim().toLowerCase()
   const resourceMatches = (warehouseName: string, product: WorkspaceProductSummary, path: string) => {
     const matchesType = resourceTypeFilter === 'all' || classifyWorkspaceResource(path) === resourceTypeFilter
@@ -3786,7 +3790,7 @@ function ProductsPage ({
         const counts = resources.reduce<Record<WorkspaceResourceKind, number>>((result, resource) => {
           result[resource.kind] += 1
           return result
-        }, { code: 0, documents: 0, data: 0, media: 0, configuration: 0, other: 0 })
+        }, { images: 0, videos: 0, audio: 0, documents: 0, other: 0 })
         const filteredResources = resources.filter(resource =>
           resourceMatches(warehouse.name, resource.product, resource.path)
         )
