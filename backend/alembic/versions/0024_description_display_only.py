@@ -62,7 +62,7 @@ def clear_legacy_description_influence(connection) -> None:
         # Remove the generated "Your remit" section only when the complete
         # prompt matches the exact built-in four-section template. Preserve
         # all user-authored/custom prompts.
-        sections = system_prompt.split("\\n\\n")
+        sections = system_prompt.split("\n\n")
         if (
             len(sections) == 4
             and sections[0] == GENERATED_PROMPT_INTRO
@@ -70,7 +70,7 @@ def clear_legacy_description_influence(connection) -> None:
             and sections[2] == GENERATED_QUERY_INSTRUCTIONS
             and sections[3] == GENERATED_ANSWER_INSTRUCTIONS
         ):
-            updates["system_prompt"] = "\\n\\n".join(
+            updates["system_prompt"] = "\n\n".join(
                 (sections[0], sections[2], sections[3])
             )
 
