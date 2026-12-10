@@ -967,6 +967,89 @@ def test_ollama_tool_completion_omits_unsupported_parallel_tool_calls(monkeypatc
     assert "parallel_tool_calls" not in captured
 
 
+def test_qwen3_keeps_the_github_connection_tool_and_drops_unrelated_tools(monkeypatch):
+    captured = {}
+
+    async def fake_acompletion(**kwargs):
+        captured.update(kwargs)
+        return SimpleNamespace(
+            choices=[
+                SimpleNamespace(
+                    message=SimpleNamespace(content="Connection check requested.", tool_calls=[]),
+                )
+            ]
+        )
+
+    monkeypatch.setattr("app.llm.acompletion", fake_acompletion)
+    agent = Agent(
+        id="agent-qwen3-github",
+        name="Decision maker",
+        role="Decision maker",
+        model="ollama/qwen3:1.7b",
+        system_prompt="Choose the right available tool for each task.",
+    )
+    provider = ProviderRuntime(
+        provider_type="ollama",
+        api_base="http://localhost:11434",
+        api_key=None,
+        enabled=True,
+    )
+    github_tool = {
+        "type": "function",
+        "function": {
+            "name": "github_repository_operation",
+            "description": "Check GitHub account sign-in and connection status.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "operation": {
+                        "type": "string",
+                        "enum": ["check_connection", "list_repositories"],
+                    }
+                },
+                "required": ["operation"],
+                "additionalProperties": False,
+            },
+        },
+    }
+    unrelated_tools = [
+        {
+            "type": "function",
+            "function": {
+                "name": f"unrelated_capability_{index}",
+                "description": "Perform an unrelated workspace operation. " * 20,
+                "parameters": {
+                    "type": "object",
+                    "properties": {"value": {"type": "string"}},
+                    "required": ["value"],
+                    "additionalProperties": False,
+                },
+            },
+        }
+        for index in range(12)
+    ]
+
+    result = asyncio.run(
+        LLMService().complete_with_tools(
+            agent=agent,
+            provider=provider,
+            prompt="If I'm not logged into GitHub, please show me the login button.",
+            context=None,
+            tools=unrelated_tools + [github_tool],
+            max_tokens=512,
+        )
+    )
+
+    sent_names = [
+        item["function"]["name"]
+        for item in captured["tools"]
+    ]
+    assert result["content"] == "Connection check requested."
+    assert sent_names == ["github_repository_operation"]
+    assert captured["tools"][0]["function"]["parameters"]["properties"]["operation"]["enum"][0] == "check_connection"
+    assert captured["think"] is False
+
+
 def test_tool_completion_omits_tool_choice_when_no_tools_are_available(monkeypatch):
     captured = {}
 
