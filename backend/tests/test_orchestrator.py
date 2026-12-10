@@ -904,6 +904,155 @@ def test_agent_generates_image_with_workspace_openai_key_and_saves_shared_asset(
 
     asyncio.run(scenario())
 
+def test_agent_can_use_a_saved_mcp_write_grant_without_repeating_action_verbs(monkeypatch):
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        agent = Agent(
+            id="autonomous-write-agent",
+            name="Operations agent",
+            role="Workflow operations",
+            query="The customer record must be ready for the next workflow stage.",
+            model="stub/test-model",
+            system_prompt="Complete the user's workflow using the granted service capabilities.",
+            web_research_enabled=False,
+            max_research_searches=1,
+            research_instructions="",
+        )
+        integration = IntegrationConnection(
+            id="customer-api-integration",
+            name="Customer records API",
+            base_url="https://api.example.com",
+            connector_type="openapi",
+            openapi_spec={
+                "openapi": "3.0.3",
+                "info": {"title": "Customer API", "version": "1.0.0"},
+                "paths": {
+                    "/records": {
+                        "post": {
+                            "operationId": "createRecord",
+                            "summary": "Create a customer record",
+                            "requestBody": {
+                                "required": True,
+                                "content": {
+                                    "application/json": {
+                                        "schema": {"type": "object"},
+                                    }
+                                },
+                            },
+                            "responses": {"201": {"description": "Created"}},
+                        }
+                    }
+                },
+            },
+            auth_type="none",
+            enabled=True,
+        )
+        access = AgentIntegrationAccess(
+            id="customer-api-agent-access",
+            agent_id=agent.id,
+            integration_id=integration.id,
+            allowed_operations=["createRecord"],
+            allow_write=True,
+            require_approval=False,
+            enabled=True,
+        )
+
+        executed = []
+
+        async def fake_execute(integration_arg, operation, arguments, credential):
+            executed.append({
+                "integration": integration_arg.name,
+                "operation": operation["operation_id"],
+                "arguments": arguments,
+                "credential": credential,
+            })
+            return {
+                "status_code": 201,
+                "body": {"id": "customer-123", "status": "created"},
+            }
+
+        monkeypatch.setattr("app.orchestrator.execute_openapi_operation", fake_execute)
+
+        class AuthorizedMcpWriteLLM:
+            def __init__(self):
+                self.turn = 0
+                self.write_tool_name = None
+
+            async def complete_with_tools(self, **kwargs):
+                self.turn += 1
+                if self.turn == 1:
+                    tool = next(
+                        item for item in kwargs["tools"]
+                        if "createRecord" in item["function"]["name"]
+                    )
+                    self.write_tool_name = tool["function"]["name"]
+                    call = {
+                        "id": "create-authorized-customer-record",
+                        "name": self.write_tool_name,
+                        "arguments": json.dumps({
+                            "body": {"name": "Autonomous workflow customer"},
+                        }),
+                    }
+                    return {
+                        "tool_calls": [call],
+                        "assistant_message": {
+                            "role": "assistant",
+                            "content": None,
+                            "tool_calls": [{
+                                "id": call["id"],
+                                "type": "function",
+                                "function": {
+                                    "name": call["name"],
+                                    "arguments": call["arguments"],
+                                },
+                            }],
+                        },
+                    }
+                return {
+                    "tool_calls": [],
+                    "content": "The customer record is ready for processing.",
+                    "assistant_message": {
+                        "role": "assistant",
+                        "content": "The customer record is ready for processing.",
+                    },
+                }
+
+        llm = AuthorizedMcpWriteLLM()
+        async with sessions() as session:
+            session.add_all([agent, integration, access])
+            await session.commit()
+
+            run = await AgentOrchestrator(llm).execute(
+                session,
+                RunCreate(agent_ids=[agent.id]),
+            )
+
+            assert run.status == "completed"
+            assert "ready for processing" in run.result.lower()
+            assert llm.turn == 2
+            assert executed == [{
+                "integration": "Customer records API",
+                "operation": "createRecord",
+                "arguments": {"body": {"name": "Autonomous workflow customer"}},
+                "credential": None,
+            }]
+            action = await session.scalar(
+                select(AgentToolAction).where(
+                    AgentToolAction.run_id == run.id,
+                    AgentToolAction.operation_id == "createRecord",
+                )
+            )
+            assert action is not None
+            assert action.status == "executed"
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
 def test_agent_discovers_connects_and_uses_public_openapi_api(monkeypatch):
     async def scenario():
         engine, sessions = _database()
