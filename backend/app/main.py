@@ -246,7 +246,7 @@ async def lifespan(_: FastAPI):
             await connection.run_sync(Base.metadata.create_all)
     await seed_providers()
     asyncio.create_task(resume_ready_waiting_runs())
-    asyncio.create_task(resume_queued_runs())
+    await resume_queued_runs()
     yield
     await engine.dispose()
 
