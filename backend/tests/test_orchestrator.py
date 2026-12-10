@@ -130,6 +130,47 @@ def test_explicit_readme_test_commit_accepts_quoted_and_unquoted_repository_urls
     assert _explicit_readme_test_commit_repository(query) == "ldc902/ai-business-ecosystem"
 
 
+def test_queued_run_executes_against_its_precreated_record():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        agent = _create_agents()[0]
+        payload = RunCreate(agent_ids=[agent.id], connections=[])
+        queued = RunRecord(
+            id="queued-run-id",
+            prompt=agent.query,
+            strategy="workflow",
+            status="queued",
+            execution_state={
+                "version": 1,
+                "request": payload.model_dump(mode="json"),
+                "completed_agent_ids": [],
+                "outputs": {},
+                "handoffs": {},
+                "current_agent_id": None,
+                "current_agent_state": None,
+            },
+        )
+        async with sessions() as session:
+            session.add_all([agent, queued])
+            await session.commit()
+            run = await AgentOrchestrator(StubLLM()).execute(
+                session,
+                payload,
+                queued_run_id=queued.id,
+            )
+            assert run.id == queued.id
+            assert run.status == "completed"
+            assert run.result == "Answer from Market brief"
+            assert run.execution_state is None
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
 def test_workflow_executes_in_arrow_order_and_passes_answer_with_working_context():
     async def scenario():
         engine, sessions = _database()
