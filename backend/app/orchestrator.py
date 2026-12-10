@@ -718,7 +718,7 @@ class AgentOrchestrator:
             agent: Agent,
         ) -> str:
             parts: list[str] = [
-                f"Agent role: {agent.role}",
+                f"Agent default context configured: {bool(str(((agent.config or {}).get('agent') or '')).strip())}",
                 f"Agent query: {actual_prompt[:1200]}",
                 f"Agent maximum output tokens: {agent.max_tokens}",
                 f"Agent research status: {web_search_status or 'No research status recorded.'}",
@@ -862,7 +862,7 @@ class AgentOrchestrator:
                             if search_index == 0:
                                 query_parts = [
                                     actual_prompt[:1000],
-                                    f"Specialist research focus: {agent.role} {agent.description or ''}"[:350],
+                                    f"Agent default context: {str(((agent.config or {}).get('agent') or agent.description or '')).strip()}"[:350],
                                 ]
                                 research_guidance = " ".join(
                                     str(agent.research_instructions or "").split()
@@ -900,7 +900,7 @@ class AgentOrchestrator:
                                 if not web_queries:
                                     query_parts = [
                                         actual_prompt[:1000],
-                                        f"Specialist research focus: {agent.role} {agent.description or ''}"[:350],
+                                        f"Agent default context: {str(((agent.config or {}).get('agent') or agent.description or '')).strip()}"[:350],
                                     ]
                                     research_guidance = " ".join(
                                         str(agent.research_instructions or "").split()
