@@ -111,6 +111,63 @@ jobs:
             await new Promise((resolve) => backend.close(resolve));
           }
           NODE
+      - name: Build standalone Next.js Docker image
+        run: docker build -t ai-ecosystem-frontend:ci --build-arg BACKEND_INTERNAL_URL=http://host.docker.internal:8765 .
+      - name: Smoke-test Next.js Docker container and API proxy
+        run: |
+          node --input-type=module <<'NODE'
+          import assert from "node:assert/strict";
+          import { createServer } from "node:http";
+          import { spawnSync } from "node:child_process";
+
+          const backend = createServer((request, response) => {
+            response.writeHead(200, { "content-type": "application/json" });
+            response.end(JSON.stringify({ ok: true, path: request.url }));
+          });
+          await new Promise((resolve) => backend.listen(8765, "0.0.0.0", resolve));
+
+          const containerName = "ai-ecosystem-frontend-ci";
+          const start = spawnSync("docker", [
+            "run", "--detach", "--name", containerName,
+            "--add-host", "host.docker.internal:host-gateway",
+            "--env", "BACKEND_INTERNAL_URL=http://host.docker.internal:8765",
+            "--publish", "127.0.0.1:3100:3000",
+            "ai-ecosystem-frontend:ci",
+          ], { encoding: "utf8" });
+          assert.equal(start.status, 0, start.stderr || "Docker frontend container failed to start.");
+
+          const sleep = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
+          try {
+            let home = null;
+            for (let attempt = 0; attempt < 60; attempt += 1) {
+              try {
+                const response = await fetch("http://127.0.0.1:3100/");
+                if (response.ok) {
+                  home = response;
+                  break;
+                }
+              } catch {
+                // Wait for the containerized Next.js server to start.
+              }
+              await sleep(500);
+            }
+
+            assert.ok(home, "Containerized Next.js frontend did not become ready.");
+            assert.match(await home.text(), /AI Ecosystem/);
+            assert.equal(home.headers.get("x-content-type-options"), "nosniff");
+
+            const proxied = await fetch("http://127.0.0.1:3100/api/v1/__nextjs_docker_proxy_smoke");
+            assert.equal(proxied.status, 200, "Container API rewrite could not reach the backend.");
+            assert.deepEqual(await proxied.json(), {
+              ok: true,
+              path: "/api/v1/__nextjs_docker_proxy_smoke",
+            });
+            console.log("Next.js Docker image and backend proxy smoke tests passed.");
+          } finally {
+            spawnSync("docker", ["rm", "--force", containerName], { encoding: "utf8" });
+            await new Promise((resolve) => backend.close(resolve));
+          }
+          NODE
   sandbox:
     name: Isolated sandbox container smoke test
     runs-on: ubuntu-latest
