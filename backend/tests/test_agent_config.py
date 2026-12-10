@@ -82,3 +82,77 @@ def test_default_context_is_optional_when_omitted_or_empty():
 
     assert omitted.config.agent == ""
     assert empty.config.agent == ""
+
+
+def test_legacy_specialist_role_data_is_erased_without_populating_default_context():
+    import importlib.util
+    from pathlib import Path
+
+    from sqlalchemy import create_engine, text
+
+    migration_path = (
+        Path(__file__).resolve().parents[1]
+        / "alembic"
+        / "versions"
+        / "0023_clear_legacy_agent_roles.py"
+    )
+    spec = importlib.util.spec_from_file_location(
+        "clear_legacy_agent_roles_migration", migration_path
+    )
+    migration = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    spec.loader.exec_module(migration)
+
+    engine = create_engine("sqlite://")
+    with engine.begin() as connection:
+        connection.execute(text(
+            "CREATE TABLE agents (id TEXT PRIMARY KEY, role TEXT NOT NULL, "
+            "query TEXT NOT NULL, system_prompt TEXT NOT NULL)"
+        ))
+        connection.execute(
+            text(
+                "INSERT INTO agents (id, role, query, system_prompt) "
+                "VALUES (:id, :role, :query, :system_prompt)"
+            ),
+            [
+                {
+                    "id": "generated",
+                    "role": "Financial analyst",
+                    "query": (
+                        "Use your Financial analyst role to perform the task "
+                        "described in the workflow context. Focus: quarterly reporting"
+                    ),
+                    "system_prompt": (
+                        "You are an AI agent whose specialist role is: Financial analyst.\\n\\n"
+                        "Use this box query as your task."
+                    ),
+                },
+                {
+                    "id": "custom",
+                    "role": "Legacy specialist",
+                    "query": "Explicit task supplied by the user.",
+                    "system_prompt": "A custom agent instruction.",
+                },
+            ],
+        )
+
+        migration.clear_legacy_role_data(connection)
+
+        rows = connection.execute(
+            text(
+                "SELECT id, role, query, system_prompt FROM agents ORDER BY id"
+            )
+        ).mappings().all()
+
+    assert rows[0]["role"] == ""
+    assert rows[0]["query"] == (
+        "Perform the task described in the workflow context. Focus: quarterly reporting"
+    )
+    assert rows[0]["system_prompt"] == (
+        "You are an AI agent responsible for carrying out the task configured in this workflow box.\\n\\n"
+        "Use this box query as your task."
+    )
+    assert rows[1]["role"] == ""
+    assert rows[1]["query"] == "Explicit task supplied by the user."
+    assert rows[1]["system_prompt"] == "A custom agent instruction."
+    engine.dispose()
