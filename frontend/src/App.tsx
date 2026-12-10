@@ -50,7 +50,6 @@ import {
   Images,
   FolderGit2,
   FileText,
-  Database,
   Image as ImageIcon,
   Film,
   FileAudio,
