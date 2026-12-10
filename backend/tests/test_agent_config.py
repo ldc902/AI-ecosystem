@@ -123,7 +123,7 @@ def test_legacy_specialist_role_data_is_erased_without_populating_default_contex
                         "described in the workflow context. Focus: quarterly reporting"
                     ),
                     "system_prompt": (
-                        "You are an AI agent whose specialist role is: Financial analyst.\\n\\n"
+                        "You are an AI agent whose specialist role is: Financial analyst.\n\n"
                         "Use this box query as your task."
                     ),
                 },
@@ -149,7 +149,7 @@ def test_legacy_specialist_role_data_is_erased_without_populating_default_contex
         "Perform the task described in the workflow context. Focus: quarterly reporting"
     )
     assert rows[0]["system_prompt"] == (
-        "You are an AI agent responsible for carrying out the task configured in this workflow box.\\n\\n"
+        "You are an AI agent responsible for carrying out the task configured in this workflow box.\n\n"
         "Use this box query as your task."
     )
     assert rows[1]["role"] == ""
