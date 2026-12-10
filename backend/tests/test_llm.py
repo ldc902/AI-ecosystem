@@ -54,6 +54,30 @@ def test_empty_collaboration_context_preserves_task():
     assert _user_content(prompt, []) == prompt
 
 
+def test_config_agent_default_context_is_injected_into_full_and_compact_prompts():
+    agent = Agent(
+        id="agent-default-context",
+        name="Operations analyst",
+        role="Legacy role that is no longer used",
+        description="Reviews operational workflows.",
+        model="ollama/qwen3:1.7b",
+        system_prompt="Follow the task and report evidence.",
+        config={"agent": "Use the approved operating assumptions and prefer primary sources."},
+    )
+
+    full_prompt = _system_content(agent)
+    compact_prompt = _compact_system_content(agent)
+
+    expected_context = (
+        "Default agent context (config.agent):\\n"
+        "Use the approved operating assumptions and prefer primary sources."
+    )
+    assert expected_context in full_prompt
+    assert expected_context in compact_prompt
+    assert "Legacy role that is no longer used" not in full_prompt
+    assert "Assigned specialist role" not in compact_prompt
+
+
 def test_git_workflow_knowledge_is_injected_for_every_agent_role():
     for index, role in enumerate(
         ("Research analyst", "Software engineer", "Creative specialist")
