@@ -653,9 +653,9 @@ class AgentOrchestrator:
             local_only_powershell_workflow or local_git_pdf_workflow
         )  # Local workspace tasks get no remote GitHub capability.
         github_write_credential_note = (
-            "An eligible workspace GitHub write credential is already configured for this run and will be supplied securely by the backend; do not ask for a PAT or a second credential/permission confirmation. "
+            "An eligible workspace GitHub credential is available and will be supplied securely by the backend. When the user asks to check sign-in, use check_connection to validate it with GitHub; never ask for a PAT or a second credential confirmation. "
             if github_remote_write_enabled
-            else "No eligible workspace GitHub write credential is enabled for this run. Public read-only inspection still works; do not ask for a PAT or claim the user has not authorized the action. Report this exact credential blocker only if a requested write is attempted. "
+            else "No eligible workspace GitHub credential is enabled. Public read-only inspection still works. When the user asks to check sign-in or show a login button, invoke check_connection so the runtime can initiate OAuth; otherwise do not ask for a PAT or claim authorization is missing. Report a credential blocker only when a requested repository write is attempted. "
         )
         github_token = (
             str(github_provider.api_key or "")
