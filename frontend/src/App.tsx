@@ -3508,69 +3508,67 @@ function ProductsPage ({
             </div>
           </div>
           <section className='products-grid'>
-        {warehouse.products.map(product => (
-          <article className='panel product-card' key={product.id}>
-            <div className='product-card-heading'>
-              <div className='product-card-icon'><Package size={18} /></div>
-              <div><strong>{product.name}</strong><small>{product.created_by_agent_name} · {product.file_count} files</small></div>
-            </div>
-            <p>{product.description || 'Agent-created product source bundle.'}</p>
-            <div className='product-file-list'>
-              {product.file_paths.slice(0, 5).map(path => <span key={path}><FileCode size={12} /> {path}</span>)}
-              {product.file_count > 5 && <small>and {product.file_count - 5} more files</small>}
-            </div>
-            {product.git_remote_repository && (
-              <div className='product-git-automation'>
-                <div className='product-git-remote'>
-                  <GitBranch size={13} />
-                  <span>{product.git_remote_repository} · {product.git_remote_branch || 'untracked branch'}</span>
+            {warehouse.products.map(product => (
+              <article className='panel product-card' key={product.id}>
+                <div className='product-card-heading'>
+                  <div className='product-card-icon'><Package size={18} /></div>
+                  <div><strong>{product.name}</strong><small>{product.created_by_agent_name} · {product.file_count} files</small></div>
                 </div>
-                <label>
-                  <input
-                    type='checkbox'
-                    checked={product.git_auto_push_enabled}
-                    disabled={savingGitPolicy === product.id}
-                    onChange={event => void updateGitAutomation(product, {
-                      git_auto_push_enabled: event.target.checked,
-                      git_auto_draft_pr_enabled: event.target.checked && product.git_auto_draft_pr_enabled
-                    })}
-                  />
-                  <span>Automatically publish feature branches</span>
-                </label>
-                <label className={!product.git_auto_push_enabled ? 'product-git-disabled' : ''}>
-                  <input
-                    type='checkbox'
-                    checked={product.git_auto_draft_pr_enabled}
-                    disabled={!product.git_auto_push_enabled || savingGitPolicy === product.id}
-                    onChange={event => void updateGitAutomation(product, {
-                      git_auto_push_enabled: product.git_auto_push_enabled,
-                      git_auto_draft_pr_enabled: event.target.checked
-                    })}
-                  />
-                  <span>Open draft PRs after publishing</span>
-                </label>
-                <small>
-                  Scope: this linked repository and ai-ecosystem/* branches only. Default-branch writes, force-pushes, reviews, merges and releases remain separately authorised.
-                </small>
-                {savingGitPolicy === product.id && <small>Saving permissions…</small>}
-              </div>
-            )}
-            <div className='product-card-meta'>
-              <span>Updated {new Date(product.updated_at).toLocaleString()}</span>
-              <span>{product.run_id ? 'Linked to workflow run' : 'Workspace product'}</span>
-            </div>
-            <div className='product-card-actions'>
-              <button type='button' className='button button-secondary button-small' disabled={loadingProduct === product.id} onClick={() => void openProduct(product)}>
-                {loadingProduct === product.id ? <LoaderCircle size={14} className='spin' /> : <FileCode size={14} />} View source
-              </button>
-              <button type='button' className='button button-primary button-small' disabled={downloadingProduct === product.id} onClick={() => void download(product)}>
-                {downloadingProduct === product.id ? <LoaderCircle size={14} className='spin' /> : <Download size={14} />} Download ZIP
-              </button>
-            </div>
-          </article>
-        )) : (
-          <Empty icon={<Package size={23} />} title='No agent-created products yet' detail='When an existing query asks an agent to build or revise a website, app, script or other product, the agent can save the source files here and continue the work in later queries.' />
-
+                <p>{product.description || 'Agent-created product source bundle.'}</p>
+                <div className='product-file-list'>
+                  {product.file_paths.slice(0, 5).map(path => <span key={path}><FileCode size={12} /> {path}</span>)}
+                  {product.file_count > 5 && <small>and {product.file_count - 5} more files</small>}
+                </div>
+                {product.git_remote_repository && (
+                  <div className='product-git-automation'>
+                    <div className='product-git-remote'>
+                      <GitBranch size={13} />
+                      <span>{product.git_remote_repository} · {product.git_remote_branch || 'untracked branch'}</span>
+                    </div>
+                    <label>
+                      <input
+                        type='checkbox'
+                        checked={product.git_auto_push_enabled}
+                        disabled={savingGitPolicy === product.id}
+                        onChange={event => void updateGitAutomation(product, {
+                          git_auto_push_enabled: event.target.checked,
+                          git_auto_draft_pr_enabled: event.target.checked && product.git_auto_draft_pr_enabled
+                        })}
+                      />
+                      <span>Automatically publish feature branches</span>
+                    </label>
+                    <label className={!product.git_auto_push_enabled ? 'product-git-disabled' : ''}>
+                      <input
+                        type='checkbox'
+                        checked={product.git_auto_draft_pr_enabled}
+                        disabled={!product.git_auto_push_enabled || savingGitPolicy === product.id}
+                        onChange={event => void updateGitAutomation(product, {
+                          git_auto_push_enabled: product.git_auto_push_enabled,
+                          git_auto_draft_pr_enabled: event.target.checked
+                        })}
+                      />
+                      <span>Open draft PRs after publishing</span>
+                    </label>
+                    <small>
+                      Scope: this linked repository and ai-ecosystem/* branches only. Default-branch writes, force-pushes, reviews, merges and releases remain separately authorised.
+                    </small>
+                    {savingGitPolicy === product.id && <small>Saving permissions…</small>}
+                  </div>
+                )}
+                <div className='product-card-meta'>
+                  <span>Updated {new Date(product.updated_at).toLocaleString()}</span>
+                  <span>{product.run_id ? 'Linked to workflow run' : 'Workspace product'}</span>
+                </div>
+                <div className='product-card-actions'>
+                  <button type='button' className='button button-secondary button-small' disabled={loadingProduct === product.id} onClick={() => void openProduct(product)}>
+                    {loadingProduct === product.id ? <LoaderCircle size={14} className='spin' /> : <FileCode size={14} />} View source
+                  </button>
+                  <button type='button' className='button button-primary button-small' disabled={downloadingProduct === product.id} onClick={() => void download(product)}>
+                    {downloadingProduct === product.id ? <LoaderCircle size={14} className='spin' /> : <Download size={14} />} Download ZIP
+                  </button>
+                </div>
+              </article>
+            ))}
           </section>
         </section>
       )) : (
