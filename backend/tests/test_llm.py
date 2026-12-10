@@ -69,7 +69,7 @@ def test_config_agent_default_context_is_injected_into_full_and_compact_prompts(
     compact_prompt = _compact_system_content(agent)
 
     expected_context = (
-        "Default agent context (config.agent):\\n"
+        "Default agent context (config.agent):\n"
         "Use the approved operating assumptions and prefer primary sources."
     )
     assert expected_context in full_prompt
@@ -139,7 +139,7 @@ def test_autonomous_execution_policy_is_injected_for_full_and_compact_model_cont
     assert "not a list of trigger words or an exact command format" in AUTONOMOUS_AGENT_POLICY
 
 
-def test_llm_call_includes_agent_role_and_evidence_guardrails(monkeypatch):
+def test_llm_call_includes_agent_description_and_evidence_guardrails(monkeypatch):
     captured = {}
 
     async def fake_acompletion(**kwargs):
@@ -154,7 +154,6 @@ def test_llm_call_includes_agent_role_and_evidence_guardrails(monkeypatch):
     agent = Agent(
         id="agent-1",
         name="Researcher",
-        role="Evidence analyst",
         description="Separates verified facts from assumptions.",
         model="stub/research-model",
         system_prompt="You are a careful researcher.",
@@ -178,7 +177,8 @@ def test_llm_call_includes_agent_role_and_evidence_guardrails(monkeypatch):
     assert result == "Careful answer"
     system_message = captured["messages"][0]["content"]
     user_message = captured["messages"][1]["content"]
-    assert "Assigned specialist role: Evidence analyst" in system_message
+    assert "Agent name: Researcher" in system_message
+    assert "Evidence analyst" not in system_message
     assert "Separates verified facts from assumptions." in system_message
     assert "MUST actively search the official MCP Registry" in system_message
     assert "Automatically connect the best suitable public Streamable HTTP service" in system_message
@@ -217,7 +217,7 @@ def test_llm_call_includes_agent_role_and_evidence_guardrails(monkeypatch):
 
 
 
-def test_agent_research_planner_creates_a_role_specific_follow_up_query(monkeypatch):
+def test_agent_research_planner_uses_configured_default_context(monkeypatch):
     captured = {}
 
     async def fake_acompletion(**kwargs):
@@ -236,10 +236,10 @@ def test_agent_research_planner_creates_a_role_specific_follow_up_query(monkeypa
     agent = Agent(
         id="agent-researcher",
         name="Sustainability analyst",
-        role="Lifecycle assessment",
         description="Evaluates environmental impacts.",
         model="stub/research-model",
         system_prompt="You are a careful lifecycle analyst.",
+        config={"agent": "Lifecycle assessment"},
         research_instructions="Prioritize peer-reviewed lifecycle assessments and official datasets.",
     )
     provider = ProviderRuntime(
@@ -269,7 +269,7 @@ def test_agent_research_planner_creates_a_role_specific_follow_up_query(monkeypa
     assert decision.query == "official battery recycling lifecycle analysis"
     assert decision.stop is False
     user_message = captured["messages"][1]["content"]
-    assert "Lifecycle assessment" in captured["messages"][0]["content"]
+    assert "Default agent context (config.agent):\\nLifecycle assessment" in captured["messages"][0]["content"]
     assert "Prioritize peer-reviewed lifecycle assessments" in user_message
     assert "battery recycling overview" in user_message
     assert "https://example.org/overview" in user_message
