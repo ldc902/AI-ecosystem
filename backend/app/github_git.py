@@ -110,6 +110,22 @@ def _client() -> httpx.AsyncClient:
     )
 
 
+async def check_github_connection(token: str | None) -> dict[str, Any]:
+    """Verify the saved workspace credential against GitHub's authenticated-user endpoint."""
+    if not token:
+        raise RuntimeError("No saved GitHub workspace connection is available.")
+    async with _client() as client:
+        profile = await _request(client, "GET", "/user", token=token)
+    if not isinstance(profile, dict) or not str(profile.get("login") or "").strip():
+        raise RuntimeError("GitHub did not return an authenticated account identity.")
+    return {
+        "status": "connected",
+        "authenticated": True,
+        "login": str(profile["login"]).strip(),
+        "message": "The saved workspace GitHub credential is valid.",
+    }
+
+
 def _repo_path(owner: str, repository: str) -> str:
     return f"/repos/{quote(owner, safe='')}/{quote(repository, safe='')}"
 
