@@ -53,7 +53,8 @@ import {
   Image as ImageIcon,
   Film,
   FileAudio,
-  Search
+  Search,
+  Pencil
 } from 'lucide-react'
 import {
   api,
@@ -1423,6 +1424,8 @@ function WorkflowPage ({
 }) {
   const [formOpen, setFormOpen] = useState(false)
   const [editingId, setEditingId] = useState<string | null>(null)
+  const [duplicatingAgentName, setDuplicatingAgentName] = useState<string | null>(null)
+  const [newAgentEnabled, setNewAgentEnabled] = useState(true)
   const [query, setQuery] = useState('')
   const [name, setName] = useState('')
   const [role, setRole] = useState('')
@@ -1903,6 +1906,8 @@ function WorkflowPage ({
 
   const openNew = () => {
     setEditingId(null)
+    setDuplicatingAgentName(null)
+    setNewAgentEnabled(true)
     setName('')
     setRole('')
     setDescription('')
@@ -1924,7 +1929,28 @@ function WorkflowPage ({
   }
   const openEdit = (agent: Agent) => {
     setEditingId(agent.id)
+    setDuplicatingAgentName(null)
+    setNewAgentEnabled(agent.enabled)
     setName(agent.name)
+    setRole(agent.role)
+    setDescription(agent.description)
+    const [prefix, ...parts] = agent.model.split('/')
+    setProviderType(prefix)
+    setModelId(parts.join('/'))
+    setMaxTokens(agent.max_tokens ?? 1200)
+    setQuery(agent.query ?? '')
+    setSystemPrompt(agent.system_prompt)
+    setWebResearchEnabled(agent.web_research_enabled ?? true)
+    setMaxResearchSearches(agent.max_research_searches ?? 2)
+    setResearchInstructions(agent.research_instructions ?? '')
+    setError('')
+    setFormOpen(true)
+  }
+  const openDuplicate = (agent: Agent) => {
+    setEditingId(null)
+    setDuplicatingAgentName(agent.name)
+    setNewAgentEnabled(agent.enabled)
+    setName('')
     setRole(agent.role)
     setDescription(agent.description)
     const [prefix, ...parts] = agent.model.split('/')
@@ -1942,6 +1968,8 @@ function WorkflowPage ({
   const closeForm = () => {
     setFormOpen(false)
     setEditingId(null)
+    setDuplicatingAgentName(null)
+    setNewAgentEnabled(true)
     setError('')
   }
 
@@ -2194,6 +2222,15 @@ function WorkflowPage ({
     setCreating(true)
     setError('')
     try {
+      const normalizedAgentName = name.trim().replace(/\s+/g, ' ')
+      const normalizedAgentNameKey = normalizedAgentName.toLowerCase()
+      const duplicateAgent = agents.find(agent =>
+        agent.id !== editingId &&
+        agent.name.trim().replace(/\s+/g, ' ').toLowerCase() === normalizedAgentNameKey
+      )
+      if (duplicateAgent) {
+        throw new Error(`The agent name "${duplicateAgent.name}" is already in use. Choose a unique name.`)
+      }
       const normalizedModelId = modelId.trim().replace(/^\/+|\/+$/g, '')
       if (!providerType) throw new Error('Select a provider.')
       if (!normalizedModelId) throw new Error('Enter a model ID.')
@@ -2210,13 +2247,14 @@ function WorkflowPage ({
           'Enter only the model ID, without repeating the provider prefix.'
         )
       }
-      if (!editingId && workflowIds.length >= 12) {
+      const isDuplicate = duplicatingAgentName !== null
+      if (!editingId && !isDuplicate && workflowIds.length >= 12) {
         throw new Error('A workflow can contain at most 12 agent boxes.')
       }
       const model = providerType + '/' + normalizedModelId
       const existingAgent = editingId ? agentById.get(editingId) : undefined
       const payload = {
-        name,
+        name: normalizedAgentName,
         role,
         description,
         query: query.trim(),
@@ -2235,7 +2273,7 @@ function WorkflowPage ({
         web_research_enabled: webResearchEnabled,
         max_research_searches: maxResearchSearches,
         research_instructions: researchInstructions.trim(),
-        enabled: existingAgent?.enabled ?? true
+        enabled: existingAgent?.enabled ?? newAgentEnabled
       }
       const saved = editingId
         ? await api.updateAgent(editingId, payload)
@@ -2243,9 +2281,15 @@ function WorkflowPage ({
       closeForm()
       await onChanged()
       if (!editingId) {
-        setWorkflowIds(current =>
-          current.includes(saved.id) ? current : [...current, saved.id]
-        )
+        if (workflowIds.length < 12) {
+          setWorkflowIds(current =>
+            current.includes(saved.id) ? current : [...current, saved.id]
+          )
+        } else if (isDuplicate) {
+          setCanvasError(
+            'The duplicate was saved to the Agent Library but was not added to the workflow because it already has 12 boxes.'
+          )
+        }
       }
       const selectedProvider = providers.find(
         item => item.provider_type === providerType
@@ -2402,9 +2446,19 @@ function WorkflowPage ({
           <div className='panel-heading'>
             <div>
               <div className='eyebrow'>
-                {editingId ? 'EDIT WORKFLOW BOX' : 'CREATE WORKFLOW BOX'}
+                {editingId
+                  ? 'EDIT WORKFLOW BOX'
+                  : duplicatingAgentName
+                    ? 'DUPLICATE WORKFLOW BOX'
+                    : 'CREATE WORKFLOW BOX'}
               </div>
-              <h2>{editingId ? 'Edit agent' : 'Create an agent box'}</h2>
+              <h2>
+                {editingId
+                  ? 'Edit agent'
+                  : duplicatingAgentName
+                    ? `Duplicate ${duplicatingAgentName}`
+                    : 'Create an agent box'}
+              </h2>
             </div>
             <button
               type='button'
@@ -2417,14 +2471,21 @@ function WorkflowPage ({
           </div>
           <div className='form-grid'>
             <div>
-              <label className='field-label'>Agent name</label>
+              <label className='field-label'>
+                {duplicatingAgentName ? 'New agent name' : 'Agent name'}
+              </label>
               <input
                 required
                 minLength={2}
                 value={name}
                 onChange={event => setName(event.target.value)}
-                placeholder='Financial analyst'
+                placeholder={duplicatingAgentName ? 'Enter a new unique name' : 'Financial analyst'}
               />
+              <small>
+                {duplicatingAgentName
+                  ? `Settings copied from ${duplicatingAgentName}. Enter a different name to save this duplicate.`
+                  : 'Agent names must be unique. Matching ignores capitalization and extra spaces.'}
+              </small>
             </div>
             <div>
               <label className='field-label'>Specialist role</label>
@@ -3030,6 +3091,15 @@ function WorkflowPage ({
                     <button
                       type='button'
                       className='text-button'
+                      disabled={!diagramLoaded}
+                      onClick={() => openDuplicate(agent)}
+                      title={`Duplicate ${agent.name} with a new name`}
+                    >
+                      <Copy size={13} /> Duplicate
+                    </button>
+                    <button
+                      type='button'
+                      className='text-button'
                       onClick={() => onToggle(agent)}
                     >
                       {agent.enabled ? 'Pause' : 'Enable'}
@@ -3570,7 +3640,38 @@ function ProductsPage ({
   const [resourceTypeFilter, setResourceTypeFilter] = useState<WorkspaceResourceFilter>('all')
   const [resourceSearch, setResourceSearch] = useState('')
   const [selectedWarehouseId, setSelectedWarehouseId] = useState('all')
+  const [expandedWarehouseIds, setExpandedWarehouseIds] = useState<Set<string>>(() => new Set())
+  const [resourceActionKey, setResourceActionKey] = useState<string | null>(null)
+  const [resourceNotice, setResourceNotice] = useState('')
+  const [selectedResourceKeys, setSelectedResourceKeys] = useState<Set<string>>(() => new Set())
+  const selectAllResourcesRef = useRef<HTMLInputElement | null>(null)
   const [error, setError] = useState('')
+
+  const toggleWarehouse = (warehouseId: string) => {
+    setExpandedWarehouseIds(current => {
+      const next = new Set(current)
+      if (next.has(warehouseId)) next.delete(warehouseId)
+      else next.add(warehouseId)
+      return next
+    })
+  }
+
+  const resourceSelectionKey = (productId: string, path: string) => productId + '::' + path
+  const toggleResourceSelection = (productId: string, path: string) => {
+    const key = resourceSelectionKey(productId, path)
+    setSelectedResourceKeys(current => {
+      const next = new Set(current)
+      if (next.has(key)) next.delete(key)
+      else next.add(key)
+      return next
+    })
+  }
+
+  // Changing the search or filters changes the select-all scope; clear stale
+  // hidden selections so bulk deletion always matches the visible list.
+  useEffect(() => {
+    setSelectedResourceKeys(new Set())
+  }, [resourceSearch, resourceTypeFilter, selectedWarehouseId])
 
   const productWarehouses = useMemo(() => {
     const grouped = new Map<string, {
@@ -3613,9 +3714,9 @@ function ProductsPage ({
     product.file_paths.forEach(path => { counts[classifyWorkspaceResource(path)] += 1 })
     return counts
   }, { images: 0, videos: 0, audio: 0, documents: 0, other: 0 })
-  // Only repositories with at least one saved file resource belong in this view.
+  // Keep repositories visible after their final resource file is deleted.
   const resourceWarehouses = productWarehouses.filter(warehouse =>
-    warehouse.products.some(product => product.file_paths.length > 0)
+    warehouse.products.length > 0
   )
   const normalizedResourceSearch = resourceSearch.trim().toLowerCase()
   const resourceMatches = (warehouseName: string, product: WorkspaceProductSummary, path: string) => {
@@ -3634,13 +3735,43 @@ function ProductsPage ({
       product.file_paths.some(path => resourceMatches(warehouse.name, product, path))
     )
   })
-  const visibleResourceCount = visibleWarehouses.reduce((total, warehouse) =>
-    total + warehouse.products.reduce((warehouseTotal, product) =>
-      warehouseTotal + product.file_paths.filter(path => resourceMatches(warehouse.name, product, path)).length,
-      0
-    ),
-    0
+  const visibleResources = visibleWarehouses.flatMap(warehouse =>
+    warehouse.products.flatMap(product =>
+      product.file_paths
+        .filter(path => resourceMatches(warehouse.name, product, path))
+        .map(path => ({ product, path }))
+    )
   )
+  const visibleResourceCount = visibleResources.length
+  const selectedVisibleResources = visibleResources.filter(resource =>
+    selectedResourceKeys.has(resourceSelectionKey(resource.product.id, resource.path))
+  )
+  const allVisibleResourcesSelected =
+    visibleResources.length > 0 && selectedVisibleResources.length === visibleResources.length
+
+  useEffect(() => {
+    if (selectAllResourcesRef.current) {
+      selectAllResourcesRef.current.indeterminate =
+        selectedVisibleResources.length > 0 && !allVisibleResourcesSelected
+    }
+  }, [selectedVisibleResources.length, allVisibleResourcesSelected])
+
+  const toggleAllVisibleResources = () => {
+    setSelectedResourceKeys(current => {
+      const next = new Set(current)
+      if (allVisibleResourcesSelected) {
+        visibleResources.forEach(resource => next.delete(
+          resourceSelectionKey(resource.product.id, resource.path)
+        ))
+      } else {
+        visibleResources.forEach(resource => next.add(
+          resourceSelectionKey(resource.product.id, resource.path)
+        ))
+      }
+      return next
+    })
+  }
+
   const previewDocument = useMemo(
     () => selectedProduct ? buildSandboxedProductPreview(selectedProduct) : '',
     [selectedProduct]
@@ -3656,6 +3787,107 @@ function ProductsPage ({
       setError(issue instanceof Error ? issue.message : 'Could not open this resource.')
     } finally {
       setLoadingProduct('')
+    }
+  }
+
+  const renameResource = async (product: WorkspaceProductSummary, oldPath: string) => {
+    const requestedPath = window.prompt('Enter the new relative file path:', oldPath)
+    if (requestedPath === null || requestedPath.trim() === oldPath) return
+
+    const actionKey = product.id + ':' + oldPath
+    setResourceActionKey(actionKey)
+    setError('')
+    setResourceNotice('')
+    try {
+      const updatedProduct = await api.renameProductFile(product.id, {
+        old_path: oldPath,
+        new_path: requestedPath
+      })
+      if (selectedProduct?.id === product.id) {
+        setSelectedProduct(updatedProduct)
+        setSelectedFilePath(current => current === oldPath ? requestedPath.trim() : current)
+      }
+      await onRefresh()
+      setResourceNotice('Renamed ' + oldPath + ' to ' + requestedPath.trim() + '.')
+    } catch (issue) {
+      setError(issue instanceof Error ? issue.message : 'Could not rename this resource.')
+    } finally {
+      setResourceActionKey(null)
+    }
+  }
+
+  const deleteResource = async (product: WorkspaceProductSummary, path: string) => {
+    const approved = window.confirm(
+      'Permanently delete "' + path + '" from ' + product.name + '? This cannot be undone.'
+    )
+    if (!approved) return
+
+    const actionKey = product.id + ':' + path
+    setResourceActionKey(actionKey)
+    setError('')
+    setResourceNotice('')
+    try {
+      const updatedProduct = await api.deleteProductFile(product.id, path)
+      if (selectedProduct?.id === product.id) {
+        setSelectedProduct(updatedProduct)
+        setSelectedFilePath(current => current === path ? '' : current)
+      }
+      setSelectedResourceKeys(current => {
+        const next = new Set(current)
+        next.delete(resourceSelectionKey(product.id, path))
+        return next
+      })
+      await onRefresh()
+      setResourceNotice('Deleted ' + path + '.')
+    } catch (issue) {
+      setError(issue instanceof Error ? issue.message : 'Could not delete this resource.')
+    } finally {
+      setResourceActionKey(null)
+    }
+  }
+
+  const bulkDeleteResources = async () => {
+    if (!selectedVisibleResources.length) return
+    const approved = window.confirm(
+      'Permanently delete ' + selectedVisibleResources.length +
+      ' selected resource' + (selectedVisibleResources.length === 1 ? '' : 's') +
+      ' from ' + new Set(selectedVisibleResources.map(resource => resource.product.id)).size +
+      ' source project' +
+      (new Set(selectedVisibleResources.map(resource => resource.product.id)).size === 1 ? '' : 's') +
+      '? This cannot be undone.'
+    )
+    if (!approved) return
+
+    setResourceActionKey('bulk-delete')
+    setError('')
+    setResourceNotice('')
+    try {
+      const result = await api.bulkDeleteProductFiles(selectedVisibleResources.map(resource => ({
+        product_id: resource.product.id,
+        path: resource.path
+      })))
+      if (selectedProduct) {
+        const updatedProduct = result.products.find(product => product.id === selectedProduct.id)
+        if (updatedProduct) {
+          const updatedDetail = await api.product(updatedProduct.id)
+          setSelectedProduct(updatedDetail)
+          setSelectedFilePath(current =>
+            current && Object.prototype.hasOwnProperty.call(updatedDetail.files, current)
+              ? current
+              : ''
+          )
+        }
+      }
+      setSelectedResourceKeys(new Set())
+      await onRefresh()
+      setResourceNotice(
+        'Deleted ' + result.deleted_count + ' resource' +
+        (result.deleted_count === 1 ? '' : 's') + ' successfully.'
+      )
+    } catch (issue) {
+      setError(issue instanceof Error ? issue.message : 'Could not delete the selected resources.')
+    } finally {
+      setResourceActionKey(null)
     }
   }
 
@@ -3792,7 +4024,40 @@ function ProductsPage ({
         </div>
       </section>
       {error && <div className='inline-error'>{error}</div>}
-      {visibleWarehouses.length ? visibleWarehouses.map(warehouse => {
+      {resourceNotice && <div className='repository-resource-notice' role='status'>{resourceNotice}</div>}
+      {visibleResources.length > 0 && (
+        <div className='repository-bulk-toolbar' aria-label='Bulk resource actions'>
+          <div>
+            <strong>{selectedVisibleResources.length} selected</strong>
+            <span> of {visibleResources.length} matching resources</span>
+          </div>
+          <div className='repository-resource-bulk-controls'>
+            <label className='repository-select-all'>
+              <input
+                type='checkbox'
+                ref={selectAllResourcesRef}
+                checked={allVisibleResourcesSelected}
+                disabled={resourceActionKey !== null}
+                onChange={toggleAllVisibleResources}
+                aria-label='Select or deselect all resources matching the current filters'
+              />
+              <span>{allVisibleResourcesSelected ? 'Deselect all' : 'Select all matching'}</span>
+            </label>
+            <button
+              type='button'
+              className='button button-secondary button-small repository-bulk-delete'
+              disabled={!selectedVisibleResources.length || resourceActionKey !== null}
+              onClick={() => void bulkDeleteResources()}
+            >
+              {resourceActionKey === 'bulk-delete'
+                ? <LoaderCircle size={13} className='spin' />
+                : <Trash2 size={13} />}
+              Delete selected ({selectedVisibleResources.length})
+            </button>
+          </div>
+        </div>
+      )}
+      {visibleWarehouses.length ? visibleWarehouses.map((warehouse, warehouseIndex) => {
         const resources = warehouse.products.flatMap(product =>
           product.file_paths.map(path => ({ path, product, kind: classifyWorkspaceResource(path) }))
         ).sort((left, right) => left.path.localeCompare(right.path))
@@ -3803,10 +4068,29 @@ function ProductsPage ({
         const filteredResources = resources.filter(resource =>
           resourceMatches(warehouse.name, resource.product, resource.path)
         )
+        const selectedFilteredResourceCount = filteredResources.filter(resource =>
+          selectedResourceKeys.has(resourceSelectionKey(resource.product.id, resource.path))
+        ).length
+        const allFilteredResourcesSelected =
+          filteredResources.length > 0 &&
+          selectedFilteredResourceCount === filteredResources.length
+        const toggleAllWarehouseResources = () => {
+          setSelectedResourceKeys(current => {
+            const next = new Set(current)
+            filteredResources.forEach(resource => {
+              const key = resourceSelectionKey(resource.product.id, resource.path)
+              if (allFilteredResourcesSelected) next.delete(key)
+              else next.add(key)
+            })
+            return next
+          })
+        }
         const isLegacy = warehouse.id.startsWith('unassigned:')
+        const isExpanded = expandedWarehouseIds.has(warehouse.id)
+        const repositoryContentId = 'repository-resources-' + warehouseIndex
         return (
           <section className='product-warehouse repository-workspace' key={warehouse.id}>
-            <div className='product-warehouse-heading repository-heading'>
+            <div className={'product-warehouse-heading repository-heading' + (isExpanded ? ' repository-heading-expanded' : '')}>
               <div className='repository-agent-identity'>
                 <div className='repository-agent-mark'><FolderGit2 size={19} /></div>
                 <div>
@@ -3815,12 +4099,26 @@ function ProductsPage ({
                   <p>{warehouse.role} · Files and source projects are scoped to this workspace.</p>
                 </div>
               </div>
-              <div className='repository-head-stats'>
-                <div><strong>{resources.length}</strong><span>resources</span></div>
-                <div><strong>{warehouse.products.length}</strong><span>projects</span></div>
+              <div className='repository-heading-actions'>
+                <div className='repository-head-stats'>
+                  <div><strong>{resources.length}</strong><span>resources</span></div>
+                  <div><strong>{warehouse.products.length}</strong><span>projects</span></div>
+                </div>
+                <button
+                  type='button'
+                  className='repository-toggle'
+                  aria-expanded={isExpanded}
+                  aria-controls={repositoryContentId}
+                  aria-label={(isExpanded ? 'Collapse ' : 'Expand ') + warehouse.name + ' repository'}
+                  onClick={() => toggleWarehouse(warehouse.id)}
+                >
+                  <ChevronRight size={15} />
+                  <span>{isExpanded ? 'Collapse' : 'Expand'} repository</span>
+                </button>
               </div>
             </div>
 
+            <div id={repositoryContentId} className='repository-content' hidden={!isExpanded}>
             <div className='repository-agent-type-summary' aria-label={warehouse.name + ' resource type summary'}>
               {RESOURCE_FILTERS.map(filter => {
                 if (filter.id === 'all' || counts[filter.id] === 0) return null
@@ -3844,10 +4142,29 @@ function ProductsPage ({
 
             <section className='repository-resource-panel'>
               <div className='repository-section-heading'>
-                <div>
-                  <div className='eyebrow'>RESOURCE FILES</div>
-                  <h3>Repository resources</h3>
-                  <p>{resources.length ? 'Each file has a detected type. Use the workspace filters above to find a specific resource.' : 'This private repository is ready for its first source project.'}</p>
+                <div className='repository-section-heading-main'>
+                  <label className='repository-select-all repository-agent-select-all'>
+                    <input
+                      type='checkbox'
+                      checked={allFilteredResourcesSelected}
+                      ref={element => {
+                        if (element) {
+                          element.indeterminate =
+                            selectedFilteredResourceCount > 0 && !allFilteredResourcesSelected
+                        }
+                      }}
+                      disabled={resourceActionKey !== null || filteredResources.length === 0}
+                      onChange={toggleAllWarehouseResources}
+                      aria-label={(allFilteredResourcesSelected ? 'Deselect all resources in ' : 'Select all resources in ') + warehouse.name}
+                      title={allFilteredResourcesSelected ? 'Deselect all' : 'Select all'}
+                    />
+                    <span>All</span>
+                  </label>
+                  <div>
+                    <div className='eyebrow'>RESOURCE FILES</div>
+                    <h3>Repository resources</h3>
+                    <p>{resources.length ? 'Select one or more files to delete, or manage an individual resource.' : 'This private repository currently has no resource files.'}</p>
+                  </div>
                 </div>
                 <div className='repository-resource-total'>{filteredResources.length} of {resources.length} files</div>
               </div>
@@ -3855,6 +4172,15 @@ function ProductsPage ({
                 <div className='repository-resource-list'>
                   {filteredResources.map(resource => (
                     <div className='repository-resource-row' key={resource.product.id + ':' + resource.path}>
+                      <label className='repository-resource-select'>
+                        <input
+                          type='checkbox'
+                          checked={selectedResourceKeys.has(resourceSelectionKey(resource.product.id, resource.path))}
+                          disabled={resourceActionKey !== null}
+                          onChange={() => toggleResourceSelection(resource.product.id, resource.path)}
+                          aria-label={'Select ' + resource.path}
+                        />
+                      </label>
                       <div className={'repository-resource-icon kind-' + resource.kind}>
                         <WorkspaceResourceIcon kind={resource.kind} />
                       </div>
@@ -3868,15 +4194,39 @@ function ProductsPage ({
                       <span className={'repository-kind-badge kind-' + resource.kind}>
                         {RESOURCE_KIND_LABELS[resource.kind]}
                       </span>
-                      <button
-                        type='button'
-                        className='button button-secondary button-small repository-open-resource'
-                        disabled={loadingProduct === resource.product.id}
-                        onClick={() => void openProduct(resource.product, resource.path)}
-                      >
-                        {loadingProduct === resource.product.id ? <LoaderCircle size={13} className='spin' /> : <ChevronRight size={13} />}
-                        Open
-                      </button>
+                      <div className='repository-resource-actions'>
+                        <button
+                          type='button'
+                          className='button button-secondary button-small'
+                          disabled={resourceActionKey !== null}
+                          onClick={() => void renameResource(resource.product, resource.path)}
+                          title={'Rename ' + resource.path}
+                        >
+                          {resourceActionKey === resource.product.id + ':' + resource.path
+                            ? <LoaderCircle size={13} className='spin' />
+                            : <Pencil size={13} />}
+                          Rename
+                        </button>
+                        <button
+                          type='button'
+                          className='button button-secondary button-small repository-delete-resource'
+                          disabled={resourceActionKey !== null}
+                          onClick={() => void deleteResource(resource.product, resource.path)}
+                          title={'Delete ' + resource.path}
+                        >
+                          <Trash2 size={13} />
+                          Delete
+                        </button>
+                        <button
+                          type='button'
+                          className='button button-secondary button-small repository-open-resource'
+                          disabled={loadingProduct === resource.product.id || resourceActionKey !== null}
+                          onClick={() => void openProduct(resource.product, resource.path)}
+                        >
+                          {loadingProduct === resource.product.id ? <LoaderCircle size={13} className='spin' /> : <ChevronRight size={13} />}
+                          Open
+                        </button>
+                      </div>
                     </div>
                   ))}
                 </div>
@@ -3884,7 +4234,11 @@ function ProductsPage ({
                 <div className='repository-no-resources'>
                   <Package size={18} />
                   <strong>{resources.length ? 'No matching resources' : 'No resources yet'}</strong>
-                  <span>{resources.length ? 'Adjust the workspace search, owner or type filter above to see more files.' : 'When this agent creates a source project, its files will appear here with a detected resource type.'}</span>
+                  <span>{resources.length
+                    ? 'Adjust the workspace search, owner or type filter above to see more files.'
+                    : warehouse.products.length
+                      ? 'This repository has source projects, but no resource files remain.'
+                      : 'When this agent creates a source project, its files will appear here with a detected resource type.'}</span>
                 </div>
               )}
             </section>
@@ -3962,6 +4316,7 @@ function ProductsPage ({
                 <div className='repository-project-empty'>No source projects have been saved for this agent yet.</div>
               )}
             </details>
+            </div>
           </section>
         )
       }) : resourceWarehouses.length ? (

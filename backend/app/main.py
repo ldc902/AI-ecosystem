@@ -47,7 +47,10 @@ from app.schemas import (
     RunOut,
     WorkflowDiagramOut,
     WorkflowDiagramUpdate,
+    WorkspaceProductBulkFileDelete,
+    WorkspaceProductBulkFileDeleteOut,
     WorkspaceProductDetailOut,
+    WorkspaceProductFileRename,
     WorkspaceProductGitAutomationUpdate,
     WorkspaceProductSummaryOut,
     WorkspaceAssetSummaryOut,
@@ -604,12 +607,49 @@ async def list_agents(session: AsyncSession = Depends(get_session)):
     )
 
 
+def _agent_name_conflict(name: str) -> HTTPException:
+    return HTTPException(
+        status_code=409,
+        detail=f"An agent named '{name}' already exists. Agent names must be unique, ignoring capitalization.",
+    )
+
+
+async def _ensure_agent_name_is_available(
+    session: AsyncSession,
+    name: str,
+    *,
+    exclude_agent_id: str | None = None,
+) -> None:
+    statement = select(Agent.id).where(
+        func.lower(func.trim(Agent.name)) == name.lower()
+    )
+    if exclude_agent_id is not None:
+        statement = statement.where(Agent.id != exclude_agent_id)
+    existing_id = await session.scalar(statement.limit(1))
+    if existing_id is not None:
+        raise _agent_name_conflict(name)
+
+
+def _raise_agent_name_conflict_from_integrity_error(
+    error: IntegrityError,
+    name: str,
+) -> None:
+    if "uq_agents_name_normalized" in str(error.orig):
+        raise _agent_name_conflict(name) from error
+    raise error
+
+
 @app.post("/api/v1/agents", response_model=AgentOut, status_code=201)
 async def create_agent(payload: AgentCreate, session: AsyncSession = Depends(get_session)):
+    await _ensure_agent_name_is_available(session, payload.name)
     await require_provider_for_model(payload.model, session)
     agent = Agent(id=str(uuid4()), **payload.model_dump())
     session.add(agent)
-    await session.commit()
+    try:
+        await session.commit()
+    except IntegrityError as exc:
+        await session.rollback()
+        _raise_agent_name_conflict_from_integrity_error(exc, payload.name)
     await session.refresh(agent)
     return agent
 
@@ -625,12 +665,23 @@ async def update_agent(
         raise HTTPException(status_code=404, detail="Agent not found.")
 
     changes = payload.model_dump(exclude_unset=True)
+    if "name" in changes:
+        await _ensure_agent_name_is_available(
+            session,
+            changes["name"],
+            exclude_agent_id=agent.id,
+        )
     if "model" in changes:
         await require_provider_for_model(changes["model"], session)
     for field, value in changes.items():
         setattr(agent, field, value)
     agent.updated_at = datetime.now(timezone.utc)
-    await session.commit()
+    conflict_name = changes.get("name", agent.name)
+    try:
+        await session.commit()
+    except IntegrityError as exc:
+        await session.rollback()
+        _raise_agent_name_conflict_from_integrity_error(exc, conflict_name)
     await session.refresh(agent)
     return agent
 
@@ -1052,7 +1103,11 @@ def workspace_product_output(
     # Detailed reads still validate paths, credentials, file sizes and total
     # size. The legacy file-count cap applies only to new writes.
     files = (
-        validate_product_files(stored_files, enforce_file_count_limit=False)
+        validate_product_files(
+            stored_files,
+            enforce_file_count_limit=False,
+            allow_empty=True,
+        )
         if include_files
         else stored_files
     )
@@ -1130,6 +1185,196 @@ async def get_workspace_product(
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
+@app.patch(
+    "/api/v1/products/{product_id}/files/rename",
+    response_model=WorkspaceProductDetailOut,
+)
+async def rename_workspace_product_file(
+    product_id: str,
+    payload: WorkspaceProductFileRename,
+    session: AsyncSession = Depends(get_session),
+):
+    product = await session.get(WorkspaceProduct, product_id)
+    if product is None:
+        raise HTTPException(status_code=404, detail="Product not found.")
+
+    try:
+        files = validate_product_files(
+            product.files or {},
+            enforce_file_count_limit=False,
+            allow_empty=True,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    if payload.old_path not in files:
+        raise HTTPException(status_code=404, detail="Resource file not found.")
+    if payload.old_path == payload.new_path:
+        raise HTTPException(status_code=422, detail="The new path must be different from the current path.")
+
+    try:
+        validated_target = validate_product_files({
+            payload.new_path: files[payload.old_path],
+        })
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    new_path = next(iter(validated_target))
+
+    remaining_files = {
+        path: content for path, content in files.items()
+        if path != payload.old_path
+    }
+    for existing_path in remaining_files:
+        if (
+            existing_path == new_path
+            or existing_path.startswith(new_path + "/")
+            or new_path.startswith(existing_path + "/")
+        ):
+            raise HTTPException(
+                status_code=409,
+                detail="The new path conflicts with an existing file or directory.",
+            )
+
+    renamed_files = dict(remaining_files)
+    renamed_files[new_path] = files[payload.old_path]
+    try:
+        renamed_files = validate_product_files(
+            renamed_files,
+            enforce_file_count_limit=False,
+            allow_empty=True,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    old_metadata = (product.file_metadata or {}).get(payload.old_path, {})
+    created_at = old_metadata.get("created_at") or product.created_at.isoformat()
+    now = datetime.now(timezone.utc)
+    product.files = renamed_files
+    updated_metadata = dict(product.file_metadata or {})
+    updated_metadata[new_path] = {
+        "created_at": created_at,
+        "updated_at": now.isoformat(),
+    }
+    product.file_metadata = updated_metadata
+    product.updated_at = now
+    await session.commit()
+    await session.refresh(product)
+    try:
+        return workspace_product_output(product, include_files=True)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@app.delete(
+    "/api/v1/products/{product_id}/files",
+    response_model=WorkspaceProductDetailOut,
+)
+async def delete_workspace_product_file(
+    product_id: str,
+    path: str,
+    session: AsyncSession = Depends(get_session),
+):
+    product = await session.get(WorkspaceProduct, product_id)
+    if product is None:
+        raise HTTPException(status_code=404, detail="Product not found.")
+    cleaned_path = path.strip()
+    if not cleaned_path:
+        raise HTTPException(status_code=422, detail="A resource file path is required.")
+
+    try:
+        files = validate_product_files(
+            product.files or {},
+            enforce_file_count_limit=False,
+            allow_empty=True,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    if cleaned_path not in files:
+        raise HTTPException(status_code=404, detail="Resource file not found.")
+
+    remaining_files = {
+        file_path: content for file_path, content in files.items()
+        if file_path != cleaned_path
+    }
+    product.files = remaining_files
+    product.updated_at = datetime.now(timezone.utc)
+    await session.commit()
+    await session.refresh(product)
+    try:
+        return workspace_product_output(product, include_files=True)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@app.post(
+    "/api/v1/products/bulk-delete-files",
+    response_model=WorkspaceProductBulkFileDeleteOut,
+)
+async def bulk_delete_workspace_product_files(
+    payload: WorkspaceProductBulkFileDelete,
+    session: AsyncSession = Depends(get_session),
+):
+    products_by_id: dict[str, WorkspaceProduct] = {}
+    files_by_id: dict[str, dict[str, str]] = {}
+    paths_by_id: dict[str, set[str]] = {}
+
+    # Resolve and validate every target before mutating any product. A missing
+    # project or file therefore rejects the entire request without partial deletion.
+    for resource in payload.resources:
+        product = products_by_id.get(resource.product_id)
+        if product is None:
+            product = await session.get(WorkspaceProduct, resource.product_id)
+            if product is None:
+                raise HTTPException(
+                    status_code=404,
+                    detail="Product not found: " + resource.product_id,
+                )
+            try:
+                files_by_id[resource.product_id] = validate_product_files(
+                    product.files or {},
+                    enforce_file_count_limit=False,
+                    allow_empty=True,
+                )
+            except ValueError as exc:
+                raise HTTPException(status_code=422, detail=str(exc)) from exc
+            products_by_id[resource.product_id] = product
+            paths_by_id[resource.product_id] = set()
+
+        product_files = files_by_id[resource.product_id]
+        if resource.path not in product_files:
+            raise HTTPException(
+                status_code=404,
+                detail="Resource file not found: " + resource.path,
+            )
+        paths_by_id[resource.product_id].add(resource.path)
+
+    now = datetime.now(timezone.utc)
+    for product_id, product in products_by_id.items():
+        deleted_paths = paths_by_id[product_id]
+        product.files = {
+            path: content
+            for path, content in files_by_id[product_id].items()
+            if path not in deleted_paths
+        }
+        product.updated_at = now
+
+    await session.commit()
+
+    updated_products = []
+    for product in products_by_id.values():
+        await session.refresh(product)
+        try:
+            updated_products.append(workspace_product_output(product))
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    return WorkspaceProductBulkFileDeleteOut(
+        deleted_count=len(payload.resources),
+        products=updated_products,
+    )
+
+
 @app.put(
     "/api/v1/products/{product_id}/git-automation",
     response_model=WorkspaceProductSummaryOut,
@@ -1204,6 +1449,7 @@ async def download_workspace_product(
             product.name,
             product.files or {},
             enforce_file_count_limit=False,
+            allow_empty=True,
         )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc

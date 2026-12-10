@@ -11,14 +11,19 @@ def test_agent_requires_provider_prefixed_model():
 
 def test_agent_model_identifier_is_trimmed():
     agent = AgentCreate(
-        name=" Analyst ",
+        name="  Market    Analyst  ",
         role=" Research ",
         model=" groq/llama-3.3-70b-versatile ",
         system_prompt=" You are a careful analyst. ",
     )
-    assert agent.name == "Analyst"
+    assert agent.name == "Market Analyst"
     assert agent.role == "Research"
     assert agent.model == "groq/llama-3.3-70b-versatile"
+
+
+def test_agent_update_normalizes_agent_names():
+    update = AgentUpdate(name="  MARKET    Analyst  ")
+    assert update.name == "MARKET Analyst"
 
 def test_model_identifier_allows_slashes_inside_the_upstream_model_id():
     agent = AgentCreate(

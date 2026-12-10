@@ -142,10 +142,15 @@ class AgentCreate(BaseModel):
     research_instructions: str = Field(default="", max_length=2000)
     enabled: bool = True
 
-    @field_validator("name", "role")
+    @field_validator("name")
     @classmethod
-    def required_labels_are_not_blank(cls, value: str, info) -> str:
-        return _clean_text(value, info.field_name.replace("_", " ").title(), 2)
+    def agent_name_is_normalized(cls, value: str) -> str:
+        return _clean_text(" ".join(value.split()), "Agent name", 2)
+
+    @field_validator("role")
+    @classmethod
+    def role_is_not_blank(cls, value: str) -> str:
+        return _clean_text(value, "Role", 2)
 
     @field_validator("description")
     @classmethod
@@ -200,10 +205,15 @@ class AgentUpdate(BaseModel):
     research_instructions: str | None = Field(default=None, max_length=2000)
     enabled: bool | None = None
 
-    @field_validator("name", "role")
+    @field_validator("name")
     @classmethod
-    def required_labels_are_not_blank(cls, value: str | None, info) -> str | None:
-        return _clean_text(value, info.field_name.replace("_", " ").title(), 2) if value is not None else None
+    def agent_name_is_normalized(cls, value: str | None) -> str | None:
+        return _clean_text(" ".join(value.split()), "Agent name", 2) if value is not None else None
+
+    @field_validator("role")
+    @classmethod
+    def role_is_not_blank(cls, value: str | None) -> str | None:
+        return _clean_text(value, "Role", 2) if value is not None else None
 
     @field_validator("description")
     @classmethod
@@ -628,9 +638,50 @@ class WorkspaceProductGitAutomationUpdate(BaseModel):
         return self
 
 
+class WorkspaceProductFileRename(BaseModel):
+    old_path: str = Field(min_length=1, max_length=240)
+    new_path: str = Field(min_length=1, max_length=240)
+
+    @field_validator("old_path", "new_path")
+    @classmethod
+    def trim_file_path(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("File paths cannot be blank.")
+        return cleaned
+
+
 class WorkspaceProductDetailOut(WorkspaceProductSummaryOut):
     files: dict[str, str]
 
+
+class WorkspaceProductFileDeleteItem(BaseModel):
+    product_id: str = Field(min_length=1, max_length=36)
+    path: str = Field(min_length=1, max_length=240)
+
+    @field_validator("product_id", "path")
+    @classmethod
+    def trim_delete_target(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("Product IDs and resource paths cannot be blank.")
+        return cleaned
+
+
+class WorkspaceProductBulkFileDelete(BaseModel):
+    resources: list[WorkspaceProductFileDeleteItem] = Field(min_length=1, max_length=1000)
+
+    @model_validator(mode="after")
+    def resources_must_be_unique(self):
+        targets = [(resource.product_id, resource.path) for resource in self.resources]
+        if len(targets) != len(set(targets)):
+            raise ValueError("A resource can only be selected once per bulk-delete request.")
+        return self
+
+
+class WorkspaceProductBulkFileDeleteOut(BaseModel):
+    deleted_count: int
+    products: list[WorkspaceProductSummaryOut]
 
 
 class WorkspaceAssetSummaryOut(BaseModel):
