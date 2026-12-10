@@ -3644,6 +3644,7 @@ function ProductsPage ({
   const [resourceActionKey, setResourceActionKey] = useState<string | null>(null)
   const [resourceNotice, setResourceNotice] = useState('')
   const [selectedResourceKeys, setSelectedResourceKeys] = useState<Set<string>>(() => new Set())
+  const selectAllResourcesRef = useRef<HTMLInputElement | null>(null)
   const [error, setError] = useState('')
 
   const toggleWarehouse = (warehouseId: string) => {
@@ -3747,6 +3748,13 @@ function ProductsPage ({
   )
   const allVisibleResourcesSelected =
     visibleResources.length > 0 && selectedVisibleResources.length === visibleResources.length
+
+  useEffect(() => {
+    if (selectAllResourcesRef.current) {
+      selectAllResourcesRef.current.indeterminate =
+        selectedVisibleResources.length > 0 && !allVisibleResourcesSelected
+    }
+  }, [selectedVisibleResources.length, allVisibleResourcesSelected])
 
   const toggleAllVisibleResources = () => {
     setSelectedResourceKeys(current => {
@@ -4016,18 +4024,19 @@ function ProductsPage ({
         <div className='repository-bulk-toolbar' aria-label='Bulk resource actions'>
           <div>
             <strong>{selectedVisibleResources.length} selected</strong>
-            <span> of {visibleResources.length} visible resources</span>
+            <span> of {visibleResources.length} matching resources</span>
           </div>
           <div className='repository-resource-bulk-controls'>
             <label className='repository-select-all'>
               <input
                 type='checkbox'
+                ref={selectAllResourcesRef}
                 checked={allVisibleResourcesSelected}
                 disabled={resourceActionKey !== null}
                 onChange={toggleAllVisibleResources}
-                aria-label='Select or deselect all visible resources'
+                aria-label='Select or deselect all resources matching the current filters'
               />
-              <span>{allVisibleResourcesSelected ? 'Deselect all' : 'Select all visible'}</span>
+              <span>{allVisibleResourcesSelected ? 'Deselect all' : 'Select all matching'}</span>
             </label>
             <button
               type='button'
