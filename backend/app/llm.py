@@ -566,9 +566,13 @@ def _user_content(
             contribution_budget = min(remaining, max(handoff_reserve, int(remaining * 0.75)))
         else:
             contribution_budget = remaining
-        rendered_contributions, remaining = render_sections(
+        rendered_contributions, unused_contribution_budget = render_sections(
             contribution_sections, contribution_budget
         )
+        contribution_budget_used = (
+            contribution_budget - unused_contribution_budget
+        )
+        remaining = max(0, remaining - contribution_budget_used)
     else:
         rendered_contributions = ""
 

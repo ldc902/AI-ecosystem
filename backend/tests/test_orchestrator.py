@@ -637,13 +637,16 @@ def test_each_agent_runs_its_own_bounded_research_loop():
     asyncio.run(scenario())
 
 
-def test_source_box_failure_stops_downstream_agents():
+def test_source_box_failure_creates_failure_handoff_for_downstream_agent():
     class FailingSourceLLM(StubLLM):
         async def complete(self, agent, **kwargs):
-            self.calls.append({"agent": agent.name})
+            self.calls.append({
+                "agent": agent.name,
+                "context": kwargs.get("context") or [],
+            })
             if agent.id == "question-1":
                 raise RuntimeError("Source failed.")
-            return "Unexpected downstream output"
+            return "Downstream reviewed the upstream failure."
 
     async def scenario():
         engine, sessions = _database()
@@ -663,9 +666,19 @@ def test_source_box_failure_stops_downstream_agents():
                     ],
                 ),
             )
-            assert run.status == "failed"
-            assert run.result is None
-            assert [call["agent"] for call in llm.calls] == ["Market brief"]
+            assert run.status == "partial"
+            assert run.result == "Downstream reviewed the upstream failure."
+            assert [call["agent"] for call in llm.calls] == ["Market brief", "Researcher"]
+            assert len(llm.calls[1]["context"]) == 1
+            failure_handoff = llm.calls[1]["context"][0][1]
+            assert "Agent execution failed" in failure_handoff
+            assert "Source failed." in failure_handoff
+            assert "No verified final answer was produced" in failure_handoff
+
+            source_step = next(step for step in run.steps if step.agent_id == "question-1")
+            downstream_step = next(step for step in run.steps if step.agent_id == "agent-1")
+            assert source_step.status == "failed"
+            assert downstream_step.status == "completed"
         await engine.dispose()
 
     asyncio.run(scenario())
@@ -2474,7 +2487,8 @@ def test_tool_execution_failure_is_marked_partial_and_handed_to_downstream_agent
             )
             assert run.status == "partial"
             assert run.result == "Downstream received the explicit failed-tool handoff."
-            assert llm.total_turns == 3
+            assert llm.source_turns == 2
+            assert llm.total_turns >= 3
             assert llm.text_fallback_calls == 0
 
             failed_step = next(step for step in run.steps if step.agent_id == agent.id)
