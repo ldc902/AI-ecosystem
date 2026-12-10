@@ -383,6 +383,25 @@ class AgentExecutionOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
+class AgentRunHistoryDeleteOut(BaseModel):
+    agent_id: str
+    deleted_executions: int
+    deleted_tool_actions: int
+    deleted_runs: int
+    preserved_shared_runs: int
+    preserved_active_runs: int = 0
+    preserved_pending_tool_actions: int = 0
+
+
+class AgentRunHistoryDeleteAllOut(BaseModel):
+    agents_included: int
+    deleted_executions: int
+    deleted_tool_actions: int
+    deleted_runs: int
+    preserved_active_runs: int
+    preserved_pending_tool_actions: int
+
+
 class RunOut(BaseModel):
     id: str
     prompt: str

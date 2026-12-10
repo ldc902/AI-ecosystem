@@ -310,6 +310,24 @@ def test_product_github_automation_rejects_non_official_api_host():
 
 
 
+def test_application_auth_status_is_public_and_reports_whether_a_key_is_required(monkeypatch):
+    async def make_requests():
+        transport = httpx.ASGITransport(app=main.app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            monkeypatch.setattr(main.settings, "app_api_key", "configured-test-key")
+            required = await client.get("/api/v1/auth/status")
+            monkeypatch.setattr(main.settings, "app_api_key", "")
+            optional = await client.get("/api/v1/auth/status")
+        return required, optional
+
+    required, optional = asyncio.run(make_requests())
+
+    assert required.status_code == 200
+    assert required.json() == {"required": True}
+    assert optional.status_code == 200
+    assert optional.json() == {"required": False}
+
+
 def test_application_key_check_is_protected_and_does_not_require_database(monkeypatch):
     application_key = "test-application-key-that-is-long-enough"
     monkeypatch.setattr(main.settings, "app_api_key", application_key)

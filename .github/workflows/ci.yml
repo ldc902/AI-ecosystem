@@ -3,7 +3,7 @@ name: Build and test
 on:
   workflow_dispatch:
   push:
-    branches: [main, feat/agent-git-knowledge, feat/resumable-connection-pauses, ai_branch, diagnostics/agent-invalid-operation, feature/agent-product-warehouses, fix-git, feature/nextjs-frontend-migration]
+    branches: [main, feat/agent-git-knowledge, feat/resumable-connection-pauses, ai_branch, diagnostics/agent-invalid-operation, feature/agent-product-warehouses, fix-git, feature/nextjs-frontend-migration, feature/agent-typed-resources, feature/agent-run-history-controls]
   pull_request:
     branches: [main]
 

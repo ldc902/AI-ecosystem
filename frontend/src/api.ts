@@ -153,6 +153,25 @@ export type WorkflowDiagram = {
 
 export type WorkflowDiagramUpdate = Omit<WorkflowDiagram, "updated_at">;
 
+export type AgentRunHistoryDeleteResult = {
+  agent_id: string;
+  deleted_executions: number;
+  deleted_tool_actions: number;
+  deleted_runs: number;
+  preserved_shared_runs: number;
+  preserved_active_runs: number;
+  preserved_pending_tool_actions: number;
+};
+
+export type AgentRunHistoryDeleteAllResult = {
+  agents_included: number;
+  deleted_executions: number;
+  deleted_tool_actions: number;
+  deleted_runs: number;
+  preserved_active_runs: number;
+  preserved_pending_tool_actions: number;
+};
+
 export type Run = {
   id: string;
   prompt: string;
@@ -221,6 +240,7 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
 
 export const api = {
   health: () => request<{ status: string; database: string; service: string; version: string }>("/health"),
+  authStatus: () => request<{ required: boolean }>("/auth/status"),
   checkApplicationKey: () => request<{ authenticated: boolean }>("/auth/check"),
   capabilities: () => request<Capabilities>("/capabilities"),
   metrics: () => request<Metrics>("/metrics"),
@@ -275,7 +295,11 @@ export const api = {
   updateAgent: (id: string, body: Partial<Agent>) =>
     request<Agent>("/agents/" + id, { method: "PUT", body: JSON.stringify(body) }),
   deleteAgent: (id: string) => request<void>("/agents/" + id, { method: "DELETE" }),
-  runs: () => request<Run[]>("/runs?limit=40"),
+  clearAgentRunHistory: (id: string) =>
+    request<AgentRunHistoryDeleteResult>("/agents/" + encodeURIComponent(id) + "/run-history", { method: "DELETE" }),
+  clearAllRunHistory: () =>
+    request<AgentRunHistoryDeleteAllResult>("/run-history", { method: "DELETE" }),
+  runs: () => request<Run[]>("/runs?limit=100"),
   runToolActions: (runId: string) => request<ToolAction[]>("/runs/" + runId + "/tool-actions"),
   assets: () => request<WorkspaceAssetSummary[]>("/assets?limit=200"),
   assetContent: async (id: string): Promise<Blob> => {

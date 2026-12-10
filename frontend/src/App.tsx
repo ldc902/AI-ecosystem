@@ -27,6 +27,7 @@ import {
   LoaderCircle,
   LockKeyhole,
   LogIn,
+  LogOut,
   Network,
   Plus,
   RefreshCw,
@@ -46,13 +47,19 @@ import {
   Package,
   Download,
   FileCode,
-  Images
+  Images,
+  FolderGit2,
+  FileText,
+  Database,
+  Image as ImageIcon,
+  Search
 } from 'lucide-react'
 import {
   api,
   getAppKey,
   saveAppKey,
   type Agent,
+  type AgentRunHistoryDeleteResult,
   type IntegrationConnection,
   type ToolAction,
   type WorkspaceProductSummary,
@@ -424,6 +431,8 @@ function App () {
   const [loading, setLoading] = useState(true)
   const [refreshing, setRefreshing] = useState(false)
   const [appKey, setAppKey] = useState(getAppKey())
+  const [authRequired, setAuthRequired] = useState<boolean | null>(null)
+  const authRequiredRef = useRef<boolean | null>(null)
   const [keyOpen, setKeyOpen] = useState(false)
   const [keyError, setKeyError] = useState('')
   const [error, setError] = useState('')
@@ -432,10 +441,32 @@ function App () {
   const liveRefreshInFlight = useRef(false)
 
   const load = useCallback(async (quiet = false): Promise<string | null> => {
+    if (authRequiredRef.current === true && !getAppKey()) {
+      setError('')
+      setApiReachable(true)
+      setKeyOpen(true)
+      setLoading(false)
+      setRefreshing(false)
+      return null
+    }
     if (quiet) setRefreshing(true)
     else setLoading(true)
     setError('')
     try {
+      let requiresApplicationKey = authRequiredRef.current
+      if (requiresApplicationKey === null) {
+        const authStatus = await api.authStatus()
+        requiresApplicationKey = authStatus.required
+        authRequiredRef.current = requiresApplicationKey
+        setAuthRequired(requiresApplicationKey)
+      }
+      if (requiresApplicationKey && !getAppKey()) {
+        setError('')
+        setApiReachable(true)
+        setKeyOpen(true)
+        return null
+      }
+
       const [
         providerResult,
         agentResult,
@@ -494,6 +525,11 @@ function App () {
         setApiReachable(true)
       }
       return loadError
+    } catch (issue) {
+      const loadError = issue instanceof Error ? issue.message : 'Could not connect to the API.'
+      setError(loadError)
+      setApiReachable(false)
+      return loadError
     } finally {
       setLoading(false)
       setRefreshing(false)
@@ -501,6 +537,9 @@ function App () {
   }, [])
 
   const refreshLiveState = useCallback(async () => {
+    // Never call protected endpoints until the public auth-status check says
+    // they are available without a key, or a key has been saved in this tab.
+    if (authRequiredRef.current !== false && !getAppKey()) return
     if (liveRefreshInFlight.current) return
     liveRefreshInFlight.current = true
     try {
@@ -598,6 +637,27 @@ function App () {
       setKeyError(issue instanceof Error ? issue.message : 'Key check failed.')
     }
   }
+  const signOut = () => {
+    saveAppKey('')
+    setAppKey('')
+    setKeyError('')
+    setKeyOpen(true)
+    setError('')
+    setApiReachable(null)
+    setLoading(false)
+    setRefreshing(false)
+    setProviders([])
+    setAgents([])
+    setIntegrations([])
+    setPendingToolActions([])
+    setServiceNotifications([])
+    setProducts([])
+    setAssets([])
+    setRuns([])
+    setMetrics(emptyMetrics)
+    setTab('overview')
+    setNotice('Signed out. The application key and loaded workspace data were cleared from this browser tab.')
+  }
   const flash = (message: string) => {
     setNotice(message)
     window.setTimeout(() => setNotice(''), 3200)
@@ -638,6 +698,32 @@ function App () {
     flash('Agent deleted.')
     return true
   }
+  const clearAllAgentHistory = async () => {
+    const result = await api.clearAllRunHistory()
+    const loadError = await load(true)
+    flash(
+      'Cleared ' + result.deleted_runs + ' runs, ' +
+      result.deleted_executions + ' agent execution entries, and ' +
+      result.deleted_tool_actions + ' tool actions across ' +
+      result.agents_included + ' agents. Preserved ' +
+      result.preserved_active_runs + ' active/paused runs and ' +
+      result.preserved_pending_tool_actions + ' pending approvals.'
+    )
+    if (loadError) setError('History was cleared, but the workspace could not fully refresh: ' + loadError)
+  }
+  const clearAgentHistory = async (agentId: string): Promise<AgentRunHistoryDeleteResult> => {
+    const result = await api.clearAgentRunHistory(agentId)
+    const loadError = await load(true)
+    flash(
+      'Cleared ' + result.deleted_executions + ' execution entries and ' +
+      result.deleted_tool_actions + ' tool actions. ' +
+      result.preserved_shared_runs + ' shared runs were preserved. ' +
+      result.preserved_active_runs + ' active/paused workflows and ' +
+      result.preserved_pending_tool_actions + ' pending approvals were kept intact.'
+    )
+    if (loadError) setError('History was cleared, but the workspace could not fully refresh: ' + loadError)
+    return result
+  }
   const nav = [
     { id: 'overview' as const, label: 'Overview', icon: LayoutDashboard },
     {
@@ -654,8 +740,8 @@ function App () {
     },
     {
       id: 'products' as const,
-      label: 'Products',
-      icon: Package,
+      label: 'Repositories',
+      icon: FolderGit2,
       count: products.length
     },
     {
@@ -710,13 +796,17 @@ function App () {
             <strong>
               {apiReachable === false
                 ? 'API unavailable'
+                : authRequired === true && !getAppKey()
+                ? 'Application key required'
                 : error
                 ? 'Workspace data incomplete'
                 : 'Workspace ready'}
             </strong>
             <p>
               {apiReachable === false
-                ? 'The backend health check failed.'
+                ? 'The backend could not be reached.'
+                : authRequired === true && !getAppKey()
+                ? 'Enter the application key configured on the server to unlock workspace data.'
                 : error
                 ? error
                 : configuredProviders.length + ' provider connections configured'}
@@ -744,7 +834,7 @@ function App () {
             <div
               className={
                 'live-indicator ' +
-                (loading || refreshing || apiReachable === null
+                (loading || refreshing || apiReachable === null || (authRequired === true && !getAppKey())
                   ? 'checking'
                   : apiReachable
                   ? 'online'
@@ -756,6 +846,8 @@ function App () {
               <span />
               {loading || apiReachable === null
                 ? 'Checking API'
+                : authRequired === true && !getAppKey()
+                ? 'Application key required'
                 : apiReachable === false
                 ? 'API unavailable'
                 : refreshing
@@ -765,7 +857,7 @@ function App () {
             <button
               className='button button-quiet button-small'
               onClick={() => void load(true)}
-              disabled={refreshing}
+              disabled={refreshing || (authRequired === true && !getAppKey())}
             >
               {refreshing ? (
                 <LoaderCircle className='spin' size={15} />
@@ -774,6 +866,15 @@ function App () {
               )}{' '}
               Refresh
             </button>
+            {getAppKey() && (
+              <button
+                className='button button-quiet button-small logout-button'
+                onClick={signOut}
+                title='Clear the application key from this browser tab'
+              >
+                <LogOut size={15} /> Log out
+              </button>
+            )}
             <button
               className='icon-button top-key'
               onClick={() => setKeyOpen(!keyOpen)}
@@ -791,8 +892,10 @@ function App () {
               <div>
                 <strong>Application access key</strong>
                 <p>
-                  Only needed when APP_API_KEY is configured on the server. Kept
-                  in this browser tab's session storage.
+                  {authRequired === true
+                    ? 'The server requires APP_API_KEY to access workspace data. The key is kept in this browser tab\'s session storage.'
+                    : 'Only needed when APP_API_KEY is configured on the server. The key is kept in this browser tab\'s session storage.'} Logging out clears this tab's copy;
+                  it does not revoke or rotate the server-side key.
                 </p>
               </div>
             </div>
@@ -863,7 +966,14 @@ function App () {
             (tab === 'workflow' ? 'page-content-workflow' : '')
           }
         >
-          {loading ? (
+          {authRequired === true && !getAppKey() ? (
+            <Empty
+              icon={<LockKeyhole size={24} />}
+              title='Application key required'
+              detail='This workspace is protected. Enter the application API key configured on the server in Access settings to load agents, providers, runs, repositories, and other workspace data.'
+              action={<button className='button button-primary button-small' onClick={() => setKeyOpen(true)}>Enter application key</button>}
+            />
+          ) : loading ? (
             <div className='loading-state'>
               <LoaderCircle className='spin' size={25} />
               <span>Connecting to your AI workspace…</span>
@@ -903,7 +1013,7 @@ function App () {
                 />
               )}
               {tab === 'products' && (
-                <ProductsPage products={products} onRefresh={async () => { await load(true) }} />
+                <ProductsPage products={products} agents={agents} onRefresh={async () => { await load(true) }} />
               )}
               {tab === 'assets' && (
                 <AssetsPage assets={assets} onRefresh={async () => { await load(true) }} />
@@ -929,7 +1039,7 @@ function App () {
                   }}
                 />
               )}
-              {tab === 'runs' && <RunsPage runs={runs} />}
+              {tab === 'runs' && <RunsPage runs={runs} agents={agents} onDeleteAgentHistory={clearAgentHistory} onDeleteAllHistory={clearAllAgentHistory} />}
             </>
           )}
         </div>
@@ -3375,30 +3485,109 @@ function AssetsPage ({
   )
 }
 
+type WorkspaceResourceKind = 'code' | 'documents' | 'data' | 'media' | 'configuration' | 'other'
+type WorkspaceResourceFilter = 'all' | WorkspaceResourceKind
+
+const RESOURCE_KIND_LABELS: Record<WorkspaceResourceKind, string> = {
+  code: 'Code',
+  documents: 'Documents',
+  data: 'Data',
+  media: 'Media',
+  configuration: 'Configuration',
+  other: 'Other'
+}
+
+const RESOURCE_FILTERS: Array<{ id: WorkspaceResourceFilter; label: string }> = [
+  { id: 'all', label: 'All resources' },
+  { id: 'code', label: 'Code' },
+  { id: 'documents', label: 'Documents' },
+  { id: 'data', label: 'Data' },
+  { id: 'media', label: 'Media' },
+  { id: 'configuration', label: 'Config' },
+  { id: 'other', label: 'Other' }
+]
+
+function classifyWorkspaceResource(path: string): WorkspaceResourceKind {
+  const fileName = path.split('/').pop()?.toLowerCase() ?? ''
+  const extension = fileName.includes('.') ? fileName.slice(fileName.lastIndexOf('.')) : ''
+  if (
+    ['.env', '.env.example', '.gitignore', '.dockerignore', 'dockerfile', 'makefile',
+      'package.json', 'package-lock.json', 'pnpm-lock.yaml', 'yarn.lock'].includes(fileName) ||
+    ['.yaml', '.yml', '.toml', '.ini', '.cfg', '.conf', '.properties', '.lock'].includes(extension)
+  ) return 'configuration'
+  if ([
+    '.c', '.cc', '.cpp', '.cs', '.go', '.h', '.hpp', '.java', '.js', '.jsx',
+    '.mjs', '.cjs', '.php', '.ps1', '.py', '.rb', '.rs', '.sh', '.sql',
+    '.swift', '.ts', '.tsx', '.vue', '.svelte', '.html', '.htm', '.css',
+    '.scss', '.sass', '.less', '.ipynb'
+  ].includes(extension)) return 'code'
+  if ([
+    '.md', '.mdx', '.txt', '.pdf', '.doc', '.docx', '.odt', '.rtf', '.ppt', '.pptx'
+  ].includes(extension)) return 'documents'
+  if ([
+    '.csv', '.tsv', '.json', '.jsonl', '.ndjson', '.parquet',
+    '.db', '.sqlite', '.sqlite3', '.xls', '.xlsx', '.xml'
+  ].includes(extension)) return 'data'
+  if ([
+    '.png', '.jpg', '.jpeg', '.gif', '.webp', '.svg', '.avif',
+    '.mp4', '.mov', '.webm', '.mp3', '.wav', '.m4a', '.ogg', '.flac'
+  ].includes(extension)) return 'media'
+  return 'other'
+}
+
+function WorkspaceResourceIcon({ kind, size = 15 }: { kind: WorkspaceResourceKind; size?: number }) {
+  if (kind === 'code') return <FileCode size={size} />
+  if (kind === 'documents') return <FileText size={size} />
+  if (kind === 'data') return <Database size={size} />
+  if (kind === 'media') return <ImageIcon size={size} />
+  if (kind === 'configuration') return <Settings2 size={size} />
+  return <Package size={size} />
+}
+
 function ProductsPage ({
   products,
+  agents,
   onRefresh
 }: {
   products: WorkspaceProductSummary[]
+  agents: Agent[]
   onRefresh: () => Promise<void>
 }) {
   const [selectedProduct, setSelectedProduct] = useState<WorkspaceProductDetail | null>(null)
+  const [selectedFilePath, setSelectedFilePath] = useState('')
   const [loadingProduct, setLoadingProduct] = useState('')
   const [downloadingProduct, setDownloadingProduct] = useState('')
   const [savingGitPolicy, setSavingGitPolicy] = useState('')
+  const [resourceTypeFilters, setResourceTypeFilters] = useState<Record<string, WorkspaceResourceFilter>>({})
+  const [resourceQueries, setResourceQueries] = useState<Record<string, string>>({})
   const [error, setError] = useState('')
+
   const productWarehouses = useMemo(() => {
     const grouped = new Map<string, {
       id: string
       name: string
+      role: string
       products: WorkspaceProductSummary[]
     }>()
+    for (const agent of agents) {
+      grouped.set(agent.id, {
+        id: agent.id,
+        name: agent.name || 'Unnamed agent',
+        role: agent.role || 'Agent',
+        products: []
+      })
+    }
     for (const product of products) {
       const id = product.created_by_agent_id || 'unassigned:' + product.created_by_agent_name
       const name = product.created_by_agent_id
         ? product.created_by_agent_name || 'Unnamed agent'
-        : 'Unassigned / legacy products'
-      const warehouse = grouped.get(id) ?? { id, name, products: [] }
+        : 'Legacy / unassigned resources'
+      const warehouse = grouped.get(id) ?? {
+        id,
+        name,
+        role: 'Legacy workspace',
+        products: []
+      }
       warehouse.products.push(product)
       grouped.set(id, warehouse)
     }
@@ -3407,19 +3596,22 @@ function ProductsPage ({
       if (right.id.startsWith('unassigned:')) return -1
       return left.name.localeCompare(right.name)
     })
-  }, [products])
+  }, [products, agents])
+
+  const totalResources = products.reduce((total, product) => total + product.file_paths.length, 0)
   const previewDocument = useMemo(
     () => selectedProduct ? buildSandboxedProductPreview(selectedProduct) : '',
     [selectedProduct]
   )
 
-  const openProduct = async (product: WorkspaceProductSummary) => {
+  const openProduct = async (product: WorkspaceProductSummary, filePath = '') => {
     setLoadingProduct(product.id)
     setError('')
     try {
       setSelectedProduct(await api.product(product.id))
+      setSelectedFilePath(filePath)
     } catch (issue) {
-      setError(issue instanceof Error ? issue.message : 'Could not open this product.')
+      setError(issue instanceof Error ? issue.message : 'Could not open this resource.')
     } finally {
       setLoadingProduct('')
     }
@@ -3472,7 +3664,7 @@ function ProductsPage ({
       anchor.remove()
       window.setTimeout(() => URL.revokeObjectURL(url), 1500)
     } catch (issue) {
-      setError(issue instanceof Error ? issue.message : 'Could not download this product.')
+      setError(issue instanceof Error ? issue.message : 'Could not download this repository archive.')
     } finally {
       setDownloadingProduct('')
     }
@@ -3481,106 +3673,223 @@ function ProductsPage ({
   return (
     <>
       <PageTitle
-        eyebrow='AGENT-CREATED WORK'
-        title='Products'
-        description='Source bundles created and revised by agents from existing queries. Agents can save websites, apps, scripts and documentation here without requiring a Git provider.'
+        eyebrow='PRIVATE AGENT WORKSPACES'
+        title='Repositories'
+        description='Each agent has its own repository space. Browse its files as typed resources, filter by kind, open source, and manage linked GitHub publishing without mixing another agent’s work.'
         action={
           <button type='button' className='button button-secondary' onClick={() => void onRefresh()}>
-            <RefreshCw size={14} /> Refresh products
+            <RefreshCw size={14} /> Refresh repositories
           </button>
         }
       />
-      <section className='panel products-summary'>
-        <div className='products-summary-stat'><strong>{products.length}</strong><span>saved products</span></div>
-        <div className='products-summary-stat'><strong>{products.reduce((total, product) => total + product.file_count, 0)}</strong><span>project files</span></div>
-        <div className='products-summary-stat'><strong>{productWarehouses.filter(warehouse => !warehouse.id.startsWith('unassigned:')).length}</strong><span>agent warehouses</span></div>
+      <section className='panel products-summary repository-summary'>
+        <div className='products-summary-stat'><strong>{agents.length}</strong><span>agent repositories</span></div>
+        <div className='products-summary-stat'><strong>{totalResources}</strong><span>typed resources</span></div>
+        <div className='products-summary-stat'><strong>{products.length}</strong><span>source projects</span></div>
       </section>
+      <div className='repository-type-note'>
+        <Settings2 size={14} />
+        Resource kinds are inferred from file extensions and names. Your saved files, Git history and agent ownership are unchanged.
+      </div>
       {error && <div className='inline-error'>{error}</div>}
-      {productWarehouses.length ? productWarehouses.map(warehouse => (
-        <section className='product-warehouse' key={warehouse.id}>
-          <div className='product-warehouse-heading'>
-            <div>
-              <div className='eyebrow'>PRIVATE AGENT WAREHOUSE</div>
-              <h2>{warehouse.name}</h2>
-              <p>Products created by this agent are stored separately from every other agent.</p>
-            </div>
-            <div className='product-warehouse-count'>
-              <strong>{warehouse.products.length}</strong>
-              <span>{warehouse.products.length === 1 ? 'product' : 'products'}</span>
-            </div>
-          </div>
-          <section className='products-grid'>
-            {warehouse.products.map(product => (
-              <article className='panel product-card' key={product.id}>
-                <div className='product-card-heading'>
-                  <div className='product-card-icon'><Package size={18} /></div>
-                  <div><strong>{product.name}</strong><small>{product.created_by_agent_name} · {product.file_count} files</small></div>
+      {productWarehouses.length ? productWarehouses.map(warehouse => {
+        const resources = warehouse.products.flatMap(product =>
+          product.file_paths.map(path => ({ path, product, kind: classifyWorkspaceResource(path) }))
+        )
+        const counts = resources.reduce<Record<WorkspaceResourceKind, number>>((result, resource) => {
+          result[resource.kind] += 1
+          return result
+        }, { code: 0, documents: 0, data: 0, media: 0, configuration: 0, other: 0 })
+        const selectedFilter = resourceTypeFilters[warehouse.id] ?? 'all'
+        const search = resourceQueries[warehouse.id] ?? ''
+        const filteredResources = resources.filter(resource => {
+          const matchesType = selectedFilter === 'all' || resource.kind === selectedFilter
+          const query = search.trim().toLowerCase()
+          const matchesSearch = !query ||
+            resource.path.toLowerCase().includes(query) ||
+            resource.product.name.toLowerCase().includes(query)
+          return matchesType && matchesSearch
+        })
+        const isLegacy = warehouse.id.startsWith('unassigned:')
+        return (
+          <section className='product-warehouse repository-workspace' key={warehouse.id}>
+            <div className='product-warehouse-heading repository-heading'>
+              <div className='repository-agent-identity'>
+                <div className='repository-agent-mark'><FolderGit2 size={19} /></div>
+                <div>
+                  <div className='eyebrow'>{isLegacy ? 'LEGACY WORKSPACE' : 'PRIVATE AGENT REPOSITORY'}</div>
+                  <h2>{warehouse.name}</h2>
+                  <p>{warehouse.role} · Files and source projects are scoped to this workspace.</p>
                 </div>
-                <p>{product.description || 'Agent-created product source bundle.'}</p>
-                <div className='product-file-list'>
-                  {product.file_paths.slice(0, 5).map(path => <span key={path}><FileCode size={12} /> {path}</span>)}
-                  {product.file_count > 5 && <small>and {product.file_count - 5} more files</small>}
+              </div>
+              <div className='repository-head-stats'>
+                <div><strong>{resources.length}</strong><span>resources</span></div>
+                <div><strong>{warehouse.products.length}</strong><span>projects</span></div>
+              </div>
+            </div>
+
+            <section className='repository-resource-panel'>
+              <div className='repository-section-heading'>
+                <div>
+                  <div className='eyebrow'>RESOURCE EXPLORER</div>
+                  <h3>Typed resources</h3>
+                  <p>{resources.length ? 'Files are grouped by their detected purpose. Select a type or search within this agent repository.' : 'This repository is ready for its first resource.'}</p>
                 </div>
-                {product.git_remote_repository && (
-                  <div className='product-git-automation'>
-                    <div className='product-git-remote'>
-                      <GitBranch size={13} />
-                      <span>{product.git_remote_repository} · {product.git_remote_branch || 'untracked branch'}</span>
+                <div className='repository-resource-total'>{resources.length} files</div>
+              </div>
+              <div className='repository-resource-toolbar'>
+                <div className='repository-type-filters' role='group' aria-label={'Filter ' + warehouse.name + ' resources by type'}>
+                  {RESOURCE_FILTERS.map(filter => {
+                    const count = filter.id === 'all' ? resources.length : counts[filter.id]
+                    return (
+                      <button
+                        key={filter.id}
+                        type='button'
+                        className={'repository-type-filter' + (selectedFilter === filter.id ? ' active' : '')}
+                        aria-pressed={selectedFilter === filter.id}
+                        disabled={filter.id !== 'all' && count === 0}
+                        onClick={() => setResourceTypeFilters(current => ({ ...current, [warehouse.id]: filter.id }))}
+                      >
+                        {filter.label}<span>{count}</span>
+                      </button>
+                    )
+                  })}
+                </div>
+                <label className='repository-search'>
+                  <Search size={14} />
+                  <input
+                    type='search'
+                    aria-label={'Search ' + warehouse.name + ' resources'}
+                    placeholder='Find a file or project'
+                    value={search}
+                    onChange={event => setResourceQueries(current => ({ ...current, [warehouse.id]: event.target.value }))}
+                  />
+                </label>
+              </div>
+              {filteredResources.length ? (
+                <div className='repository-resource-list'>
+                  {filteredResources.map(resource => (
+                    <div className='repository-resource-row' key={resource.product.id + ':' + resource.path}>
+                      <div className={'repository-resource-icon kind-' + resource.kind}>
+                        <WorkspaceResourceIcon kind={resource.kind} />
+                      </div>
+                      <div className='repository-resource-copy'>
+                        <strong title={resource.path}>{resource.path}</strong>
+                        <small>{resource.product.name} · {resource.product.created_by_agent_name}</small>
+                      </div>
+                      <span className={'repository-kind-badge kind-' + resource.kind}>
+                        {RESOURCE_KIND_LABELS[resource.kind]}
+                      </span>
+                      <button
+                        type='button'
+                        className='button button-secondary button-small repository-open-resource'
+                        disabled={loadingProduct === resource.product.id}
+                        onClick={() => void openProduct(resource.product, resource.path)}
+                      >
+                        {loadingProduct === resource.product.id ? <LoaderCircle size={13} className='spin' /> : <ChevronRight size={13} />}
+                        Open
+                      </button>
                     </div>
-                    <label>
-                      <input
-                        type='checkbox'
-                        checked={product.git_auto_push_enabled}
-                        disabled={savingGitPolicy === product.id}
-                        onChange={event => void updateGitAutomation(product, {
-                          git_auto_push_enabled: event.target.checked,
-                          git_auto_draft_pr_enabled: event.target.checked && product.git_auto_draft_pr_enabled
-                        })}
-                      />
-                      <span>Automatically publish feature branches</span>
-                    </label>
-                    <label className={!product.git_auto_push_enabled ? 'product-git-disabled' : ''}>
-                      <input
-                        type='checkbox'
-                        checked={product.git_auto_draft_pr_enabled}
-                        disabled={!product.git_auto_push_enabled || savingGitPolicy === product.id}
-                        onChange={event => void updateGitAutomation(product, {
-                          git_auto_push_enabled: product.git_auto_push_enabled,
-                          git_auto_draft_pr_enabled: event.target.checked
-                        })}
-                      />
-                      <span>Open draft PRs after publishing</span>
-                    </label>
-                    <small>
-                      Scope: this linked repository and ai-ecosystem/* branches only. Default-branch writes, force-pushes, reviews, merges and releases remain separately authorised.
-                    </small>
-                    {savingGitPolicy === product.id && <small>Saving permissions…</small>}
-                  </div>
-                )}
-                <div className='product-card-meta'>
-                  <span>Updated {new Date(product.updated_at).toLocaleString()}</span>
-                  <span>{product.run_id ? 'Linked to workflow run' : 'Workspace product'}</span>
+                  ))}
                 </div>
-                <div className='product-card-actions'>
-                  <button type='button' className='button button-secondary button-small' disabled={loadingProduct === product.id} onClick={() => void openProduct(product)}>
-                    {loadingProduct === product.id ? <LoaderCircle size={14} className='spin' /> : <FileCode size={14} />} View source
-                  </button>
-                  <button type='button' className='button button-primary button-small' disabled={downloadingProduct === product.id} onClick={() => void download(product)}>
-                    {downloadingProduct === product.id ? <LoaderCircle size={14} className='spin' /> : <Download size={14} />} Download ZIP
-                  </button>
+              ) : (
+                <div className='repository-no-resources'>
+                  <Package size={18} />
+                  <strong>{resources.length ? 'No matching resources' : 'No resources yet'}</strong>
+                  <span>{resources.length ? 'Try another type or a shorter search.' : 'When this agent creates a product, its files will appear here with a detected resource type.'}</span>
                 </div>
-              </article>
-            ))}
+              )}
+            </section>
+
+            <details className='repository-projects'>
+              <summary>
+                <span><Package size={15} /> Source projects and Git settings</span>
+                <span className='repository-project-count'>{warehouse.products.length} projects</span>
+              </summary>
+              {warehouse.products.length ? (
+                <section className='products-grid'>
+                  {warehouse.products.map(product => (
+                    <article className='panel product-card' key={product.id}>
+                      <div className='product-card-heading'>
+                        <div className='product-card-icon'><Package size={18} /></div>
+                        <div><strong>{product.name}</strong><small>{product.file_count} files · {product.created_by_agent_name}</small></div>
+                      </div>
+                      <p>{product.description || 'Agent-created source project.'}</p>
+                      <div className='product-file-list'>
+                        {product.file_paths.slice(0, 4).map(path => (
+                          <span key={path}><WorkspaceResourceIcon kind={classifyWorkspaceResource(path)} /> {path}</span>
+                        ))}
+                        {product.file_count > 4 && <small>and {product.file_count - 4} more files</small>}
+                      </div>
+                      {product.git_remote_repository && (
+                        <div className='product-git-automation'>
+                          <div className='product-git-remote'>
+                            <GitBranch size={13} />
+                            <span>{product.git_remote_repository} · {product.git_remote_branch || 'untracked branch'}</span>
+                          </div>
+                          <label>
+                            <input
+                              type='checkbox'
+                              checked={product.git_auto_push_enabled}
+                              disabled={savingGitPolicy === product.id}
+                              onChange={event => void updateGitAutomation(product, {
+                                git_auto_push_enabled: event.target.checked,
+                                git_auto_draft_pr_enabled: event.target.checked && product.git_auto_draft_pr_enabled
+                              })}
+                            />
+                            <span>Automatically publish feature branches</span>
+                          </label>
+                          <label className={!product.git_auto_push_enabled ? 'product-git-disabled' : ''}>
+                            <input
+                              type='checkbox'
+                              checked={product.git_auto_draft_pr_enabled}
+                              disabled={!product.git_auto_push_enabled || savingGitPolicy === product.id}
+                              onChange={event => void updateGitAutomation(product, {
+                                git_auto_push_enabled: product.git_auto_push_enabled,
+                                git_auto_draft_pr_enabled: event.target.checked
+                              })}
+                            />
+                            <span>Open draft PRs after publishing</span>
+                          </label>
+                          <small>Scope: this linked repository and ai-ecosystem/* branches only. Default-branch writes, force-pushes, reviews, merges and releases remain separately authorised.</small>
+                          {savingGitPolicy === product.id && <small>Saving permissions…</small>}
+                        </div>
+                      )}
+                      <div className='product-card-meta'>
+                        <span>Updated {new Date(product.updated_at).toLocaleString()}</span>
+                        <span>{product.run_id ? 'Linked to workflow run' : 'Workspace project'}</span>
+                      </div>
+                      <div className='product-card-actions'>
+                        <button type='button' className='button button-secondary button-small' disabled={loadingProduct === product.id} onClick={() => void openProduct(product)}>
+                          {loadingProduct === product.id ? <LoaderCircle size={14} className='spin' /> : <FileCode size={14} />} View source
+                        </button>
+                        <button type='button' className='button button-primary button-small' disabled={downloadingProduct === product.id} onClick={() => void download(product)}>
+                          {downloadingProduct === product.id ? <LoaderCircle size={14} className='spin' /> : <Download size={14} />} Download ZIP
+                        </button>
+                      </div>
+                    </article>
+                  ))}
+                </section>
+              ) : (
+                <div className='repository-project-empty'>No source projects have been saved for this agent yet.</div>
+              )}
+            </details>
           </section>
-        </section>
-      )) : (
-        <Empty icon={<Package size={23} />} title='No agent-created products yet' detail='When an existing query asks an agent to build or revise a website, app, script or other product, the agent can save the source files here and continue the work in later queries.' />
+        )
+      }) : (
+        <Empty icon={<FolderGit2 size={23} />} title='No agent repositories yet' detail='Create an agent in Agent workflow. Its repository space will appear here automatically and will remain separate from every other agent.' />
       )}
+
       {selectedProduct && (
         <section className='panel product-source-panel'>
           <div className='panel-heading'>
-            <div><div className='eyebrow'>PRODUCT SOURCE</div><h2>{selectedProduct.name}</h2><p>{selectedProduct.description}</p></div>
-            <button type='button' className='icon-button' aria-label='Close product source' onClick={() => setSelectedProduct(null)}><X size={16} /></button>
+            <div>
+              <div className='eyebrow'>REPOSITORY SOURCE</div>
+              <h2>{selectedProduct.name}</h2>
+              <p>{selectedProduct.description}</p>
+              {selectedFilePath && <span className='repository-selected-path'>Focused resource: {selectedFilePath}</span>}
+            </div>
+            <button type='button' className='icon-button' aria-label='Close repository source' onClick={() => { setSelectedProduct(null); setSelectedFilePath('') }}><X size={16} /></button>
           </div>
           {previewDocument && (
             <div className='product-preview'>
@@ -3588,35 +3897,82 @@ function ProductsPage ({
                 <strong>Sandboxed website preview</strong>
                 <span>Local HTML, CSS and JavaScript only · external network blocked</span>
               </div>
-              <iframe
-                title={selectedProduct.name + ' preview'}
-                sandbox='allow-scripts'
-                referrerPolicy='no-referrer'
-                srcDoc={previewDocument}
-              />
+              <iframe title={selectedProduct.name + ' preview'} sandbox='allow-scripts' referrerPolicy='no-referrer' srcDoc={previewDocument} />
             </div>
           )}
-          {Object.entries(selectedProduct.files).sort(([a], [b]) => a.localeCompare(b)).map(([path, content]) => (
-            <details className='product-source-file' key={path}>
-              <summary><FileCode size={13} /> {path}</summary>
-              <pre>{content.length > 20000 ? content.slice(0, 20000) + '\n...[preview truncated]' : content}</pre>
-            </details>
-          ))}
+          {Object.entries(selectedProduct.files).sort(([a], [b]) => a.localeCompare(b)).map(([path, content]) => {
+            const kind = classifyWorkspaceResource(path)
+            return (
+              <details className='product-source-file' key={path} open={selectedFilePath === path}>
+                <summary>
+                  <WorkspaceResourceIcon kind={kind} />
+                  {path}
+                  <span className={'repository-kind-badge kind-' + kind}>{RESOURCE_KIND_LABELS[kind]}</span>
+                </summary>
+                <pre>{content.length > 20000 ? content.slice(0, 20000) + '\n...[preview truncated]' : content}</pre>
+              </details>
+            )
+          })}
         </section>
       )}
     </>
   )
 }
 
-function RunsPage ({ runs }: { runs: Run[] }) {
+function runContainsAgent (run: Run, agent: Agent) {
+  return run.steps.some(
+    step => step.agent_id === agent.id ||
+      (!step.agent_id && step.agent_name === agent.name)
+  )
+}
+
+function stepBelongsToAgent (step: Run['steps'][number], agent: Agent) {
+  return step.agent_id === agent.id ||
+    (!step.agent_id && step.agent_name === agent.name)
+}
+
+function RunsPage ({
+  runs,
+  agents,
+  onDeleteAgentHistory,
+  onDeleteAllHistory
+}: {
+  runs: Run[]
+  agents: Agent[]
+  onDeleteAgentHistory: (agentId: string) => Promise<AgentRunHistoryDeleteResult>
+  onDeleteAllHistory: () => Promise<void>
+}) {
   const [selectedId, setSelectedId] = useState(runs[0]?.id ?? '')
-  const current = runs.find(run => run.id === selectedId) ?? runs[0]
+  const [selectedAgentId, setSelectedAgentId] = useState('all')
   const [toolActions, setToolActions] = useState<ToolAction[]>([])
   const [toolActionError, setToolActionError] = useState('')
+  const [deleteError, setDeleteError] = useState('')
+  const [deletingHistory, setDeletingHistory] = useState(false)
+  const selectedAgent = agents.find(agent => agent.id === selectedAgentId)
+  const filteredRuns = useMemo(
+    () => selectedAgent
+      ? runs.filter(run => runContainsAgent(run, selectedAgent))
+      : runs,
+    [agents, runs, selectedAgentId]
+  )
+  const current = filteredRuns.find(run => run.id === selectedId) ?? filteredRuns[0]
+  const visibleSteps = current
+    ? selectedAgent
+      ? current.steps.filter(step => stepBelongsToAgent(step, selectedAgent))
+      : current.steps
+    : []
+  const visibleToolActions = selectedAgent
+    ? toolActions.filter(action =>
+        action.agent_id === selectedAgent.id ||
+        (!action.agent_id && action.agent_name === selectedAgent.name)
+      )
+    : toolActions
+
   useEffect(() => {
-    if (!runs.some(run => run.id === selectedId))
-      setSelectedId(runs[0]?.id ?? '')
-  }, [runs, selectedId])
+    if (!filteredRuns.some(run => run.id === selectedId))
+      setSelectedId(filteredRuns[0]?.id ?? '')
+  }, [filteredRuns, selectedId])
+
   useEffect(() => {
     let active = true
     setToolActions([])
@@ -3635,29 +3991,130 @@ function RunsPage ({ runs }: { runs: Run[] }) {
     }
     return () => { active = false }
   }, [current?.id])
+
+  const clearAllHistory = async () => {
+    if (deletingHistory) return
+    const confirmed = window.confirm(
+      'Permanently clear run history for ALL agents?\n\n' +
+      'This removes completed runs, agent execution traces, and completed tool-action records across the workspace. ' +
+      'Active/paused runs and pending approvals are preserved so they can continue safely. ' +
+      'Generated repositories and media assets are not deleted.'
+    )
+    if (!confirmed) return
+    setDeletingHistory(true)
+    setDeleteError('')
+    try {
+      await onDeleteAllHistory()
+      setToolActions([])
+    } catch (issue) {
+      setDeleteError(
+        issue instanceof Error ? issue.message : 'Could not clear all agents’ run history.'
+      )
+    } finally {
+      setDeletingHistory(false)
+    }
+  }
+
+  const clearSelectedAgentHistory = async () => {
+    if (!selectedAgent || !filteredRuns.length || deletingHistory) return
+    const confirmed = window.confirm(
+      'Permanently clear ' + selectedAgent.name + "'s run history?\n\n" +
+      'This removes that agent’s execution traces and completed tool-action records. ' +
+      'Other agents’ entries in shared runs and generated repositories/assets are retained. ' +
+      'Active/paused workflows and pending approvals are kept intact.'
+    )
+    if (!confirmed) return
+    setDeletingHistory(true)
+    setDeleteError('')
+    try {
+      await onDeleteAgentHistory(selectedAgent.id)
+      setToolActions(currentActions => currentActions.filter(action =>
+        action.agent_id !== selectedAgent.id &&
+        !(action.agent_id == null && action.agent_name === selectedAgent.name)
+      ))
+    } catch (issue) {
+      setDeleteError(
+        issue instanceof Error ? issue.message : 'Could not clear this agent’s run history.'
+      )
+    } finally {
+      setDeletingHistory(false)
+    }
+  }
+
   return (
     <>
       <PageTitle
         eyebrow='EXECUTION LOG'
         title='Run history'
-        description='Inspect task results, sign-in pauses, agent contributions, model choices, and execution timings.'
+        description='Inspect task results and categorize execution traces by the agent that produced them.'
       />
-      {!runs.length ? (
+      <div className='run-history-toolbar'>
+        <label className='run-history-filter'>
+          <span>HISTORY CATEGORY</span>
+          <select
+            value={selectedAgentId}
+            onChange={event => {
+              setSelectedAgentId(event.target.value)
+              setDeleteError('')
+            }}
+            aria-label='Filter run history by agent'
+          >
+            <option value='all'>All agents · {runs.length}</option>
+            {agents.map(agent => (
+              <option value={agent.id} key={agent.id}>
+                {agent.name} · {runs.filter(run => runContainsAgent(run, agent)).length}
+              </option>
+            ))}
+          </select>
+        </label>
+        {selectedAgent ? (
+          <button
+            className='run-history-delete'
+            onClick={() => void clearSelectedAgentHistory()}
+            disabled={!filteredRuns.length || deletingHistory}
+          >
+            {deletingHistory
+              ? <LoaderCircle className='spin' size={14} />
+              : <Trash2 size={14} />}
+            {deletingHistory ? 'Clearing history…' : "Clear " + selectedAgent.name + ' history'}
+          </button>
+        ) : (
+          <div className='run-history-all-actions'>
+            <span className='run-history-help'>
+              Showing history across all agents.
+            </span>
+            <button
+              className='run-history-delete'
+              onClick={() => void clearAllHistory()}
+              disabled={!runs.length || deletingHistory}
+            >
+              {deletingHistory
+                ? <LoaderCircle className='spin' size={14} />
+                : <Trash2 size={14} />}
+              {deletingHistory ? 'Clearing all history…' : 'Clear all agents’ history'}
+            </button>
+          </div>
+        )}
+      </div>
+      {deleteError && <div className='inline-error'>{deleteError}</div>}
+      {!filteredRuns.length ? (
         <Empty
           icon={<Activity size={24} />}
-          title='No execution history'
-          detail='When you launch a task, its result and per-agent trace will be saved here.'
+          title={selectedAgent ? 'No run history for ' + selectedAgent.name : 'No execution history'}
+          detail={selectedAgent
+            ? 'This agent has no saved execution traces to display.'
+            : 'When you launch a task, its result and per-agent trace will be saved here.'}
         />
       ) : (
         <div className='runs-layout'>
           <section className='panel run-list-panel'>
             <div className='panel-heading'>
               <div>
-                <div className='eyebrow'>RECENT EXECUTIONS</div>
-                <h2>{runs.length} runs</h2>
+                <div className='eyebrow'>{selectedAgent ? 'AGENT EXECUTIONS' : 'RECENT EXECUTIONS'}</div>
+                <h2>{filteredRuns.length} runs{selectedAgent ? ' · ' + selectedAgent.name : ''}</h2>
               </div>
             </div>
-            {runs.map(run => (
+            {filteredRuns.map(run => (
               <button
                 className={
                   'run-list-item ' +
@@ -3687,7 +4144,7 @@ function RunsPage ({ runs }: { runs: Run[] }) {
             <section className='panel run-detail'>
               <div className='panel-heading'>
                 <div>
-                  <div className='eyebrow'>RUN DETAIL</div>
+                  <div className='eyebrow'>{selectedAgent ? 'AGENT RUN DETAIL' : 'RUN DETAIL'}</div>
                   <h2>Execution trace</h2>
                 </div>
                 <Status good={current.status === 'completed'}>
@@ -3706,15 +4163,17 @@ function RunsPage ({ runs }: { runs: Run[] }) {
                     : current.strategy}
                 </span>
                 <span>
-                  <Bot size={14} /> {current.steps.length} agent steps
+                  <Bot size={14} /> {visibleSteps.length} agent steps
                 </span>
                 <span>
                   <Activity size={14} />{' '}
                   {new Date(current.created_at).toLocaleString()}
                 </span>
               </div>
-              <div className='trace-heading'>AGENT CONTRIBUTIONS</div>
-              {current.steps.map((step, index) => (
+              <div className='trace-heading'>
+                {selectedAgent ? selectedAgent.name.toUpperCase() + ' CONTRIBUTIONS' : 'AGENT CONTRIBUTIONS'}
+              </div>
+              {visibleSteps.map((step, index) => (
                 <div className='trace-item' key={step.id}>
                   <div className='trace-step-no'>
                     {String(index + 1).padStart(2, '0')}
@@ -3746,11 +4205,11 @@ function RunsPage ({ runs }: { runs: Run[] }) {
                 </div>
               ))}
               {toolActionError && <div className='inline-error'>{toolActionError}</div>}
-              {toolActions.length > 0 && (
+              {visibleToolActions.length > 0 && (
                 <>
-                  <div className='trace-heading'>EXTERNAL TOOL ACTIONS ({toolActions.length})</div>
+                  <div className='trace-heading'>EXTERNAL TOOL ACTIONS ({visibleToolActions.length})</div>
                   <div className='run-tool-actions'>
-                    {toolActions.map(action => (
+                    {visibleToolActions.map(action => (
                       <details className='run-tool-action' key={action.id}>
                         <summary>
                           <strong>{action.integration_name} · {action.operation_id}</strong>
