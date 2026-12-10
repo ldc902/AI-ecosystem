@@ -2240,7 +2240,7 @@ def test_agent_can_inspect_named_public_github_repository_without_saved_credenti
             assert action.status == "executed"
             assert action.arguments["repository"] == "acme/widget"
             assert action.arguments["product_id"] is None
-            assert action.path == "/repos/acme/widget"
+            assert action.path == "/repos/acme/widget/git/inspect_repository"
 
         await engine.dispose()
 
@@ -2805,7 +2805,7 @@ def test_paused_github_run_resumes_the_same_step_without_replaying_completed_age
         assert resumed is not None
         assert resumed.id == original_run_id
         assert resumed.status == "completed"
-        assert "created successfully" in resumed.result.lower()
+        assert "completed after reconnecting github" in resumed.result.lower()
         assert len(resumed.steps) == 2
         assert [step.agent_id for step in resumed.steps] == ["question-1", "agent-1"]
         assert [call["agent_id"] for call in llm.calls].count("question-1") == 2
