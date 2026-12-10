@@ -16,7 +16,8 @@ from app.config import settings
 from app.llm import LLMService, ProviderRuntime
 from app.models import (
     Agent, AgentExecution, AgentIntegrationAccess, AgentToolAction,
-    IntegrationConnection, Provider, RunRecord, ServiceNotification, WorkspaceAsset, WorkspaceProduct,
+    IntegrationConnection, Provider, RunRecord, ServiceNotification,
+    WorkspaceAgentConfiguration, WorkspaceAsset, WorkspaceProduct,
 )
 from app.schemas import RunCreate
 from app.security import decrypt_secret
@@ -516,6 +517,16 @@ class AgentOrchestrator:
             raise ValueError("One or more workflow agents do not exist or are disabled.")
 
         selected_agents = [by_id[agent_id] for agent_id in request.agent_ids]
+        workspace_agent_configuration = await session.get(
+            WorkspaceAgentConfiguration, "workspace"
+        )
+        common_agent_configuration = str(
+            getattr(workspace_agent_configuration, "common_context", "") or ""
+        ).strip()
+        for selected_agent in selected_agents:
+            # Runtime-only context: the shared workspace setting is not copied
+            # into individual agent records or their editable config.agent.
+            selected_agent.common_agent_configuration = common_agent_configuration
 
         # Explicit edges are the diagram. Older clients that omit connections
         # retain their previous ordered-chain behavior.
@@ -861,6 +872,13 @@ class AgentOrchestrator:
                             # Compatibility fallback for simple LLM adapters: one context-scoped search.
                             if search_index == 0:
                                 query_parts = [actual_prompt[:1000]]
+                                common_context = str(
+                                    getattr(agent, "common_agent_configuration", "") or ""
+                                ).strip()
+                                if common_context:
+                                    query_parts.append(
+                                        f"Common agent configuration: {common_context}"[:350]
+                                    )
                                 default_context = str(
                                     ((agent.config or {}).get("agent") or "")
                                 ).strip()
@@ -901,6 +919,13 @@ class AgentOrchestrator:
                             except Exception:
                                 if not web_queries:
                                     query_parts = [actual_prompt[:1000]]
+                                    common_context = str(
+                                        getattr(agent, "common_agent_configuration", "") or ""
+                                    ).strip()
+                                    if common_context:
+                                        query_parts.append(
+                                            f"Common agent configuration: {common_context}"[:350]
+                                        )
                                     default_context = str(
                                         ((agent.config or {}).get("agent") or "")
                                     ).strip()
