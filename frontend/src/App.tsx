@@ -3639,7 +3639,17 @@ function ProductsPage ({
   const [resourceTypeFilter, setResourceTypeFilter] = useState<WorkspaceResourceFilter>('all')
   const [resourceSearch, setResourceSearch] = useState('')
   const [selectedWarehouseId, setSelectedWarehouseId] = useState('all')
+  const [expandedWarehouseIds, setExpandedWarehouseIds] = useState<Set<string>>(() => new Set())
   const [error, setError] = useState('')
+
+  const toggleWarehouse = (warehouseId: string) => {
+    setExpandedWarehouseIds(current => {
+      const next = new Set(current)
+      if (next.has(warehouseId)) next.delete(warehouseId)
+      else next.add(warehouseId)
+      return next
+    })
+  }
 
   const productWarehouses = useMemo(() => {
     const grouped = new Map<string, {
@@ -3861,7 +3871,7 @@ function ProductsPage ({
         </div>
       </section>
       {error && <div className='inline-error'>{error}</div>}
-      {visibleWarehouses.length ? visibleWarehouses.map(warehouse => {
+      {visibleWarehouses.length ? visibleWarehouses.map((warehouse, warehouseIndex) => {
         const resources = warehouse.products.flatMap(product =>
           product.file_paths.map(path => ({ path, product, kind: classifyWorkspaceResource(path) }))
         ).sort((left, right) => left.path.localeCompare(right.path))
@@ -3873,9 +3883,11 @@ function ProductsPage ({
           resourceMatches(warehouse.name, resource.product, resource.path)
         )
         const isLegacy = warehouse.id.startsWith('unassigned:')
+        const isExpanded = expandedWarehouseIds.has(warehouse.id)
+        const repositoryContentId = 'repository-resources-' + warehouseIndex
         return (
           <section className='product-warehouse repository-workspace' key={warehouse.id}>
-            <div className='product-warehouse-heading repository-heading'>
+            <div className={'product-warehouse-heading repository-heading' + (isExpanded ? ' repository-heading-expanded' : '')}>
               <div className='repository-agent-identity'>
                 <div className='repository-agent-mark'><FolderGit2 size={19} /></div>
                 <div>
@@ -3884,12 +3896,26 @@ function ProductsPage ({
                   <p>{warehouse.role} · Files and source projects are scoped to this workspace.</p>
                 </div>
               </div>
-              <div className='repository-head-stats'>
-                <div><strong>{resources.length}</strong><span>resources</span></div>
-                <div><strong>{warehouse.products.length}</strong><span>projects</span></div>
+              <div className='repository-heading-actions'>
+                <div className='repository-head-stats'>
+                  <div><strong>{resources.length}</strong><span>resources</span></div>
+                  <div><strong>{warehouse.products.length}</strong><span>projects</span></div>
+                </div>
+                <button
+                  type='button'
+                  className='repository-toggle'
+                  aria-expanded={isExpanded}
+                  aria-controls={repositoryContentId}
+                  aria-label={(isExpanded ? 'Collapse ' : 'Expand ') + warehouse.name + ' repository'}
+                  onClick={() => toggleWarehouse(warehouse.id)}
+                >
+                  <ChevronRight size={15} />
+                  <span>{isExpanded ? 'Collapse' : 'Expand'} repository</span>
+                </button>
               </div>
             </div>
 
+            <div id={repositoryContentId} className='repository-content' hidden={!isExpanded}>
             <div className='repository-agent-type-summary' aria-label={warehouse.name + ' resource type summary'}>
               {RESOURCE_FILTERS.map(filter => {
                 if (filter.id === 'all' || counts[filter.id] === 0) return null
@@ -4031,6 +4057,7 @@ function ProductsPage ({
                 <div className='repository-project-empty'>No source projects have been saved for this agent yet.</div>
               )}
             </details>
+            </div>
           </section>
         )
       }) : resourceWarehouses.length ? (
