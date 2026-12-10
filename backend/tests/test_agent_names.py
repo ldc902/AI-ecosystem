@@ -55,6 +55,12 @@ def test_agent_names_are_unique_when_creating_and_renaming(monkeypatch):
         async with sessions() as session:
             first = await main.create_agent(_agent_payload("Market Analyst"), session)
             assert first.name == "Market Analyst"
+            # A stale client may still submit the removed field; it is ignored
+            # and the legacy database column remains blank for new records.
+            stored_role = await session.scalar(
+                select(Agent.role).where(Agent.id == first.id)
+            )
+            assert stored_role == ""
 
             with pytest.raises(HTTPException) as duplicate_create:
                 await main.create_agent(_agent_payload(" market   analyst "), session)
