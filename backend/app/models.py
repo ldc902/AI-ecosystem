@@ -96,6 +96,16 @@ class WorkflowDiagram(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
 
 
+class WorkspaceAgentConfiguration(Base):
+    """Workspace-wide defaults shared by every agent."""
+
+    __tablename__ = "workspace_agent_configurations"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default="workspace")
+    common_context: Mapped[str] = mapped_column(Text, default="", server_default="", nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+
+
 class IntegrationConnection(Base):
     """A discovered MCP or OpenAPI service shared by the workspace."""
 
