@@ -2522,7 +2522,7 @@ function WorkflowPage ({
               />
             </div>
             <div className='span-two'>
-              <label className='field-label'>Default agent context (<code>config.agent</code>)</label>
+              <label className='field-label'>Default agent context (optional · <code>config.agent</code>)</label>
               <textarea
                 rows={4}
                 maxLength={12000}
