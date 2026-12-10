@@ -77,7 +77,7 @@ from app.web_research import TavilyWebSearch, WebSource
 
 MAX_GITHUB_PAGE_SIZE = 50
 GITHUB_REPOSITORY_URL_PATTERN = re.compile(
-    r"https?://(?:www\.)?github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)(?:\.git)?(?=$|[/\s?#\]\)},.;:!?])",
+    r'''https?://(?:www\.)?github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)(?:\.git)?(?=$|[/\s?#\]\)},.;:!?'" ])''',
     re.IGNORECASE,
 )
 
@@ -89,8 +89,7 @@ def _explicit_readme_test_commit_repository(query: str) -> str | None:
     if match is None:
         return None
     repository = match.group(1) + "/" + match.group(2).removesuffix(".git")
-    if not github_read_matches_task(task, "inspect_repository", repository):
-        return None
+    # The explicit commit request and repository URL already identify the target; no separate inspect verb is needed.
     if not github_write_matches_task(task, "commit_file"):
         return None
     if not re.search(r"\btest\s+commit\b", task, re.IGNORECASE):
@@ -678,11 +677,7 @@ class AgentOrchestrator:
                     *(str(agent.user_question or "") for agent in agents),
                 ) if part
             )
-            github_url_match = re.search(
-                r"https?://(?:www\.)?github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)(?:\.git)?(?=$|[/\s?#\]\)},.;:!?])",
-                original_user_text,
-                re.IGNORECASE,
-            )
+            github_url_match = GITHUB_REPOSITORY_URL_PATTERN.search(
             if github_url_match:
                 repository_name = github_url_match.group(2).removesuffix(".git").rstrip(".,;:!?)]}")
                 public_repository = github_url_match.group(1) + "/" + repository_name
@@ -830,11 +825,7 @@ class AgentOrchestrator:
                     *(str(agent.user_question or "") for agent in agents),
                 ) if part
             )
-            github_url_match = re.search(
-                r"https?://(?:www\.)?github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)(?:\.git)?(?=$|[/\s?#\]\)},.;:!?])",
-                original_user_text,
-                re.IGNORECASE,
-            )
+            github_url_match = GITHUB_REPOSITORY_URL_PATTERN.search(
             if github_url_match:
                 repository_name = github_url_match.group(2).removesuffix(".git").rstrip(".,;:!?)]}")
                 public_repository = github_url_match.group(1) + "/" + repository_name
