@@ -126,6 +126,22 @@ def test_git_workflow_knowledge_is_injected_for_every_agent():
         assert "A custom agent instruction." in system_message
 
 
+def test_empty_common_agent_configuration_is_optional_and_not_injected():
+    agent = Agent(
+        id="agent-without-common-context",
+        name="Independent agent",
+        model="ollama/qwen3:1.7b",
+        system_prompt="Follow the task and report evidence.",
+        config={"agent": ""},
+    )
+
+    full_prompt = _system_content(agent)
+    compact_prompt = _compact_system_content(agent)
+
+    assert "Common agent configuration (all agents)" not in full_prompt
+    assert "Common agent configuration (all agents)" not in compact_prompt
+
+
 def test_autonomous_execution_policy_is_injected_for_full_and_compact_model_contexts():
     agent = Agent(
         id="agent-autonomy-policy",
