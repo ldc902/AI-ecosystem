@@ -3226,7 +3226,7 @@ def test_agent_can_use_powerShell_on_a_saved_workspace_product(monkeypatch):
         llm = PowerShellLLM()
 
         async with sessions() as session:
-            session.add_all([agent, product])
+            session.add_all([agent, product, other_agent_product])
             await session.commit()
             run = await AgentOrchestrator(llm).execute(
                 session,
@@ -3360,6 +3360,14 @@ def test_explicit_list_workspace_products_call_bypasses_model_tool_selection():
             created_by_agent_id=agent.id,
             created_by_agent_name=agent.name,
         )
+        other_agent_product = WorkspaceProduct(
+            id="another-agent-private-product",
+            name="Another agent's private product",
+            description="This product must not be visible in the current agent's warehouse.",
+            files={"README.md": "# Private to another agent" + chr(10)},
+            created_by_agent_id="another-agent-id",
+            created_by_agent_name="Another agent",
+        )
 
         class NoModelCallLLM:
             def __init__(self):
@@ -3393,6 +3401,10 @@ def test_explicit_list_workspace_products_call_bypasses_model_tool_selection():
             assert len(result["products"]) == 1
             assert result["products"][0]["id"] == "explicit-list-product"
             assert result["products"][0]["name"] == "Local-only demo"
+            assert all(
+                item["id"] != other_agent_product.id
+                for item in result["products"]
+            )
 
             actions = list((await session.scalars(
                 select(AgentToolAction).where(
@@ -3408,6 +3420,46 @@ def test_explicit_list_workspace_products_call_bypasses_model_tool_selection():
         await engine.dispose()
 
     asyncio.run(scenario())
+
+
+def test_agent_product_ownership_guard_rejects_products_from_other_warehouses():
+    from app.orchestrator import _require_agent_product_ownership
+
+    owner = Agent(
+        id="warehouse-owner-agent",
+        name="Owner",
+        role="Workspace owner",
+        query="",
+        model="stub/test-model",
+        system_prompt="",
+    )
+    own_product = WorkspaceProduct(
+        id="warehouse-owned-product",
+        name="Own product",
+        files={"README.md": "# Own"},
+        created_by_agent_id=owner.id,
+        created_by_agent_name=owner.name,
+    )
+    foreign_product = WorkspaceProduct(
+        id="foreign-warehouse-product",
+        name="Foreign product",
+        files={"README.md": "# Private"},
+        created_by_agent_id="different-agent-id",
+        created_by_agent_name="Different agent",
+    )
+    legacy_unassigned_product = WorkspaceProduct(
+        id="legacy-unassigned-product",
+        name="Unassigned legacy product",
+        files={"README.md": "# Legacy"},
+        created_by_agent_id=None,
+        created_by_agent_name="Agent",
+    )
+
+    assert _require_agent_product_ownership(own_product, owner) is own_product
+    with pytest.raises(ValueError, match="different or unassigned agent warehouse"):
+        _require_agent_product_ownership(foreign_product, owner)
+    with pytest.raises(ValueError, match="different or unassigned agent warehouse"):
+        _require_agent_product_ownership(legacy_unassigned_product, owner)
 
 
 def test_explicit_list_workspace_products_helper_respects_negation_and_registry():
@@ -3509,6 +3561,14 @@ def test_explicit_local_only_powershell_file_task_runs_without_model_or_remote_c
             description="Unrelated test bundle B.",
             files={"README.md": "# Test B\n"},
         )
+        other_agent_same_name_product = WorkspaceProduct(
+            id="other-agent-automation-test",
+            name="automation-test",
+            description="Same name, different private warehouse.",
+            files={"README.md": "# Another agent's automation workspace\n"},
+            created_by_agent_id="another-agent-id",
+            created_by_agent_name="Another agent",
+        )
         external_providers = [
             Provider(
                 id="local-task-openai-provider",
@@ -3554,6 +3614,9 @@ def test_explicit_local_only_powershell_file_task_runs_without_model_or_remote_c
                 "script": script,
                 "timeout_seconds": timeout_seconds,
             })
+            requested_script = (
+                "hello1234.ps1" if "hello1234.ps1" in script else "hello123.ps1"
+            )
             return {
                 "action": "powershell_run",
                 "status": "passed",
@@ -3566,7 +3629,7 @@ def test_explicit_local_only_powershell_file_task_runs_without_model_or_remote_c
                 "duration_ms": 18,
                 "files": {
                     **files,
-                    "automation-test/hello123.ps1": (
+                    f"automation-test/{requested_script}": (
                         "$ErrorActionPreference = 'Stop'\n"
                         "$executionDate = Get-Date -Format 'yyyy-MM-dd HH:mm:ss zzz'\n"
                         "$dateFilePath = Join-Path -Path $PSScriptRoot -ChildPath 'execution-date.txt'\n"
@@ -3590,6 +3653,7 @@ def test_explicit_local_only_powershell_file_task_runs_without_model_or_remote_c
                 tracked_product,
                 unrelated_product_a,
                 unrelated_product_b,
+                other_agent_same_name_product,
                 *external_providers,
             ])
             await session.commit()
@@ -3666,6 +3730,49 @@ def test_explicit_local_only_powershell_file_task_runs_without_model_or_remote_c
             assert "automation-test/execution-date.txt" in run.result
             assert "Skipped research planning and web search" in run.steps[0].input_summary
             assert "directly in the sandbox" in run.steps[0].input_summary
+
+            second_query = query.replace("hello123.ps1", "hello1234.ps1")
+            agent.query = second_query
+            agent.user_question = second_query
+            await session.commit()
+            second_run = await AgentOrchestrator(
+                llm,
+                web_searcher=web_searcher,
+            ).execute(
+                session,
+                RunCreate(agent_ids=[agent.id]),
+            )
+
+            assert second_run.status == "completed"
+            assert len(powerShell_calls) == 2
+            assert powerShell_calls[1]["files"] == {
+                "README.md": (
+                    "# automation-test (2)\\n\\n"
+                    "Dedicated isolated workspace for a local PowerShell automation run.\\n"
+                )
+            }
+            assert "hello1234.ps1" in powerShell_calls[1]["script"]
+
+            second_products = list((await session.scalars(
+                select(WorkspaceProduct).where(
+                    WorkspaceProduct.created_by_agent_id == agent.id,
+                    WorkspaceProduct.name == "automation-test (2)",
+                )
+            )).all())
+            assert len(second_products) == 1
+            second_product = second_products[0]
+            assert second_product.run_id == second_run.id
+            assert "automation-test/hello1234.ps1" in second_product.files
+            assert "automation-test/hello123.ps1" in saved_product.files
+            assert "automation-test/hello1234.ps1" not in saved_product.files
+
+            unchanged_other_agent_product = await session.get(
+                WorkspaceProduct, other_agent_same_name_product.id
+            )
+            assert unchanged_other_agent_product.files == {
+                "README.md": "# Another agent's automation workspace\\n"
+            }
+            assert "Workspace product: automation-test (2)." in second_run.result
 
         await engine.dispose()
 
