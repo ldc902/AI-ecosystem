@@ -8,7 +8,7 @@ import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-from app.llm import ResearchDecision
+from app.llm import COLLABORATION_GUARDRAILS, ResearchDecision
 from app.models import (
     Agent, AgentIntegrationAccess, AgentToolAction, Base,
     IntegrationConnection, Provider, RunRecord, ServiceNotification, WorkspaceAsset, WorkspaceProduct,
@@ -2236,6 +2236,116 @@ def test_explicit_github_commit_waits_for_oauth_before_calling_model():
         await engine.dispose()
 
     asyncio.run(scenario())
+
+
+def test_agent_can_check_github_sign_in_and_request_login_without_repository(monkeypatch):
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        agent = _create_agents()[0]
+        agent.query = "If I'm not logged into GitHub, please show me the login button."
+
+        class GitHubAuthCheckLLM:
+            def __init__(self):
+                self.tools = []
+                self.calls = []
+
+            async def complete_with_tools(self, **kwargs):
+                self.tools = kwargs["tools"]
+                history = list(kwargs["tool_history"])
+                self.calls.append(history)
+                if not any(item.get("role") == "tool" for item in history):
+                    call = {
+                        "id": "check-github-connection",
+                        "name": "github_repository_operation",
+                        "arguments": json.dumps({"operation": "check_connection"}),
+                    }
+                    return {
+                        "tool_calls": [call],
+                        "assistant_message": {
+                            "role": "assistant",
+                            "content": None,
+                            "tool_calls": [{
+                                "id": call["id"],
+                                "type": "function",
+                                "function": {
+                                    "name": call["name"],
+                                    "arguments": call["arguments"],
+                                },
+                            }],
+                        },
+                    }
+                return {
+                    "tool_calls": [],
+                    "content": "The workspace is now connected to GitHub.",
+                    "assistant_message": {
+                        "role": "assistant",
+                        "content": "The workspace is now connected to GitHub.",
+                    },
+                }
+
+        monkeypatch.setattr(
+            "app.orchestrator.decrypt_secret",
+            lambda _value: "fresh-workspace-github-token",
+        )
+        llm = GitHubAuthCheckLLM()
+        orchestrator = AgentOrchestrator(llm)
+
+        async with sessions() as session:
+            session.add(agent)
+            await session.commit()
+
+            paused = await orchestrator.execute(
+                session,
+                RunCreate(agent_ids=[agent.id]),
+            )
+
+            assert paused.status == "waiting_for_connection"
+            assert llm.calls == [[]]
+            github_tool = next(
+                item for item in llm.tools
+                if item["function"]["name"] == "github_repository_operation"
+            )
+            assert "check_connection" in github_tool["function"]["parameters"]["properties"]["operation"]["enum"]
+            notice = await session.scalar(
+                select(ServiceNotification).where(ServiceNotification.run_id == paused.id)
+            )
+            assert notice is not None
+            assert notice.title == "Sign in to GitHub"
+            assert notice.login_path == "/api/v1/auth/github/start"
+            assert "no active sign-in" in notice.message.lower()
+            assert paused.execution_state["current_agent_state"]["pending_tool_calls"][0]["name"] == "github_repository_operation"
+
+            notice.status = "resolved"
+            notice.resolved_at = datetime.now(timezone.utc)
+            session.add(Provider(
+                id="github-provider-check-connection",
+                provider_type="github",
+                name="GitHub workspace connection",
+                api_base="https://api.github.com",
+                api_key_encrypted="encrypted-fresh-github-token",
+                enabled=True,
+            ))
+            await session.commit()
+            run_id = paused.id
+
+        resumed = await orchestrator.resume_waiting_run(run_id, sessions)
+        assert resumed is not None
+        assert resumed.id == run_id
+        assert resumed.status == "completed"
+        assert "connected to github" in resumed.result.lower()
+        assert len(llm.calls) == 2
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_github_login_request_policy_is_explicit_in_agent_guardrails():
+    assert 'github_repository_operation with {"operation":"check_connection"}' in COLLABORATION_GUARDRAILS
+    assert "requires no repository name" in COLLABORATION_GUARDRAILS
 
 
 def test_saved_github_connection_without_push_access_pauses_before_agent_execution(monkeypatch):
