@@ -200,14 +200,6 @@ def _explicit_workspace_product_list_call(
     }
 
 
-def _requests_exact_tool_result(query: str) -> bool:
-    return bool(re.search(
-        r"\breturn\s+(?:the\s+)?exact\s+result\b",
-        " ".join(str(query or "").split()),
-        re.IGNORECASE,
-    ))
-
-
 class ServiceAuthPause(Exception):
     """Signal that a run must pause until a required service is connected."""
 
@@ -2356,10 +2348,10 @@ class AgentOrchestrator:
                         explicit_tool_request_text,
                         available_tools,
                     )
-                    direct_tool_result_as_final = (
-                        direct_workspace_tool_call is not None
-                        and _requests_exact_tool_result(explicit_tool_request_text)
-                    )
+                    # The backend has already fulfilled the explicit exactly-once
+                    # request. Do not ask the model for another tool turn, which could
+                    # repeat the same read or add unrelated actions.
+                    direct_tool_result_as_final = direct_workspace_tool_call is not None
                     if direct_workspace_tool_call is not None:
                         pending_tool_calls = [direct_workspace_tool_call]
                         pending_tool_calls_counted = 0
