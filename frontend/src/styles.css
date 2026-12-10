@@ -1809,13 +1809,13 @@ input::placeholder, textarea::placeholder { color: #586881; }
 }
 .repository-section-heading-main {
   display: flex;
-  align-items: flex-start;
-  gap: 11px;
+  align-items: center;
+  gap: 33px;
   min-width: 0;
 }
 .repository-agent-select-all {
   flex: 0 0 auto;
-  padding-top: 2px;
+  margin-left: 11px;
 }
 .repository-section-heading h3 {
   margin: 5px 0 0;
