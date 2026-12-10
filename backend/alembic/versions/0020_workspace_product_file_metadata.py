@@ -3,7 +3,7 @@
 from alembic import op
 import sqlalchemy as sa
 
-revision = "0020_workspace_product_file_metadata"
+revision = "0020_resource_file_dates"
 down_revision = "0019_resumable_run_checkpoints"
 branch_labels = None
 depends_on = None
