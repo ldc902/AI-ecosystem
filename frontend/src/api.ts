@@ -163,6 +163,15 @@ export type AgentRunHistoryDeleteResult = {
   preserved_pending_tool_actions: number;
 };
 
+export type AgentRunHistoryDeleteAllResult = {
+  agents_included: number;
+  deleted_executions: number;
+  deleted_tool_actions: number;
+  deleted_runs: number;
+  preserved_active_runs: number;
+  preserved_pending_tool_actions: number;
+};
+
 export type Run = {
   id: string;
   prompt: string;
@@ -287,6 +296,8 @@ export const api = {
   deleteAgent: (id: string) => request<void>("/agents/" + id, { method: "DELETE" }),
   clearAgentRunHistory: (id: string) =>
     request<AgentRunHistoryDeleteResult>("/agents/" + encodeURIComponent(id) + "/run-history", { method: "DELETE" }),
+  clearAllRunHistory: () =>
+    request<AgentRunHistoryDeleteAllResult>("/run-history", { method: "DELETE" }),
   runs: () => request<Run[]>("/runs?limit=100"),
   runToolActions: (runId: string) => request<ToolAction[]>("/runs/" + runId + "/tool-actions"),
   assets: () => request<WorkspaceAssetSummary[]>("/assets?limit=200"),

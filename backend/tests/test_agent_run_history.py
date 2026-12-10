@@ -229,3 +229,87 @@ def test_clear_agent_history_returns_not_found_for_unknown_agents():
         await engine.dispose()
 
     asyncio.run(scenario())
+
+
+def test_clear_all_agent_run_history_clears_completed_runs_and_preserves_active_approvals_and_outputs():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        async with sessions() as session:
+            session.add_all([
+                _agent("agent-a", "Research agent"),
+                _agent("agent-b", "Review agent"),
+            ])
+            session.add_all([
+                _run("completed-run"),
+                _run("shared-completed-run"),
+                _run(
+                    "active-run",
+                    status="running",
+                    execution_state={
+                        "request": {"agent_ids": ["agent-a", "agent-b"]},
+                        "current_agent_id": "agent-b",
+                    },
+                ),
+                _run("pending-approval-run"),
+            ])
+            await session.flush()
+            session.add_all([
+                _execution("completed-run", "agent-a", "Research agent"),
+                _execution("shared-completed-run", "agent-a", "Research agent"),
+                _execution("shared-completed-run", "agent-b", "Review agent"),
+                _execution("active-run", "agent-b", "Review agent"),
+                _execution("pending-approval-run", "agent-a", "Research agent"),
+            ])
+            session.add_all([
+                _tool_action("completed-action", "completed-run", "agent-a", "Research agent"),
+                _tool_action("active-action", "active-run", "agent-b", "Review agent"),
+            ])
+            pending_action = _tool_action(
+                "pending-all-action",
+                "pending-approval-run",
+                "agent-a",
+                "Research agent",
+            )
+            pending_action.status = "pending_approval"
+            session.add(pending_action)
+            session.add(WorkspaceProduct(
+                id="all-history-product",
+                name="Persistent agent output",
+                description="Bulk history deletion must not delete generated work.",
+                files={"README.md": "# Still here"},
+                created_by_agent_id="agent-a",
+                created_by_agent_name="Research agent",
+                run_id="completed-run",
+            ))
+            await session.commit()
+
+            result = await main.delete_all_agent_run_history(session)
+
+            assert result.agents_included == 2
+            assert result.deleted_executions == 3
+            assert result.deleted_tool_actions == 1
+            assert result.deleted_runs == 2
+            assert result.preserved_active_runs == 1
+            assert result.preserved_pending_tool_actions == 1
+            assert set((await session.scalars(select(RunRecord.id))).all()) == {
+                "active-run",
+                "pending-approval-run",
+            }
+            remaining_steps = list((await session.scalars(select(AgentExecution))).all())
+            assert {(step.run_id, step.agent_id) for step in remaining_steps} == {
+                ("active-run", "agent-b"),
+                ("pending-approval-run", "agent-a"),
+            }
+            remaining_actions = list((await session.scalars(select(AgentToolAction))).all())
+            assert {action.id for action in remaining_actions} == {
+                "active-action",
+                "pending-all-action",
+            }
+            assert await session.get(WorkspaceProduct, "all-history-product") is not None
+
+        await engine.dispose()
+
+    asyncio.run(scenario())

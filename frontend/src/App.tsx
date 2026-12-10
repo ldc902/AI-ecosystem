@@ -666,6 +666,19 @@ function App () {
     flash('Agent deleted.')
     return true
   }
+  const clearAllAgentHistory = async () => {
+    const result = await api.clearAllRunHistory()
+    const loadError = await load(true)
+    flash(
+      'Cleared ' + result.deleted_runs + ' runs, ' +
+      result.deleted_executions + ' agent execution entries, and ' +
+      result.deleted_tool_actions + ' tool actions across ' +
+      result.agents_included + ' agents. Preserved ' +
+      result.preserved_active_runs + ' active/paused runs and ' +
+      result.preserved_pending_tool_actions + ' pending approvals.'
+    )
+    if (loadError) setError('History was cleared, but the workspace could not fully refresh: ' + loadError)
+  }
   const clearAgentHistory = async (agentId: string): Promise<AgentRunHistoryDeleteResult> => {
     const result = await api.clearAgentRunHistory(agentId)
     const loadError = await load(true)
@@ -980,7 +993,7 @@ function App () {
                   }}
                 />
               )}
-              {tab === 'runs' && <RunsPage runs={runs} agents={agents} onDeleteAgentHistory={clearAgentHistory} />}
+              {tab === 'runs' && <RunsPage runs={runs} agents={agents} onDeleteAgentHistory={clearAgentHistory} onDeleteAllHistory={clearAllAgentHistory} />}
             </>
           )}
         </div>
@@ -3875,11 +3888,13 @@ function stepBelongsToAgent (step: Run['steps'][number], agent: Agent) {
 function RunsPage ({
   runs,
   agents,
-  onDeleteAgentHistory
+  onDeleteAgentHistory,
+  onDeleteAllHistory
 }: {
   runs: Run[]
   agents: Agent[]
   onDeleteAgentHistory: (agentId: string) => Promise<AgentRunHistoryDeleteResult>
+  onDeleteAllHistory: () => Promise<void>
 }) {
   const [selectedId, setSelectedId] = useState(runs[0]?.id ?? '')
   const [selectedAgentId, setSelectedAgentId] = useState('all')
@@ -3930,6 +3945,29 @@ function RunsPage ({
     }
     return () => { active = false }
   }, [current?.id])
+
+  const clearAllHistory = async () => {
+    if (deletingHistory) return
+    const confirmed = window.confirm(
+      'Permanently clear run history for ALL agents?\n\n' +
+      'This removes completed runs, agent execution traces, and completed tool-action records across the workspace. ' +
+      'Active/paused runs and pending approvals are preserved so they can continue safely. ' +
+      'Generated repositories and media assets are not deleted.'
+    )
+    if (!confirmed) return
+    setDeletingHistory(true)
+    setDeleteError('')
+    try {
+      await onDeleteAllHistory()
+      setToolActions([])
+    } catch (issue) {
+      setDeleteError(
+        issue instanceof Error ? issue.message : 'Could not clear all agents’ run history.'
+      )
+    } finally {
+      setDeletingHistory(false)
+    }
+  }
 
   const clearSelectedAgentHistory = async () => {
     if (!selectedAgent || !filteredRuns.length || deletingHistory) return
@@ -3995,9 +4033,21 @@ function RunsPage ({
             {deletingHistory ? 'Clearing history…' : "Clear " + selectedAgent.name + ' history'}
           </button>
         ) : (
-          <span className='run-history-help'>
-            Choose an agent to inspect or clear only its history.
-          </span>
+          <div className='run-history-all-actions'>
+            <span className='run-history-help'>
+              Showing history across all agents.
+            </span>
+            <button
+              className='run-history-delete'
+              onClick={() => void clearAllHistory()}
+              disabled={!runs.length || deletingHistory}
+            >
+              {deletingHistory
+                ? <LoaderCircle className='spin' size={14} />
+                : <Trash2 size={14} />}
+              {deletingHistory ? 'Clearing all history…' : 'Clear all agents’ history'}
+            </button>
+          </div>
         )}
       </div>
       {deleteError && <div className='inline-error'>{deleteError}</div>}

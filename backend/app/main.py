@@ -29,6 +29,7 @@ from app.orchestrator import AgentOrchestrator
 from app.schemas import (
     AgentCreate,
     AgentOut,
+    AgentRunHistoryDeleteAllOut,
     AgentRunHistoryDeleteOut,
     AgentUpdate,
     AgentIntegrationAccessOut,
@@ -825,6 +826,77 @@ async def delete_agent_run_history(
         deleted_tool_actions=int(deleted_tool_actions.rowcount or 0),
         deleted_runs=len(orphaned_run_ids),
         preserved_shared_runs=len(deletable_run_ids - orphaned_run_ids),
+        preserved_active_runs=len(active_run_ids),
+        preserved_pending_tool_actions=len(pending_actions),
+    )
+
+
+@app.delete(
+    "/api/v1/run-history",
+    response_model=AgentRunHistoryDeleteAllOut,
+)
+async def delete_all_agent_run_history(
+    session: AsyncSession = Depends(get_session),
+):
+    """Clear completed run history across all agents, preserving in-flight work."""
+    agents_included = int(
+        await session.scalar(select(func.count()).select_from(Agent)) or 0
+    )
+    active_statuses = (
+        "queued",
+        "running",
+        "waiting_for_connection",
+        "waiting_for_auth",
+    )
+    active_run_ids = set(
+        (
+            await session.scalars(
+                select(RunRecord.id).where(RunRecord.status.in_(active_statuses))
+            )
+        ).all()
+    )
+    pending_actions = list(
+        (
+            await session.scalars(
+                select(AgentToolAction).where(
+                    AgentToolAction.status == "pending_approval"
+                )
+            )
+        ).all()
+    )
+    pending_run_ids = {
+        action.run_id for action in pending_actions if action.run_id is not None
+    }
+    protected_run_ids = active_run_ids | pending_run_ids
+
+    execution_delete = delete(AgentExecution)
+    action_delete = delete(AgentToolAction).where(
+        AgentToolAction.status != "pending_approval"
+    )
+    if protected_run_ids:
+        execution_delete = execution_delete.where(
+            AgentExecution.run_id.not_in(protected_run_ids)
+        )
+        action_delete = action_delete.where(
+            or_(
+                AgentToolAction.run_id.is_(None),
+                AgentToolAction.run_id.not_in(protected_run_ids),
+            )
+        )
+    deleted_executions = await session.execute(execution_delete)
+    deleted_tool_actions = await session.execute(action_delete)
+
+    run_delete = delete(RunRecord)
+    if protected_run_ids:
+        run_delete = run_delete.where(RunRecord.id.not_in(protected_run_ids))
+    deleted_runs = await session.execute(run_delete)
+
+    await session.commit()
+    return AgentRunHistoryDeleteAllOut(
+        agents_included=agents_included,
+        deleted_executions=int(deleted_executions.rowcount or 0),
+        deleted_tool_actions=int(deleted_tool_actions.rowcount or 0),
+        deleted_runs=int(deleted_runs.rowcount or 0),
         preserved_active_runs=len(active_run_ids),
         preserved_pending_tool_actions=len(pending_actions),
     )
