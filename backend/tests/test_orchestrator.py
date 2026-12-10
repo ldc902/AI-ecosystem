@@ -1205,7 +1205,8 @@ def test_agent_discovers_connects_and_uses_public_openapi_api(monkeypatch):
             access = await session.scalar(select(AgentIntegrationAccess))
             assert access is not None
             assert access.agent_id == "api-agent"
-            assert access.allow_write is True
+            assert access.allow_write is False
+            assert access.require_approval is True
             assert access.allowed_operations == ["get_current_weather"]
 
             action = await session.scalar(
