@@ -142,7 +142,6 @@ class AgentConfig(BaseModel):
 
 class AgentCreate(BaseModel):
     name: str = Field(min_length=2, max_length=120)
-    role: str = Field(default="Agent", min_length=2, max_length=120)
     description: str = Field(default="", max_length=500)
     query: str = Field(default="", max_length=20000)
     model: str = Field(min_length=3, max_length=240)
@@ -159,11 +158,6 @@ class AgentCreate(BaseModel):
     def agent_name_is_normalized(cls, value: str) -> str:
         return _clean_text(" ".join(value.split()), "Agent name", 2)
 
-    @field_validator("role")
-    @classmethod
-    def role_is_not_blank(cls, value: str) -> str:
-        return _clean_text(value, "Role", 2)
-
     @field_validator("description")
     @classmethod
     def clean_description(cls, value: str) -> str:
@@ -172,16 +166,11 @@ class AgentCreate(BaseModel):
     @model_validator(mode="before")
     @classmethod
     def provide_legacy_query_when_omitted(cls, value):
-        # Older API clients did not send a per-box query. Preserve an explicitly
-        # supplied legacy role, but do not invent a role for new agents.
+        # Older API clients did not send a per-box query. Generate a neutral
+        # task only; specialist-role data is intentionally ignored and never reused.
         if isinstance(value, dict) and not str(value.get("query") or "").strip():
-            role = " ".join(str(value.get("role") or "Agent").split())
             description = " ".join(str(value.get("description") or "").split())
-            task = (
-                f"Use your {role} role to perform the task described in the workflow context."
-                if role.casefold() != "agent"
-                else "Perform the task described in the workflow context."
-            )
+            task = "Perform the task described in the workflow context."
             if description:
                 task += f" Focus: {description}"
             value = {**value, "query": task}
@@ -210,7 +199,6 @@ class AgentCreate(BaseModel):
 
 class AgentUpdate(BaseModel):
     name: str | None = Field(default=None, min_length=2, max_length=120)
-    role: str | None = Field(default=None, min_length=2, max_length=120)
     description: str | None = Field(default=None, max_length=500)
     query: str | None = Field(default=None, min_length=2, max_length=20000)
     model: str | None = Field(default=None, min_length=3, max_length=240)
@@ -226,11 +214,6 @@ class AgentUpdate(BaseModel):
     @classmethod
     def agent_name_is_normalized(cls, value: str | None) -> str | None:
         return _clean_text(" ".join(value.split()), "Agent name", 2) if value is not None else None
-
-    @field_validator("role")
-    @classmethod
-    def role_is_not_blank(cls, value: str | None) -> str | None:
-        return _clean_text(value, "Role", 2) if value is not None else None
 
     @field_validator("description")
     @classmethod
@@ -261,7 +244,6 @@ class AgentUpdate(BaseModel):
     def reject_null_for_required_fields(self):
         for field_name in (
             "name",
-            "role",
             "description",
             "query",
             "model",
@@ -281,7 +263,6 @@ class AgentUpdate(BaseModel):
 class AgentOut(BaseModel):
     id: str
     name: str
-    role: str
     description: str
     query: str
     model: str
