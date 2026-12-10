@@ -3,9 +3,11 @@ import base64
 import json
 from types import SimpleNamespace
 
+import httpx
 import pytest
 
 from app.github_git import (
+    check_github_connection,
     supports_github_remote,
     inspect_github_repository,
     list_github_commits,
@@ -39,6 +41,50 @@ def _provider(**overrides):
     }
     values.update(overrides)
     return SimpleNamespace(**values)
+
+
+def test_check_github_connection_verifies_the_authenticated_user_with_saved_token(monkeypatch):
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        return httpx.Response(
+            200,
+            json={"login": "workspace-owner", "id": 12345},
+        )
+
+    transport = httpx.MockTransport(handler)
+    monkeypatch.setattr(
+        "app.github_git._client",
+        lambda: httpx.AsyncClient(transport=transport),
+    )
+
+    result = asyncio.run(check_github_connection("saved-github-token"))
+
+    assert result["status"] == "connected"
+    assert result["authenticated"] is True
+    assert result["login"] == "workspace-owner"
+    assert len(requests) == 1
+    assert requests[0].method == "GET"
+    assert requests[0].url.path == "/user"
+    assert requests[0].headers["Authorization"] == "Bearer saved-github-token"
+
+
+@pytest.mark.parametrize("status_code", [401, 403])
+def test_check_github_connection_rejects_expired_or_revoked_token(monkeypatch, status_code):
+    transport = httpx.MockTransport(
+        lambda _request: httpx.Response(
+            status_code,
+            json={"message": "Bad credentials" if status_code == 401 else "Forbidden"},
+        )
+    )
+    monkeypatch.setattr(
+        "app.github_git._client",
+        lambda: httpx.AsyncClient(transport=transport),
+    )
+
+    with pytest.raises(RuntimeError, match=f"HTTP {status_code}"):
+        asyncio.run(check_github_connection("revoked-github-token"))
 
 
 def test_github_remote_requires_saved_credential_and_official_api_host():
