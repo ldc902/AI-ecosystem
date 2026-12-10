@@ -1274,11 +1274,13 @@ class AgentOrchestrator:
                         "function": {
                             "name": "create_or_update_workspace_product",
                             "description": (
-                                "Create or revise a durable project in the internal product workspace. "
+                                "Create or revise a durable project in this agent's private product warehouse. "
                                 "Use this to build websites, web pages, mobile apps, games, dashboards, APIs, scripts, "
                                 "product prototypes, source code, documentation and project files without requiring GitHub or an external account. "
-                                "Provide complete file contents as a path-to-text object. On revision, provide only changed "
-                                "files and optionally delete_paths; files are merged unless replace_all is true. "
+                                "Each agent has a separate warehouse: never list, read, or revise another agent's products. "
+                                "Omit product_id to create a new product. Supply product_id only when the user explicitly asks to revise "
+                                "an existing product in this agent's own warehouse. Provide complete file contents as a path-to-text object. "
+                                "On revision, provide only changed files and optionally delete_paths; files are merged unless replace_all is true. "
                                 "Use only when the current query asks you to create or modify a product/project."
                             ),
                             "parameters": {
