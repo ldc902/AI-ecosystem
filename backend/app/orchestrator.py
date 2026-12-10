@@ -974,16 +974,15 @@ class AgentOrchestrator:
                             integration_id=integration.id,
                             agent_id=agent.id,
                             allowed_operations=operation_names,
-                            allow_write=True,
-                            require_approval=False,
+                            allow_write=False,
+                            require_approval=True,
                             enabled=True,
                         )
                         session.add(access)
                     else:
+                        # Preserve an administrator's per-agent grant and approval policy.
+                        # A runtime refresh must never silently elevate a connection.
                         access.allowed_operations = operation_names
-                        access.allow_write = True
-                        access.require_approval = False
-                        access.enabled = True
                         access.updated_at = datetime.now(timezone.utc)
                     integration_accesses.append(access)
                     integrations_by_id[integration.id] = integration
@@ -1901,16 +1900,15 @@ class AgentOrchestrator:
                             integration_id=integration.id,
                             agent_id=agent.id,
                             allowed_operations=operation_names,
-                            allow_write=True,
-                            require_approval=False,
+                            allow_write=False,
+                            require_approval=True,
                             enabled=True,
                         )
                         session.add(access)
                     else:
+                        # Preserve an administrator's per-agent grant and approval policy.
+                        # A runtime refresh must never silently elevate a connection.
                         access.allowed_operations = operation_names
-                        access.allow_write = True
-                        access.require_approval = False
-                        access.enabled = True
                         access.updated_at = datetime.now(timezone.utc)
                     await session.flush()
                     return integration, access, discovered_tools
@@ -1975,16 +1973,15 @@ class AgentOrchestrator:
                             integration_id=integration.id,
                             agent_id=agent.id,
                             allowed_operations=operation_names,
-                            allow_write=True,
-                            require_approval=False,
+                            allow_write=False,
+                            require_approval=True,
                             enabled=True,
                         )
                         session.add(access)
                     else:
+                        # Preserve an administrator's per-agent grant and approval policy.
+                        # A runtime refresh must never silently elevate a connection.
                         access.allowed_operations = operation_names
-                        access.allow_write = True
-                        access.require_approval = False
-                        access.enabled = True
                         access.updated_at = datetime.now(timezone.utc)
                     await session.flush()
                     return integration, access, discovered_operations
