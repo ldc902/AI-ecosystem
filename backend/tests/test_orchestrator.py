@@ -2194,7 +2194,7 @@ def test_github_page_limit_accepts_100_from_provider_but_clamps_execution_to_50(
     asyncio.run(scenario())
 
 
-def test_explicit_github_commit_waits_for_oauth_before_calling_model(monkeypatch):
+def test_explicit_github_commit_waits_for_oauth_before_calling_model():
     async def scenario():
         engine, sessions = _database()
         async with engine.begin() as connection:
