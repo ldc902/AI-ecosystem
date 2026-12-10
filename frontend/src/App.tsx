@@ -3608,6 +3608,10 @@ function ProductsPage ({
     product.file_paths.forEach(path => { counts[classifyWorkspaceResource(path)] += 1 })
     return counts
   }, { images: 0, videos: 0, audio: 0, documents: 0, other: 0 })
+  // Only repositories with at least one saved file resource belong in this view.
+  const resourceWarehouses = productWarehouses.filter(warehouse =>
+    warehouse.products.some(product => product.file_paths.length > 0)
+  )
   const normalizedResourceSearch = resourceSearch.trim().toLowerCase()
   const resourceMatches = (warehouseName: string, product: WorkspaceProductSummary, path: string) => {
     const matchesType = resourceTypeFilter === 'all' || classifyWorkspaceResource(path) === resourceTypeFilter
@@ -3618,7 +3622,7 @@ function ProductsPage ({
       warehouseName.toLowerCase().includes(normalizedResourceSearch)
     return matchesType && matchesSearch
   }
-  const visibleWarehouses = productWarehouses.filter(warehouse => {
+  const visibleWarehouses = resourceWarehouses.filter(warehouse => {
     if (selectedWarehouseId !== 'all') return warehouse.id === selectedWarehouseId
     if (!normalizedResourceSearch && resourceTypeFilter === 'all') return true
     return warehouse.products.some(product =>
@@ -3756,7 +3760,7 @@ function ProductsPage ({
             <span>Repository owner</span>
             <select value={selectedWarehouseId} onChange={event => setSelectedWarehouseId(event.target.value)}>
               <option value='all'>All agents</option>
-              {productWarehouses.map(warehouse => (
+              {resourceWarehouses.map(warehouse => (
                 <option value={warehouse.id} key={warehouse.id}>{warehouse.name}</option>
               ))}
             </select>
@@ -3952,7 +3956,7 @@ function ProductsPage ({
             </details>
           </section>
         )
-      }) : productWarehouses.length ? (
+      }) : resourceWarehouses.length ? (
         <Empty
           icon={<Search size={23} />}
           title='No resources match these filters'
