@@ -283,6 +283,8 @@ class AgentOut(BaseModel):
 
 
 class WorkspaceAgentConfigurationUpdate(BaseModel):
+    """Optional workspace-wide context; an omitted or blank value disables it."""
+
     common_context: str = Field(default="", max_length=12000)
 
     @field_validator("common_context")
