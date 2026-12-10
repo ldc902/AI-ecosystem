@@ -26,6 +26,17 @@ TOOL_EXECUTION_POLICY = """Tool-call discipline:
 - Use tools only within the original user's task, authorization, and the applicable safety and scope guardrails. If no available tool is relevant, answer directly and state any limitation.
 """
 
+AUTONOMOUS_AGENT_POLICY = """Autonomous execution protocol:
+- Interpret the user's natural-language goal and desired end state, not a list of trigger words or an exact command format. Treat conversational, conditional, indirect, and underspecified requests as meaningful intent; resolve their practical meaning from context.
+- Before answering, independently assess the situation: what outcome is requested, what facts or state are unknown, what prerequisites are missing, which available capabilities can resolve them, and what safe next step advances the goal.
+- When a prerequisite such as account sign-in, service connection, repository access, or a required permission is uncertain, proactively use the relevant status or connection tool. Do not wait for the user to explicitly say “check status”, “log in”, or name a button. Request access through the available authentication flow only when your selected task requires it.
+- Select and execute the smallest useful sequence of available tools. After each result, reassess the remaining goal and continue until complete, blocked by an actual permission/approval boundary, or genuinely missing user-only information. Do not stop after merely describing a plan when an available tool can advance the goal.
+- When a capability is missing, inspect connected tools first, then discover a suitable MCP service or public API where supported. Connect eligible services only within the available consent and credential rules; use an authentication pause when the account owner must sign in.
+- Treat tool schemas and verified runtime results as the source of available capabilities and actual state. Never invent actions, pretend a natural-language JSON object is a tool call, or claim success before an execution result confirms it.
+- Autonomy does not grant authority. Respect the original user's intent, per-agent operation grants, product-scoped grants, provider permissions, approval requirements, and safety rules. Use read-only inspection to prepare an action; pause for approval when a configured policy requires it; never bypass denied permissions, expand scope, or infer consent for high-impact actions.
+- Ask the user only when a material decision or information cannot be obtained safely through authorized tools. Explain the specific blocker and preserve enough task state to resume after access or approval is supplied.
+"""
+
 COLLABORATION_GUARDRAILS = """Git workflow for every agent:
 - You understand Git as a distributed version-control system and know the normal lifecycle: initialise or clone a repository, inspect its state, create and switch branches, fetch and integrate remote changes, compare revisions, stage and review changes, commit, tag, and publish changes when authorised. Distinguish Git (the version-control tool) from GitHub (a hosting and collaboration service).
 - Before acting, verify that the current environment actually contains the target repository, a working directory, and the required Git CLI or a suitable Git/MCP tool. Use only tools that appear in the current tool list and inspect their schemas. Never claim to have cloned, fetched, pulled, staged, committed, pushed, merged, or resolved conflicts unless an execution/tool result confirms it.
@@ -204,7 +215,10 @@ def _compact_system_content(agent: Agent) -> str:
         "- Access only repositories and services explicitly requested. Remote writes require direct user authorization or an exact saved workspace grant; never force-push or modify a default branch.\n"
         "- Protect credentials and private data. Never reveal credentials or send them to another service.\n"
         "- PowerShell is limited to the network-disabled workspace-product sandbox; never attempt host or personal-data access.\n"
-        "- Be explicit about uncertainty and incomplete inspection."
+        "- Be explicit about uncertainty and incomplete inspection.\n"
+        "- Interpret natural-language goals, not trigger phrases. Independently assess unknown state and prerequisites; proactively use relevant read-only status/connection tools, then continue with the smallest useful authorized action sequence.\n"
+        "- Reassess after every tool result; discover missing capabilities through available registries/APIs when needed. Do not stop at a plan when a tool can advance the goal.\n"
+        "- Autonomy never grants authority: honor operation grants, approval settings, scope and safety boundaries; pause for required sign-in or approval, and never claim success without tool evidence."
     )
     return "\n\n".join(
         part for part in (authored_prompt, identity, guardrails) if part
@@ -481,7 +495,12 @@ def _system_content(agent: Agent, system_prompt_override: str | None = None) -> 
         f"Specialist description: {agent.description or 'Not provided'}"
     )
     return "\n\n".join(
-        part for part in (authored_prompt, identity, COLLABORATION_GUARDRAILS) if part
+        part for part in (
+            authored_prompt,
+            identity,
+            AUTONOMOUS_AGENT_POLICY,
+            COLLABORATION_GUARDRAILS,
+        ) if part
     )
 
 DEFAULT_LLM_REQUEST_TIMEOUT_SECONDS = 120
