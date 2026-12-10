@@ -16,16 +16,32 @@ def test_new_agents_can_be_created_without_a_specialist_role():
     assert payload.model_dump()["config"] == {"agent": ""}
 
 
-def test_new_agent_query_fallback_does_not_invent_a_specialist_role():
+def test_agent_description_is_optional_and_fallback_uses_only_config_agent():
     payload = AgentCreate(
         name="Context Agent",
-        description="",
+        description="Display-only agent label",
+        config={"agent": "Use approved research assumptions."},
         model="ollama/qwen3:1.7b",
         system_prompt="You are a careful agent.",
         role="Do not reuse this historical specialist role",
     )
 
-    assert payload.query == "Perform the task described in the workflow context."
+    assert payload.description == "Display-only agent label"
+    assert payload.query == (
+        "Perform the task described in the workflow context. "
+        "Focus: Use approved research assumptions."
+    )
+    assert "Display-only agent label" not in payload.query
+
+    omitted_description = AgentCreate(
+        name="No description",
+        model="ollama/qwen3:1.7b",
+        system_prompt="You are a careful agent.",
+    )
+    assert omitted_description.description == ""
+    assert omitted_description.query == (
+        "Perform the task described in the workflow context."
+    )
 
 
 def test_config_agent_is_trimmed_and_round_trips_through_update_schema():
@@ -159,4 +175,81 @@ def test_legacy_specialist_role_data_is_erased_without_populating_default_contex
     assert custom["role"] == ""
     assert custom["query"] == "Explicit task supplied by the user."
     assert custom["system_prompt"] == "A custom agent instruction."
+    engine.dispose()
+
+
+
+def test_legacy_description_is_removed_from_generated_prompt_and_fallback():
+    import importlib.util
+    import json
+    from pathlib import Path
+
+    from sqlalchemy import create_engine, text
+
+    migration_path = (
+        Path(__file__).resolve().parents[1]
+        / "alembic"
+        / "versions"
+        / "0024_description_display_only.py"
+    )
+    spec = importlib.util.spec_from_file_location(
+        "description_display_only_migration", migration_path
+    )
+    migration = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    spec.loader.exec_module(migration)
+
+    engine = create_engine("sqlite://")
+    generated_prompt = "\\n\\n".join([
+        migration.GENERATED_PROMPT_INTRO,
+        "Your remit: Old display-only description",
+        migration.GENERATED_QUERY_INSTRUCTIONS,
+        migration.GENERATED_ANSWER_INSTRUCTIONS,
+    ])
+    with engine.begin() as connection:
+        connection.execute(text(
+            "CREATE TABLE agents (id TEXT PRIMARY KEY, query TEXT NOT NULL, "
+            "system_prompt TEXT NOT NULL, config TEXT)"
+        ))
+        connection.execute(
+            text(
+                "INSERT INTO agents (id, query, system_prompt, config) "
+                "VALUES (:id, :query, :system_prompt, :config)"
+            ),
+            [
+                {
+                    "id": "generated",
+                    "query": (
+                        "Perform the task described in the workflow context. "
+                        "Focus: Old display-only description"
+                    ),
+                    "system_prompt": generated_prompt,
+                    "config": json.dumps({"agent": "Use configured context."}),
+                },
+                {
+                    "id": "custom",
+                    "query": "Explicit user-authored task.",
+                    "system_prompt": "A custom prompt mentioning a remit.",
+                    "config": json.dumps({"agent": ""}),
+                },
+            ],
+        )
+
+        migration.clear_legacy_description_influence(connection)
+        rows = connection.execute(
+            text("SELECT id, query, system_prompt FROM agents ORDER BY id")
+        ).mappings().all()
+
+    rows_by_id = {row["id"]: row for row in rows}
+    generated = rows_by_id["generated"]
+    custom = rows_by_id["custom"]
+    assert generated["query"] == (
+        "Perform the task described in the workflow context. "
+        "Focus: Use configured context."
+    )
+    assert "Old display-only description" not in generated["query"]
+    assert "Your remit:" not in generated["system_prompt"]
+    assert migration.GENERATED_QUERY_INSTRUCTIONS in generated["system_prompt"]
+    assert custom["query"] == "Explicit user-authored task."
+    assert custom["system_prompt"] == "A custom prompt mentioning a remit."
     engine.dispose()
