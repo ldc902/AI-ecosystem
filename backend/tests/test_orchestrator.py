@@ -2422,6 +2422,120 @@ def test_github_page_limit_accepts_100_from_provider_but_clamps_execution_to_50(
     asyncio.run(scenario())
 
 
+def test_repeated_completed_tool_call_is_suppressed_and_agent_finalizes_without_tools(monkeypatch):
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        agent = _create_agents()[0]
+        agent.id = "duplicate-tool-agent"
+        agent.name = "Duplicate tool guard"
+        agent.query = "If I'm not logged into GitHub, please show me the login button."
+        provider = Provider(
+            id="github-duplicate-provider",
+            provider_type="github",
+            name="GitHub workspace connection",
+            api_base="https://api.github.com",
+            api_key_encrypted="encrypted-github-token",
+            enabled=True,
+        )
+
+        class RepeatingGitHubLLM:
+            def __init__(self):
+                self.tool_turns = 0
+                self.finalizer_calls = 0
+
+            async def complete_with_tools(self, **kwargs):
+                self.tool_turns += 1
+                call = {
+                    "id": f"check-connection-{self.tool_turns}",
+                    "name": "github_repository_operation",
+                    "arguments": json.dumps({"operation": "check_connection"}),
+                }
+                return {
+                    "tool_calls": [call],
+                    "assistant_message": {
+                        "role": "assistant",
+                        "content": None,
+                        "tool_calls": [{
+                            "id": call["id"],
+                            "type": "function",
+                            "function": {
+                                "name": call["name"],
+                                "arguments": call["arguments"],
+                            },
+                        }],
+                    },
+                }
+
+            async def complete(self, **kwargs):
+                self.finalizer_calls += 1
+                context = kwargs.get("context") or []
+                guard = next(
+                    value for name, value in context
+                    if name == "Autonomous action loop prevention"
+                )
+                assert "authenticated" in guard
+                return "GitHub is already connected. A login button is not needed."
+
+        monkeypatch.setattr(
+            "app.orchestrator.decrypt_secret",
+            lambda _value: "decrypted-github-token",
+        )
+        connection_checks = []
+
+        async def fake_check_connection(token):
+            connection_checks.append(token)
+            return {
+                "status": "connected",
+                "authenticated": True,
+                "login": "test-workspace-user",
+                "message": "The saved workspace GitHub credential is valid.",
+            }
+
+        monkeypatch.setattr("app.orchestrator.check_github_connection", fake_check_connection)
+        llm = RepeatingGitHubLLM()
+
+        async with sessions() as session:
+            session.add_all([agent, provider])
+            await session.commit()
+            run = await AgentOrchestrator(llm).execute(
+                session,
+                RunCreate(agent_ids=[agent.id]),
+            )
+
+            assert run.status == "completed"
+            assert "already connected" in run.result.lower()
+            assert llm.tool_turns == 2
+            assert llm.finalizer_calls == 1
+            assert connection_checks == ["decrypted-github-token"]
+
+            actions = (await session.scalars(
+                select(AgentToolAction).where(
+                    AgentToolAction.run_id == run.id,
+                    AgentToolAction.integration_id == "github-native-git",
+                )
+            )).all()
+            assert len(actions) == 1
+            assert actions[0].operation_id == "check_connection"
+            assert actions[0].status == "executed"
+
+            execution = await session.scalar(
+                select(AgentExecution)
+                .where(AgentExecution.run_id == run.id)
+                .order_by(AgentExecution.created_at.desc())
+                .limit(1)
+            )
+            assert execution is not None
+            assert "Prevented an identical repeat" in execution.input_summary
+            assert "maximum of 8 tool-enabled model turns" not in execution.output.lower()
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
 def test_agent_proactively_reassesses_a_text_only_turn_and_requests_github_login(monkeypatch):
     async def scenario():
         engine, sessions = _database()
