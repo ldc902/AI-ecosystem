@@ -427,7 +427,11 @@ def _truncate_preserving_edges(value: str, max_chars: int, marker: str) -> str:
         return ""
     marker = str(marker or "")
     if len(marker) >= max_chars:
-        return marker[:max_chars]
+        if max_chars <= 2:
+            return value[:max_chars]
+        head_chars = max_chars // 2
+        tail_chars = max_chars - head_chars - 1
+        return value[:head_chars] + "…" + value[-tail_chars:]
 
     retained_chars = max_chars - len(marker)
     head_chars = (retained_chars + 1) // 2

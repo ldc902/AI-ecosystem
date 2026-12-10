@@ -4888,11 +4888,20 @@ class AgentOrchestrator:
                                 result_status = str(
                                     result_payload.get("status") or ""
                                 ).strip().lower()
+                                result_status_code = result_payload.get("status_code")
+                                try:
+                                    http_status_failed = (
+                                        result_status_code is not None
+                                        and not 200 <= int(result_status_code) < 300
+                                    )
+                                except (TypeError, ValueError):
+                                    http_status_failed = False
                                 result_failed = (
                                     bool(result_payload.get("error"))
                                     or bool(result_payload.get("isError"))
                                     or result_status in {"failed", "error", "conflict", "timeout"}
                                     or result_payload.get("success") is False
+                                    or http_status_failed
                                 )
                                 if result_failed:
                                     tool_execution_failed = True
@@ -5097,8 +5106,8 @@ class AgentOrchestrator:
                     web_queries,
                     research_notes,
                     locals().get("tool_history", []),
-                    True,
-                    str(exc)[:500],
+                    locals().get("tool_execution_failed", False),
+                    locals().get("tool_execution_error", str(exc)[:500]),
                 )
                 return step, failure_output, failure_handoff
 

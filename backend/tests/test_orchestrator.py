@@ -304,6 +304,48 @@ def test_handoff_includes_task_question_and_complete_agent_operating_context():
     asyncio.run(scenario())
 
 
+def test_agent_exception_creates_failure_handoff_instead_of_skipping_downstream():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        agents = _create_agents()[:2]
+
+        class FirstAgentFailureLLM(StubLLM):
+            async def complete(self, **kwargs):
+                if kwargs["agent"].id == "question-1":
+                    raise RuntimeError("upstream model provider is unavailable")
+                return await super().complete(**kwargs)
+
+        llm = FirstAgentFailureLLM()
+        async with sessions() as session:
+            session.add_all(agents)
+            await session.commit()
+            run = await AgentOrchestrator(llm).execute(
+                session,
+                RunCreate(
+                    agent_ids=["question-1", "agent-1"],
+                    connections=[
+                        WorkflowConnection(source_id="question-1", target_id="agent-1")
+                    ],
+                ),
+            )
+
+            assert run.status == "partial"
+            assert run.result == "Answer from Researcher"
+            failed_step = next(step for step in run.steps if step.agent_id == "question-1")
+            downstream_step = next(step for step in run.steps if step.agent_id == "agent-1")
+            assert failed_step.status == "failed"
+            assert downstream_step.status == "completed"
+            assert "Agent execution failed" in llm.calls[0]["context"][0][1]
+            assert "upstream model provider is unavailable" in llm.calls[0]["context"][0][1]
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
 def test_legacy_user_question_is_used_when_agent_query_is_empty():
     async def scenario():
         engine, sessions = _database()
