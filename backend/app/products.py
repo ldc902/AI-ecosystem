@@ -1,3 +1,5 @@
+import base64
+import binascii
 import io
 import re
 import zipfile
@@ -9,6 +11,35 @@ MAX_PRODUCT_FILE_BYTES = 300_000
 MAX_PRODUCT_TOTAL_BYTES = 3_000_000
 MAX_PRODUCT_NAME = 160
 MAX_PRODUCT_DESCRIPTION = 2_000
+
+# Binary uploads are encoded inside the existing JSON product tree. This
+# preserves the current database schema while allowing ZIP export to restore
+# the exact original bytes.
+BINARY_PRODUCT_FILE_PREFIX = "__AI_ECOSYSTEM_BINARY_BASE64__:"
+
+
+def is_binary_product_file(content: str) -> bool:
+    return isinstance(content, str) and content.startswith(BINARY_PRODUCT_FILE_PREFIX)
+
+
+def decode_binary_product_file(content: str, *, path: str = "file") -> bytes:
+    if not is_binary_product_file(content):
+        raise ValueError(f"File '{path}' is not stored as a binary upload.")
+    encoded = content[len(BINARY_PRODUCT_FILE_PREFIX):]
+    try:
+        decoded = base64.b64decode(encoded, validate=True)
+    except (binascii.Error, ValueError) as exc:
+        raise ValueError(f"Binary file '{path}' contains invalid Base64 data.") from exc
+    # Reject non-canonical encodings and corrupted JSON values deterministically.
+    if base64.b64encode(decoded).decode("ascii") != encoded:
+        raise ValueError(f"Binary file '{path}' contains invalid Base64 data.")
+    return decoded
+
+
+def product_file_size(content: str, *, path: str = "file") -> int:
+    if is_binary_product_file(content):
+        return len(decode_binary_product_file(content, path=path))
+    return len(content.encode("utf-8"))
 
 
 def validate_product_files(
@@ -24,7 +55,7 @@ def validate_product_files(
     and total-size checks remain active.
     """
     if not isinstance(files, dict):
-        raise ValueError("Product files must be a JSON object mapping relative paths to text content.")
+        raise ValueError("Product files must be a JSON object mapping relative paths to text or encoded binary content.")
     if not files and not allow_empty:
         raise ValueError("A product must contain at least one file.")
     if enforce_file_count_limit and len(files) > MAX_PRODUCT_FILES:
@@ -67,10 +98,10 @@ def validate_product_files(
         if lowered.endswith((".pem", ".key", ".p12", ".pfx", ".keystore")):
             raise ValueError("Private key and certificate files are not allowed in product bundles.")
 
-        encoded = raw_content.encode("utf-8")
-        if len(encoded) > MAX_PRODUCT_FILE_BYTES:
+        file_size = product_file_size(raw_content, path=path)
+        if file_size > MAX_PRODUCT_FILE_BYTES:
             raise ValueError(f"File '{path}' exceeds the {MAX_PRODUCT_FILE_BYTES}-byte limit.")
-        total_bytes += len(encoded)
+        total_bytes += file_size
         if total_bytes > MAX_PRODUCT_TOTAL_BYTES:
             raise ValueError(f"A product source bundle cannot exceed {MAX_PRODUCT_TOTAL_BYTES} bytes.")
         if path in result:
@@ -112,7 +143,12 @@ def build_product_archive(
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_DEFLATED) as archive:
         for path, content in sorted(safe_files.items()):
-            archive.writestr(path, content)
+            archive.writestr(
+                path,
+                decode_binary_product_file(content, path=path)
+                if is_binary_product_file(content)
+                else content,
+            )
     return buffer.getvalue()
 
 
