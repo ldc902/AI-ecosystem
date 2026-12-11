@@ -2862,10 +2862,7 @@ class AgentOrchestrator:
                     # small model choosing between similarly named repository tools.
                     # GitHub writes still pass through the normal authentication and
                     # explicit-authorization checks in the tool dispatcher.
-                    direct_tool_result_as_final = (
-                        direct_tool_call is not None
-                        and direct_tool_call["name"] == "list_workspace_products"
-                    )
+                    direct_tool_result_as_final = direct_tool_call is not None
                     if direct_tool_call is not None:
                         pending_tool_calls = [direct_tool_call]
                         pending_tool_calls_counted = 0
@@ -5586,7 +5583,31 @@ class AgentOrchestrator:
                                 direct_tool_result_as_final
                                 and direct_tool_result_content is not None
                             ):
-                                output = direct_tool_result_content
+                                if (
+                                    direct_tool_call is not None
+                                    and direct_tool_call.get("name") == "github_repository_operation"
+                                ):
+                                    try:
+                                        direct_result = json.loads(direct_tool_result_content)
+                                    except (TypeError, ValueError, json.JSONDecodeError):
+                                        direct_result = {}
+                                    if direct_result.get("status") == "committed":
+                                        output = (
+                                            f"Created the requested test commit in "
+                                            f"{direct_result.get('repository', 'the GitHub repository')} "
+                                            f"for {direct_result.get('path', 'the selected file')} "
+                                            f"on review branch {direct_result.get('branch', 'ai-ecosystem/*')}. "
+                                            f"Commit: {direct_result.get('commit_url', '')}. "
+                                            "The repository's default branch was not changed."
+                                        )
+                                    else:
+                                        output = str(
+                                            direct_result.get("message")
+                                            or direct_result.get("error")
+                                            or direct_tool_result_content
+                                        )
+                                else:
+                                    output = direct_tool_result_content
                                 break
                             if tool_call_count >= 12:
                                 output = (
