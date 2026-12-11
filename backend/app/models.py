@@ -295,3 +295,48 @@ class WorkspaceAsset(Base):
     agent_name: Mapped[str] = mapped_column(String(120), default="Agent", nullable=False)
     integration_name: Mapped[str] = mapped_column(String(120), default="External service", nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+
+class WorkspaceRepository(Base):
+    """A persistent data repository shared by a selected workflow agent group."""
+
+    __tablename__ = "workspace_repositories"
+    __table_args__ = (
+        Index("ix_workspace_repositories_scope_updated", "scope", "updated_at"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
+    name: Mapped[str] = mapped_column(String(180), nullable=False)
+    description: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    scope: Mapped[str] = mapped_column(String(24), default="group", nullable=False)
+    agent_ids: Mapped[list[str]] = mapped_column(JSON, default=list, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+
+
+class WorkspaceRepositoryFile(Base):
+    """A binary-safe file stored within a shared workflow-agent repository."""
+
+    __tablename__ = "workspace_repository_files"
+    __table_args__ = (
+        UniqueConstraint("repository_id", "path", name="uq_workspace_repository_file_path"),
+        Index("ix_workspace_repository_files_repository_created", "repository_id", "created_at"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
+    repository_id: Mapped[str] = mapped_column(
+        ForeignKey("workspace_repositories.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    path: Mapped[str] = mapped_column(String(500), nullable=False)
+    mime_type: Mapped[str] = mapped_column(String(160), default="application/octet-stream", nullable=False)
+    data: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    size_bytes: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    source_type: Mapped[str] = mapped_column(String(32), default="upload", nullable=False)
+    source_url: Mapped[str | None] = mapped_column(Text, nullable=True)
+    uploader_name: Mapped[str] = mapped_column(String(180), default="Workspace user", nullable=False)
+    agent_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    agent_name: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)

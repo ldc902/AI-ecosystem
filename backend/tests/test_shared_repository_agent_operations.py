@@ -1,0 +1,447 @@
+import asyncio
+import base64
+import json
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+from app.models import (
+    Agent,
+    Base,
+    WorkflowDiagram,
+    WorkspaceAsset,
+    WorkspaceProduct,
+    WorkspaceRepository,
+    WorkspaceRepositoryFile,
+)
+from app.orchestrator import AgentOrchestrator
+from app.products import BINARY_PRODUCT_FILE_PREFIX
+from app.schemas import RunCreate
+
+
+class GroupRepositoryToolLLM:
+    """Return a controlled sequence of group-repository tool calls per agent."""
+
+    def __init__(self, calls_by_agent):
+        self.calls_by_agent = calls_by_agent
+        self.dispatched_agents = set()
+        self.calls = []
+
+    async def complete_with_tools(self, **kwargs):
+        agent_id = kwargs["agent"].id
+        self.calls.append({
+            "agent_id": agent_id,
+            "context": list(kwargs.get("context") or []),
+            "tool_history": json.loads(json.dumps(kwargs.get("tool_history") or [])),
+        })
+
+        calls = []
+        if agent_id in self.calls_by_agent and agent_id not in self.dispatched_agents:
+            self.dispatched_agents.add(agent_id)
+            calls = [
+                {
+                    "id": f"group-repository-{agent_id}-{index}",
+                    "name": "workspace_group_repository_operation",
+                    "arguments": json.dumps(arguments),
+                }
+                for index, arguments in enumerate(self.calls_by_agent[agent_id], start=1)
+            ]
+
+        if calls:
+            return {
+                "tool_calls": calls,
+                "assistant_message": {
+                    "role": "assistant",
+                    "content": None,
+                    "tool_calls": [
+                        {
+                            "id": call["id"],
+                            "type": "function",
+                            "function": {
+                                "name": call["name"],
+                                "arguments": call["arguments"],
+                            },
+                        }
+                        for call in calls
+                    ],
+                },
+            }
+
+        answer = "Group repository operations have been checked."
+        return {
+            "tool_calls": [],
+            "content": answer,
+            "assistant_message": {"role": "assistant", "content": answer},
+        }
+
+
+def _database():
+    engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+    return engine, async_sessionmaker(engine, expire_on_commit=False)
+
+
+def _workflow_agents(count=3):
+    return [
+        Agent(
+            id=f"workflow-agent-{index}",
+            name=f"Workflow Agent {index}",
+            query="Collaborate using the shared workflow repository.",
+            model="openai/gpt-4o-mini",
+            system_prompt="You are a careful workflow agent.",
+            web_research_enabled=False,
+            max_research_searches=1,
+            research_instructions="",
+        )
+        for index in range(count)
+    ]
+
+
+def _saved_workflow(agents):
+    return WorkflowDiagram(
+        id="workspace",
+        node_ids=[agent.id for agent in agents],
+        positions={},
+        scales={},
+        connections=[],
+    )
+
+
+def _tool_results(llm, agent_id):
+    agent_turns = [call for call in llm.calls if call["agent_id"] == agent_id]
+    assert len(agent_turns) >= 2, "Expected the model to receive tool results on a follow-up turn."
+    return {
+        message["tool_call_id"]: json.loads(message["content"])
+        for message in agent_turns[1]["tool_history"]
+        if message.get("role") == "tool"
+    }
+
+
+def test_agent_can_create_group_repository_and_attribute_initial_files():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        agents = _workflow_agents(3)
+        creator = agents[0]
+        llm = GroupRepositoryToolLLM({
+            creator.id: [{
+                "operation": "create",
+                "name": "Agent-created research group",
+                "description": "Created from within the workflow.",
+                "agent_ids": [agents[0].id, agents[1].id],
+                "files": {"initial/brief.md": "# Initial brief\\nCreated by an agent."},
+            }],
+        })
+
+        async with sessions() as session:
+            session.add_all([*agents, _saved_workflow(agents)])
+            await session.commit()
+
+            run = await AgentOrchestrator(llm).execute(
+                session,
+                RunCreate(
+                    agent_ids=[agent.id for agent in agents],
+                    connections=[],
+                ),
+            )
+            assert run.status == "completed"
+
+            repository = await session.scalar(
+                select(WorkspaceRepository).where(
+                    WorkspaceRepository.name == "Agent-created research group"
+                )
+            )
+            assert repository is not None
+            assert repository.scope == "group"
+            assert repository.agent_ids == [agents[0].id, agents[1].id]
+
+            file_item = await session.scalar(
+                select(WorkspaceRepositoryFile).where(
+                    WorkspaceRepositoryFile.repository_id == repository.id,
+                    WorkspaceRepositoryFile.path == "initial/brief.md",
+                )
+            )
+            assert file_item is not None
+            assert file_item.data == b"# Initial brief\\nCreated by an agent."
+            assert file_item.source_type == "agent-generated"
+            assert file_item.agent_id == creator.id
+            assert file_item.agent_name == creator.name
+            assert file_item.uploader_name == creator.name
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_member_agent_can_list_read_write_and_share_project_files_and_assets():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        agents = _workflow_agents(3)
+        member, asset_member, non_member = agents
+        repository_id = "shared-group-1"
+        uploaded_bytes = b"Workspace user's original brief."
+        pdf_bytes = b"%PDF-1.7\\x00private-project-binary"
+        image_bytes = b"\\x89PNG\\r\\n\\x1a\\nmember-generated-image"
+        private_pdf = (
+            BINARY_PRODUCT_FILE_PREFIX
+            + base64.b64encode(pdf_bytes).decode("ascii")
+        )
+        member_product_id = "private-product-member"
+        other_product_id = "private-product-other"
+        member_asset_id = "asset-from-member"
+        non_member_asset_id = "asset-from-non-member"
+
+        llm = GroupRepositoryToolLLM({
+            member.id: [
+                {"operation": "list"},
+                {
+                    "operation": "read_file",
+                    "repository_id": repository_id,
+                    "path": "brief.txt",
+                },
+                {
+                    "operation": "write_file",
+                    "repository_id": repository_id,
+                    "path": "outputs/analysis.md",
+                    "content": "# Agent analysis\\nShared with the group.",
+                },
+                {
+                    "operation": "share_product_file",
+                    "repository_id": repository_id,
+                    "product_id": member_product_id,
+                    "path": "docs/appendix.pdf",
+                },
+                {
+                    "operation": "share_asset",
+                    "repository_id": repository_id,
+                    "asset_id": member_asset_id,
+                },
+                {
+                    "operation": "share_product_file",
+                    "repository_id": repository_id,
+                    "product_id": other_product_id,
+                    "path": "secret.txt",
+                },
+                {
+                    "operation": "share_asset",
+                    "repository_id": repository_id,
+                    "asset_id": non_member_asset_id,
+                },
+            ],
+        })
+
+        async with sessions() as session:
+            session.add_all([
+                *agents,
+                _saved_workflow(agents),
+                WorkspaceRepository(
+                    id=repository_id,
+                    name="Member research group",
+                    description="A group shared by the first two agents.",
+                    scope="group",
+                    agent_ids=[member.id, asset_member.id],
+                ),
+                WorkspaceRepositoryFile(
+                    id="uploaded-brief",
+                    repository_id=repository_id,
+                    path="brief.txt",
+                    mime_type="text/plain",
+                    data=uploaded_bytes,
+                    size_bytes=len(uploaded_bytes),
+                    source_type="upload",
+                    uploader_name="Workspace user",
+                ),
+                WorkspaceProduct(
+                    id=member_product_id,
+                    name="Member private project",
+                    description="Private source files owned by the caller.",
+                    files={"docs/appendix.pdf": private_pdf},
+                    created_by_agent_id=member.id,
+                    created_by_agent_name=member.name,
+                ),
+                WorkspaceProduct(
+                    id=other_product_id,
+                    name="Another agent's private project",
+                    description="Must not be copied by the caller.",
+                    files={"secret.txt": "confidential"},
+                    created_by_agent_id=asset_member.id,
+                    created_by_agent_name=asset_member.name,
+                ),
+                WorkspaceAsset(
+                    id=member_asset_id,
+                    name="member-image.png",
+                    mime_type="image/png",
+                    data=image_bytes,
+                    size_bytes=len(image_bytes),
+                    source_url="https://assets.example/member-image.png",
+                    agent_id=asset_member.id,
+                    agent_name=asset_member.name,
+                    integration_name="Test image service",
+                ),
+                WorkspaceAsset(
+                    id=non_member_asset_id,
+                    name="non-member-image.png",
+                    mime_type="image/png",
+                    data=b"non-member-image",
+                    size_bytes=len(b"non-member-image"),
+                    agent_id=non_member.id,
+                    agent_name=non_member.name,
+                    integration_name="Test image service",
+                ),
+            ])
+            await session.commit()
+
+            run = await AgentOrchestrator(llm).execute(
+                session,
+                RunCreate(
+                    agent_ids=[agent.id for agent in agents],
+                    connections=[],
+                ),
+            )
+            assert run.status == "partial"  # Two deliberately rejected cross-agent sharing attempts.
+
+            results = _tool_results(llm, member.id)
+            assert results["group-repository-" + member.id + "-1"]["repositories"][0]["repository_id"] == repository_id
+            assert results["group-repository-" + member.id + "-2"]["content"] == uploaded_bytes.decode("utf-8")
+            assert results["group-repository-" + member.id + "-3"]["status"] == "saved"
+            assert results["group-repository-" + member.id + "-4"]["status"] == "shared"
+            assert results["group-repository-" + member.id + "-5"]["status"] == "shared"
+            assert "different or unassigned agent warehouse" in results["group-repository-" + member.id + "-6"]["error"].lower()
+            assert "member agent" in results["group-repository-" + member.id + "-7"]["error"].lower()
+
+            rows = list((await session.scalars(
+                select(WorkspaceRepositoryFile).where(
+                    WorkspaceRepositoryFile.repository_id == repository_id
+                )
+            )).all())
+            files_by_path = {item.path: item for item in rows}
+
+            # User-uploaded provenance is retained after agent access.
+            assert files_by_path["brief.txt"].data == uploaded_bytes
+            assert files_by_path["brief.txt"].source_type == "upload"
+            assert files_by_path["brief.txt"].uploader_name == "Workspace user"
+
+            # Agent-created text and copied private binary files retain agent attribution.
+            written = files_by_path["outputs/analysis.md"]
+            assert written.data == b"# Agent analysis\\nShared with the group."
+            assert written.source_type == "agent-generated"
+            assert written.agent_id == member.id
+            assert written.agent_name == member.name
+            assert written.uploader_name == member.name
+
+            copied_pdf = files_by_path["docs/appendix.pdf"]
+            assert copied_pdf.data == pdf_bytes
+            assert copied_pdf.mime_type == "application/pdf"
+            assert copied_pdf.source_type == "agent-generated"
+            assert copied_pdf.agent_id == member.id
+            assert copied_pdf.agent_name == member.name
+
+            shared_asset_path = f"generated-media/{member_asset_id}/member-image.png"
+            shared_asset = files_by_path[shared_asset_path]
+            assert shared_asset.data == image_bytes
+            assert shared_asset.mime_type == "image/png"
+            assert shared_asset.source_type == "agent-generated"
+            # The copied media preserves its original creator, not the agent that shared it.
+            assert shared_asset.agent_id == asset_member.id
+            assert shared_asset.agent_name == asset_member.name
+            assert shared_asset.uploader_name == asset_member.name
+
+            # A failed attempt to copy another member's private project did not leak its file.
+            assert "secret.txt" not in files_by_path
+            assert not any("non-member-image.png" in path for path in files_by_path)
+
+            # A non-member does not receive repository membership context.
+            non_member_calls = [
+                call for call in llm.calls if call["agent_id"] == non_member.id
+            ]
+            assert non_member_calls
+            assert "Group repositories available to you as a member agent" not in " ".join(
+                value for _, value in non_member_calls[0]["context"]
+            )
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_non_member_agent_cannot_discover_read_or_write_a_group_repository():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        agents = _workflow_agents(3)
+        non_member = agents[2]
+        repository_id = "restricted-group"
+        original_bytes = b"member-only content"
+
+        llm = GroupRepositoryToolLLM({
+            non_member.id: [
+                {"operation": "list"},
+                {
+                    "operation": "read_file",
+                    "repository_id": repository_id,
+                    "path": "private.txt",
+                },
+                {
+                    "operation": "write_file",
+                    "repository_id": repository_id,
+                    "path": "injected.txt",
+                    "content": "This must not be saved.",
+                },
+            ],
+        })
+
+        async with sessions() as session:
+            session.add_all([
+                *agents,
+                _saved_workflow(agents),
+                WorkspaceRepository(
+                    id=repository_id,
+                    name="Restricted group",
+                    description="Only the first two agents are members.",
+                    scope="group",
+                    agent_ids=[agents[0].id, agents[1].id],
+                ),
+                WorkspaceRepositoryFile(
+                    id="restricted-file",
+                    repository_id=repository_id,
+                    path="private.txt",
+                    mime_type="text/plain",
+                    data=original_bytes,
+                    size_bytes=len(original_bytes),
+                    source_type="agent-generated",
+                    agent_id=agents[0].id,
+                    agent_name=agents[0].name,
+                    uploader_name=agents[0].name,
+                ),
+            ])
+            await session.commit()
+
+            run = await AgentOrchestrator(llm).execute(
+                session,
+                RunCreate(agent_ids=[non_member.id], connections=[]),
+            )
+            assert run.status == "partial"  # Read and write attempts are intentionally denied.
+
+            results = _tool_results(llm, non_member.id)
+            assert results["group-repository-" + non_member.id + "-1"]["repositories"] == []
+            assert "not a member" in results["group-repository-" + non_member.id + "-2"]["error"].lower()
+            assert "not a member" in results["group-repository-" + non_member.id + "-3"]["error"].lower()
+
+            rows = list((await session.scalars(
+                select(WorkspaceRepositoryFile).where(
+                    WorkspaceRepositoryFile.repository_id == repository_id
+                )
+            )).all())
+            assert len(rows) == 1
+            assert rows[0].path == "private.txt"
+            assert rows[0].data == original_bytes
+
+        await engine.dispose()
+
+    asyncio.run(scenario())

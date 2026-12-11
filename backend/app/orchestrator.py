@@ -2,6 +2,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import mimetypes
 import re
 import time
 from typing import Any
@@ -17,7 +18,8 @@ from app.llm import LLMService, ProviderRuntime
 from app.models import (
     Agent, AgentExecution, AgentIntegrationAccess, AgentToolAction,
     IntegrationConnection, Provider, RunRecord, ServiceNotification,
-    WorkspaceAgentConfiguration, WorkspaceAsset, WorkspaceProduct,
+    WorkspaceAgentConfiguration, WorkspaceAsset, WorkspaceProduct, WorkflowDiagram,
+    WorkspaceRepository, WorkspaceRepositoryFile,
 )
 from app.schemas import RunCreate
 from app.security import decrypt_secret
@@ -63,6 +65,8 @@ from app.github_git import (
     supports_github_remote,
 )
 from app.products import (
+    MAX_PRODUCT_FILES, MAX_PRODUCT_FILE_BYTES, MAX_PRODUCT_TOTAL_BYTES,
+    decode_binary_product_file, is_binary_product_file, product_file_size,
     product_check_matches_task, validate_product_description,
     validate_product_files, validate_product_name,
 )
@@ -1350,6 +1354,55 @@ class AgentOrchestrator:
                     {
                         "type": "function",
                         "function": {
+                            "name": "workspace_group_repository_operation",
+                            "description": (
+                                "Work with durable repositories shared by a selected subset of the current workflow agents. "
+                                "A group repository always includes at least two agents but fewer than all workflow agents. "
+                                "Use list to discover the group repositories available to you; membership is checked by the runtime. "
+                                "Use create to establish a new group repository, providing at least two other-or-self member IDs from the saved workflow. "
+                                "Use read_file to read text files, write_file to save agent-generated text, share_product_file to copy a file from your own private workspace product, "
+                                "or share_asset to copy a generated media asset created by a member. "
+                                "Only member agents can list, read, or contribute to a repository. Do not expose private project files from another agent."
+                            ),
+                            "parameters": {
+                                "type": "object",
+                                "properties": {
+                                    "operation": {
+                                        "type": "string",
+                                        "enum": ["list", "create", "read_file", "write_file", "share_product_file", "share_asset"],
+                                    },
+                                    "repository_id": {"type": "string", "maxLength": 36},
+                                    "name": {"type": "string", "minLength": 1, "maxLength": 160},
+                                    "description": {"type": "string", "maxLength": 2000},
+                                    "agent_ids": {
+                                        "type": "array",
+                                        "minItems": 2,
+                                        "maxItems": 11,
+                                        "items": {"type": "string", "minLength": 1, "maxLength": 36},
+                                    },
+                                    "path": {"type": "string", "minLength": 1, "maxLength": 240},
+                                    "content": {
+                                        "type": "string",
+                                        "maxLength": 420000,
+                                        "description": "Complete UTF-8 text contents of a generated file. Use share_product_file for content already stored in your private project.",
+                                    },
+                                    "product_id": {"type": "string", "maxLength": 36},
+                                    "asset_id": {"type": "string", "maxLength": 36},
+                                    "files": {
+                                        "type": "object",
+                                        "maxProperties": 100,
+                                        "additionalProperties": {"type": "string", "maxLength": 420000},
+                                        "description": "Optional initial relative-path-to-text file map for a new group repository.",
+                                    },
+                                },
+                                "required": ["operation"],
+                                "additionalProperties": False,
+                            },
+                        },
+                    },
+                    {
+                        "type": "function",
+                        "function": {
                             "name": "list_workspace_assets",
                             "description": "Discover images, videos, and audio already generated by any agent. Use this before generating duplicate media, and reuse a relevant asset ID or its content endpoint in follow-on project work.",
                             "parameters": {
@@ -2244,6 +2297,46 @@ class AgentOrchestrator:
                 pending_tool_calls: list[dict] = list((resume_state or {}).get("pending_tool_calls") or [])
                 pending_tool_calls_counted = int((resume_state or {}).get("pending_tool_calls_counted", 0))
                 tool_context = list(context)
+                if not local_only_powershell_task:
+                    group_repositories = list((await session.scalars(
+                        select(WorkspaceRepository)
+                        .where(WorkspaceRepository.scope == "group")
+                        .order_by(WorkspaceRepository.updated_at.desc())
+                        .limit(100)
+                    )).all())
+                    group_repositories = [
+                        item for item in group_repositories
+                        if agent.id in (item.agent_ids or [])
+                    ]
+                    if group_repositories:
+                        group_repository_ids = [item.id for item in group_repositories]
+                        group_files = list((await session.scalars(
+                            select(WorkspaceRepositoryFile)
+                            .where(WorkspaceRepositoryFile.repository_id.in_(group_repository_ids))
+                            .order_by(WorkspaceRepositoryFile.repository_id, WorkspaceRepositoryFile.path)
+                        )).all())
+                        group_files_by_repository: dict[str, list[str]] = {}
+                        for group_file in group_files:
+                            group_files_by_repository.setdefault(group_file.repository_id, []).append(
+                                f"{group_file.path} ({group_file.size_bytes} bytes, {group_file.source_type})"
+                            )
+                        membership_context = [
+                            "Group repositories available to you as a member agent:"
+                        ]
+                        for group_repository in group_repositories:
+                            membership_context.append(
+                                f"- {group_repository.name} [repository_id={group_repository.id}]; "
+                                f"members={', '.join(group_repository.agent_ids or [])}; "
+                                f"files={'; '.join(group_files_by_repository.get(group_repository.id, [])) or 'none'}"
+                            )
+                        membership_context.append(
+                            "Use workspace_group_repository_operation to read or contribute. "
+                            "Only repositories listed here are available to you."
+                        )
+                        tool_context.append((
+                            "Group-shared repositories",
+                            "\n".join(membership_context)[:7000],
+                        ))
                 autonomy_reassessment_used = bool(
                     (resume_state or {}).get("autonomy_reassessment_used", False)
                 )
@@ -2784,7 +2877,353 @@ class AgentOrchestrator:
                                                 completed_tool_call_results[tool_fingerprint],
                                             )
 
-                                        if tool_name == "github_repository_operation":
+                                        if tool_name == "workspace_group_repository_operation":
+                                            operation = str(arguments.get("operation") or "").strip().lower()
+                                            supported = {
+                                                "list", "create", "read_file", "write_file",
+                                                "share_product_file", "share_asset",
+                                            }
+                                            if operation not in supported:
+                                                raise ValueError("Unsupported group repository operation.")
+
+                                            if operation == "list":
+                                                repositories = list((await session.scalars(
+                                                    select(WorkspaceRepository)
+                                                    .where(WorkspaceRepository.scope == "group")
+                                                    .order_by(WorkspaceRepository.updated_at.desc())
+                                                    .limit(100)
+                                                )).all())
+                                                repositories = [
+                                                    item for item in repositories
+                                                    if agent.id in (item.agent_ids or [])
+                                                ]
+                                                repository_ids = [item.id for item in repositories]
+                                                repository_files = list((await session.scalars(
+                                                    select(WorkspaceRepositoryFile)
+                                                    .where(WorkspaceRepositoryFile.repository_id.in_(repository_ids))
+                                                    .order_by(WorkspaceRepositoryFile.path.asc())
+                                                )).all()) if repository_ids else []
+                                                files_by_repository: dict[str, list[WorkspaceRepositoryFile]] = {}
+                                                for file_item in repository_files:
+                                                    files_by_repository.setdefault(file_item.repository_id, []).append(file_item)
+                                                tool_result = {
+                                                    "repositories": [
+                                                        {
+                                                            "repository_id": item.id,
+                                                            "name": item.name,
+                                                            "description": item.description,
+                                                            "agent_ids": list(item.agent_ids or []),
+                                                            "files": [
+                                                                {
+                                                                    "path": file_item.path,
+                                                                    "mime_type": file_item.mime_type,
+                                                                    "size_bytes": file_item.size_bytes,
+                                                                    "source_type": file_item.source_type,
+                                                                    "agent_name": file_item.agent_name,
+                                                                }
+                                                                for file_item in files_by_repository.get(item.id, [])
+                                                            ],
+                                                        }
+                                                        for item in repositories
+                                                    ],
+                                                    "message": "Only repositories where the calling agent is a member are returned.",
+                                                }
+
+                                            elif operation == "create":
+                                                member_ids = [str(value).strip() for value in (arguments.get("agent_ids") or [])]
+                                                if len(member_ids) < 2 or len(member_ids) != len(set(member_ids)):
+                                                    raise ValueError("Choose at least two distinct workflow agent IDs.")
+                                                workflow_ids = list(request.agent_ids or [])
+                                                saved_diagram = await session.get(WorkflowDiagram, "workspace")
+                                                saved_ids = set(getattr(saved_diagram, "node_ids", None) or []) if saved_diagram else set()
+                                                if (
+                                                    len(workflow_ids) < 3
+                                                    or len(saved_ids) < 3
+                                                    or not set(member_ids).issubset(set(workflow_ids))
+                                                    or not set(member_ids).issubset(saved_ids)
+                                                    or len(member_ids) >= len(workflow_ids)
+                                                    or len(member_ids) >= len(saved_ids)
+                                                    or agent.id not in member_ids
+                                                ):
+                                                    raise ValueError(
+                                                        "A group repository must include the calling agent and at least one other agent, "
+                                                        "but must exclude at least one agent from the saved workflow."
+                                                    )
+                                                enabled_ids = set((await session.scalars(
+                                                    select(Agent.id).where(
+                                                        Agent.enabled.is_(True),
+                                                        Agent.id.in_(member_ids),
+                                                    )
+                                                )).all())
+                                                if enabled_ids != set(member_ids):
+                                                    raise ValueError("Every group member must be an enabled workflow agent.")
+                                                repository_name = validate_product_name(arguments.get("name") or "")
+                                                repository_description = validate_product_description(arguments.get("description") or "")
+                                                initial_files = validate_product_files(
+                                                    arguments.get("files") or {},
+                                                    allow_empty=True,
+                                                )
+                                                repository = WorkspaceRepository(
+                                                    id=str(uuid4()),
+                                                    name=repository_name,
+                                                    description=repository_description,
+                                                    scope="group",
+                                                    agent_ids=member_ids,
+                                                )
+                                                session.add(repository)
+                                                await session.flush()
+                                                saved_paths = []
+                                                for path, content in initial_files.items():
+                                                    data = (
+                                                        decode_binary_product_file(content, path=path)
+                                                        if is_binary_product_file(content)
+                                                        else content.encode("utf-8")
+                                                    )
+                                                    session.add(WorkspaceRepositoryFile(
+                                                        id=str(uuid4()),
+                                                        repository_id=repository.id,
+                                                        path=path,
+                                                        mime_type=mimetypes.guess_type(path)[0] or "application/octet-stream",
+                                                        data=data,
+                                                        size_bytes=len(data),
+                                                        source_type="agent-generated",
+                                                        uploader_name=agent.name,
+                                                        agent_id=agent.id,
+                                                        agent_name=agent.name,
+                                                    ))
+                                                    saved_paths.append(path)
+                                                tool_result = {
+                                                    "status": "created",
+                                                    "repository_id": repository.id,
+                                                    "name": repository.name,
+                                                    "agent_ids": member_ids,
+                                                    "file_paths": sorted(saved_paths),
+                                                }
+
+                                            else:
+                                                repository_id = str(arguments.get("repository_id") or "").strip()
+                                                repository = await session.get(WorkspaceRepository, repository_id)
+                                                if (
+                                                    repository is None
+                                                    or repository.scope != "group"
+                                                    or agent.id not in (repository.agent_ids or [])
+                                                ):
+                                                    raise ValueError("The group repository does not exist or this agent is not a member.")
+
+                                                if operation == "read_file":
+                                                    path = str(arguments.get("path") or "").strip()
+                                                    if not path:
+                                                        raise ValueError("Provide a relative path to a shared file.")
+                                                    file_item = await session.scalar(
+                                                        select(WorkspaceRepositoryFile).where(
+                                                            WorkspaceRepositoryFile.repository_id == repository.id,
+                                                            WorkspaceRepositoryFile.path == path,
+                                                        )
+                                                    )
+                                                    if file_item is None:
+                                                        raise ValueError("The shared repository file was not found.")
+                                                    try:
+                                                        file_text = file_item.data.decode("utf-8", errors="strict")
+                                                        if "\x00" in file_text:
+                                                            raise UnicodeDecodeError("utf-8", file_item.data, 0, 1, "binary content")
+                                                        tool_result = {
+                                                            "repository_id": repository.id,
+                                                            "path": file_item.path,
+                                                            "content": file_text[:18000],
+                                                            "truncated": len(file_text) > 18000,
+                                                            "source_type": file_item.source_type,
+                                                            "agent_name": file_item.agent_name,
+                                                        }
+                                                    except UnicodeDecodeError:
+                                                        tool_result = {
+                                                            "repository_id": repository.id,
+                                                            "path": file_item.path,
+                                                            "binary": True,
+                                                            "mime_type": file_item.mime_type,
+                                                            "size_bytes": file_item.size_bytes,
+                                                            "message": "This file is binary; use the repository file download endpoint to retrieve its original bytes.",
+                                                        }
+
+                                                elif operation == "write_file":
+                                                    path = str(arguments.get("path") or "").strip()
+                                                    content = arguments.get("content")
+                                                    if not path or not isinstance(content, str):
+                                                        raise ValueError("Provide a file path and UTF-8 text content.")
+                                                    safe_files = validate_product_files({path: content})
+                                                    path, content = next(iter(safe_files.items()))
+                                                    file_size = product_file_size(content, path=path)
+                                                    rows = list((await session.scalars(
+                                                        select(WorkspaceRepositoryFile).where(
+                                                            WorkspaceRepositoryFile.repository_id == repository.id
+                                                        )
+                                                    )).all())
+                                                    by_path = {item.path: item for item in rows}
+                                                    previous = by_path.get(path)
+                                                    file_count = len(rows) + (0 if previous else 1)
+                                                    total_bytes = sum(
+                                                        int(item.size_bytes or 0)
+                                                        for item in rows if item.path != path
+                                                    ) + file_size
+                                                    if file_count > MAX_PRODUCT_FILES:
+                                                        raise ValueError(f"A group repository can contain at most {MAX_PRODUCT_FILES} files.")
+                                                    if file_size > MAX_PRODUCT_FILE_BYTES:
+                                                        raise ValueError(f"File '{path}' exceeds the {MAX_PRODUCT_FILE_BYTES}-byte limit.")
+                                                    if total_bytes > MAX_PRODUCT_TOTAL_BYTES:
+                                                        raise ValueError(f"A group repository cannot exceed {MAX_PRODUCT_TOTAL_BYTES} bytes.")
+                                                    data = (
+                                                        decode_binary_product_file(content, path=path)
+                                                        if is_binary_product_file(content)
+                                                        else content.encode("utf-8")
+                                                    )
+                                                    now = datetime.now(timezone.utc)
+                                                    file_item = previous or WorkspaceRepositoryFile(
+                                                        id=str(uuid4()),
+                                                        repository_id=repository.id,
+                                                        path=path,
+                                                        created_at=now,
+                                                    )
+                                                    if previous is None:
+                                                        session.add(file_item)
+                                                    file_item.mime_type = mimetypes.guess_type(path)[0] or "application/octet-stream"
+                                                    file_item.data = data
+                                                    file_item.size_bytes = len(data)
+                                                    file_item.source_type = "agent-generated"
+                                                    file_item.source_url = None
+                                                    file_item.uploader_name = agent.name
+                                                    file_item.agent_id = agent.id
+                                                    file_item.agent_name = agent.name
+                                                    file_item.updated_at = now
+                                                    repository.updated_at = now
+                                                    tool_result = {
+                                                        "status": "saved",
+                                                        "repository_id": repository.id,
+                                                        "path": path,
+                                                        "size_bytes": len(data),
+                                                        "source_type": "agent-generated",
+                                                    }
+
+                                                elif operation == "share_product_file":
+                                                    product_id = str(arguments.get("product_id") or "").strip()
+                                                    path = str(arguments.get("path") or "").strip()
+                                                    if not product_id or not path:
+                                                        raise ValueError("Provide your private product ID and the exact file path.")
+                                                    product = await session.get(WorkspaceProduct, product_id)
+                                                    if product is None:
+                                                        raise ValueError("Private workspace product not found.")
+                                                    _require_agent_product_ownership(product, agent)
+                                                    product_files = validate_product_files(
+                                                        product.files or {},
+                                                        enforce_file_count_limit=False,
+                                                        allow_empty=True,
+                                                    )
+                                                    if path not in product_files:
+                                                        raise ValueError("The requested path is not in your private product.")
+                                                    content = product_files[path]
+                                                    data = (
+                                                        decode_binary_product_file(content, path=path)
+                                                        if is_binary_product_file(content)
+                                                        else content.encode("utf-8")
+                                                    )
+                                                    rows = list((await session.scalars(
+                                                        select(WorkspaceRepositoryFile).where(
+                                                            WorkspaceRepositoryFile.repository_id == repository.id
+                                                        )
+                                                    )).all())
+                                                    by_path = {item.path: item for item in rows}
+                                                    previous = by_path.get(path)
+                                                    file_count = len(rows) + (0 if previous else 1)
+                                                    total_bytes = sum(
+                                                        int(item.size_bytes or 0)
+                                                        for item in rows if item.path != path
+                                                    ) + len(data)
+                                                    if file_count > MAX_PRODUCT_FILES or len(data) > MAX_PRODUCT_FILE_BYTES or total_bytes > MAX_PRODUCT_TOTAL_BYTES:
+                                                        raise ValueError("The shared file would exceed this repository's file or storage limit.")
+                                                    now = datetime.now(timezone.utc)
+                                                    file_item = previous or WorkspaceRepositoryFile(
+                                                        id=str(uuid4()),
+                                                        repository_id=repository.id,
+                                                        path=path,
+                                                        created_at=now,
+                                                    )
+                                                    if previous is None:
+                                                        session.add(file_item)
+                                                    file_item.mime_type = mimetypes.guess_type(path)[0] or "application/octet-stream"
+                                                    file_item.data = data
+                                                    file_item.size_bytes = len(data)
+                                                    file_item.source_type = "agent-generated"
+                                                    file_item.uploader_name = agent.name
+                                                    file_item.agent_id = agent.id
+                                                    file_item.agent_name = agent.name
+                                                    file_item.updated_at = now
+                                                    repository.updated_at = now
+                                                    tool_result = {
+                                                        "status": "shared",
+                                                        "repository_id": repository.id,
+                                                        "path": path,
+                                                        "size_bytes": len(data),
+                                                        "source_project": product.name,
+                                                    }
+
+                                                elif operation == "share_asset":
+                                                    asset_id = str(arguments.get("asset_id") or "").strip()
+                                                    if not asset_id:
+                                                        raise ValueError("Provide the ID of a generated media asset.")
+                                                    asset = await session.get(WorkspaceAsset, asset_id)
+                                                    if (
+                                                        asset is None
+                                                        or asset.agent_id not in (repository.agent_ids or [])
+                                                        or not asset.data
+                                                    ):
+                                                        raise ValueError("The asset must contain binary data and belong to a member agent.")
+                                                    safe_name = re.sub(
+                                                        r"[^A-Za-z0-9._-]+",
+                                                        "-",
+                                                        str(asset.name or "generated-asset"),
+                                                    ).strip("-._")[:120] or "generated-asset"
+                                                    path = f"generated-media/{asset.id}/{safe_name}"
+                                                    validate_product_files({path: ""})
+                                                    rows = list((await session.scalars(
+                                                        select(WorkspaceRepositoryFile).where(
+                                                            WorkspaceRepositoryFile.repository_id == repository.id
+                                                        )
+                                                    )).all())
+                                                    by_path = {item.path: item for item in rows}
+                                                    previous = by_path.get(path)
+                                                    file_count = len(rows) + (0 if previous else 1)
+                                                    total_bytes = sum(
+                                                        int(item.size_bytes or 0)
+                                                        for item in rows if item.path != path
+                                                    ) + len(asset.data)
+                                                    if file_count > MAX_PRODUCT_FILES or len(asset.data) > MAX_PRODUCT_FILE_BYTES or total_bytes > MAX_PRODUCT_TOTAL_BYTES:
+                                                        raise ValueError("The generated asset would exceed this repository's file or storage limit.")
+                                                    now = datetime.now(timezone.utc)
+                                                    file_item = previous or WorkspaceRepositoryFile(
+                                                        id=str(uuid4()),
+                                                        repository_id=repository.id,
+                                                        path=path,
+                                                        created_at=now,
+                                                    )
+                                                    if previous is None:
+                                                        session.add(file_item)
+                                                    file_item.mime_type = asset.mime_type or "application/octet-stream"
+                                                    file_item.data = asset.data
+                                                    file_item.size_bytes = len(asset.data)
+                                                    file_item.source_type = "agent-generated"
+                                                    file_item.source_url = asset.source_url
+                                                    file_item.uploader_name = asset.agent_name
+                                                    file_item.agent_id = asset.agent_id
+                                                    file_item.agent_name = asset.agent_name
+                                                    file_item.updated_at = now
+                                                    repository.updated_at = now
+                                                    tool_result = {
+                                                        "status": "shared",
+                                                        "repository_id": repository.id,
+                                                        "path": path,
+                                                        "size_bytes": len(asset.data),
+                                                        "source_agent": asset.agent_name,
+                                                    }
+
+                                        elif tool_name == "github_repository_operation":
                                             operation = str(arguments.get("operation") or "").strip().lower()
                                             supported_operations = {
                                                 "check_connection", "list_repositories", "inspect_repository", "list_branches",

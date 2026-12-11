@@ -114,6 +114,32 @@ export type WorkspaceProductDetail = WorkspaceProductSummary & {
   files: Record<string, string>;
 };
 
+export type WorkspaceRepositoryFile = {
+  path: string;
+  mime_type: string;
+  size_bytes: number;
+  source_type: string;
+  source_url: string | null;
+  uploader_name: string;
+  agent_id: string | null;
+  agent_name: string | null;
+  created_at: string;
+  updated_at: string;
+};
+
+export type WorkspaceRepositorySummary = {
+  id: string;
+  name: string;
+  description: string;
+  scope: string;
+  agent_ids: string[];
+  file_count: number;
+  total_bytes: number;
+  files: WorkspaceRepositoryFile[];
+  created_at: string;
+  updated_at: string;
+};
+
 export type WorkspaceAgentConfiguration = {
   id: string;
   common_context: string;
@@ -346,6 +372,42 @@ export const api = {
     method: "POST",
     body: JSON.stringify(body)
   }),
+  sharedRepositories: () => request<WorkspaceRepositorySummary[]>("/shared-repositories?limit=100"),
+  createSharedRepository: (body: {
+    name: string;
+    description: string;
+    agent_ids: string[];
+    files: Record<string, string>;
+  }) => request<WorkspaceRepositorySummary>("/shared-repositories", {
+    method: "POST",
+    body: JSON.stringify(body)
+  }),
+  uploadSharedRepositoryFiles: (id: string, files: Record<string, string>) =>
+    request<WorkspaceRepositorySummary>(
+      "/shared-repositories/" + encodeURIComponent(id) + "/files",
+      { method: "POST", body: JSON.stringify({ files }) }
+    ),
+  downloadSharedRepositoryFile: async (id: string, path: string): Promise<Blob> => {
+    const headers = new Headers();
+    const token = getAppKey();
+    if (token) headers.set("Authorization", "Bearer " + token);
+    const encodedPath = path.split("/").map(encodeURIComponent).join("/");
+    const response = await fetch(
+      "/api/v1/shared-repositories/" + encodeURIComponent(id) + "/files/" + encodedPath,
+      { headers }
+    );
+    if (!response.ok) {
+      let message = "Could not download the shared repository file (" + response.status + ").";
+      try {
+        const body = await response.json();
+        if (typeof body?.detail === "string") message = body.detail;
+      } catch {
+        // Preserve the HTTP status if the endpoint did not return JSON.
+      }
+      throw new Error(message);
+    }
+    return response.blob();
+  },
   products: () => request<WorkspaceProductSummary[]>("/products?limit=100"),
   product: (id: string) => request<WorkspaceProductDetail>("/products/" + encodeURIComponent(id)),
   renameProductFile: (id: string, body: { old_path: string; new_path: string }) =>

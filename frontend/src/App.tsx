@@ -67,6 +67,7 @@ import {
   type ToolAction,
   type WorkspaceProductSummary,
   type WorkspaceProductDetail,
+  type WorkspaceRepositorySummary,
   type WorkspaceAssetSummary,
   type Metrics,
   type Provider,
@@ -1028,7 +1029,7 @@ function App () {
                 />
               )}
               {tab === 'products' && (
-                <ProductsPage products={products} agents={agents} onRefresh={async () => { await load(true) }} />
+                <ProductsPage products={products} agents={agents} workflowAgentIds={workflowIds} onRefresh={async () => { await load(true) }} />
               )}
               {tab === 'assets' && (
                 <AssetsPage assets={assets} onRefresh={async () => { await load(true) }} />
@@ -3815,10 +3816,12 @@ function WorkspaceResourceIcon({ kind, size = 15 }: { kind: WorkspaceResourceKin
 function ProductsPage ({
   products,
   agents,
+  workflowAgentIds,
   onRefresh
 }: {
   products: WorkspaceProductSummary[]
   agents: Agent[]
+  workflowAgentIds: string[]
   onRefresh: () => Promise<void>
 }) {
   const [selectedProduct, setSelectedProduct] = useState<WorkspaceProductDetail | null>(null)
@@ -3841,6 +3844,36 @@ function ProductsPage ({
   const [uploadFiles, setUploadFiles] = useState<File[]>([])
   const [uploading, setUploading] = useState(false)
   const uploadFileInputRef = useRef<HTMLInputElement | null>(null)
+  const [sharedRepositories, setSharedRepositories] = useState<WorkspaceRepositorySummary[]>([])
+  const [loadingSharedRepositories, setLoadingSharedRepositories] = useState(false)
+  const [sharedRepositoryName, setSharedRepositoryName] = useState('')
+  const [sharedRepositoryDescription, setSharedRepositoryDescription] = useState('')
+  const [sharedRepositoryMemberIds, setSharedRepositoryMemberIds] = useState<string[]>([])
+  const [sharedRepositoryFiles, setSharedRepositoryFiles] = useState<File[]>([])
+  const [creatingSharedRepository, setCreatingSharedRepository] = useState(false)
+  const [uploadingSharedRepositoryId, setUploadingSharedRepositoryId] = useState('')
+  const [downloadingSharedFileKey, setDownloadingSharedFileKey] = useState('')
+  const sharedRepositoryFileInputRef = useRef<HTMLInputElement | null>(null)
+
+  const workflowAgentOptions = useMemo(
+    () => agents.filter(agent => workflowAgentIds.includes(agent.id) && agent.enabled),
+    [agents, workflowAgentIds]
+  )
+
+  const refreshSharedRepositories = useCallback(async () => {
+    setLoadingSharedRepositories(true)
+    try {
+      setSharedRepositories(await api.sharedRepositories())
+    } catch (issue) {
+      setError(issue instanceof Error ? issue.message : 'Could not load shared group repositories.')
+    } finally {
+      setLoadingSharedRepositories(false)
+    }
+  }, [])
+
+  useEffect(() => {
+    void refreshSharedRepositories()
+  }, [refreshSharedRepositories])
 
   useEffect(() => {
     if (agents.some(agent => agent.id === uploadAgentId)) return
@@ -4142,6 +4175,136 @@ function ProductsPage ({
     }
   }
 
+  const readSharedRepositoryUploadFiles = async (files: File[]) => {
+    if (files.length > REPOSITORY_UPLOAD_MAX_FILES) {
+      throw new Error('A shared repository can contain at most ' + REPOSITORY_UPLOAD_MAX_FILES + ' files per upload.')
+    }
+    const contents: Record<string, string> = {}
+    let totalBytes = 0
+    for (const file of files) {
+      if (file.size > REPOSITORY_UPLOAD_MAX_FILE_BYTES) {
+        throw new Error(file.name + ' exceeds the 300 KB per-file upload limit.')
+      }
+      totalBytes += file.size
+      if (totalBytes > REPOSITORY_UPLOAD_MAX_TOTAL_BYTES) {
+        throw new Error('The selected files exceed the 3 MB total upload limit.')
+      }
+      if (Object.prototype.hasOwnProperty.call(contents, file.name)) {
+        throw new Error('Two selected files have the same name: ' + file.name + '. Rename one before uploading.')
+      }
+      contents[file.name] = uploadedFileContent(file, await file.arrayBuffer())
+    }
+    return contents
+  }
+
+  const toggleSharedRepositoryMember = (agentId: string) => {
+    setSharedRepositoryMemberIds(current => {
+      const next = new Set(current)
+      if (next.has(agentId)) next.delete(agentId)
+      else next.add(agentId)
+      return [...next]
+    })
+  }
+
+  const createSharedRepository = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    if (workflowAgentOptions.length < 3) {
+      setError('Add at least three enabled agents to the saved workflow before creating a group repository.')
+      return
+    }
+    if (
+      sharedRepositoryMemberIds.length < 2 ||
+      sharedRepositoryMemberIds.length >= workflowAgentOptions.length
+    ) {
+      setError('Select at least two workflow agents and leave at least one agent outside the group.')
+      return
+    }
+    if (!sharedRepositoryName.trim()) {
+      setError('Enter a name for the shared repository.')
+      return
+    }
+
+    setCreatingSharedRepository(true)
+    setError('')
+    setResourceNotice('')
+    try {
+      const files = await readSharedRepositoryUploadFiles(sharedRepositoryFiles)
+      const created = await api.createSharedRepository({
+        name: sharedRepositoryName,
+        description: sharedRepositoryDescription,
+        agent_ids: sharedRepositoryMemberIds,
+        files
+      })
+      await refreshSharedRepositories()
+      setSharedRepositoryName('')
+      setSharedRepositoryDescription('')
+      setSharedRepositoryMemberIds([])
+      setSharedRepositoryFiles([])
+      if (sharedRepositoryFileInputRef.current) sharedRepositoryFileInputRef.current.value = ''
+      setResourceNotice(
+        'Created shared repository “' + created.name + '” for ' +
+        created.agent_ids.length + ' agents' +
+        (created.file_count ? ' with ' + created.file_count + ' uploaded file' + (created.file_count === 1 ? '' : 's') : '') +
+        '.'
+      )
+    } catch (issue) {
+      setError(issue instanceof Error ? issue.message : 'Could not create the shared repository.')
+    } finally {
+      setCreatingSharedRepository(false)
+    }
+  }
+
+  const uploadFilesToSharedRepository = async (
+    repository: WorkspaceRepositorySummary,
+    files: File[]
+  ) => {
+    if (!files.length) return
+    setUploadingSharedRepositoryId(repository.id)
+    setError('')
+    setResourceNotice('')
+    try {
+      const contents = await readSharedRepositoryUploadFiles(files)
+      const updated = await api.uploadSharedRepositoryFiles(repository.id, contents)
+      await refreshSharedRepositories()
+      setResourceNotice(
+        'Uploaded ' + files.length + ' file' + (files.length === 1 ? '' : 's') +
+        ' to “' + updated.name + '”. Matching file paths were replaced.'
+      )
+    } catch (issue) {
+      setError(issue instanceof Error ? issue.message : 'Could not upload files to the shared repository.')
+    } finally {
+      setUploadingSharedRepositoryId('')
+    }
+  }
+
+  const downloadSharedRepositoryFile = async (
+    repository: WorkspaceRepositorySummary,
+    path: string
+  ) => {
+    const key = repository.id + ':' + path
+    setDownloadingSharedFileKey(key)
+    setError('')
+    try {
+      const blob = await api.downloadSharedRepositoryFile(repository.id, path)
+      const url = URL.createObjectURL(blob)
+      const anchor = document.createElement('a')
+      anchor.href = url
+      anchor.download = path.split('/').pop() || 'repository-file'
+      document.body.appendChild(anchor)
+      anchor.click()
+      anchor.remove()
+      window.setTimeout(() => URL.revokeObjectURL(url), 1500)
+    } catch (issue) {
+      setError(issue instanceof Error ? issue.message : 'Could not download the shared file.')
+    } finally {
+      setDownloadingSharedFileKey('')
+    }
+  }
+
+  const refreshRepositories = async () => {
+    await Promise.all([onRefresh(), refreshSharedRepositories()])
+  }
+
   const uploadToAgentRepository = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
     const targetAgent = agents.find(agent => agent.id === uploadAgentId)
@@ -4212,17 +4375,18 @@ function ProductsPage ({
   return (
     <>
       <PageTitle
-        eyebrow='PRIVATE AGENT WORKSPACES'
+        eyebrow='PRIVATE + SHARED WORKSPACES'
         title='Repositories'
-        description='Explore every agent’s private repository from one place. Search across files, filter by resource type, and open source projects without mixing ownership or Git settings.'
+        description='Explore each agent’s private repository and shared repositories for selected workflow groups. Agents can create and exchange project data within their designated groups.'
         action={
-          <button type='button' className='button button-secondary' onClick={() => void onRefresh()}>
+          <button type='button' className='button button-secondary' onClick={() => void refreshRepositories()}>
             <RefreshCw size={14} /> Refresh repositories
           </button>
         }
       />
       <section className='panel products-summary repository-summary'>
         <div className='products-summary-stat'><strong>{agents.length}</strong><span>agent repositories</span></div>
+        <div className='products-summary-stat'><strong>{sharedRepositories.length}</strong><span>shared group repositories</span></div>
         <div className='products-summary-stat'><strong>{totalResources}</strong><span>typed resources</span></div>
         <div className='products-summary-stat'><strong>{products.length}</strong><span>source projects</span></div>
       </section>
@@ -4230,6 +4394,203 @@ function ProductsPage ({
         <Settings2 size={14} />
         Resource types are detected from file names and extensions. This is a browsing aid, not metadata written into your source files.
       </div>
+      <section className='panel repository-shared-panel' aria-labelledby='shared-repositories-title'>
+        <div className='repository-explorer-heading'>
+          <div>
+            <div className='eyebrow'>SELECTIVE WORKFLOW COLLABORATION</div>
+            <h2 id='shared-repositories-title'>Shared repositories</h2>
+            <p>Create a common data space for a selected subset of workflow agents. Each group includes at least two agents and excludes at least one other agent in the workflow.</p>
+          </div>
+          <div className='repository-upload-icon'><FolderGit2 size={18} /></div>
+        </div>
+
+        <form className='repository-shared-create-form' onSubmit={event => void createSharedRepository(event)}>
+          <div className='repository-upload-fields'>
+            <label className='repository-upload-field'>
+              <span>Repository name</span>
+              <input
+                type='text'
+                value={sharedRepositoryName}
+                onChange={event => setSharedRepositoryName(event.target.value)}
+                placeholder='e.g. Research and strategy'
+                maxLength={160}
+                required
+                disabled={creatingSharedRepository}
+              />
+            </label>
+            <label className='repository-upload-field'>
+              <span>Description <small>(optional)</small></span>
+              <input
+                type='text'
+                value={sharedRepositoryDescription}
+                onChange={event => setSharedRepositoryDescription(event.target.value)}
+                placeholder='What information should this group share?'
+                maxLength={2000}
+                disabled={creatingSharedRepository}
+              />
+            </label>
+          </div>
+
+          <div className='repository-shared-members'>
+            <div className='repository-shared-members-heading'>
+              <strong>Choose members from the saved workflow</strong>
+              <span>{sharedRepositoryMemberIds.length} selected · {workflowAgentOptions.length} agents in workflow</span>
+            </div>
+            {workflowAgentOptions.length >= 3 ? (
+              <div className='repository-shared-member-options'>
+                {workflowAgentOptions.map(agent => (
+                  <label className='repository-shared-member-option' key={agent.id}>
+                    <input
+                      type='checkbox'
+                      checked={sharedRepositoryMemberIds.includes(agent.id)}
+                      onChange={() => toggleSharedRepositoryMember(agent.id)}
+                      disabled={creatingSharedRepository}
+                    />
+                    <span>{agent.name || 'Unnamed agent'}</span>
+                  </label>
+                ))}
+              </div>
+            ) : (
+              <p className='repository-shared-help'>The saved workflow needs at least three enabled agents before a strict subset can share a repository.</p>
+            )}
+            {workflowAgentOptions.length >= 3 && (
+              <p className='repository-shared-help'>Select two or more agents, leaving at least one unchecked. Membership also controls which agents can use the repository in workflow runs.</p>
+            )}
+          </div>
+
+          <div className='repository-upload-file-row'>
+            <label className='repository-upload-file-picker'>
+              <Upload size={15} />
+              <span>{sharedRepositoryFiles.length ? 'Change initial files' : 'Add initial files (optional)'}</span>
+              <input
+                ref={sharedRepositoryFileInputRef}
+                type='file'
+                multiple
+                onChange={event => setSharedRepositoryFiles(Array.from(event.target.files ?? []))}
+                disabled={creatingSharedRepository}
+              />
+            </label>
+            <span className='repository-upload-limit'>Any file type · 100 files max · 300 KB each · 3 MB total · credential and private-key files blocked</span>
+          </div>
+          {sharedRepositoryFiles.length > 0 && (
+            <div className='repository-upload-selected' aria-live='polite'>
+              <strong>{sharedRepositoryFiles.length} selected</strong>
+              {sharedRepositoryFiles.map((file, index) => (
+                <span key={file.name + ':' + index}>{file.name} · {(file.size / 1024).toFixed(1)} KB</span>
+              ))}
+            </div>
+          )}
+          <div className='repository-upload-submit-row'>
+            <span>Empty repositories are allowed. Member agents can create and contribute data during workflow runs.</span>
+            <button
+              type='submit'
+              className='button button-primary'
+              disabled={
+                workflowAgentOptions.length < 3 ||
+                sharedRepositoryMemberIds.length < 2 ||
+                sharedRepositoryMemberIds.length >= workflowAgentOptions.length ||
+                !sharedRepositoryName.trim() ||
+                creatingSharedRepository
+              }
+            >
+              {creatingSharedRepository ? <LoaderCircle size={14} className='spin' /> : <Plus size={14} />}
+              {creatingSharedRepository ? 'Creating…' : 'Create shared repository'}
+            </button>
+          </div>
+        </form>
+
+        <div className='repository-shared-list-heading'>
+          <strong>Existing shared repositories</strong>
+          <span>{sharedRepositories.length} total</span>
+        </div>
+        {loadingSharedRepositories ? (
+          <div className='repository-shared-empty'><LoaderCircle size={16} className='spin' /> Loading shared repositories…</div>
+        ) : sharedRepositories.length ? (
+          <div className='repository-shared-list'>
+            {sharedRepositories.map(repository => {
+              const memberNames = repository.agent_ids.map(id =>
+                agents.find(agent => agent.id === id)?.name || 'Removed agent'
+              )
+              const uploadBusy = uploadingSharedRepositoryId === repository.id
+              return (
+                <article className='repository-shared-card' key={repository.id}>
+                  <div className='repository-shared-card-heading'>
+                    <div>
+                      <strong>{repository.name}</strong>
+                      <p>{repository.description || 'Shared repository for selected workflow agents.'}</p>
+                    </div>
+                    <div className='repository-shared-card-stats'>
+                      <span>{repository.file_count} files</span>
+                      <span>{(repository.total_bytes / 1024).toFixed(1)} KB</span>
+                    </div>
+                  </div>
+                  <div className='repository-shared-member-chips' aria-label='Repository member agents'>
+                    {memberNames.map((name, index) => (
+                      <span key={repository.agent_ids[index]}>{name}</span>
+                    ))}
+                  </div>
+                  {repository.files.length ? (
+                    <div className='repository-shared-files'>
+                      {repository.files.map(file => {
+                        const downloadKey = repository.id + ':' + file.path
+                        return (
+                          <div className='repository-shared-file' key={file.path}>
+                            <div>
+                              <strong title={file.path}>{file.path}</strong>
+                              <small>
+                                {file.source_type === 'agent-generated'
+                                  ? 'Created by ' + (file.agent_name || 'agent')
+                                  : 'Uploaded by ' + (file.uploader_name || 'workspace user')}
+                                {' · ' + (file.size_bytes / 1024).toFixed(1) + ' KB'}
+                              </small>
+                            </div>
+                            <button
+                              type='button'
+                              className='button button-secondary button-small'
+                              onClick={() => void downloadSharedRepositoryFile(repository, file.path)}
+                              disabled={downloadingSharedFileKey === downloadKey}
+                            >
+                              {downloadingSharedFileKey === downloadKey
+                                ? <LoaderCircle size={13} className='spin' />
+                                : <Download size={13} />}
+                              Download
+                            </button>
+                          </div>
+                        )
+                      })}
+                    </div>
+                  ) : (
+                    <div className='repository-shared-no-files'>No files yet. A member agent or user can add data.</div>
+                  )}
+                  <div className='repository-shared-card-footer'>
+                    <span>Available to {repository.agent_ids.length} designated agents.</span>
+                    <label className='repository-upload-file-picker'>
+                      {uploadBusy ? <LoaderCircle size={14} className='spin' /> : <Upload size={14} />}
+                      <span>{uploadBusy ? 'Uploading…' : 'Upload files'}</span>
+                      <input
+                        type='file'
+                        multiple
+                        disabled={uploadBusy}
+                        onChange={event => {
+                          const files = Array.from(event.currentTarget.files ?? [])
+                          event.currentTarget.value = ''
+                          void uploadFilesToSharedRepository(repository, files)
+                        }}
+                      />
+                    </label>
+                  </div>
+                </article>
+              )
+            })}
+          </div>
+        ) : (
+          <div className='repository-shared-empty'>
+            <FolderGit2 size={18} />
+            <strong>No shared group repositories yet</strong>
+            <span>Create one above or let a member agent create it in a workflow run.</span>
+          </div>
+        )}
+      </section>
       <section className='panel repository-upload-panel' aria-labelledby='repository-upload-title'>
         <div className='repository-explorer-heading'>
           <div>

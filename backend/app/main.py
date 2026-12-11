@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 from io import BytesIO
 import hmac
 import logging
+import mimetypes
 import re
 import secrets
 from urllib.parse import urlencode
@@ -24,7 +25,7 @@ from app.database import SessionLocal, engine, get_session
 from app.models import (
     Agent, AgentExecution, AgentIntegrationAccess, AgentToolAction, Base, IntegrationConnection,
     Provider, RunRecord, ServiceNotification, WorkflowDiagram, WorkspaceAgentConfiguration,
-    WorkspaceAsset, WorkspaceProduct,
+    WorkspaceAsset, WorkspaceProduct, WorkspaceRepository, WorkspaceRepositoryFile,
 )
 from app.orchestrator import AgentOrchestrator
 from app.schemas import (
@@ -58,11 +59,20 @@ from app.schemas import (
     WorkspaceProductGitAutomationUpdate,
     WorkspaceProductSummaryOut,
     WorkspaceAssetSummaryOut,
+    WorkspaceRepositoryCreate,
+    WorkspaceRepositoryFileOut,
+    WorkspaceRepositoryFilesUpload,
+    WorkspaceRepositorySummaryOut,
 )
 from app.security import constant_time_equal, decrypt_secret, encrypt_secret
 from app.tooling import execute_openapi_operation, fetch_openapi_document, validate_openapi_spec
 from app.products import (
+    MAX_PRODUCT_FILES,
+    MAX_PRODUCT_TOTAL_BYTES,
     build_product_archive,
+    decode_binary_product_file,
+    is_binary_product_file,
+    product_file_size,
     validate_product_description,
     validate_product_files,
     validate_product_name,
@@ -1721,6 +1731,282 @@ async def download_workspace_product(
         media_type="application/zip",
         headers={"Content-Disposition": f'attachment; filename="{filename}"'},
     )
+
+
+def workspace_repository_output(
+    repository: WorkspaceRepository,
+    files: list[WorkspaceRepositoryFile] | None = None,
+) -> WorkspaceRepositorySummaryOut:
+    ordered_files = sorted(files or [], key=lambda item: item.path.casefold())
+    return WorkspaceRepositorySummaryOut(
+        id=repository.id,
+        name=repository.name,
+        description=repository.description or "",
+        scope=repository.scope,
+        agent_ids=list(repository.agent_ids or []),
+        file_count=len(ordered_files),
+        total_bytes=sum(int(item.size_bytes or 0) for item in ordered_files),
+        files=[
+            WorkspaceRepositoryFileOut(
+                path=item.path,
+                mime_type=item.mime_type or "application/octet-stream",
+                size_bytes=int(item.size_bytes or 0),
+                source_type=item.source_type or "upload",
+                source_url=item.source_url,
+                uploader_name=item.uploader_name or "Workspace user",
+                agent_id=item.agent_id,
+                agent_name=item.agent_name,
+                created_at=item.created_at,
+                updated_at=item.updated_at,
+            )
+            for item in ordered_files
+        ],
+        created_at=repository.created_at,
+        updated_at=repository.updated_at,
+    )
+
+
+async def _saved_workflow_agent_ids(session: AsyncSession) -> list[str]:
+    diagram = await session.get(WorkflowDiagram, "workspace")
+    configured_ids = list(getattr(diagram, "node_ids", None) or []) if diagram else []
+    if not configured_ids:
+        return []
+    enabled_ids = set((await session.scalars(
+        select(Agent.id).where(
+            Agent.enabled.is_(True),
+            Agent.id.in_(configured_ids),
+        )
+    )).all())
+    return [agent_id for agent_id in dict.fromkeys(configured_ids) if agent_id in enabled_ids]
+
+
+async def _validate_group_repository_members(
+    session: AsyncSession,
+    requested_agent_ids: list[str],
+) -> list[str]:
+    member_ids = [str(value).strip() for value in requested_agent_ids]
+    if len(member_ids) < 2 or len(member_ids) != len(set(member_ids)):
+        raise HTTPException(
+            status_code=422,
+            detail="Select at least two different workflow agents.",
+        )
+    workflow_ids = await _saved_workflow_agent_ids(session)
+    if len(workflow_ids) < 3:
+        raise HTTPException(
+            status_code=409,
+            detail="The saved workflow must contain at least three enabled agents to create a group repository.",
+        )
+    if not set(member_ids).issubset(set(workflow_ids)):
+        raise HTTPException(
+            status_code=422,
+            detail="Every group member must be an enabled agent on the saved workflow.",
+        )
+    if len(member_ids) >= len(workflow_ids):
+        raise HTTPException(
+            status_code=422,
+            detail="A group repository must include fewer than all agents in the saved workflow.",
+        )
+    return member_ids
+
+
+async def _shared_repository_files(
+    session: AsyncSession,
+    repository_id: str,
+) -> list[WorkspaceRepositoryFile]:
+    return list((await session.scalars(
+        select(WorkspaceRepositoryFile)
+        .where(WorkspaceRepositoryFile.repository_id == repository_id)
+        .order_by(WorkspaceRepositoryFile.path.asc())
+    )).all())
+
+
+@app.get(
+    "/api/v1/shared-repositories",
+    response_model=list[WorkspaceRepositorySummaryOut],
+)
+async def list_shared_group_repositories(
+    limit: int = 100,
+    session: AsyncSession = Depends(get_session),
+):
+    repositories = list((await session.scalars(
+        select(WorkspaceRepository)
+        .where(WorkspaceRepository.scope == "group")
+        .order_by(WorkspaceRepository.updated_at.desc())
+        .limit(max(1, min(limit, 100)))
+    )).all())
+    repository_ids = [repository.id for repository in repositories]
+    file_rows = list((await session.scalars(
+        select(WorkspaceRepositoryFile)
+        .where(WorkspaceRepositoryFile.repository_id.in_(repository_ids))
+        .order_by(WorkspaceRepositoryFile.path.asc())
+    )).all()) if repository_ids else []
+    files_by_repository: dict[str, list[WorkspaceRepositoryFile]] = {}
+    for item in file_rows:
+        files_by_repository.setdefault(item.repository_id, []).append(item)
+    return [
+        workspace_repository_output(repository, files_by_repository.get(repository.id, []))
+        for repository in repositories
+    ]
+
+
+@app.post(
+    "/api/v1/shared-repositories",
+    response_model=WorkspaceRepositorySummaryOut,
+    status_code=201,
+)
+async def create_shared_group_repository(
+    payload: WorkspaceRepositoryCreate,
+    session: AsyncSession = Depends(get_session),
+):
+    member_ids = await _validate_group_repository_members(session, payload.agent_ids)
+    try:
+        name = validate_product_name(payload.name)
+        description = validate_product_description(payload.description)
+        safe_files = validate_product_files(payload.files, allow_empty=True)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    repository = WorkspaceRepository(
+        id=str(uuid4()),
+        name=name,
+        description=description,
+        scope="group",
+        agent_ids=member_ids,
+    )
+    session.add(repository)
+    await session.flush()
+    for path, content in safe_files.items():
+        data = (
+            decode_binary_product_file(content, path=path)
+            if is_binary_product_file(content)
+            else content.encode("utf-8")
+        )
+        session.add(WorkspaceRepositoryFile(
+            id=str(uuid4()),
+            repository_id=repository.id,
+            path=path,
+            mime_type=mimetypes.guess_type(path)[0] or "application/octet-stream",
+            data=data,
+            size_bytes=len(data),
+            source_type="upload",
+            uploader_name="Workspace user",
+        ))
+    try:
+        await session.commit()
+    except IntegrityError as exc:
+        await session.rollback()
+        raise HTTPException(status_code=409, detail="The shared repository could not be created.") from exc
+    await session.refresh(repository)
+    return workspace_repository_output(
+        repository,
+        await _shared_repository_files(session, repository.id),
+    )
+
+
+@app.post(
+    "/api/v1/shared-repositories/{repository_id}/files",
+    response_model=WorkspaceRepositorySummaryOut,
+)
+async def upload_shared_group_repository_files(
+    repository_id: str,
+    payload: WorkspaceRepositoryFilesUpload,
+    session: AsyncSession = Depends(get_session),
+):
+    repository = await session.get(WorkspaceRepository, repository_id)
+    if repository is None or repository.scope != "group":
+        raise HTTPException(status_code=404, detail="Shared group repository not found.")
+    try:
+        safe_files = validate_product_files(payload.files)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    existing = await _shared_repository_files(session, repository.id)
+    existing_by_path = {item.path: item for item in existing}
+    new_paths = set(safe_files).difference(existing_by_path)
+    if len(existing_by_path) + len(new_paths) > MAX_PRODUCT_FILES:
+        raise HTTPException(status_code=422, detail=f"A shared repository can contain at most {MAX_PRODUCT_FILES} files.")
+    resulting_total = sum(
+        int(item.size_bytes or 0)
+        for item in existing
+        if item.path not in safe_files
+    ) + sum(product_file_size(content, path=path) for path, content in safe_files.items())
+    if resulting_total > MAX_PRODUCT_TOTAL_BYTES:
+        raise HTTPException(
+            status_code=422,
+            detail=f"A shared repository cannot exceed {MAX_PRODUCT_TOTAL_BYTES} bytes.",
+        )
+
+    now = datetime.now(timezone.utc)
+    for path, content in safe_files.items():
+        data = (
+            decode_binary_product_file(content, path=path)
+            if is_binary_product_file(content)
+            else content.encode("utf-8")
+        )
+        row = existing_by_path.get(path)
+        if row is None:
+            row = WorkspaceRepositoryFile(
+                id=str(uuid4()),
+                repository_id=repository.id,
+                path=path,
+                created_at=now,
+            )
+            session.add(row)
+        row.mime_type = mimetypes.guess_type(path)[0] or "application/octet-stream"
+        row.data = data
+        row.size_bytes = len(data)
+        row.source_type = "upload"
+        row.source_url = None
+        row.uploader_name = "Workspace user"
+        row.agent_id = None
+        row.agent_name = None
+        row.updated_at = now
+
+    repository.updated_at = now
+    try:
+        await session.commit()
+    except IntegrityError as exc:
+        await session.rollback()
+        raise HTTPException(status_code=409, detail="A shared repository file path could not be saved.") from exc
+    await session.refresh(repository)
+    return workspace_repository_output(
+        repository,
+        await _shared_repository_files(session, repository.id),
+    )
+
+
+@app.get("/api/v1/shared-repositories/{repository_id}/files/{file_path:path}")
+async def download_shared_group_repository_file(
+    repository_id: str,
+    file_path: str,
+    session: AsyncSession = Depends(get_session),
+):
+    repository = await session.get(WorkspaceRepository, repository_id)
+    if repository is None or repository.scope != "group":
+        raise HTTPException(status_code=404, detail="Shared group repository not found.")
+    file_row = await session.scalar(
+        select(WorkspaceRepositoryFile).where(
+            WorkspaceRepositoryFile.repository_id == repository.id,
+            WorkspaceRepositoryFile.path == file_path,
+        )
+    )
+    if file_row is None:
+        raise HTTPException(status_code=404, detail="Shared repository file not found.")
+    filename = re.sub(
+        r"[^A-Za-z0-9._-]+",
+        "-",
+        file_path.rsplit("/", 1)[-1],
+    ).strip("-._") or "repository-file"
+    return StreamingResponse(
+        BytesIO(file_row.data),
+        media_type=file_row.mime_type or "application/octet-stream",
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename[:150]}"',
+            "X-Content-Type-Options": "nosniff",
+            "Cache-Control": "private, no-store",
+        },
+    )
+
 
 
 def integration_output(
