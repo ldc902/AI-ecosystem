@@ -215,11 +215,11 @@ async def reserve_external_action(
             action.completed_at = datetime.now(timezone.utc)
             await session.flush()
             return ActionReservation(action, False, "outcome_unknown")
-        if action.status in {"outcome_unknown", "failed", "waiting_for_approval"}:
+        if action.status in {"outcome_unknown", "failed", "waiting_for_approval", "denied", "revoked"}:
             disposition = (
                 "outcome_unknown" if action.status == "outcome_unknown"
-                else "failed" if action.status == "failed"
-                else "pending_approval"
+                else "pending_approval" if action.status == "waiting_for_approval"
+                else "failed"
             )
             return ActionReservation(action, False, disposition)
         return ActionReservation(action, False, "unsupported_state")
