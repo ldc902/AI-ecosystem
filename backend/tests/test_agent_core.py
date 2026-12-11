@@ -128,6 +128,9 @@ def test_consensus_contract_requires_disagreement_and_confidence_reporting():
     assert "Do not force agreement" in prompt
     assert "confidence level" in prompt
     assert "Researcher, Reviewer" in prompt
+    assert "exact source IDs" in prompt
+    assert "unsupported assertions" in prompt
+    assert "unresolved dissent" in prompt
 
 @pytest.mark.parametrize(
     ("counter", "remaining_key"),
