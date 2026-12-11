@@ -21,6 +21,7 @@ from app.agent_core import (
     ExecutionSnapshotError,
     RunBudget,
     assess_output_evidence,
+    assess_run_policy,
     build_consensus_instructions,
 )
 from app.llm import LLMService, ProviderRuntime
@@ -5811,10 +5812,41 @@ class AgentOrchestrator:
             else:
                 final_result = None
 
+            run_actions = list((await session.scalars(
+                select(AgentToolAction)
+                .where(AgentToolAction.run_id == run.id)
+                .order_by(AgentToolAction.created_at.asc(), AgentToolAction.id.asc())
+            )).all())
+            run.policy = assess_run_policy(
+                steps=[
+                    {
+                        "agent_id": step.agent_id,
+                        "agent_name": step.agent_name,
+                        "status": step.status,
+                        "evidence": step.evidence,
+                    }
+                    for step in steps
+                ],
+                actions=[
+                    {
+                        "action_id": action.id,
+                        "tool_name": action.tool_name,
+                        "operation_id": action.operation_id,
+                        "status": action.status,
+                    }
+                    for action in run_actions
+                ],
+                expected_agent_ids=[agent.id for agent in agents],
+                expected_terminal_agent_ids=terminal_ids,
+                completed_terminal_agent_ids=[
+                    agent_id for agent_id in terminal_ids if agent_id in outputs
+                ],
+                final_output_present=bool(final_result and final_result.strip()),
+            )
             run.result = final_result
             if not final_result:
                 run.status = "failed"
-            elif any(step.status in {"failed", "partial"} for step in steps):
+            elif run.policy["verdict"] != "allow":
                 run.status = "partial"
             else:
                 run.status = "completed"
