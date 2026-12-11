@@ -606,6 +606,12 @@ async def execute_openapi_operation(
             }
             if media_content is not None:
                 result["media_content"] = media_content
+                if capture_binary:
+                    file_content = {
+                        "name": media_content["name"],
+                        "mimeType": media_content["mimeType"],
+                        "data": media_content["data"],
+                    }
             if file_content is not None:
                 result["file_content"] = file_content
             return result
