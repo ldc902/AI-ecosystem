@@ -2972,3 +2972,73 @@ input::placeholder, textarea::placeholder { color: #586881; }
   .workspace-repository-file > button { margin-left: 43px; }
   .workspace-generated-assets-heading { align-items: flex-start; flex-direction: column; }
 }
+
+
+/* Manual OpenAPI service registration form. */
+.integration-create-panel {
+  display: grid;
+  gap: 14px;
+  padding: 19px;
+  margin-bottom: 25px;
+}
+.integration-create-panel > .panel-heading { margin-bottom: 0; }
+.integration-create-panel > .panel-description {
+  margin: -5px 0 0;
+  color: #899bb8;
+  font-size: 11px;
+  line-height: 1.6;
+}
+.integration-create-spec {
+  display: grid;
+  gap: 10px;
+  padding: 13px;
+  border: 1px solid rgba(138,160,199,.15);
+  border-radius: 9px;
+  background: rgba(7,14,25,.24);
+}
+.integration-create-spec > div {
+  display: grid;
+  gap: 6px;
+}
+.integration-create-spec > div > small {
+  color: #8296b3;
+  font-size: 9px;
+  line-height: 1.5;
+}
+.integration-create-json {
+  display: grid;
+  gap: 8px;
+}
+.integration-create-json summary {
+  width: fit-content;
+  color: #9cb2dc;
+  cursor: pointer;
+  font-size: 10px;
+}
+.integration-create-json textarea {
+  width: 100%;
+  min-height: 120px;
+  padding: 10px;
+  resize: vertical;
+  color: #dce6f6;
+  border: 1px solid rgba(138,160,199,.2);
+  border-radius: 7px;
+  background: rgba(4,10,19,.55);
+  font: 10px/1.55 "DM Mono", monospace;
+}
+.integration-create-json textarea:focus {
+  outline: 1px solid rgba(125,151,246,.55);
+  border-color: rgba(125,151,246,.55);
+}
+.integration-create-panel input:disabled {
+  opacity: .45;
+  cursor: not-allowed;
+}
+.integration-auth-grid { align-items: end; }
+.integration-private-network-toggle {
+  width: fit-content;
+  max-width: 100%;
+}
+@media (max-width: 640px) {
+  .integration-create-panel { padding: 13px; }
+}
