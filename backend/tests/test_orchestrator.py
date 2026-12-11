@@ -249,6 +249,131 @@ def test_each_box_runs_its_own_query_and_receives_parent_context():
     asyncio.run(scenario())
 
 
+def test_handoff_includes_task_question_and_complete_agent_operating_context():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        agents = _create_agents()[:2]
+        source = agents[0]
+        source.query = "Prepare an initial battery recycling assessment."
+        source.user_question = "Also compare the regulatory risks and state your assumptions."
+        source.system_prompt = "Authored instructions: distinguish facts from estimates."
+        source.config = {"agent": "Per-agent default context: prioritize primary sources."}
+        source.research_instructions = "Research instructions: verify current regulations."
+        source.role = "Research lead with compliance responsibility"
+        llm = StubLLM()
+
+        async with sessions() as session:
+            session.add_all(agents)
+            session.add(WorkspaceAgentConfiguration(
+                id="workspace",
+                common_context="Workspace context: follow the shared evidence and safety standard.",
+            ))
+            await session.commit()
+            run = await AgentOrchestrator(llm).execute(
+                session,
+                RunCreate(
+                    agent_ids=["question-1", "agent-1"],
+                    connections=[
+                        WorkflowConnection(source_id="question-1", target_id="agent-1")
+                    ],
+                ),
+            )
+
+            assert run.status == "completed"
+            assert "Supplemental user question:\nAlso compare the regulatory risks and state your assumptions." in llm.calls[0]["prompt"]
+            handoff = llm.calls[1]["context"][0][1]
+            for expected in (
+                "Answer from Market brief",
+                "Prepare an initial battery recycling assessment.",
+                "Also compare the regulatory risks and state your assumptions.",
+                "Research lead with compliance responsibility",
+                "Authored instructions: distinguish facts from estimates.",
+                "Per-agent default context: prioritize primary sources.",
+                "Workspace context: follow the shared evidence and safety standard.",
+                "Research instructions: verify current regulations.",
+                "### agent.query (raw configured query)",
+                "### user_question (supplemental or legacy question)",
+            ):
+                assert expected in handoff
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_agent_exception_creates_failure_handoff_instead_of_skipping_downstream():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        agents = _create_agents()[:2]
+
+        class FirstAgentFailureLLM(StubLLM):
+            async def complete(self, **kwargs):
+                if kwargs["agent"].id == "question-1":
+                    raise RuntimeError("upstream model provider is unavailable")
+                return await super().complete(**kwargs)
+
+        llm = FirstAgentFailureLLM()
+        async with sessions() as session:
+            session.add_all(agents)
+            await session.commit()
+            run = await AgentOrchestrator(llm).execute(
+                session,
+                RunCreate(
+                    agent_ids=["question-1", "agent-1"],
+                    connections=[
+                        WorkflowConnection(source_id="question-1", target_id="agent-1")
+                    ],
+                ),
+            )
+
+            assert run.status == "partial"
+            assert run.result == "Answer from Researcher"
+            failed_step = next(step for step in run.steps if step.agent_id == "question-1")
+            downstream_step = next(step for step in run.steps if step.agent_id == "agent-1")
+            assert failed_step.status == "failed"
+            assert downstream_step.status == "completed"
+            assert "Agent execution failed" in llm.calls[0]["context"][0][1]
+            assert "upstream model provider is unavailable" in llm.calls[0]["context"][0][1]
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_legacy_user_question_is_used_when_agent_query_is_empty():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        agent = _create_agents()[0]
+        agent.query = ""
+        agent.user_question = "Legacy user question: inspect the project constraints."
+        llm = StubLLM()
+
+        async with sessions() as session:
+            session.add(agent)
+            await session.commit()
+            run = await AgentOrchestrator(llm).execute(
+                session,
+                RunCreate(agent_ids=[agent.id]),
+            )
+            assert run.status == "completed"
+            assert llm.calls[0]["prompt"] == (
+                "Legacy user question: inspect the project constraints."
+            )
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
 def test_each_agent_uses_its_saved_output_token_budget():
     async def scenario():
         engine, sessions = _database()
@@ -512,13 +637,16 @@ def test_each_agent_runs_its_own_bounded_research_loop():
     asyncio.run(scenario())
 
 
-def test_source_box_failure_stops_downstream_agents():
+def test_source_box_failure_creates_failure_handoff_for_downstream_agent():
     class FailingSourceLLM(StubLLM):
         async def complete(self, agent, **kwargs):
-            self.calls.append({"agent": agent.name})
+            self.calls.append({
+                "agent": agent.name,
+                "context": kwargs.get("context") or [],
+            })
             if agent.id == "question-1":
                 raise RuntimeError("Source failed.")
-            return "Unexpected downstream output"
+            return "Downstream reviewed the upstream failure."
 
     async def scenario():
         engine, sessions = _database()
@@ -538,9 +666,19 @@ def test_source_box_failure_stops_downstream_agents():
                     ],
                 ),
             )
-            assert run.status == "failed"
-            assert run.result is None
-            assert [call["agent"] for call in llm.calls] == ["Market brief"]
+            assert run.status == "partial"
+            assert run.result == "Downstream reviewed the upstream failure."
+            assert [call["agent"] for call in llm.calls] == ["Market brief", "Researcher"]
+            assert len(llm.calls[1]["context"]) == 1
+            failure_handoff = llm.calls[1]["context"][0][1]
+            assert "Agent execution failed" in failure_handoff
+            assert "Source failed." in failure_handoff
+            assert "No verified final answer was produced" in failure_handoff
+
+            source_step = next(step for step in run.steps if step.agent_id == "question-1")
+            downstream_step = next(step for step in run.steps if step.agent_id == "agent-1")
+            assert source_step.status == "failed"
+            assert downstream_step.status == "completed"
         await engine.dispose()
 
     asyncio.run(scenario())
@@ -2259,7 +2397,7 @@ def test_agent_can_inspect_named_public_github_repository_without_saved_credenti
     asyncio.run(scenario())
 
 
-def test_tool_execution_failure_does_not_fall_back_to_text_only_model_call():
+def test_tool_execution_failure_is_marked_partial_and_handed_to_downstream_agent():
     async def scenario():
         engine, sessions = _database()
         async with engine.begin() as connection:
@@ -2276,36 +2414,59 @@ def test_tool_execution_failure_does_not_fall_back_to_text_only_model_call():
             max_research_searches=1,
             research_instructions="",
         )
+        reviewer = Agent(
+            id="tool-failure-reviewer",
+            name="Failure reviewer",
+            role="Review failed or incomplete upstream work",
+            query="Report whether the upstream step completed successfully.",
+            model="stub/test-model",
+            system_prompt="Clearly distinguish success from failure.",
+            web_research_enabled=False,
+            max_research_searches=1,
+            research_instructions="",
+        )
 
         class FailingToolLLM:
             def __init__(self):
-                self.turns = 0
+                self.source_turns = 0
+                self.total_turns = 0
                 self.text_fallback_calls = 0
+                self.downstream_context = []
 
             async def complete_with_tools(self, **kwargs):
-                self.turns += 1
-                if self.turns == 1:
-                    call = {
-                        "id": "list-products",
-                        "name": "list_workspace_products",
-                        "arguments": json.dumps({"limit": 5}),
-                    }
-                    return {
-                        "tool_calls": [call],
-                        "assistant_message": {
-                            "role": "assistant",
-                            "content": None,
-                            "tool_calls": [{
-                                "id": call["id"],
-                                "type": "function",
-                                "function": {
-                                    "name": call["name"],
-                                    "arguments": call["arguments"],
-                                },
-                            }],
-                        },
-                    }
-                raise RuntimeError("provider rate limit after tool execution began")
+                self.total_turns += 1
+                if kwargs["agent"].id == "tool-failure-agent":
+                    self.source_turns += 1
+                    if self.source_turns == 1:
+                        call = {
+                            "id": "list-products",
+                            "name": "list_workspace_products",
+                            "arguments": json.dumps({"limit": 5}),
+                        }
+                        return {
+                            "tool_calls": [call],
+                            "assistant_message": {
+                                "role": "assistant",
+                                "content": None,
+                                "tool_calls": [{
+                                    "id": call["id"],
+                                    "type": "function",
+                                    "function": {
+                                        "name": call["name"],
+                                        "arguments": call["arguments"],
+                                    },
+                                }],
+                            },
+                        }
+                    raise RuntimeError("provider rate limit after tool execution began")
+
+                self.downstream_context = list(kwargs.get("context") or [])
+                answer = "Downstream received the explicit failed-tool handoff."
+                return {
+                    "tool_calls": [],
+                    "content": answer,
+                    "assistant_message": {"role": "assistant", "content": answer},
+                }
 
             async def complete(self, **kwargs):
                 self.text_fallback_calls += 1
@@ -2313,22 +2474,41 @@ def test_tool_execution_failure_does_not_fall_back_to_text_only_model_call():
 
         llm = FailingToolLLM()
         async with sessions() as session:
-            session.add(agent)
+            session.add_all([agent, reviewer])
             await session.commit()
             run = await AgentOrchestrator(llm).execute(
                 session,
-                RunCreate(agent_ids=["tool-failure-agent"]),
+                RunCreate(
+                    agent_ids=[agent.id, reviewer.id],
+                    connections=[
+                        WorkflowConnection(source_id=agent.id, target_id=reviewer.id)
+                    ],
+                ),
             )
-            assert run.status == "completed"
-            assert "tool-enabled model execution failed" in run.result
-            assert "provider rate limit" in run.result
-            assert llm.turns == 2
+            assert run.status == "partial"
+            assert run.result == "Downstream received the explicit failed-tool handoff."
+            assert llm.source_turns == 2
+            assert llm.total_turns >= 3
             assert llm.text_fallback_calls == 0
+
+            failed_step = next(step for step in run.steps if step.agent_id == agent.id)
+            downstream_step = next(step for step in run.steps if step.agent_id == reviewer.id)
+            assert failed_step.status == "partial"
+            assert downstream_step.status == "completed"
+            failed_handoffs = [
+                contribution
+                for _, contribution in llm.downstream_context
+                if "Tool execution status: PARTIAL / FAILED" in contribution
+            ]
+            assert len(failed_handoffs) == 1
+            handoff = failed_handoffs[0]
+            assert "tool-enabled model execution failed" in handoff
+            assert "provider rate limit after tool execution began" in handoff
+            assert "Do not treat this step as a successful completion." in handoff
 
         await engine.dispose()
 
     asyncio.run(scenario())
-
 
 
 def test_github_page_limit_accepts_100_from_provider_but_clamps_execution_to_50(monkeypatch):
