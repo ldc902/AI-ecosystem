@@ -350,8 +350,10 @@ def _compact_tool_definitions(
             or str((item[2].get("function") or {}).get("name") or "") in used_names
             or str((item[2].get("function") or {}).get("name") or "") == recent_used_name
         ]
-        if relevant:
-            scored = relevant
+        # Never offer an arbitrary tool list when no capability matches the task.
+        # This prevents small tool-calling models from selecting unrelated operations
+        # merely because those schemas happened to fit the context budget.
+        scored = relevant
 
     selected_indices: set[int] = set()
     selected_size = 2
@@ -816,28 +818,22 @@ class LLMService:
                 "timeout": _request_timeout_seconds(provider),
                 "num_retries": 0,
             }
-            if tools:
+            if current_tools:
                 completion_kwargs.update({
                     "tools": current_tools,
                     "tool_choice": "auto",
                 })
-                # Qwen3 defaults to an extended thinking trace in Ollama. For
-                # tool-enabled turns, that trace can consume the small model's
-                # output budget before it emits a structured call. Ollama's
-                # top-level think=false setting is validated for Qwen3 and
-                # keeps the model focused on returning executable tool calls.
-                ollama_model_name = agent.model.split("/", 1)[-1].lower()
-                if (
-                    provider.provider_type.lower() == "ollama"
-                    and ollama_model_name.startswith("qwen3")
-                ):
-                    completion_kwargs["think"] = False
-
                 # LiteLLM's Ollama adapter rejects parallel_tool_calls rather
                 # than ignoring it. Tool execution is sequential in the
                 # orchestrator, so omit this OpenAI-specific option for Ollama.
                 if provider.provider_type.lower() != "ollama":
                     completion_kwargs["parallel_tool_calls"] = False
+
+            # Qwen3 defaults to an extended thinking trace in Ollama. Keep it
+            # disabled even when task relevance filtering correctly leaves no
+            # tool schemas, so the model can answer the original question directly.
+            if qwen3_tool_mode:
+                completion_kwargs["think"] = False
             if (
                 provider.provider_type.lower() == "groq"
                 and "openai/gpt-oss-" in agent.model.lower()
@@ -1066,6 +1062,33 @@ class LLMService:
         rationale = " ".join(str(payload.get("rationale") or "").split())[:500]
         stop_value = payload.get("stop", False)
         stop = stop_value if isinstance(stop_value, bool) else str(stop_value).strip().lower() in {"1", "true", "yes", "stop"}
+
+        # Treat contradictory planner output conservatively: a concrete query is
+        # stronger evidence of intent than a simultaneous stop flag. If the model
+        # explicitly reports an evidence gap but omits its query, fall back to the
+        # original task rather than silently reporting that no search was needed.
+        rationale_needs_search = bool(re.search(
+            r"\\b(?:new|another|additional)\\s+search\\s+(?:is\\s+)?(?:needed|required|necessary)\\b"
+            r"|\\b(?:insufficient|missing|incomplete|absent)\\s+(?:relevant\\s+)?(?:evidence|information)\\b"
+            r"|\\b(?:does not|doesn't|cannot|can't)\\s+provide.{0,80}\\b(?:evidence|information)\\b"
+            r"|\\bevidence gap\\b",
+            rationale,
+            re.IGNORECASE,
+        ))
+        if stop and query:
+            stop = False
+            rationale = (
+                rationale + " A concrete search query was supplied, so it takes precedence over the conflicting stop flag."
+            ).strip()[:500]
+        elif stop and rationale_needs_search:
+            fallback_query = " ".join(str(prompt or "").split())[:1800]
+            if fallback_query:
+                query = fallback_query
+                stop = False
+                rationale = (
+                    rationale + " The planner identified an evidence gap but omitted a query; the original task is used as a fallback search query."
+                ).strip()[:500]
+
         if not query and not stop:
             raise RuntimeError("The agent's research plan did not contain a query or stop decision.")
         return ResearchDecision(query=query or None, rationale=rationale, stop=stop)
