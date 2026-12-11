@@ -2,7 +2,7 @@
 
 - The agents in one workflow form an AI ecosystem
 
-- The AI ecosystem is self-sufficient and fully autonomous, with minimal human intervention
+- The AI ecosystem is self-sustaining and fully autonomous, with minimal human intervention
 
 - Each agent must be capable of operating independently and proactively upon receiving a query, and must be able to perform most tasks:
      + Be capable of planning and developing strategies
@@ -22,11 +22,11 @@
      + One agent operating independently 
      + Agents linked together automatically (by agents) or manually (by humans)
 
-- Each agent owns a private storage repository, containing data created by the agent or uploaded by the user, which only that agent itself is permitted to access
+- Each agent owns a private storage repository, which only that agent itself is permitted to access. The data in the repository can be created by agents or uploaded by users
 
-- Shared storage repository between users and agents: allows users and agents within the workflow to share and use data from the repository. The data in the repository can be created by agents or uploaded by users
+- Shared repository for all agents: allows users and agents within the workflow to share and use data from the repository. The data in the repository can be created by agents or uploaded by users
 
-- Shared storage repository for a group of agents within a workflow: allows a group of agents within the workflow to share and use data from the repository. The repository can be created automatically (by an agent) or manually (by a user). The data in each repository can be created by agents or uploaded by users
+- Shared repository for a group of agents within a workflow: allows a group of agents within the workflow to share and use data from the repository. The repository can be created automatically (by an agent) or manually (by a user). The data in each repository can be created by agents or uploaded by users
 
 - The AI ecosystem's budget will be maintained by the agents
 
