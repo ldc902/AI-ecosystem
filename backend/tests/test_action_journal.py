@@ -54,7 +54,9 @@ def test_action_journal_reuses_a_completed_result_without_dispatching_again():
             first = await _reserve(session)
             assert first.should_dispatch is True
             assert first.disposition == "new"
-            assert first.action.dispatch_attempts == 1
+            assert first.action.status == "reserved"
+            assert first.action.dispatch_attempts == 0
+            first.action.dispatch_attempts = 1
             first.action.status = "executed"
             first.action.result = json.dumps({"status_code": 200, "message": "sent"})
             first.action.completed_at = datetime.now(timezone.utc)
@@ -87,6 +89,8 @@ def test_started_action_without_terminal_result_becomes_outcome_unknown():
             session.add(_run())
             await session.commit()
             first = await _reserve(session)
+            first.action.status = "started"
+            first.action.dispatch_attempts = 1
             await session.commit()
 
         async with sessions() as session:
@@ -119,6 +123,7 @@ def test_authentication_rejection_can_be_retried_after_credentials_are_refreshed
             session.add(_run())
             await session.commit()
             first = await _reserve(session)
+            first.action.dispatch_attempts = 1
             first.action.status = "waiting_for_auth"
             first.action.error = "The service rejected its old credential."
             first.action.completed_at = None
@@ -129,9 +134,9 @@ def test_authentication_rejection_can_be_retried_after_credentials_are_refreshed
             assert retry.should_dispatch is True
             assert retry.disposition == "reauthenticated_retry"
             assert retry.action.id == first.action.id
-            assert retry.action.status == "started"
+            assert retry.action.status == "reserved"
             assert retry.action.error is None
-            assert retry.action.dispatch_attempts == 2
+            assert retry.action.dispatch_attempts == 1
             await session.commit()
 
         await engine.dispose()
@@ -204,3 +209,37 @@ def test_action_fingerprints_are_stable_and_bind_run_agent_integration_and_argum
     assert key_one != changed_key
     assert args_one != changed_args
     assert key_one != other_service_key
+
+
+def test_reserved_action_can_be_dispatched_after_worker_stops_before_dispatch_boundary():
+    async def scenario():
+        engine, sessions = _sessions()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        async with sessions() as session:
+            session.add(_run())
+            await session.commit()
+            first = await _reserve(session)
+            assert first.action.status == "reserved"
+            assert first.action.dispatch_attempts == 0
+            await session.commit()
+
+        async with sessions() as session:
+            recovered = await _reserve(session)
+            assert recovered.should_dispatch is True
+            assert recovered.disposition == "reserved"
+            assert recovered.action.id == first.action.id
+            recovered.action.status = "not_dispatched"
+            recovered.action.completed_at = datetime.now(timezone.utc)
+            await session.commit()
+
+        async with sessions() as session:
+            action = await _reserve(session)
+            assert action.should_dispatch is False
+            assert action.disposition == "unsupported_state"
+            assert action.tool_result()["executed"] is False
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
