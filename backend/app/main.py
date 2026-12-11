@@ -126,10 +126,33 @@ async def _execute_queued_run(lease: RunLease) -> None:
                 select(RunRecord).where(
                     RunRecord.id == lease.run_id,
                     RunRecord.execution_lease_token == lease.token,
-                )
+                ).with_for_update()
             )
             if run is None:
                 raise RunLeaseLost("The claimed workflow lease is no longer owned.")
+            lease_expiry = run.execution_lease_expires_at
+            if lease_expiry is not None and lease_expiry.tzinfo is None:
+                lease_expiry = lease_expiry.replace(tzinfo=timezone.utc)
+            if lease_expiry is None or lease_expiry <= datetime.now(timezone.utc):
+                raise RunLeaseLost("The claimed workflow lease expired before execution began.")
+            current_agent_id = (run.execution_state or {}).get("current_agent_id")
+            if current_agent_id:
+                # The last durable checkpoint shows that a worker had already
+                # entered this agent. Do not replay a potentially non-idempotent
+                # model/tool step after a crash or expired lease.
+                run.status = "failed"
+                run.execution_state = None
+                run.execution_last_error = (
+                    "Worker lost during agent step " + str(current_agent_id)[:120]
+                )
+                run.result = (
+                    "Execution stopped rather than replaying an interrupted agent step. "
+                    "Review its tool-action history and start a new run after reconciling "
+                    "any external side effects."
+                )
+                run.completed_at = datetime.now(timezone.utc)
+                await session.commit()
+                return
             saved_request = (run.execution_state or {}).get("request")
             try:
                 payload = RunCreate.model_validate(saved_request)
