@@ -72,21 +72,29 @@ def test_run_budget_reserves_model_output_and_tracks_usage():
 
 
 def test_run_budget_rejects_exhaustion_without_mutating_usage():
-    budget = RunBudget(
+    model_limited = RunBudget(
+        max_model_calls=1,
+        max_output_tokens=1024,
+        max_research_searches=1,
+        max_tool_calls=1,
+    )
+    model_limited.reserve_model_call(128)
+    with pytest.raises(BudgetExceeded, match="model-call"):
+        model_limited.reserve_model_call(1)
+    assert model_limited.model_calls == 1
+
+    token_limited = RunBudget(
         max_model_calls=2,
         max_output_tokens=128,
         max_research_searches=1,
         max_tool_calls=1,
     )
-    budget.reserve_model_call(128)
-
-    with pytest.raises(BudgetExceeded, match="model-call"):
-        budget.reserve_model_call(1)
+    token_limited.reserve_model_call(128)
     with pytest.raises(BudgetExceeded, match="output-token"):
-        budget.reserve_model_call(0 + 1)
+        token_limited.reserve_model_call(1)
 
-    assert budget.model_calls == 1
-    assert budget.reserved_output_tokens == 128
+    assert token_limited.model_calls == 1
+    assert token_limited.reserved_output_tokens == 128
 
 
 def test_restored_run_budget_cannot_expand_policy_limits():
