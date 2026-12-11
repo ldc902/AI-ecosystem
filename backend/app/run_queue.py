@@ -46,6 +46,7 @@ def _eligible_run_filter(now: datetime):
         RunRecord.status == "queued",
         and_(
             RunRecord.status == "running",
+            RunRecord.execution_lease_token.is_not(None),
             or_(
                 RunRecord.execution_lease_expires_at.is_(None),
                 RunRecord.execution_lease_expires_at <= now,
@@ -80,6 +81,8 @@ async def claim_next_run(
         return None
 
     token = str(uuid4())
+    attempt = int(candidate.execution_attempts or 0) + 1
+    max_attempts = int(candidate.execution_max_attempts or DEFAULT_MAX_ATTEMPTS)
     # Repeat the eligibility predicate in the UPDATE as a compare-and-set.
     # This protects against races on databases without SELECT FOR UPDATE.
     claimed = await session.execute(
@@ -102,8 +105,6 @@ async def claim_next_run(
         await session.rollback()
         return None
 
-    attempt = int(candidate.execution_attempts or 0) + 1
-    max_attempts = int(candidate.execution_max_attempts or DEFAULT_MAX_ATTEMPTS)
     await session.commit()
     return RunLease(candidate.id, token, attempt, max_attempts)
 
@@ -160,7 +161,11 @@ async def release_run_lease(
     """Clear a lease after a terminal result or an explicit authentication pause."""
     result = await session.execute(
         update(RunRecord)
-        .where(RunRecord.id == run_id, RunRecord.execution_lease_token == token)
+        .where(
+            RunRecord.id == run_id,
+            RunRecord.execution_lease_token == token,
+            RunRecord.execution_lease_expires_at > utc_now(),
+        )
         .values(
             execution_lease_owner=None,
             execution_lease_token=None,
@@ -187,6 +192,7 @@ async def retry_or_fail_owned_run(
         .where(
             RunRecord.id == run_id,
             RunRecord.execution_lease_token == token,
+            RunRecord.execution_lease_expires_at > moment,
         )
         .with_for_update()
     )
@@ -212,6 +218,7 @@ async def retry_or_fail_owned_run(
     if can_retry:
         delay_seconds = min(60, 2 ** max(0, run.execution_attempts - 1))
         run.status = "queued"
+        run.completed_at = None
         run.execution_next_attempt_at = moment + timedelta(seconds=delay_seconds)
         run.result = (
             "A worker attempt failed; the saved checkpoint is queued for a bounded retry. "
@@ -245,6 +252,7 @@ async def fail_exhausted_runs(
                 RunRecord.status == "queued",
                 and_(
                     RunRecord.status == "running",
+                    RunRecord.execution_lease_token.is_not(None),
                     or_(
                         RunRecord.execution_lease_expires_at.is_(None),
                         RunRecord.execution_lease_expires_at <= moment,
