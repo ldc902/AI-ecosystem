@@ -722,6 +722,53 @@ class WorkspaceProductBulkFileDeleteOut(BaseModel):
     products: list[WorkspaceProductSummaryOut]
 
 
+class WorkspaceRepositoryFileOut(BaseModel):
+    path: str
+    mime_type: str
+    size_bytes: int
+    source_type: str
+    source_url: str | None
+    uploader_name: str
+    agent_id: str | None
+    agent_name: str | None
+    created_at: datetime
+    updated_at: datetime
+
+
+class WorkspaceRepositorySummaryOut(BaseModel):
+    id: str
+    name: str
+    description: str
+    scope: str
+    agent_ids: list[str]
+    file_count: int
+    total_bytes: int
+    files: list[WorkspaceRepositoryFileOut]
+    created_at: datetime
+    updated_at: datetime
+
+
+class WorkspaceRepositoryCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=180)
+    description: str = Field(default="", max_length=2_000)
+    agent_ids: list[str] = Field(min_length=2, max_length=11)
+    files: dict[str, str] = Field(default_factory=dict)
+
+    @field_validator("agent_ids")
+    @classmethod
+    def validate_member_ids(cls, values: list[str]) -> list[str]:
+        cleaned = [str(value).strip() for value in values]
+        if any(not value for value in cleaned):
+            raise ValueError("Choose at least two agents for a shared group repository.")
+        if len(cleaned) != len(set(cleaned)):
+            raise ValueError("An agent can only be selected once.")
+        return cleaned
+
+
+class WorkspaceRepositoryFilesUpload(BaseModel):
+    files: dict[str, str] = Field(min_length=1)
+
+
 class WorkspaceAssetSummaryOut(BaseModel):
     id: str
     name: str
