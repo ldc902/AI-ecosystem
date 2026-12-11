@@ -2084,9 +2084,27 @@ async def decide_tool_action(
     payload: ToolActionDecision,
     session: AsyncSession = Depends(get_session),
 ):
-    action = await session.get(AgentToolAction, action_id)
+    action = await session.scalar(
+        select(AgentToolAction)
+        .where(AgentToolAction.id == action_id)
+        .with_for_update()
+    )
     if action is None:
         raise HTTPException(status_code=404, detail="Tool action not found.")
+    if action.status == "started":
+        # A previous approval worker may have dispatched the request and died
+        # before persisting its response. Never send it again automatically.
+        action.status = "outcome_unknown"
+        action.error = (
+            "Approval dispatch began but no terminal response was recorded. "
+            "Check the destination service before taking further action."
+        )
+        action.completed_at = datetime.now(timezone.utc)
+        await session.commit()
+        raise HTTPException(
+            status_code=409,
+            detail="The action outcome is unknown; it was not dispatched again.",
+        )
     if action.status != "pending_approval":
         raise HTTPException(status_code=409, detail="This tool action is no longer awaiting approval.")
 
@@ -2135,6 +2153,15 @@ async def decide_tool_action(
     allowed = set(access.allowed_operations or [])
     if "*" not in allowed and action.operation_id not in allowed:
         return await revoke_pending_action("This operation is no longer authorized for the agent.")
+
+    # Claim the human-approved dispatch before crossing the network boundary.
+    # The row lock above serializes concurrent approval requests; the committed
+    # started state makes a crash visible and blocks a second dispatch attempt.
+    action.status = "started"
+    action.dispatch_attempts = int(action.dispatch_attempts or 0) + 1
+    action.error = None
+    action.completed_at = None
+    await session.commit()
 
     try:
         credential = decrypt_secret(integration.credential_encrypted)
