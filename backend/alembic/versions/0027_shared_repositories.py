@@ -1,4 +1,4 @@
-"""Create user, ecosystem, and agent-group shared repositories."""
+"""Create user and agent shared repositories for uploaded and generated files."""
 
 from alembic import op
 import sqlalchemy as sa
@@ -63,7 +63,7 @@ def upgrade() -> None:
             "'A common knowledge and resource repository available to every agent.', 'ecosystem', '[]')"
         )
     )
-    # Preserve previously generated media in the new user/agent shared library.
+    # Copy existing generated binary assets without removing their original rows.
     op.execute(
         sa.text(
             "INSERT INTO workspace_repository_files "
