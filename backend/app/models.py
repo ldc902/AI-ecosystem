@@ -59,6 +59,7 @@ class RunRecord(Base):
     prompt: Mapped[str] = mapped_column(Text)
     strategy: Mapped[str] = mapped_column(String(30))
     status: Mapped[str] = mapped_column(String(30), default="queued")
+    policy: Mapped[dict] = mapped_column(JSON, default=dict, server_default="{}", nullable=False)
     execution_state: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     execution_lease_owner: Mapped[str | None] = mapped_column(String(120), nullable=True)
     execution_lease_token: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
