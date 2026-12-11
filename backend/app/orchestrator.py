@@ -9,7 +9,7 @@ from email.utils import parseaddr
 from datetime import datetime, timezone
 from uuid import uuid4
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
@@ -29,6 +29,7 @@ from app.models import (
     WorkspaceAgentConfiguration, WorkspaceAsset, WorkspaceProduct,
 )
 from app.schemas import RunCreate
+from app.run_queue import RunLeaseLost
 from app.security import decrypt_secret
 from app.tooling import (
     build_agent_tool_catalog, execute_openapi_operation,
@@ -512,7 +513,32 @@ class AgentOrchestrator:
         request: RunCreate,
         resume_run_id: str | None = None,
         queued_run_id: str | None = None,
+        lease_token: str | None = None,
     ) -> RunRecord:
+        lease_run_id = queued_run_id or resume_run_id
+
+        async def ensure_run_lease(*, lock_row: bool = False) -> None:
+            if lease_token is None:
+                return
+            if lease_run_id is None:
+                raise RunLeaseLost("A worker lease token was supplied without a run ID.")
+            statement = select(
+                RunRecord.execution_lease_token,
+                RunRecord.execution_lease_expires_at,
+            ).where(RunRecord.id == lease_run_id)
+            if lock_row:
+                statement = statement.with_for_update()
+            with session.no_autoflush:
+                lease_row = (await session.execute(statement)).first()
+            moment = datetime.now(timezone.utc)
+            if (
+                lease_row is None
+                or lease_row[0] != lease_token
+                or lease_row[1] is None
+                or lease_row[1] <= moment
+            ):
+                raise RunLeaseLost("The workflow worker lease is no longer valid.")
+
         if not request.agent_ids:
             raise ValueError("Add at least one agent box to the workflow.")
 
@@ -520,6 +546,7 @@ class AgentOrchestrator:
             select(Agent)
             .where(Agent.enabled.is_(True), Agent.id.in_(request.agent_ids))
         )
+        await ensure_run_lease()
         fetched_agents = list((await session.scalars(query)).all())
         by_id = {agent.id: agent for agent in fetched_agents}
         if set(by_id) != set(request.agent_ids):
@@ -669,6 +696,7 @@ class AgentOrchestrator:
                     RunRecord, resume_run_id or queued_run_id
                 )
                 if failed_run is not None:
+                    await ensure_run_lease(lock_row=True)
                     failed_run.status = "failed"
                     failed_run.result = (
                         "Workflow execution stopped because its configuration could not "
@@ -736,6 +764,7 @@ class AgentOrchestrator:
                         snapshot_error = str(exc)
 
             if snapshot_error is not None:
+                await ensure_run_lease(lock_row=True)
                 run.status = "failed"
                 run.result = (
                     "Workflow execution stopped because its saved configuration could not "
@@ -746,6 +775,7 @@ class AgentOrchestrator:
                 await session.commit()
                 raise ValueError(snapshot_error)
 
+            await ensure_run_lease(lock_row=True)
             run.status = "running"
             run.result = None
             run.completed_at = None
@@ -780,6 +810,7 @@ class AgentOrchestrator:
         try:
             budget = RunBudget.from_state(saved_budget_state, agents)
         except BudgetStateInvalid as exc:
+            await ensure_run_lease(lock_row=True)
             run.status = "failed"
             run.result = (
                 "Workflow execution stopped because its saved resource budget could not "
@@ -4735,6 +4766,7 @@ class AgentOrchestrator:
                                                     if is_mcp
                                                     else operation["method"].lower() not in {"get", "head", "options"}
                                                 )
+                                                await ensure_run_lease()
                                                 action = AgentToolAction(
                                                     id=str(uuid4()),
                                                     run_id=run.id,
@@ -5278,6 +5310,7 @@ class AgentOrchestrator:
                         "budget": budget.to_state(),
                         "agent_snapshot": execution_snapshot.to_state(),
                     }
+                    await ensure_run_lease(lock_row=True)
                     await session.commit()
                     continue
 
@@ -5286,6 +5319,7 @@ class AgentOrchestrator:
                     for parent_id in parent_ids
                 ]
                 try:
+                    await ensure_run_lease()
                     step, output, next_handoff = await invoke(
                         agent,
                         input_context,
@@ -5309,6 +5343,7 @@ class AgentOrchestrator:
                         "The workflow will continue automatically after the service is connected."
                     )
                     run.completed_at = None
+                    await ensure_run_lease(lock_row=True)
                     await session.commit()
                     await session.refresh(run, attribute_names=["steps"])
                     return run
@@ -5332,6 +5367,7 @@ class AgentOrchestrator:
                     "budget": budget.to_state(),
                     "agent_snapshot": execution_snapshot.to_state(),
                 }
+                await ensure_run_lease(lock_row=True)
                 await session.commit()
 
             terminal_ids = [
@@ -5361,12 +5397,19 @@ class AgentOrchestrator:
                 run.status = "completed"
             run.execution_state = None
             run.completed_at = datetime.now(timezone.utc)
+            await ensure_run_lease(lock_row=True)
             await session.commit()
         except asyncio.CancelledError:
-            await self._mark_run_terminal(session, run.id, "cancelled")
+            # A leased worker cancellation leaves the row for lease expiry and
+            # a later fenced reclaim. Never let a cancelled stale worker mark
+            # the run terminal.
+            if lease_token is None:
+                await self._mark_run_terminal(session, run.id, "cancelled")
             raise
         except Exception:
-            await self._mark_run_terminal(session, run.id, "failed")
+            await self._mark_run_terminal(
+                session, run.id, "failed", lease_token=lease_token
+            )
             raise
 
         await session.refresh(run, attribute_names=["steps"])
@@ -5420,13 +5463,31 @@ class AgentOrchestrator:
             return await self.execute(session, request, resume_run_id=run_id)
 
     @staticmethod
-    async def _mark_run_terminal(session: AsyncSession, run_id: str, status: str) -> None:
+    async def _mark_run_terminal(
+        session: AsyncSession,
+        run_id: str,
+        status: str,
+        lease_token: str | None = None,
+    ) -> None:
         try:
             await session.rollback()
+            moment = datetime.now(timezone.utc)
+            if lease_token is not None:
+                await session.execute(
+                    update(RunRecord)
+                    .where(
+                        RunRecord.id == run_id,
+                        RunRecord.execution_lease_token == lease_token,
+                        RunRecord.execution_lease_expires_at > moment,
+                    )
+                    .values(status=status, completed_at=moment)
+                )
+                await session.commit()
+                return
             persisted_run = await session.get(RunRecord, run_id)
             if persisted_run is not None:
                 persisted_run.status = status
-                persisted_run.completed_at = datetime.now(timezone.utc)
+                persisted_run.completed_at = moment
                 await session.commit()
         except Exception:
             await session.rollback()
