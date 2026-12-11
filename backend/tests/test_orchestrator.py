@@ -4731,6 +4731,17 @@ def test_evidence_provenance_flows_across_agents_and_unknown_citations_require_r
         async def complete(self, **kwargs):
             await super().complete(**kwargs)
             agent_id = kwargs["agent"].id
+            if agent_id == "agent-1":
+                return (
+                    "The retrieved report describes the battery recycling process "
+                    "[researcher-agent-1-r1-S1]."
+                )
+            if agent_id == "agent-2":
+                return (
+                    "The inherited report supports this review, but this second claim "
+                    "uses a fabricated source [fabricated-source-S9]."
+                )
+            return "The workflow question was received."
 
         async def review_claim_support(self, **kwargs):
             claim = kwargs["claims"][0]
@@ -4743,17 +4754,6 @@ def test_evidence_provenance_flows_across_agents_and_unknown_citations_require_r
                 "supporting_quote": source["excerpt"][:70],
                 "rationale": "The source excerpt directly supports the cited sentence.",
             }]})
-            if agent_id == "agent-1":
-                return (
-                    "The retrieved report describes the battery recycling process "
-                    "[researcher-agent-1-r1-S1]."
-                )
-            if agent_id == "agent-2":
-                return (
-                    "The inherited report supports this review, but this second claim "
-                    "uses a fabricated source [fabricated-source-S9]."
-                )
-            return "The workflow question was received."
 
     async def scenario():
         engine, sessions = _database()
