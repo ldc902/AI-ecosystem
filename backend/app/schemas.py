@@ -442,6 +442,7 @@ class RunOut(BaseModel):
     strategy: str
     status: str
     result: str | None
+    policy: dict[str, Any] = Field(default_factory=dict)
     created_at: datetime
     completed_at: datetime | None
     steps: list[AgentExecutionOut] = Field(default_factory=list)
