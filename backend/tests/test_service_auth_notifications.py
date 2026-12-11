@@ -212,7 +212,7 @@ def test_paused_run_resume_task_is_retained_and_deduplicated(monkeypatch):
     asyncio.run(scenario())
 
 
-def test_start_run_persists_a_queued_run_and_schedules_background_execution(monkeypatch):
+def test_start_run_persists_a_queued_run_for_durable_worker_claim():
     agent = Agent(
         id="queued-agent",
         name="Decision maker",
@@ -234,13 +234,6 @@ def test_start_run_persists_a_queued_run_and_schedules_background_execution(monk
         commit=AsyncMock(),
         refresh=AsyncMock(),
     )
-    scheduled = []
-    monkeypatch.setattr(
-        main,
-        "schedule_queued_run",
-        lambda run_id, payload: scheduled.append((run_id, payload)),
-    )
-
     payload = RunCreate(agent_ids=["queued-agent"], connections=[])
     run = asyncio.run(main.start_run(payload, session))
     stored = session.add.call_args.args[0]
@@ -250,6 +243,7 @@ def test_start_run_persists_a_queued_run_and_schedules_background_execution(monk
     assert run.status == "queued"
     assert run.prompt == "Check the connected GitHub account."
     assert run.execution_state["request"] == payload.model_dump(mode="json")
-    assert scheduled == [(run.id, payload)]
+    # Execution is claimed asynchronously from the database by the durable
+    # queue worker; no process-local task is scheduled by the request handler.
     session.commit.assert_awaited_once()
     session.refresh.assert_awaited_once_with(run, attribute_names=["steps"])
