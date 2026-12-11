@@ -3362,7 +3362,7 @@ function IntegrationCreateForm ({
     setNotice('')
     try {
       const nameValue = name.trim()
-      const baseValue = baseUrl.trim().replace(/\\/$/, '')
+      const baseValue = baseUrl.trim().replace(/\/$/, '')
       const specUrlValue = openapiUrl.trim()
       const specJsonValue = openapiJson.trim()
       if (!nameValue || !baseValue)
