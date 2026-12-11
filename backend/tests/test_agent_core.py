@@ -9,6 +9,7 @@ from app.agent_core import (
     BudgetExceeded,
     BudgetStateInvalid,
     RunBudget,
+    assess_output_evidence,
     build_consensus_instructions,
 )
 
@@ -329,3 +330,69 @@ def test_run_budget_disables_a_resource_when_its_saved_ceiling_is_invalid(
     restored = RunBudget.from_state(state, agents)
 
     assert restored.summary()[remaining_key] == 0
+
+def test_evidence_audit_checks_source_identity_and_reports_unknown_citations():
+    sources = [{
+        "source_id": "researcher-agent-1-r1-S1",
+        "title": "Primary research",
+        "url": "https://example.org/report",
+        "published_date": "2026-12-01",
+        "origin_agent_id": "agent-1",
+        "origin_agent_name": "Researcher",
+        "content_sha256": "a" * 64,
+    }]
+    report = assess_output_evidence(
+        "The report supports this finding [researcher-agent-1-r1-S1]. "
+        "A second statement cites missing evidence [invented-source-S9].",
+        sources,
+    )
+
+    assert report["status"] == "review_required"
+    assert report["review_required"] is True
+    assert report["cited_source_ids"] == ["researcher-agent-1-r1-S1"]
+    assert report["unknown_source_ids"] == ["invented-source-S9"]
+    assert report["uncited_source_ids"] == []
+    assert report["citation_sentence_count"] == 1
+    assert report["sentence_count"] == 2
+    assert report["citation_sentence_coverage"] == 0.5
+    assert report["sources"][0]["origin_agent_id"] == "agent-1"
+    assert report["source_support_verified"] is False
+    assert "not a semantic fact-check" in report["limitations"]
+
+
+def test_evidence_audit_detects_conflicting_source_id_provenance():
+    sources = [
+        {
+            "source_id": "shared-source-S1",
+            "title": "First source",
+            "url": "https://example.org/one",
+        },
+        {
+            "source_id": "shared-source-S1",
+            "title": "Conflicting source",
+            "url": "https://example.org/two",
+        },
+    ]
+
+    report = assess_output_evidence(
+        "The evidence supports the result [shared-source-S1].",
+        sources,
+    )
+
+    assert report["status"] == "review_required"
+    assert report["conflicting_source_ids"] == ["shared-source-S1"]
+    assert report["unknown_source_ids"] == ["shared-source-S1"]
+    assert report["sources"] == []
+
+
+def test_evidence_audit_distinguishes_absent_sources_from_unknown_citations():
+    no_sources = assess_output_evidence("A general answer with no citations.", [])
+    failed = assess_output_evidence("", [], execution_failed=True)
+
+    assert no_sources["status"] == "not_assessed"
+    assert no_sources["review_required"] is False
+    assert no_sources["source_count"] == 0
+    assert failed["status"] == "review_required"
+    assert failed["review_required"] is True
+    assert failed["output_nonempty"] is False
+
