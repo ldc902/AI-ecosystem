@@ -527,3 +527,136 @@ class AgentExecutionSnapshot:
             ),
             "sha256": self.sha256,
         }
+
+_SOURCE_CITATION_PATTERN = re.compile(r"\[([A-Za-z0-9][A-Za-z0-9._:-]{0,119}-S\d+)\]")
+
+
+def assess_output_evidence(
+    output: str,
+    sources: Sequence[dict[str, Any]],
+    *,
+    execution_failed: bool = False,
+) -> dict[str, Any]:
+    """Audit citation identity and provenance without claiming semantic fact-checking.
+
+    This deterministic gate verifies that cited source IDs were present in the
+    retrieved-evidence ledger and that an ID does not resolve to conflicting URLs.
+    It cannot determine whether a source entails a sentence or whether an uncited
+    statement is factually correct.
+    """
+    records_by_id: dict[str, dict[str, Any]] = {}
+    conflicts: set[str] = set()
+    for raw in sources:
+        if not isinstance(raw, dict):
+            continue
+        source_id = str(raw.get("source_id") or "").strip()
+        url = str(raw.get("url") or "").strip()
+        if not source_id or not url:
+            continue
+        record = {
+            "source_id": source_id[:120],
+            "title": str(raw.get("title") or "")[:500],
+            "url": url[:2000],
+            "published_date": (
+                str(raw.get("published_date"))[:80]
+                if raw.get("published_date") is not None else None
+            ),
+            "relevance_score": raw.get("relevance_score"),
+            "origin_agent_id": (
+                str(raw.get("origin_agent_id"))[:36]
+                if raw.get("origin_agent_id") is not None else None
+            ),
+            "origin_agent_name": (
+                str(raw.get("origin_agent_name"))[:120]
+                if raw.get("origin_agent_name") is not None else None
+            ),
+            "content_sha256": (
+                str(raw.get("content_sha256"))[:64]
+                if raw.get("content_sha256") is not None else None
+            ),
+        }
+        previous = records_by_id.get(source_id)
+        if previous is not None and previous["url"] != record["url"]:
+            conflicts.add(source_id)
+        elif previous is None:
+            records_by_id[source_id] = record
+
+    for source_id in conflicts:
+        records_by_id.pop(source_id, None)
+
+    text = str(output or "")
+    cited_markers = set(_SOURCE_CITATION_PATTERN.findall(text))
+    available_ids = set(records_by_id)
+    unknown_ids = cited_markers - available_ids
+    cited_ids = cited_markers & available_ids
+    uncited_ids = available_ids - cited_ids
+
+    sentences = [
+        part.strip()
+        for part in re.split(r"(?<=[.!?])\s+|\n+", text)
+        if part.strip()
+        and not part.lstrip().startswith(("#", "|", "- ", "* "))
+        and not part.lstrip().startswith(chr(96) * 3)
+    ]
+    citation_sentence_count = sum(
+        1 for sentence in sentences
+        if any(f"[{source_id}]" in sentence for source_id in cited_ids)
+    )
+    citation_sentence_coverage = (
+        round(citation_sentence_count / len(sentences), 4)
+        if sentences else 0.0
+    )
+
+    warnings: list[str] = []
+    if not text.strip():
+        warnings.append("The agent produced no answer text.")
+    if conflicts:
+        warnings.append(
+            "One or more source IDs map to different URLs in inherited evidence."
+        )
+    if unknown_ids:
+        warnings.append(
+            "The answer cites source IDs that are absent from the available provenance ledger."
+        )
+    if available_ids and not cited_ids:
+        warnings.append(
+            "Retrieved sources were available, but the answer did not cite any of them."
+        )
+    if not available_ids:
+        warnings.append(
+            "No retrieved sources were available; factual claims were not citation-checked."
+        )
+    if execution_failed:
+        warnings.append(
+            "Tool execution was partial or failed; successful tool output must be checked separately."
+        )
+
+    review_required = bool(conflicts or unknown_ids or execution_failed or not text.strip())
+    status = (
+        "review_required" if review_required
+        else "uncited" if available_ids and not cited_ids
+        else "checked" if available_ids
+        else "not_assessed"
+    )
+    return {
+        "version": 1,
+        "status": status,
+        "review_required": review_required,
+        "output_nonempty": bool(text.strip()),
+        "source_count": len(records_by_id),
+        "cited_source_ids": sorted(cited_ids),
+        "uncited_source_ids": sorted(uncited_ids),
+        "unknown_source_ids": sorted(unknown_ids),
+        "conflicting_source_ids": sorted(conflicts),
+        "citation_sentence_count": citation_sentence_count,
+        "sentence_count": len(sentences),
+        "citation_sentence_coverage": citation_sentence_coverage,
+        "warnings": warnings,
+        "source_support_verified": False,
+        "limitations": (
+            "This is an independent citation-integrity and provenance check, not a semantic "
+            "fact-check. It does not verify that a source supports a cited claim or that "
+            "uncited claims are false."
+        ),
+        "sources": [records_by_id[key] for key in sorted(records_by_id)],
+    }
