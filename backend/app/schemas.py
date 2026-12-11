@@ -599,6 +599,9 @@ class ToolActionOut(BaseModel):
     http_method: str
     path: str
     arguments: dict[str, Any]
+    idempotency_key: str | None = None
+    arguments_sha256: str | None = None
+    dispatch_attempts: int = 0
     status: str
     result: str | None
     error: str | None
