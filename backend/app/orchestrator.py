@@ -931,8 +931,8 @@ class AgentOrchestrator:
                             else:
                                 break
                         else:
-                            refresh_agent_core_context()
                             budget.reserve_model_call(min(512, agent.max_tokens))
+                            refresh_agent_core_context()
                             try:
                                 async with self._llm_semaphore:
                                     decision = await planner(
@@ -2652,9 +2652,9 @@ class AgentOrchestrator:
                                 already_counted_calls = pending_tool_calls_counted
                                 pending_tool_calls_counted = 0
                             else:
-                                refresh_agent_core_context()
                                 async with self._llm_semaphore:
                                     budget.reserve_model_call(agent.max_tokens)
+                                    refresh_agent_core_context()
                                     turn = await self.llm.complete_with_tools(
                                         agent=agent,
                                         provider=provider_for(agent),
@@ -5009,8 +5009,8 @@ class AgentOrchestrator:
                             "No text-only fallback was attempted."
                         )
                 elif not output:
-                    refresh_agent_core_context()
                     budget.reserve_model_call(agent.max_tokens)
+                    refresh_agent_core_context()
                     async with self._llm_semaphore:
                         output = await self.llm.complete(
                             agent=agent,
