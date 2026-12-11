@@ -2941,6 +2941,91 @@ def test_github_oauth_is_requested_only_after_agent_selects_a_repository_write()
     asyncio.run(scenario())
 
 
+
+def test_explicit_github_test_commit_is_routed_before_model_tool_selection():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        agent = _create_agents()[0]
+        agent.query = (
+            'Please create a test commit in the README.md file of the repository '
+            '"https://github.com/ldc902/ai-business-ecosystem"'
+        )
+
+        class NoToolSelectionLLM:
+            def __init__(self):
+                self.calls = 0
+
+            async def complete_with_tools(self, **kwargs):
+                self.calls += 1
+                raise AssertionError(
+                    "The exact GitHub test-file commit should be routed by the backend."
+                )
+
+        llm = NoToolSelectionLLM()
+        async with sessions() as session:
+            session.add(agent)
+            await session.commit()
+
+            paused = await AgentOrchestrator(llm).execute(
+                session,
+                RunCreate(agent_ids=[agent.id]),
+            )
+
+            assert paused.status == "waiting_for_connection"
+            assert llm.calls == 0
+            pending_calls = (
+                paused.execution_state["current_agent_state"]["pending_tool_calls"]
+            )
+            assert len(pending_calls) == 1
+            pending_call = pending_calls[0]
+            assert pending_call["name"] == "github_repository_operation"
+            arguments = json.loads(pending_call["arguments"])
+            assert arguments == {
+                "operation": "commit_file",
+                "repository": "ldc902/ai-business-ecosystem",
+                "file_path": "README.md",
+                "append_text": "<!-- AI Ecosystem test commit -->",
+                "commit_message": "Test commit: update README.md",
+            }
+
+            notification = await session.scalar(
+                select(ServiceNotification).where(
+                    ServiceNotification.run_id == paused.id
+                )
+            )
+            assert notification is not None
+            assert notification.status == "active"
+            assert notification.title == "Sign in to GitHub"
+            assert notification.login_path == "/api/v1/auth/github/start"
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_explicit_github_test_commit_router_does_not_route_ambiguous_or_non_write_requests():
+    from app.orchestrator import _explicit_github_test_file_commit_call
+
+    available_tools = [{
+        "type": "function",
+        "function": {"name": "github_repository_operation"},
+    }]
+    assert _explicit_github_test_file_commit_call(
+        "Please inspect https://github.com/acme/widget and find README.md.",
+        available_tools,
+    ) is None
+    assert _explicit_github_test_file_commit_call(
+        "Please do not create a test commit in README.md for https://github.com/acme/widget.",
+        available_tools,
+    ) is None
+    assert _explicit_github_test_file_commit_call(
+        "Please create a test commit in README.md and LICENSE.md for https://github.com/acme/widget.",
+        available_tools,
+    ) is None
+
 def test_autonomous_agent_policy_is_not_limited_to_provider_specific_trigger_phrases():
     assert "not a list of trigger words or an exact command format" in AUTONOMOUS_AGENT_POLICY
     assert "proactively use the relevant status or connection tool" in AUTONOMOUS_AGENT_POLICY
