@@ -789,7 +789,9 @@ def assess_run_policy(
             or raw_action.get("action_id")
             or index
         )
-        if status == "executed":
+        if status in {"executed", "blocked", "denied", "revoked", "not_dispatched"}:
+            # A confirmed refusal or a confirmed no-dispatch outcome is terminal:
+            # it is safe to report that the requested action did not happen.
             continue
         if status == "outcome_unknown":
             code = "action_outcome_unknown"
@@ -799,12 +801,12 @@ def assess_run_policy(
         elif status in {"pending_approval", "waiting_for_approval"}:
             code = "action_approval_pending"
             message = "An external action is waiting for a human approval decision."
-        elif status in {"reserved", "started", "waiting_for_auth", "not_dispatched"}:
+        elif status in {"reserved", "started", "waiting_for_auth"}:
             code = "action_not_terminal"
             message = "An external action has not reached a confirmed terminal outcome."
         else:
             code = "action_not_successful"
-            message = "An external action is blocked, failed, denied, revoked, or in an unknown state."
+            message = "An external action failed or has an unknown journal state."
         add_finding(code, message, subject=action_name)
 
     deny_codes = {
