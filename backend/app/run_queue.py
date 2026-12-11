@@ -209,9 +209,13 @@ async def retry_or_fail_owned_run(
     has_request = has_checkpoint and isinstance(
         run.execution_state.get("request"), dict
     )
+    current_agent_id = run.execution_state.get("current_agent_id") if has_checkpoint else None
+    # A worker crash inside an agent step is not safely replayable: its model
+    # budget and external side effects may have advanced beyond the checkpoint.
     can_retry = (
         run.execution_attempts < run.execution_max_attempts
         and has_request
+        and not current_agent_id
         and run.status in {"failed", "running"}
     )
     run.execution_lease_owner = None
