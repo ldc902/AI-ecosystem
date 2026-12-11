@@ -2474,6 +2474,8 @@ class AgentOrchestrator:
                         "tool_history": list(tool_history),
                         "pending_tool_calls": list(pending_calls),
                         "pending_tool_calls_counted": 1 if pending_calls else 0,
+                        "direct_tool_call": direct_tool_call,
+                        "direct_tool_result_as_final": direct_tool_result_as_final,
                         "tool_call_count": tool_call_count,
                         "tool_turns_used": tool_turns_used,
                         "generated_image_count": generated_image_count,
@@ -2836,8 +2838,13 @@ class AgentOrchestrator:
                             "no LLM tool-selection or web-research turn was needed."
                         )
 
-                direct_tool_call = None
-                direct_tool_result_as_final = False
+                direct_tool_call = (
+                    dict((resume_state or {}).get("direct_tool_call") or {})
+                    or None
+                )
+                direct_tool_result_as_final = bool(
+                    (resume_state or {}).get("direct_tool_result_as_final", False)
+                )
                 direct_tool_result_content = None
                 if resume_state is None and not pending_tool_calls:
                     explicit_tool_request_text = " ".join(dict.fromkeys(
