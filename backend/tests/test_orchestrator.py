@@ -44,6 +44,7 @@ class StubLLM:
                 "context": context or [],
                 "agent_core_budget_context": getattr(agent, "agent_core_budget_context", ""),
                 "agent_core_consensus_context": getattr(agent, "agent_core_consensus_context", ""),
+                "agent_core_evidence_context": getattr(agent, "agent_core_evidence_context", ""),
                 "prompt": prompt,
                 "web_evidence": web_evidence or [],
                 "web_search_status": web_search_status,
@@ -4784,6 +4785,7 @@ def test_evidence_provenance_flows_across_agents_and_unknown_citations_require_r
             assert inherited["origin_agent_name"] == "Researcher"
             assert inherited["content_sha256"]
             assert reviewer.evidence["source_support_verified"] is False
+            assert "exact source IDs" in llm.calls[2]["agent_core_evidence_context"]
 
             reviewer_context = next(
                 item[1] for item in llm.calls[2]["context"]
