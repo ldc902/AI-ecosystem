@@ -755,6 +755,24 @@ def assess_run_policy(
                     "The independent citation/provenance audit requires review.",
                     subject=agent_name,
                 )
+            cited_source_ids = evidence.get("cited_source_ids")
+            if isinstance(cited_source_ids, list) and cited_source_ids:
+                semantic_review = evidence.get("semantic_review")
+                if (
+                    not isinstance(semantic_review, dict)
+                    or type(semantic_review.get("review_required")) is not bool
+                ):
+                    add_finding(
+                        "semantic_claim_review_missing_or_invalid",
+                        "The step cites source material but has no valid semantic claim-review assessment.",
+                        subject=agent_name,
+                    )
+                elif semantic_review["review_required"]:
+                    add_finding(
+                        "semantic_claim_review_required",
+                        "The model-assisted claim-to-source review requires human review.",
+                        subject=agent_name,
+                    )
 
     for agent_id in sorted(expected_agents - seen_agents):
         add_finding(
