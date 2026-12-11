@@ -4601,3 +4601,51 @@ def test_paused_run_fails_closed_when_saved_budget_version_is_corrupt():
         await engine.dispose()
 
     asyncio.run(scenario())
+
+
+def test_orchestrator_refuses_an_expired_worker_lease_before_agent_execution():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        agent = _create_agents()[0]
+        payload = RunCreate(agent_ids=[agent.id], connections=[])
+        expired = datetime(2025, 1, 1, tzinfo=timezone.utc)
+        run = RunRecord(
+            id="expired-worker-run",
+            prompt=agent.query,
+            strategy="workflow",
+            status="running",
+            execution_state={
+                "version": 1,
+                "request": payload.model_dump(mode="json"),
+                "completed_agent_ids": [],
+                "outputs": {},
+                "handoffs": {},
+            },
+            execution_lease_owner="worker-old",
+            execution_lease_token="expired-token",
+            execution_lease_expires_at=expired,
+            execution_attempts=1,
+            execution_max_attempts=5,
+        )
+        llm = StubLLM()
+        async with sessions() as session:
+            session.add_all([agent, run])
+            await session.commit()
+            with pytest.raises(RunLeaseLost, match="lease is no longer valid"):
+                await AgentOrchestrator(llm).execute(
+                    session,
+                    payload,
+                    queued_run_id=run.id,
+                    lease_token="expired-token",
+                )
+            await session.refresh(run)
+            assert run.status == "running"
+            assert run.execution_lease_token == "expired-token"
+            assert llm.calls == []
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
