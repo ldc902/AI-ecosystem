@@ -15,4 +15,5 @@
 - The AI ​​ecosystem budget will be maintained by agents.
 - Agents know how to design, build, and maintain the source code system of the AI ​​ecosystem.
 - The architecture of the AI ​​ecosystem must integrate advanced, modern, and powerful technologies.
+- The architecture of the AI ​​ecosystem must be top-notch, a masterpiece, unique, and one-of-a-kind in the world.
 - Proposed technologies: langchain, langgraph, langsmith, n8n.io, cloud.dify.ai, railway.com, dify.ai, OpenHands, litellm.ai, cloud...
