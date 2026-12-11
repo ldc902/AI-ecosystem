@@ -4788,6 +4788,11 @@ class AgentOrchestrator:
                                                 )
                                                 session.add(action)
                                                 await session.flush()
+                                                # Commit the "started" audit record before
+                                                # dispatch so a process crash cannot erase
+                                                # evidence of a possibly completed side effect.
+                                                await ensure_run_lease(lock_row=True)
+                                                await session.commit()
 
                                                 if is_write and not access.allow_write:
                                                     action.status = "blocked"
