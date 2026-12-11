@@ -3573,7 +3573,17 @@ function buildSandboxedProductPreview (product: WorkspaceProductDetail) {
   return html
 }
 
-function AssetCard ({ asset }: { asset: WorkspaceAssetSummary }) {
+function AssetCard ({
+  asset,
+  onShare,
+  sharing,
+  alreadyShared
+}: {
+  asset: WorkspaceAssetSummary
+  onShare: (asset: WorkspaceAssetSummary) => Promise<void>
+  sharing: boolean
+  alreadyShared: boolean
+}) {
   const [expanded, setExpanded] = useState(false)
   const [contentUrl, setContentUrl] = useState('')
   const [loading, setLoading] = useState(false)
@@ -3639,8 +3649,17 @@ function AssetCard ({ asset }: { asset: WorkspaceAssetSummary }) {
           {loading ? <LoaderCircle size={14} className='spin' /> : <Images size={14} />}
           {expanded ? 'Hide preview' : 'Preview'}
         </button>
+        <button
+          type='button'
+          className='button button-primary button-small'
+          disabled={!asset.has_binary || sharing}
+          onClick={() => void onShare(asset)}
+        >
+          {sharing ? <LoaderCircle size={14} className='spin' /> : <Upload size={14} />}
+          {alreadyShared ? 'Update repository copy' : 'Share to repository'}
+        </button>
         {contentUrl && (
-          <a className='button button-primary button-small' href={contentUrl} download={asset.name}>
+          <a className='button button-secondary button-small' href={contentUrl} download={asset.name}>
             <Download size={14} /> Download
           </a>
         )}
@@ -3663,43 +3682,411 @@ function AssetCard ({ asset }: { asset: WorkspaceAssetSummary }) {
 
 function AssetsPage ({
   assets,
+  integrations,
+  workflowAgentIds,
   onRefresh
 }: {
   assets: WorkspaceAssetSummary[]
+  integrations: IntegrationConnection[]
+  workflowAgentIds: string[]
   onRefresh: () => Promise<void>
 }) {
+  const [repository, setRepository] = useState<WorkspaceRepositorySummary | null>(null)
+  const [loadingRepository, setLoadingRepository] = useState(true)
+  const [repositoryError, setRepositoryError] = useState('')
+  const [repositoryNotice, setRepositoryNotice] = useState('')
+  const [uploadFiles, setUploadFiles] = useState<File[]>([])
+  const [uploadingFiles, setUploadingFiles] = useState(false)
+  const uploadInputRef = useRef<HTMLInputElement | null>(null)
+  const [downloadingPath, setDownloadingPath] = useState('')
+  const [sharingAssetId, setSharingAssetId] = useState('')
+  const [selectedIntegrationId, setSelectedIntegrationId] = useState('')
+  const [selectedOperationId, setSelectedOperationId] = useState('')
+  const [importPath, setImportPath] = useState('')
+  const [importArguments, setImportArguments] = useState('{}')
+  const [importing, setImporting] = useState(false)
+
+  const readOnlyIntegrations = useMemo(
+    () => integrations.filter(integration =>
+      integration.enabled &&
+      integration.connector_type === 'openapi' &&
+      integration.read_operations.length > 0
+    ),
+    [integrations]
+  )
+  const selectedIntegration = readOnlyIntegrations.find(
+    integration => integration.id === selectedIntegrationId
+  ) ?? readOnlyIntegrations[0]
+  const selectedOperation = selectedIntegration?.read_operations.find(
+    operation => operation.operation_id === selectedOperationId
+  ) ?? selectedIntegration?.read_operations[0]
+
+  const refreshRepository = useCallback(async () => {
+    setLoadingRepository(true)
+    setRepositoryError('')
+    try {
+      setRepository(await api.workspaceRepository())
+    } catch (issue) {
+      setRepositoryError(issue instanceof Error ? issue.message : 'Could not load the workspace shared repository.')
+    } finally {
+      setLoadingRepository(false)
+    }
+  }, [])
+
+  useEffect(() => {
+    void refreshRepository()
+  }, [refreshRepository])
+
+  useEffect(() => {
+    if (!readOnlyIntegrations.some(item => item.id === selectedIntegrationId))
+      setSelectedIntegrationId(readOnlyIntegrations[0]?.id ?? '')
+  }, [readOnlyIntegrations, selectedIntegrationId])
+
+  useEffect(() => {
+    if (!selectedIntegration?.read_operations.some(item => item.operation_id === selectedOperationId))
+      setSelectedOperationId(selectedIntegration?.read_operations[0]?.operation_id ?? '')
+  }, [selectedIntegration, selectedOperationId])
+
+  const uploadToSharedRepository = async () => {
+    if (!uploadFiles.length) {
+      setRepositoryError('Choose one or more files to upload.')
+      return
+    }
+    if (uploadFiles.length > REPOSITORY_UPLOAD_MAX_FILES) {
+      setRepositoryError('A shared repository can contain at most ' + REPOSITORY_UPLOAD_MAX_FILES + ' files per upload.')
+      return
+    }
+    setUploadingFiles(true)
+    setRepositoryError('')
+    setRepositoryNotice('')
+    try {
+      const contents: Record<string, string> = {}
+      let totalBytes = 0
+      for (const file of uploadFiles) {
+        if (file.size > REPOSITORY_UPLOAD_MAX_FILE_BYTES)
+          throw new Error(file.name + ' exceeds the 300 KB per-file upload limit.')
+        totalBytes += file.size
+        if (totalBytes > REPOSITORY_UPLOAD_MAX_TOTAL_BYTES)
+          throw new Error('The selected files exceed the 3 MB total upload limit.')
+        if (Object.prototype.hasOwnProperty.call(contents, file.name))
+          throw new Error('Two selected files have the same name: ' + file.name + '. Rename one before uploading.')
+        contents[file.name] = uploadedFileContent(file, await file.arrayBuffer())
+      }
+      const updated = await api.uploadWorkspaceRepositoryFiles(contents)
+      setRepository(updated)
+      setUploadFiles([])
+      if (uploadInputRef.current) uploadInputRef.current.value = ''
+      setRepositoryNotice('Uploaded ' + Object.keys(contents).length + ' file' + (Object.keys(contents).length === 1 ? '' : 's') + ' to the workspace shared repository.')
+    } catch (issue) {
+      setRepositoryError(issue instanceof Error ? issue.message : 'Could not upload files to the workspace shared repository.')
+    } finally {
+      setUploadingFiles(false)
+    }
+  }
+
+  const shareAsset = async (asset: WorkspaceAssetSummary) => {
+    setSharingAssetId(asset.id)
+    setRepositoryError('')
+    setRepositoryNotice('')
+    try {
+      const updated = await api.shareWorkspaceAsset(asset.id)
+      setRepository(updated)
+      setRepositoryNotice('Shared “' + asset.name + '” with every agent in the saved workflow.')
+    } catch (issue) {
+      setRepositoryError(issue instanceof Error ? issue.message : 'Could not share the generated asset.')
+    } finally {
+      setSharingAssetId('')
+    }
+  }
+
+  const importFromService = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    if (!selectedIntegration || !selectedOperation) {
+      setRepositoryError('Connect an OpenAPI service with a read-only GET or HEAD operation first.')
+      return
+    }
+    if (!importPath.trim()) {
+      setRepositoryError('Enter a destination file path in the shared repository.')
+      return
+    }
+    let parsedArguments: unknown
+    try {
+      parsedArguments = JSON.parse(importArguments)
+    } catch {
+      setRepositoryError('Service arguments must be valid JSON.')
+      return
+    }
+    if (!parsedArguments || typeof parsedArguments !== 'object' || Array.isArray(parsedArguments)) {
+      setRepositoryError('Service arguments must be a JSON object.')
+      return
+    }
+
+    setImporting(true)
+    setRepositoryError('')
+    setRepositoryNotice('')
+    try {
+      const updated = await api.importWorkspaceRepositoryFile({
+        integration_id: selectedIntegration.id,
+        operation_id: selectedOperation.operation_id,
+        path: importPath.trim(),
+        arguments: parsedArguments as Record<string, unknown>
+      })
+      setRepository(updated)
+      setImportPath('')
+      setRepositoryNotice('Imported data from ' + selectedIntegration.name + ' into “' + updated.name + '”.')
+    } catch (issue) {
+      setRepositoryError(issue instanceof Error ? issue.message : 'Could not import data from the external service.')
+    } finally {
+      setImporting(false)
+    }
+  }
+
+  const downloadFile = async (path: string) => {
+    setDownloadingPath(path)
+    setRepositoryError('')
+    try {
+      const blob = await api.downloadWorkspaceRepositoryFile(path)
+      const url = URL.createObjectURL(blob)
+      const anchor = document.createElement('a')
+      anchor.href = url
+      anchor.download = path.split('/').pop() || 'repository-file'
+      document.body.appendChild(anchor)
+      anchor.click()
+      anchor.remove()
+      window.setTimeout(() => URL.revokeObjectURL(url), 1500)
+    } catch (issue) {
+      setRepositoryError(issue instanceof Error ? issue.message : 'Could not download the shared repository file.')
+    } finally {
+      setDownloadingPath('')
+    }
+  }
+
+  const refreshEverything = async () => {
+    await Promise.all([onRefresh(), refreshRepository()])
+  }
+
   const imageCount = assets.filter(asset => asset.mime_type.startsWith('image/')).length
   const videoCount = assets.filter(asset => asset.mime_type.startsWith('video/')).length
   const audioCount = assets.filter(asset => asset.mime_type.startsWith('audio/')).length
+  const sharedAssetPaths = new Set((repository?.files ?? []).map(file => file.path))
+  const repositorySize = repository?.total_bytes ?? 0
+  const sizeLabel = repositorySize < 1024 * 1024
+    ? (repositorySize / 1024).toFixed(1) + ' KB'
+    : (repositorySize / (1024 * 1024)).toFixed(2) + ' MB'
+
   return (
     <>
       <PageTitle
-        eyebrow='AGENT-GENERATED MEDIA'
-        title='Assets'
-        description='Images, videos and audio files saved automatically when connected agent tools return binary media. Assets are shared across agents and remain available after the run.'
+        eyebrow='WORKSPACE-WIDE SHARED STORAGE'
+        title='Shared repository'
+        description='One common data space for you and every enabled agent in the saved workflow. Agents can create, read and contribute files; you can upload files, share generated assets, or import data from connected external services.'
         action={
-          <button type='button' className='button button-secondary' onClick={() => void onRefresh()}>
-            <RefreshCw size={14} /> Refresh assets
+          <button type='button' className='button button-secondary' onClick={() => void refreshEverything()}>
+            <RefreshCw size={14} /> Refresh repository
           </button>
         }
       />
-      <section className='panel media-assets-summary'>
-        <div><strong>{assets.length}</strong><span>saved assets</span></div>
-        <div><strong>{imageCount}</strong><span>images</span></div>
-        <div><strong>{videoCount}</strong><span>videos</span></div>
-        <div><strong>{audioCount}</strong><span>audio files</span></div>
+
+      <section className='panel media-assets-summary shared-repository-summary'>
+        <div><strong>{repository?.file_count ?? 0}</strong><span>shared files</span></div>
+        <div><strong>{sizeLabel}</strong><span>stored data</span></div>
+        <div><strong>{workflowAgentIds.length}</strong><span>agents in saved workflow</span></div>
+        <div><strong>{assets.length}</strong><span>generated media assets</span></div>
       </section>
-      {assets.length ? (
-        <section className='media-assets-grid'>
-          {assets.map(asset => <AssetCard key={asset.id} asset={asset} />)}
-        </section>
-      ) : (
-        <Empty
-          icon={<Images size={23} />}
-          title='No generated media assets yet'
-          detail='When an agent uses a connected image, video or audio tool that returns binary media, the result is saved here automatically for the whole ecosystem.'
-        />
-      )}
+
+      <section className='panel workspace-shared-repository-panel'>
+        <div className='panel-heading'>
+          <div>
+            <div className='eyebrow'>USER + AGENT DATA</div>
+            <h2>{repository?.name || 'Workspace shared repository'}</h2>
+            <p>{repository?.description || 'Available to every enabled agent in the saved workflow.'}</p>
+          </div>
+          <Status good={Boolean(repository)}>All workflow agents</Status>
+        </div>
+
+        <div className='workspace-repository-actions'>
+          <div className='workspace-repository-upload'>
+            <div>
+              <strong>Upload files</strong>
+              <span>Share files from this device with every workflow agent.</span>
+            </div>
+            <label className='repository-upload-file-picker'>
+              <Upload size={15} />
+              <span>{uploadFiles.length ? 'Change selected files' : 'Choose files'}</span>
+              <input
+                ref={uploadInputRef}
+                type='file'
+                multiple
+                onChange={event => setUploadFiles(Array.from(event.target.files ?? []))}
+                disabled={uploadingFiles}
+              />
+            </label>
+            {uploadFiles.length > 0 && (
+              <div className='repository-upload-selected' aria-live='polite'>
+                <strong>{uploadFiles.length} selected</strong>
+                {uploadFiles.map((file, index) => (
+                  <span key={file.name + ':' + index}>{file.name} · {(file.size / 1024).toFixed(1)} KB</span>
+                ))}
+              </div>
+            )}
+            <small>Any file type · 100 files max · 300 KB each · 3 MB total · unsafe paths, credentials and private keys are blocked.</small>
+            <button type='button' className='button button-primary button-small' onClick={() => void uploadToSharedRepository()} disabled={!uploadFiles.length || uploadingFiles}>
+              {uploadingFiles ? <LoaderCircle size={14} className='spin' /> : <Upload size={14} />}
+              {uploadingFiles ? 'Uploading…' : 'Upload to shared repository'}
+            </button>
+          </div>
+
+          <form className='workspace-repository-import' onSubmit={event => void importFromService(event)}>
+            <div className='workspace-repository-import-heading'>
+              <div>
+                <strong>Import from an external service</strong>
+                <span>Use a connected read-only service operation to save data here.</span>
+              </div>
+              <Plug size={18} />
+            </div>
+            {readOnlyIntegrations.length ? (
+              <>
+                <label className='repository-upload-field'>
+                  <span>Connected service</span>
+                  <select value={selectedIntegration?.id ?? ''} onChange={event => setSelectedIntegrationId(event.target.value)}>
+                    {readOnlyIntegrations.map(integration => (
+                      <option key={integration.id} value={integration.id}>{integration.name}</option>
+                    ))}
+                  </select>
+                </label>
+                <label className='repository-upload-field'>
+                  <span>Read operation</span>
+                  <select value={selectedOperation?.operation_id ?? ''} onChange={event => setSelectedOperationId(event.target.value)}>
+                    {(selectedIntegration?.read_operations ?? []).map(operation => (
+                      <option key={operation.operation_id} value={operation.operation_id}>
+                        {operation.operation_id} · {operation.method} {operation.path}
+                      </option>
+                    ))}
+                  </select>
+                  {selectedOperation?.summary && <small>{selectedOperation.summary}</small>}
+                </label>
+                <label className='repository-upload-field'>
+                  <span>Operation arguments <small>(JSON object)</small></span>
+                  <textarea
+                    value={importArguments}
+                    onChange={event => setImportArguments(event.target.value)}
+                    rows={3}
+                    spellCheck={false}
+                    placeholder='{"fileId":"..."}'
+                  />
+                </label>
+                <label className='repository-upload-field'>
+                  <span>Destination file path</span>
+                  <input
+                    value={importPath}
+                    onChange={event => setImportPath(event.target.value)}
+                    maxLength={240}
+                    placeholder='external/drive/report.pdf'
+                    required
+                  />
+                </label>
+                <button type='submit' className='button button-primary button-small' disabled={importing || !selectedOperation}>
+                  {importing ? <LoaderCircle size={14} className='spin' /> : <Download size={14} />}
+                  {importing ? 'Importing…' : 'Import into repository'}
+                </button>
+              </>
+            ) : (
+              <div className='workspace-repository-no-integrations'>
+                <Plug size={19} />
+                <div>
+                  <strong>No import-ready services connected</strong>
+                  <p>Connect Drive, GitHub, or another REST service under Autonomous tools. Configure its OpenAPI operations and credentials; GET and HEAD operations are enabled for imports.</p>
+                </div>
+              </div>
+            )}
+          </form>
+        </div>
+
+        {repositoryError && <div className='inline-error'>{repositoryError}</div>}
+        {repositoryNotice && <div className='inline-success' role='status'>{repositoryNotice}</div>}
+
+        <div className='workspace-repository-files-heading'>
+          <div>
+            <strong>Repository files</strong>
+            <span>{repository?.file_count ?? 0} files · {sizeLabel}</span>
+          </div>
+          {loadingRepository && <LoaderCircle size={15} className='spin' />}
+        </div>
+        {loadingRepository ? (
+          <div className='repository-shared-empty'><LoaderCircle size={16} className='spin' /> Loading workspace shared repository…</div>
+        ) : repository?.files.length ? (
+          <div className='workspace-repository-file-list'>
+            {repository.files.map(file => (
+              <div className='workspace-repository-file' key={file.path}>
+                <div className='workspace-repository-file-icon'>
+                  <WorkspaceResourceIcon kind={classifyWorkspaceResource(file.path)} />
+                </div>
+                <div className='workspace-repository-file-copy'>
+                  <strong title={file.path}>{file.path}</strong>
+                  <small>
+                    {file.source_type === 'external-service'
+                      ? file.uploader_name + ' · external import'
+                      : file.source_type === 'agent-generated'
+                      ? 'Contributed by ' + (file.agent_name || file.uploader_name || 'agent')
+                      : 'Uploaded by ' + (file.uploader_name || 'workspace user')}
+                    {' · ' + (file.size_bytes / 1024).toFixed(1) + ' KB'}
+                    {file.source_url ? ' · ' + file.source_url : ''}
+                  </small>
+                </div>
+                <button
+                  type='button'
+                  className='button button-secondary button-small'
+                  onClick={() => void downloadFile(file.path)}
+                  disabled={downloadingPath === file.path}
+                >
+                  {downloadingPath === file.path ? <LoaderCircle size={13} className='spin' /> : <Download size={13} />}
+                  Download
+                </button>
+              </div>
+            ))}
+          </div>
+        ) : (
+          <Empty
+            icon={<FolderGit2 size={23} />}
+            title='The shared repository is empty'
+            detail='Upload local files, import from a connected service, share generated media below, or ask an agent to create and contribute files during a workflow.'
+          />
+        )}
+      </section>
+
+      <section className='workspace-generated-assets-section'>
+        <div className='workspace-generated-assets-heading'>
+          <div>
+            <div className='eyebrow'>AGENT-GENERATED MEDIA</div>
+            <h2>Generated assets</h2>
+            <p>These assets are saved automatically. Share an asset into the shared repository to make it available as a repository file to every workflow agent.</p>
+          </div>
+          <span>{assets.length} assets · {imageCount} images · {videoCount} videos · {audioCount} audio</span>
+        </div>
+        {assets.length ? (
+          <section className='media-assets-grid'>
+            {assets.map(asset => {
+              const safeName = asset.name.replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^[-._]+|[-._]+$/g, '').slice(0, 120) || 'generated-asset'
+              const sharedPath = 'generated-media/' + asset.id + '/' + safeName
+              return (
+                <AssetCard
+                  key={asset.id}
+                  asset={asset}
+                  onShare={shareAsset}
+                  sharing={sharingAssetId === asset.id}
+                  alreadyShared={sharedAssetPaths.has(sharedPath)}
+                />
+              )
+            })}
+          </section>
+        ) : (
+          <Empty
+            icon={<Images size={23} />}
+            title='No generated media assets yet'
+            detail='Images, videos and audio files created by agents will appear here automatically.'
+          />
+        )}
+      </section>
     </>
   )
 }
