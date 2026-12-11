@@ -9,6 +9,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.llm import AUTONOMOUS_AGENT_POLICY, ResearchDecision
+from app.agent_core import AgentExecutionSnapshot, RunBudget
 from app.models import (
     Agent, AgentExecution, AgentIntegrationAccess, AgentToolAction, Base,
     IntegrationConnection, Provider, RunRecord, ServiceNotification,
@@ -4421,6 +4422,107 @@ def test_explicit_local_git_pdf_task_runs_without_model_or_web_research(monkeypa
             assert "no LLM tool-selection or web-research turn was needed" in (
                 run.steps[0].input_summary
             )
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+
+def test_paused_run_fails_closed_when_agent_configuration_changes():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        agent = _create_agents()[0]
+        payload = RunCreate(agent_ids=[agent.id], connections=[])
+        snapshot = AgentExecutionSnapshot.build(
+            payload.model_dump(mode="json"),
+            [agent],
+            "",
+            [],
+        )
+        queued = RunRecord(
+            id="paused-config-drift-run",
+            prompt=agent.query,
+            strategy="workflow",
+            status="waiting_for_connection",
+            execution_state={
+                "version": 1,
+                "request": payload.model_dump(mode="json"),
+                "completed_agent_ids": [],
+                "outputs": {},
+                "handoffs": {},
+                "current_agent_id": agent.id,
+                "current_agent_state": {"phase": "waiting_for_auth"},
+                "budget": RunBudget.for_agents([agent]).to_state(),
+                "agent_snapshot": snapshot.to_state(),
+            },
+        )
+        llm = StubLLM()
+        async with sessions() as session:
+            session.add_all([agent, queued])
+            await session.commit()
+            agent.system_prompt = "A changed prompt must not silently resume an old run."
+            await session.commit()
+
+            with pytest.raises(ValueError, match="changed after this run"):
+                await AgentOrchestrator(llm).execute(
+                    session,
+                    payload,
+                    resume_run_id=queued.id,
+                )
+
+            await session.refresh(queued)
+            assert queued.status == "failed"
+            assert queued.execution_state is None
+            assert llm.calls == []
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_legacy_partial_checkpoint_without_execution_snapshot_is_not_resumed():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        agent = _create_agents()[0]
+        payload = RunCreate(agent_ids=[agent.id], connections=[])
+        queued = RunRecord(
+            id="legacy-partial-run",
+            prompt=agent.query,
+            strategy="workflow",
+            status="waiting_for_connection",
+            execution_state={
+                "version": 1,
+                "request": payload.model_dump(mode="json"),
+                "completed_agent_ids": [agent.id],
+                "outputs": {agent.id: "Already completed."},
+                "handoffs": {agent.id: "Already completed."},
+                "current_agent_id": None,
+                "current_agent_state": None,
+            },
+        )
+        llm = StubLLM()
+        async with sessions() as session:
+            session.add_all([agent, queued])
+            await session.commit()
+
+            with pytest.raises(ValueError, match="cannot be resumed safely"):
+                await AgentOrchestrator(llm).execute(
+                    session,
+                    payload,
+                    resume_run_id=queued.id,
+                )
+
+            await session.refresh(queued)
+            assert queued.status == "failed"
+            assert queued.execution_state is None
+            assert llm.calls == []
 
         await engine.dispose()
 
