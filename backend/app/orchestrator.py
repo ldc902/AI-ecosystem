@@ -647,12 +647,30 @@ class AgentOrchestrator:
             )
 
         request_snapshot_payload = request.model_dump(mode="json")
-        execution_snapshot = AgentExecutionSnapshot.build(
-            request_snapshot_payload,
-            agents,
-            common_agent_configuration,
-            provider_rows,
-        )
+        try:
+            execution_snapshot = AgentExecutionSnapshot.build(
+                request_snapshot_payload,
+                agents,
+                common_agent_configuration,
+                provider_rows,
+            )
+        except ExecutionSnapshotError as exc:
+            if resume_run_id or queued_run_id:
+                failed_run = await session.get(
+                    RunRecord, resume_run_id or queued_run_id
+                )
+                if failed_run is not None:
+                    failed_run.status = "failed"
+                    failed_run.result = (
+                        "Workflow execution stopped because its configuration could not "
+                        "be safely fingerprinted. Start a new run after correcting it."
+                    )
+                    failed_run.execution_state = None
+                    failed_run.completed_at = datetime.now(timezone.utc)
+                    await session.commit()
+            raise ValueError(
+                "Workflow execution configuration could not be safely snapshotted."
+            ) from exc
 
         if resume_run_id or queued_run_id:
             existing_run_id = resume_run_id or queued_run_id
