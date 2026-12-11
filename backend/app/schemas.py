@@ -1,5 +1,6 @@
 import re
 from datetime import datetime
+from decimal import Decimal
 from typing import Any, Literal
 from urllib.parse import urlsplit
 
@@ -267,6 +268,7 @@ class AgentUpdate(BaseModel):
 
 class AgentOut(BaseModel):
     id: str
+    parent_agent_id: str | None = None
     name: str
     description: str
     query: str
@@ -797,3 +799,57 @@ class WorkspaceAssetSummaryOut(BaseModel):
     created_at: datetime
     has_binary: bool
     source_url: str | None
+
+
+
+class EcosystemBudgetUpdate(BaseModel):
+    total_limit: Decimal | None
+    currency: str = "USD"
+
+    @field_validator("total_limit")
+    @classmethod
+    def validate_budget_limit(cls, value: Decimal | None) -> Decimal | None:
+        if value is not None and (not value.is_finite() or value < 0):
+            raise ValueError("The total budget must be a finite non-negative amount or null.")
+        return value
+
+    @field_validator("currency")
+    @classmethod
+    def validate_budget_currency(cls, value: str) -> str:
+        normalized = value.strip().upper()
+        if len(normalized) != 3 or not normalized.isalpha():
+            raise ValueError("Currency must be a three-letter ISO currency code.")
+        return normalized
+
+
+class AgentBudgetLineOut(BaseModel):
+    agent_id: str
+    agent_name: str
+    allocated_amount: Decimal
+    spent_amount: Decimal
+    remaining_amount: Decimal | None
+    currency: str
+
+
+class EcosystemBudgetOut(BaseModel):
+    currency: str
+    total_limit: Decimal | None
+    total_allocated: Decimal
+    total_spent: Decimal
+    available: Decimal | None
+    unallocated: Decimal | None
+    allocations: list[AgentBudgetLineOut]
+    updated_at: datetime
+
+
+class BudgetTransactionOut(BaseModel):
+    id: str
+    agent_id: str
+    run_id: str | None
+    amount: Decimal
+    currency: str
+    category: str
+    note: str
+    idempotency_key: str | None
+    created_at: datetime
+    model_config = ConfigDict(from_attributes=True)

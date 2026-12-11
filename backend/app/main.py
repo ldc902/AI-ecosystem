@@ -25,9 +25,10 @@ from sqlalchemy.orm import selectinload
 from app.config import settings
 from app.database import SessionLocal, engine, get_session
 from app.models import (
-    Agent, AgentExecution, AgentIntegrationAccess, AgentToolAction, Base, IntegrationConnection,
-    Provider, RunRecord, ServiceNotification, WorkflowDiagram, WorkspaceAgentConfiguration,
-    WorkspaceAsset, WorkspaceProduct, WorkspaceRepository, WorkspaceRepositoryFile,
+    Agent, AgentBudgetAllocation, AgentExecution, AgentIntegrationAccess, AgentToolAction,
+    Base, BudgetTransaction, EcosystemBudget, IntegrationConnection, Provider, RunRecord,
+    ServiceNotification, WorkflowDiagram, WorkspaceAgentConfiguration, WorkspaceAsset,
+    WorkspaceProduct, WorkspaceRepository, WorkspaceRepositoryFile,
 )
 from app.orchestrator import AgentOrchestrator
 from app.schemas import (
@@ -66,7 +67,11 @@ from app.schemas import (
     WorkspaceRepositoryFilesUpload,
     WorkspaceRepositoryImport,
     WorkspaceRepositorySummaryOut,
+    EcosystemBudgetUpdate,
+    EcosystemBudgetOut,
+    BudgetTransactionOut,
 )
+from app.agent_core import ecosystem_budget_snapshot, update_ecosystem_budget
 from app.security import constant_time_equal, decrypt_secret, encrypt_secret
 from app.tooling import execute_openapi_operation, fetch_openapi_document, validate_openapi_spec
 from app.products import (
@@ -1236,6 +1241,47 @@ async def get_run(run_id: str, session: AsyncSession = Depends(get_session)):
     if not run:
         raise HTTPException(status_code=404, detail="Run not found.")
     return run
+
+
+
+
+
+@app.get("/api/v1/budget", response_model=EcosystemBudgetOut)
+async def get_ecosystem_budget(session: AsyncSession = Depends(get_session)):
+    snapshot = await ecosystem_budget_snapshot(session)
+    await session.commit()
+    return snapshot
+
+
+@app.put("/api/v1/budget", response_model=EcosystemBudgetOut)
+async def configure_ecosystem_budget(
+    payload: EcosystemBudgetUpdate,
+    session: AsyncSession = Depends(get_session),
+):
+    try:
+        await update_ecosystem_budget(
+            session,
+            total_limit=payload.total_limit,
+            currency=payload.currency,
+        )
+        await session.commit()
+        return await ecosystem_budget_snapshot(session)
+    except ValueError as exc:
+        await session.rollback()
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@app.get("/api/v1/budget/transactions", response_model=list[BudgetTransactionOut])
+async def list_budget_transactions(
+    limit: int = 100,
+    session: AsyncSession = Depends(get_session),
+):
+    safe_limit = max(1, min(limit, 500))
+    return list((await session.scalars(
+        select(BudgetTransaction)
+        .order_by(BudgetTransaction.created_at.desc())
+        .limit(safe_limit)
+    )).all())
 
 
 @app.get("/api/v1/metrics")

@@ -1,0 +1,243 @@
+import asyncio
+from decimal import Decimal
+
+import pytest
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+from app.agent_core import (
+    allocate_agent_budget,
+    create_specialist_agent,
+    ecosystem_budget_snapshot,
+    load_agent_memory,
+    record_budget_expense,
+    remember_agent_turn,
+    update_ecosystem_budget,
+)
+from app.models import (
+    Agent, AgentBudgetAllocation, AgentMemoryEntry, Base,
+    BudgetTransaction, RunRecord, WorkflowDiagram,
+)
+
+
+def _agent(agent_id: str, name: str) -> Agent:
+    return Agent(
+        id=agent_id,
+        name=name,
+        model="openai/gpt-4o-mini",
+        system_prompt="You are a reliable autonomous specialist.",
+        query="Handle the supplied task.",
+    )
+
+
+def _run(run_id: str) -> RunRecord:
+    return RunRecord(
+        id=run_id, prompt="Task", strategy="workflow", status="completed"
+    )
+
+
+def _database():
+    engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+    sessions = async_sessionmaker(engine, expire_on_commit=False)
+    return engine, sessions
+
+
+def test_private_agent_memory_is_persisted_bounded_and_isolated():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+        async with sessions() as session:
+            session.add_all([_agent("agent-a", "Alpha"), _agent("agent-b", "Beta")])
+            session.add_all([_run(f"run-{index}") for index in range(15)])
+            session.add(_run("beta-run"))
+            await session.commit()
+            for index in range(15):
+                await remember_agent_turn(
+                    session,
+                    agent_id="agent-a",
+                    run_id=f"run-{index}",
+                    task=f"Task {index}",
+                    context=[("Upstream", "Shared workflow context")],
+                    tool_history=[{
+                        "role": "assistant",
+                        "content": "Checking the project.",
+                        "tool_calls": [{
+                            "function": {"name": "inspect_repository", "arguments": "{}"}
+                        }],
+                    }],
+                    response=f"Outcome {index}",
+                    status="completed",
+                )
+            await remember_agent_turn(
+                session,
+                agent_id="agent-b",
+                run_id="beta-run",
+                task="A different private task",
+                context=[],
+                response="Beta-only outcome",
+                status="completed",
+            )
+            await session.commit()
+            alpha_memory = await load_agent_memory(session, agent_id="agent-a")
+            beta_memory = await load_agent_memory(session, agent_id="agent-b")
+            assert "Outcome 14" in alpha_memory
+            assert "Outcome 0" not in alpha_memory
+            assert "inspect_repository" in alpha_memory
+            assert "Beta-only outcome" not in alpha_memory
+            assert "Outcome 14" not in beta_memory
+            assert "Beta-only outcome" in beta_memory
+            rows = list((await session.scalars(
+                select(AgentMemoryEntry).where(AgentMemoryEntry.agent_id == "agent-a")
+            )).all())
+            assert len(rows) == 12
+            await remember_agent_turn(
+                session,
+                agent_id="agent-a",
+                run_id="run-14",
+                task="Revised task",
+                context=[],
+                response="Updated outcome",
+                status="completed",
+            )
+            await session.commit()
+            duplicate_rows = list((await session.scalars(
+                select(AgentMemoryEntry).where(
+                    AgentMemoryEntry.agent_id == "agent-a",
+                    AgentMemoryEntry.run_id == "run-14",
+                )
+            )).all())
+            assert len(duplicate_rows) == 1
+            assert duplicate_rows[0].response == "Updated outcome"
+        await engine.dispose()
+    asyncio.run(scenario())
+
+
+def test_budget_allocations_expenses_and_idempotency_are_enforced():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+        async with sessions() as session:
+            session.add_all([_agent("agent-a", "Alpha"), _agent("agent-b", "Beta")])
+            session.add(_run("run-1"))
+            session.add(_run("run-2"))
+            await session.commit()
+            await update_ecosystem_budget(
+                session, total_limit=Decimal("100.00"), currency="USD"
+            )
+            allocation = await allocate_agent_budget(
+                session, target_agent_id="agent-a", amount="60.00"
+            )
+            assert allocation.allocated_amount == Decimal("60.000000")
+            await allocate_agent_budget(
+                session, target_agent_id="agent-b", amount="40.00"
+            )
+            with pytest.raises(ValueError, match="unallocated"):
+                await allocate_agent_budget(
+                    session, target_agent_id="agent-a", amount="70.00"
+                )
+
+            first = await record_budget_expense(
+                session,
+                agent_id="agent-a",
+                run_id="run-1",
+                amount="20.50",
+                category="research",
+                note="Verified research API invoice.",
+                idempotency_key="run-1:agent-a:research",
+            )
+            repeated = await record_budget_expense(
+                session,
+                agent_id="agent-a",
+                run_id="run-1",
+                amount="20.50",
+                category="research",
+                note="Same invocation retry.",
+                idempotency_key="run-1:agent-a:research",
+            )
+            assert first.id == repeated.id
+            with pytest.raises(ValueError, match="remaining allocation"):
+                await record_budget_expense(
+                    session,
+                    agent_id="agent-a",
+                    run_id="run-2",
+                    amount="40.00",
+                    category="build",
+                    note="Would exceed the agent allocation.",
+                    idempotency_key="run-2:agent-a:build",
+                )
+            await session.commit()
+            snapshot = await ecosystem_budget_snapshot(session)
+            assert snapshot["total_limit"] == Decimal("100.000000")
+            assert snapshot["total_allocated"] == Decimal("100.000000")
+            assert snapshot["total_spent"] == Decimal("20.500000")
+            assert snapshot["available"] == Decimal("79.500000")
+            expenses = list((await session.scalars(select(BudgetTransaction))).all())
+            allocations = list((await session.scalars(select(AgentBudgetAllocation))).all())
+            assert len(expenses) == 1
+            assert len(allocations) == 2
+        await engine.dispose()
+    asyncio.run(scenario())
+
+
+def test_specialist_agent_inherits_runtime_and_is_linked_to_parent():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+        async with sessions() as session:
+            parent = _agent("parent", "Parent")
+            parent.max_tokens = 2048
+            parent.web_research_enabled = False
+            parent.max_research_searches = 1
+            session.add(parent)
+            session.add(WorkflowDiagram(
+                id="workspace",
+                node_ids=["parent"],
+                positions={"parent": {"x": 100, "y": 80}},
+                scales={"parent": 1.0},
+                connections=[],
+            ))
+            await session.commit()
+            child, linked = await create_specialist_agent(
+                session,
+                parent=parent,
+                name="Documentation specialist",
+                description="Researches official product documentation.",
+                query="Research the official API documentation and summarize integration steps.",
+                system_prompt="You are a documentation research specialist. Cite official sources.",
+            )
+            await session.commit()
+            assert child.parent_agent_id == "parent"
+            assert child.model == parent.model
+            assert child.max_tokens == 2048
+            assert child.web_research_enabled is False
+            assert linked is True
+            diagram = await session.get(WorkflowDiagram, "workspace")
+            assert child.id in diagram.node_ids
+            assert {"source_id": "parent", "target_id": child.id} in diagram.connections
+            assert diagram.positions[child.id]["x"] == 380.0
+        await engine.dispose()
+    asyncio.run(scenario())
+
+
+def test_specialist_creation_rejects_duplicate_names():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+        async with sessions() as session:
+            parent = _agent("parent", "Parent")
+            session.add(parent)
+            await session.commit()
+            with pytest.raises(ValueError, match="already exists"):
+                await create_specialist_agent(
+                    session,
+                    parent=parent,
+                    name="PARENT",
+                    query="Prepare a technical review.",
+                    system_prompt="You are a technical reviewer.",
+                )
+        await engine.dispose()
+    asyncio.run(scenario())

@@ -1,6 +1,7 @@
 from datetime import datetime, timezone
+from decimal import Decimal
 from uuid import uuid4
-from sqlalchemy import JSON, Boolean, DateTime, ForeignKey, Index, Integer, LargeBinary, String, Text, UniqueConstraint, false, func
+from sqlalchemy import JSON, Boolean, DateTime, ForeignKey, Index, Integer, LargeBinary, Numeric, String, Text, UniqueConstraint, false, func
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship, validates
 
 def utcnow() -> datetime:
@@ -23,6 +24,7 @@ class Provider(Base):
 class Agent(Base):
     __tablename__ = "agents"
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
+    parent_agent_id: Mapped[str | None] = mapped_column(ForeignKey("agents.id", ondelete="SET NULL"), nullable=True, index=True)
     name: Mapped[str] = mapped_column(String(120))
     # Legacy storage only: migration clears all historical values; runtime never reads this column.
     role: Mapped[str] = mapped_column(String(120), default="", server_default="", nullable=False)
@@ -340,3 +342,72 @@ class WorkspaceRepositoryFile(Base):
     agent_name: Mapped[str | None] = mapped_column(String(120), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+
+
+
+class AgentMemoryEntry(Base):
+    """Bounded, private working memory owned by one agent."""
+
+    __tablename__ = "agent_memory_entries"
+    __table_args__ = (
+        UniqueConstraint("agent_id", "run_id", name="uq_agent_memory_agent_run"),
+        Index("ix_agent_memory_agent_created", "agent_id", "created_at"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
+    agent_id: Mapped[str] = mapped_column(ForeignKey("agents.id", ondelete="CASCADE"), nullable=False)
+    run_id: Mapped[str | None] = mapped_column(ForeignKey("runs.id", ondelete="SET NULL"), nullable=True)
+    task: Mapped[str] = mapped_column(Text, nullable=False)
+    context_summary: Mapped[str] = mapped_column(Text, default="", server_default="", nullable=False)
+    response: Mapped[str] = mapped_column(Text, nullable=False)
+    status: Mapped[str] = mapped_column(String(24), default="completed", server_default="completed", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+
+
+class EcosystemBudget(Base):
+    """Owner-configured global budget ceiling for the agent ecosystem."""
+
+    __tablename__ = "ecosystem_budgets"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default="workspace")
+    currency: Mapped[str] = mapped_column(String(3), default="USD", server_default="USD", nullable=False)
+    total_limit: Mapped[Decimal | None] = mapped_column(Numeric(18, 6), nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+
+
+class AgentBudgetAllocation(Base):
+    """The maximum amount an agent may spend from the configured ecosystem budget."""
+
+    __tablename__ = "agent_budget_allocations"
+    __table_args__ = (
+        UniqueConstraint("agent_id", name="uq_agent_budget_allocation_agent"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
+    agent_id: Mapped[str] = mapped_column(ForeignKey("agents.id", ondelete="CASCADE"), nullable=False)
+    allocated_amount: Mapped[Decimal] = mapped_column(Numeric(18, 6), nullable=False)
+    currency: Mapped[str] = mapped_column(String(3), default="USD", server_default="USD", nullable=False)
+    allocated_by_agent_id: Mapped[str | None] = mapped_column(ForeignKey("agents.id", ondelete="SET NULL"), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+
+
+class BudgetTransaction(Base):
+    """An auditable, idempotent actual expense recorded by an agent."""
+
+    __tablename__ = "budget_transactions"
+    __table_args__ = (
+        Index("ix_budget_transactions_agent_created", "agent_id", "created_at"),
+        UniqueConstraint("idempotency_key", name="uq_budget_transaction_idempotency"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
+    agent_id: Mapped[str] = mapped_column(ForeignKey("agents.id", ondelete="CASCADE"), nullable=False)
+    run_id: Mapped[str | None] = mapped_column(ForeignKey("runs.id", ondelete="SET NULL"), nullable=True)
+    amount: Mapped[Decimal] = mapped_column(Numeric(18, 6), nullable=False)
+    currency: Mapped[str] = mapped_column(String(3), nullable=False)
+    category: Mapped[str] = mapped_column(String(80), nullable=False)
+    note: Mapped[str] = mapped_column(Text, nullable=False)
+    idempotency_key: Mapped[str | None] = mapped_column(String(180), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)

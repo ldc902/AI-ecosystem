@@ -1,0 +1,19 @@
+# Agent core
+
+The runtime extends the existing workflow orchestrator with three durable primitives:
+
+- **Private working memory:** each agent stores a bounded history of its task, upstream context, result, and outcome. Only that agent's runtime loads those entries into later turns. Memory is keyed by agent and run so resumed executions update rather than duplicate the same entry.
+- **Agent spawning:** an agent can create a downstream specialist using the current agent's model and bounded runtime defaults. The child is persisted, records its parent, and is automatically linked into the saved workflow when the diagram has room. The runtime limits both specialist fan-out and workflow node count.
+- **Budget ledger:** the workspace owner sets an optional global ceiling and currency. Agents can inspect the ledger, allocate the configured ceiling between agents, and record actual expenses. Budget mutations are serialized against the singleton ledger row; idempotency keys make expense retries safe. A configured ceiling requires an allocation before an agent can record spend.
+
+Existing orchestration continues to provide graph execution, per-agent research and tool use, complete upstream hand-offs, checkpoints/resume, private agent project warehouses, workspace-wide repositories, and subset group repositories. The existing LiteLLM, MCP/OpenAPI, sandbox, media, email, and GitHub adapters remain the execution and integration layer.
+
+## Budget operations
+
+GET /api/v1/budget returns the current ledger snapshot. PUT /api/v1/budget configures or changes the global ceiling (send total_limit: null for an unlimited ledger). GET /api/v1/budget/transactions lists recorded expenses. All endpoints use the existing application authentication middleware.
+
+Agents receive get_ecosystem_budget, allocate_agent_budget, and record_budget_expense tools in their tool catalog. They must use verified actual charges rather than forecasts when recording expenses. A configured budget is a hard ledger limit; it does not create credentials or grant approval to spend money with an external service.
+
+## Memory lifecycle
+
+Memory is recalled automatically at the start of each agent invocation and saved when that invocation completes or fails. It is bounded to 12 records per agent and 6 records per recall. Deleting an agent cascades its private memory; deleting run history preserves the memory record while detaching its run reference.

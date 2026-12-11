@@ -22,6 +22,10 @@ from app.models import (
     WorkspaceRepository, WorkspaceRepositoryFile,
 )
 from app.schemas import RunCreate
+from app.agent_core import (
+    allocate_agent_budget, create_specialist_agent, ecosystem_budget_snapshot,
+    load_agent_memory, record_budget_expense, remember_agent_turn,
+)
 from app.security import decrypt_secret
 from app.tooling import (
     build_agent_tool_catalog, execute_openapi_operation,
@@ -964,6 +968,12 @@ class AgentOrchestrator:
             started = time.perf_counter()
             actual_prompt = _agent_task_prompt(agent, prompt)
             context = list(context or [])
+            model_context = list(context)
+            private_memory = await load_agent_memory(
+                session, agent_id=agent.id, exclude_run_id=run.id
+            )
+            if private_memory:
+                model_context.append(("Private working memory from your own prior sessions", private_memory))
             agent_task_text = "\n".join(
                 part for part in (
                     str(agent.query or ""),
@@ -1046,7 +1056,7 @@ class AgentOrchestrator:
                                         prompt=actual_prompt,
                                         previous_queries=list(web_queries),
                                         web_evidence=list(web_evidence),
-                                        context=context,
+                                        context=model_context,
                                         max_tokens=min(512, agent.max_tokens),
                                     )
                                 decision_rationale = " ".join(
@@ -1523,6 +1533,85 @@ class AgentOrchestrator:
                         },
                     },
                 ]
+                product_tools.extend([
+                    {
+                        "type": "function",
+                        "function": {
+                            "name": "create_specialist_agent",
+                            "description": (
+                                "Create a durable downstream specialist when the task requires parallel expertise, "
+                                "a distinct subtask, or a capability that should continue independently. Give it a "
+                                "specific task and operating instructions. The child inherits this agent's model and "
+                                "bounded runtime defaults, is recorded as its child, and is automatically connected "
+                                "after this agent in the saved workflow when the workflow has capacity. It is created "
+                                "for a subsequent workflow run; do not claim it has already executed."
+                            ),
+                            "parameters": {
+                                "type": "object",
+                                "properties": {
+                                    "name": {"type": "string", "minLength": 2, "maxLength": 120},
+                                    "description": {"type": "string", "maxLength": 500},
+                                    "query": {"type": "string", "minLength": 2, "maxLength": 20000},
+                                    "system_prompt": {"type": "string", "minLength": 8, "maxLength": 12000},
+                                },
+                                "required": ["name", "query", "system_prompt"],
+                                "additionalProperties": False,
+                            },
+                        },
+                    },
+                    {
+                        "type": "function",
+                        "function": {
+                            "name": "get_ecosystem_budget",
+                            "description": (
+                                "Inspect the workspace budget ceiling, remaining funds, every agent's allocation, "
+                                "and recorded actual expenses before planning work or spending."
+                            ),
+                            "parameters": {"type": "object", "properties": {}, "additionalProperties": False},
+                        },
+                    },
+                    {
+                        "type": "function",
+                        "function": {
+                            "name": "allocate_agent_budget",
+                            "description": (
+                                "Allocate or revise the maximum budget assigned to an enabled workflow agent. "
+                                "Allocations cannot exceed the workspace owner's configured ecosystem ceiling. "
+                                "This does not change the global ceiling or authorize an external payment."
+                            ),
+                            "parameters": {
+                                "type": "object",
+                                "properties": {
+                                    "agent_id": {"type": "string", "minLength": 1, "maxLength": 36},
+                                    "amount": {"type": "number", "exclusiveMinimum": 0},
+                                },
+                                "required": ["agent_id", "amount"],
+                                "additionalProperties": False,
+                            },
+                        },
+                    },
+                    {
+                        "type": "function",
+                        "function": {
+                            "name": "record_budget_expense",
+                            "description": (
+                                "Record an actual, verified charge already incurred by this agent. Never record "
+                                "a forecast, quote, proposed spend, or estimated token cost as an expense. A "
+                                "configured ecosystem budget requires an allocation before this agent can record spend."
+                            ),
+                            "parameters": {
+                                "type": "object",
+                                "properties": {
+                                    "amount": {"type": "number", "exclusiveMinimum": 0},
+                                    "category": {"type": "string", "minLength": 1, "maxLength": 80},
+                                    "note": {"type": "string", "minLength": 1, "maxLength": 2000},
+                                },
+                                "required": ["amount", "category", "note"],
+                                "additionalProperties": False,
+                            },
+                        },
+                    },
+                ])
                 if github_remote_enabled:
                     product_tools.append({
                         "type": "function",
@@ -2367,7 +2456,7 @@ class AgentOrchestrator:
                 duplicate_tool_call_summary = ""
                 pending_tool_calls: list[dict] = list((resume_state or {}).get("pending_tool_calls") or [])
                 pending_tool_calls_counted = int((resume_state or {}).get("pending_tool_calls_counted", 0))
-                tool_context = list(context)
+                tool_context = list(model_context)
                 if not local_only_powershell_task:
                     saved_workflow = await session.get(WorkflowDiagram, "workspace")
                     saved_workflow_ids = set(
@@ -3005,7 +3094,63 @@ class AgentOrchestrator:
                                                 completed_tool_call_results[tool_fingerprint],
                                             )
 
-                                        if tool_name == "workspace_group_repository_operation":
+                                        if tool_name == "create_specialist_agent":
+                                            child, linked = await create_specialist_agent(
+                                                session,
+                                                parent=agent,
+                                                name=str(arguments.get("name") or ""),
+                                                description=str(arguments.get("description") or ""),
+                                                query=str(arguments.get("query") or ""),
+                                                system_prompt=str(arguments.get("system_prompt") or ""),
+                                            )
+                                            tool_result = {
+                                                "status": "created",
+                                                "agent_id": child.id,
+                                                "parent_agent_id": agent.id,
+                                                "name": child.name,
+                                                "model": child.model,
+                                                "linked_to_parent": linked,
+                                                "workflow_agent_limit": 12,
+                                                "message": (
+                                                    "The specialist was saved and linked downstream; it has not run yet."
+                                                    if linked else
+                                                    "The specialist was saved but not added to the full workflow because the 12-agent limit is reached."
+                                                ),
+                                            }
+                                        elif tool_name == "get_ecosystem_budget":
+                                            tool_result = await ecosystem_budget_snapshot(session)
+                                        elif tool_name == "allocate_agent_budget":
+                                            allocation = await allocate_agent_budget(
+                                                session,
+                                                target_agent_id=str(arguments.get("agent_id") or ""),
+                                                amount=arguments.get("amount"),
+                                                allocated_by_agent_id=agent.id,
+                                            )
+                                            tool_result = {
+                                                "status": "allocated",
+                                                "agent_id": allocation.agent_id,
+                                                "allocated_amount": str(allocation.allocated_amount),
+                                                "currency": allocation.currency,
+                                            }
+                                        elif tool_name == "record_budget_expense":
+                                            expense = await record_budget_expense(
+                                                session,
+                                                agent_id=agent.id,
+                                                run_id=run.id,
+                                                amount=arguments.get("amount"),
+                                                category=str(arguments.get("category") or ""),
+                                                note=str(arguments.get("note") or ""),
+                                                idempotency_key=f"{run.id}:{agent.id}:{tool_fingerprint}",
+                                            )
+                                            tool_result = {
+                                                "status": "recorded",
+                                                "transaction_id": expense.id,
+                                                "agent_id": expense.agent_id,
+                                                "amount": str(expense.amount),
+                                                "currency": expense.currency,
+                                                "category": expense.category,
+                                            }
+                                        elif tool_name == "workspace_group_repository_operation":
                                             operation = str(arguments.get("operation") or "").strip().lower()
                                             supported = {
                                                 "list", "create", "read_file", "write_file",
@@ -5658,7 +5803,7 @@ class AgentOrchestrator:
                             agent=agent,
                             provider=provider_for(agent),
                             prompt=actual_prompt,
-                            context=context,
+                            context=model_context,
                             max_tokens=agent.max_tokens,
                             web_evidence=web_evidence or None,
                             web_search_status=web_search_status,
@@ -5684,6 +5829,16 @@ class AgentOrchestrator:
                     ),
                     output=output,
                     duration_ms=int((time.perf_counter() - started) * 1000),
+                )
+                await remember_agent_turn(
+                    session,
+                    agent_id=agent.id,
+                    run_id=run.id,
+                    task=actual_prompt,
+                    context=context,
+                    tool_history=locals().get("tool_history", []),
+                    response=output,
+                    status=step.status,
                 )
                 return step, output, build_handoff(
                     agent,
@@ -5725,6 +5880,16 @@ class AgentOrchestrator:
                     error=str(exc)[:500],
                     output=failure_output,
                     duration_ms=int((time.perf_counter() - started) * 1000),
+                )
+                await remember_agent_turn(
+                    session,
+                    agent_id=agent.id,
+                    run_id=run.id,
+                    task=actual_prompt,
+                    context=context,
+                    tool_history=locals().get("tool_history", []),
+                    response=failure_output,
+                    status="failed",
                 )
                 failure_handoff = build_handoff(
                     agent,
