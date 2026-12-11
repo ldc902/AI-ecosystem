@@ -2076,8 +2076,8 @@ async def import_workspace_repository_file_from_integration(
     )
     if operation is None:
         raise HTTPException(status_code=404, detail="The selected read operation was not found on this integration.")
-    if operation["method"] not in {"GET", "HEAD"}:
-        raise HTTPException(status_code=403, detail="Only GET and HEAD operations can import data into the shared repository.")
+    if operation["method"] != "GET":
+        raise HTTPException(status_code=403, detail="Only GET operations can import file content into the shared repository.")
     try:
         credential = decrypt_secret(integration.credential_encrypted)
         result = await execute_openapi_operation(
@@ -2381,7 +2381,7 @@ def integration_output(
                     "summary": item["summary"],
                 }
                 for item in validate_openapi_spec(integration.openapi_spec)
-                if item["method"] in {"GET", "HEAD"}
+                if item["method"] == "GET"
             ]
             if integration.connector_type == "openapi" and integration.openapi_spec
             else []
