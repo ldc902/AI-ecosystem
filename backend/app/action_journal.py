@@ -107,6 +107,16 @@ class ActionReservation:
                 "executed": False,
                 "message": str(action.error or "This action was previously blocked.")[:1000],
             }
+        if self.disposition == "not_dispatched":
+            return {
+                "executed": False,
+                "dispatch_attempted": False,
+                "action_id": action.id,
+                "message": (
+                    "This action was reserved but the worker stopped before dispatch. "
+                    "No remote action was attempted."
+                ),
+            }
         if self.disposition == "outcome_unknown":
             return {
                 "outcome_unknown": True,
@@ -186,12 +196,14 @@ async def reserve_external_action(
         if action.status == "blocked":
             return ActionReservation(action, False, "blocked")
         if action.status == "waiting_for_auth":
-            action.status = "started"
+            action.status = "reserved"
             action.error = None
             action.result = None
             action.completed_at = None
             await session.flush()
             return ActionReservation(action, True, "reauthenticated_retry")
+        if action.status == "reserved":
+            return ActionReservation(action, True, "reserved")
         if action.status == "started":
             action.status = "outcome_unknown"
             action.error = (
@@ -224,7 +236,7 @@ async def reserve_external_action(
         idempotency_key=idempotency_key,
         arguments_sha256=arguments_sha256,
         dispatch_attempts=0,
-        status="started",
+        status="reserved",
     )
     session.add(action)
     await session.flush()
