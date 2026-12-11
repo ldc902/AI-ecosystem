@@ -664,3 +664,177 @@ def assess_output_evidence(
         ),
         "sources": [records_by_id[key] for key in sorted(records_by_id)],
     }
+
+
+def assess_run_policy(
+    steps: Sequence[dict[str, Any]],
+    actions: Sequence[dict[str, Any]],
+    expected_agent_ids: Sequence[str],
+    expected_terminal_agent_ids: Sequence[str],
+    completed_terminal_agent_ids: Sequence[str],
+    *,
+    final_output_present: bool,
+) -> dict[str, Any]:
+    """Apply deterministic completion rules to a finished collaborative run.
+
+    This evaluator is provider-independent. It verifies workflow completeness,
+    persisted per-step evidence audits, and terminal action-journal states. It
+    deliberately does not interpret claims or infer whether a tool action was
+    appropriate; those require separate semantic and human review.
+    """
+    findings: list[dict[str, str]] = []
+
+    def add_finding(code: str, message: str, *, subject: str = "") -> None:
+        finding = {"code": code, "message": message}
+        if subject:
+            finding["subject"] = subject[:160]
+        findings.append(finding)
+
+    def normalize_ids(values: Sequence[str]) -> set[str]:
+        return {
+            str(value).strip()
+            for value in values
+            if isinstance(value, str) and value.strip()
+        }
+
+    expected_agents = normalize_ids(expected_agent_ids)
+    expected_terminals = normalize_ids(expected_terminal_agent_ids)
+    completed_terminals = normalize_ids(completed_terminal_agent_ids)
+    if not expected_agents or not expected_terminals:
+        add_finding(
+            "terminal_graph_missing",
+            "The workflow has no validated agent and terminal-agent set.",
+        )
+
+    seen_agents: set[str] = set()
+    valid_steps = 0
+    for index, raw_step in enumerate(steps):
+        if not isinstance(raw_step, dict):
+            add_finding(
+                "agent_step_record_invalid",
+                "An agent execution record is not a structured object.",
+                subject=str(index),
+            )
+            continue
+        agent_id = str(raw_step.get("agent_id") or "").strip()
+        agent_name = str(raw_step.get("agent_name") or agent_id or index)
+        if agent_id:
+            seen_agents.add(agent_id)
+            if expected_agents and agent_id not in expected_agents:
+                add_finding(
+                    "unexpected_agent_execution",
+                    "An execution record does not belong to the submitted workflow graph.",
+                    subject=agent_name,
+                )
+        status = str(raw_step.get("status") or "").strip().lower()
+        if status != "completed":
+            code = (
+                "agent_step_partial" if status == "partial"
+                else "agent_step_failed" if status == "failed"
+                else "agent_step_not_completed"
+            )
+            add_finding(
+                code,
+                "An agent step did not finish with a verified completed status.",
+                subject=agent_name,
+            )
+
+        evidence = raw_step.get("evidence")
+        if not isinstance(evidence, dict) or type(evidence.get("review_required")) is not bool:
+            add_finding(
+                "evidence_audit_missing_or_invalid",
+                "The agent step has no valid persisted evidence-policy assessment.",
+                subject=agent_name,
+            )
+        else:
+            valid_steps += 1
+            if evidence["review_required"]:
+                add_finding(
+                    "evidence_review_required",
+                    "The independent citation/provenance audit requires review.",
+                    subject=agent_name,
+                )
+
+    for agent_id in sorted(expected_agents - seen_agents):
+        add_finding(
+            "agent_execution_missing",
+            "A node in the submitted workflow graph has no persisted execution record.",
+            subject=agent_id,
+        )
+
+    for agent_id in sorted(expected_terminals - completed_terminals):
+        add_finding(
+            "terminal_output_missing",
+            "A terminal workflow branch did not produce a final output.",
+            subject=agent_id,
+        )
+    if not final_output_present:
+        add_finding(
+            "final_output_missing",
+            "The workflow did not produce a non-empty final result.",
+        )
+
+    for index, raw_action in enumerate(actions):
+        if not isinstance(raw_action, dict):
+            add_finding(
+                "action_record_invalid",
+                "An external action record is not a structured object.",
+                subject=str(index),
+            )
+            continue
+        status = str(raw_action.get("status") or "").strip().lower()
+        action_name = str(
+            raw_action.get("tool_name")
+            or raw_action.get("operation_id")
+            or raw_action.get("action_id")
+            or index
+        )
+        if status == "executed":
+            continue
+        if status == "outcome_unknown":
+            code = "action_outcome_unknown"
+            message = (
+                "An external action has an ambiguous remote outcome and requires reconciliation."
+            )
+        elif status in {"pending_approval", "waiting_for_approval"}:
+            code = "action_approval_pending"
+            message = "An external action is waiting for a human approval decision."
+        elif status in {"reserved", "started", "waiting_for_auth", "not_dispatched"}:
+            code = "action_not_terminal"
+            message = "An external action has not reached a confirmed terminal outcome."
+        else:
+            code = "action_not_successful"
+            message = "An external action is blocked, failed, denied, revoked, or in an unknown state."
+        add_finding(code, message, subject=action_name)
+
+    deny_codes = {
+        "terminal_graph_missing",
+        "agent_execution_missing",
+        "terminal_output_missing",
+        "final_output_missing",
+    }
+    verdict = (
+        "deny" if any(item["code"] in deny_codes for item in findings)
+        else "review" if findings
+        else "allow"
+    )
+    return {
+        "version": 1,
+        "engine": "deterministic_run_completion_policy",
+        "verdict": verdict,
+        "completion_allowed": verdict == "allow",
+        "human_review_required": verdict == "review",
+        "finding_count": len(findings),
+        "checked_step_count": len(steps),
+        "valid_evidence_audit_count": valid_steps,
+        "checked_action_count": len(actions),
+        "expected_agent_ids": sorted(expected_agents),
+        "expected_terminal_agent_ids": sorted(expected_terminals),
+        "completed_terminal_agent_ids": sorted(completed_terminals & expected_terminals),
+        "findings": findings[:200],
+        "limitations": (
+            "This gate checks workflow completeness, audit presence, and action-journal "
+            "state. It does not perform semantic claim verification, judge the quality "
+            "or safety of generated content, or replace required human approval."
+        ),
+    }
