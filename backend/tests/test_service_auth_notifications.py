@@ -181,8 +181,8 @@ def test_paused_run_resume_task_is_retained_and_deduplicated(monkeypatch):
         finish = asyncio.Event()
         calls = []
 
-        async def resume_waiting_run(requested_run_id, session_factory):
-            calls.append((requested_run_id, session_factory))
+        async def resume_waiting_run(requested_run_id, session_factory, *, queue_only=False):
+            calls.append((requested_run_id, session_factory, queue_only))
             started.set()
             await finish.wait()
 
@@ -202,7 +202,7 @@ def test_paused_run_resume_task_is_retained_and_deduplicated(monkeypatch):
         main.schedule_paused_run_resume(run_id)
         assert main._paused_run_resume_tasks[run_id] is task
         assert len(calls) == 1
-        assert calls[0] == (run_id, main.SessionLocal)
+        assert calls[0] == (run_id, main.SessionLocal, True)
 
         finish.set()
         await task
