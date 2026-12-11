@@ -2114,18 +2114,15 @@ async def decide_tool_action(
     if action is None:
         raise HTTPException(status_code=404, detail="Tool action not found.")
     if action.status == "started":
-        # A previous approval worker may have dispatched the request and died
-        # before persisting its response. Never send it again automatically.
-        action.status = "outcome_unknown"
-        action.error = (
-            "Approval dispatch began but no terminal response was recorded. "
-            "Check the destination service before taking further action."
-        )
-        action.completed_at = datetime.now(timezone.utc)
-        await session.commit()
+        # This may be an active request or an interrupted one; a second HTTP
+        # request cannot distinguish the two. Preserve the journal state and
+        # refuse a second dispatch without prematurely labelling an active call.
         raise HTTPException(
             status_code=409,
-            detail="The action outcome is unknown; it was not dispatched again.",
+            detail=(
+                "The action is already being dispatched or its outcome is unresolved. "
+                "No second request was sent; check the destination service before retrying."
+            ),
         )
     if action.status != "pending_approval":
         raise HTTPException(status_code=409, detail="This tool action is no longer awaiting approval.")
@@ -2181,7 +2178,9 @@ async def decide_tool_action(
     # started state makes a crash visible and blocks a second dispatch attempt.
     action.status = "started"
     action.dispatch_attempts = int(action.dispatch_attempts or 0) + 1
-    action.error = None
+    action.error = (
+        "Dispatch started; the remote outcome is pending. Do not submit a second approval request."
+    )
     action.completed_at = None
     await session.commit()
 
@@ -2197,6 +2196,8 @@ async def decide_tool_action(
         action.result = json.dumps(result, ensure_ascii=False, default=str)[:48_000]
         status_code = int(result.get("status_code", 0) or 0)
         action.status = "executed" if 200 <= status_code < 300 else "failed"
+        if action.status == "executed":
+            action.error = None
         if action.status == "failed":
             action.error = f"External API returned HTTP {status_code}."
     except Exception as exc:
