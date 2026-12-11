@@ -336,7 +336,7 @@ def test_approved_external_action_is_claimed_before_dispatch_and_cannot_be_appro
     assert len(calls) == 1
 
 
-def test_interrupted_approved_action_is_marked_outcome_unknown_not_redispatched(monkeypatch):
+def test_started_approved_action_is_not_redispatched_by_a_second_request(monkeypatch):
     action = AgentToolAction(
         id="interrupted-approved-action",
         agent_id="agent-1",
@@ -375,6 +375,6 @@ def test_interrupted_approved_action_is_marked_outcome_unknown_not_redispatched(
             )
         )
     assert error.value.status_code == 409
-    assert action.status == "outcome_unknown"
+    assert action.status == "started"
     assert action.dispatch_attempts == 1
     assert calls == []
