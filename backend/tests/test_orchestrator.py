@@ -119,6 +119,26 @@ def _database():
     return engine, async_sessionmaker(engine, expire_on_commit=False)
 
 
+def _materialize_agent_defaults(agent):
+    """Match SQLAlchemy column defaults before creating a persisted-run snapshot."""
+    if agent.description is None:
+        agent.description = ""
+    if agent.config is None:
+        agent.config = {"agent": ""}
+    if agent.max_tokens is None:
+        agent.max_tokens = 1200
+    if agent.node_type is None:
+        agent.node_type = "specialist"
+    if agent.web_research_enabled is None:
+        agent.web_research_enabled = True
+    if agent.max_research_searches is None:
+        agent.max_research_searches = 2
+    if agent.research_instructions is None:
+        agent.research_instructions = ""
+    if agent.enabled is None:
+        agent.enabled = True
+
+
 def test_queued_run_executes_against_its_precreated_record():
     async def scenario():
         engine, sessions = _database()
@@ -4436,6 +4456,7 @@ def test_paused_run_fails_closed_when_agent_configuration_changes():
             await connection.run_sync(Base.metadata.create_all)
 
         agent = _create_agents()[0]
+        _materialize_agent_defaults(agent)
         payload = RunCreate(agent_ids=[agent.id], connections=[])
         snapshot = AgentExecutionSnapshot.build(
             payload.model_dump(mode="json"),
