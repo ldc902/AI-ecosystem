@@ -82,6 +82,8 @@ class ActionReservation:
             payload = dict(stored)
         elif stored is None:
             payload = {}
+        else:
+            payload = {"previous_result": str(stored)[:5000]}
 
         if self.disposition == "completed":
             if payload:
