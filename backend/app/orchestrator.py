@@ -17,6 +17,7 @@ from app.agent_core import (
     AgentExecutionGraph,
     AgentExecutionSnapshot,
     BudgetExceeded,
+    BudgetStateInvalid,
     ExecutionSnapshotError,
     RunBudget,
     build_consensus_instructions,
@@ -776,7 +777,18 @@ class AgentOrchestrator:
         saved_agent_state = execution_state.get("current_agent_state")
         if isinstance(saved_agent_state, dict) and isinstance(saved_agent_state.get("budget"), dict):
             saved_budget_state = saved_agent_state["budget"]
-        budget = RunBudget.from_state(saved_budget_state, agents)
+        try:
+            budget = RunBudget.from_state(saved_budget_state, agents)
+        except BudgetStateInvalid as exc:
+            run.status = "failed"
+            run.result = (
+                "Workflow execution stopped because its saved resource budget could not "
+                "be verified. Start a new run with the current configuration."
+            )
+            run.execution_state = None
+            run.completed_at = datetime.now(timezone.utc)
+            await session.commit()
+            raise ValueError(str(exc)) from exc
 
         def provider_for(agent: Agent) -> ProviderRuntime | None:
             return providers.get(agent.model.split("/", 1)[0])
