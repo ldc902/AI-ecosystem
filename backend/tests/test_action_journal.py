@@ -283,3 +283,58 @@ def test_database_unique_constraint_prevents_duplicate_run_action_reservations()
         await engine.dispose()
 
     asyncio.run(scenario())
+
+
+def test_action_journal_hashes_full_request_but_stores_only_redacted_audit_arguments():
+    async def scenario():
+        engine, sessions = _sessions()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        request_arguments = {
+            "to": ["recipient@example.net"],
+            "subject": "Project handoff",
+            "text_body": "Private message contents must not be persisted.",
+        }
+        audit_arguments = {
+            "to": ["recipient@example.net"],
+            "subject": "Project handoff",
+            "recipient_count": 1,
+        }
+        async with sessions() as session:
+            session.add(_run())
+            await session.commit()
+            action = await reserve_external_action(
+                session,
+                run_id="journal-run",
+                agent_id="agent-1",
+                agent_name="Assistant",
+                integration_id="resend-email-sender",
+                integration_name="Resend email",
+                tool_name="send_workspace_email",
+                operation_id="send_workspace_email",
+                http_method="HTTPS",
+                path="/emails",
+                arguments=request_arguments,
+                stored_arguments=audit_arguments,
+            )
+            expected_key, expected_digest = external_action_fingerprints(
+                run_id="journal-run",
+                agent_id="agent-1",
+                integration_id="resend-email-sender",
+                tool_name="send_workspace_email",
+                operation_id="send_workspace_email",
+                http_method="HTTPS",
+                path="/emails",
+                arguments=request_arguments,
+            )
+            assert action.action.idempotency_key == expected_key
+            assert action.action.arguments_sha256 == expected_digest
+            assert action.action.arguments == audit_arguments
+            assert "text_body" not in action.action.arguments
+            await session.commit()
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
