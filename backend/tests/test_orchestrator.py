@@ -2873,7 +2873,7 @@ def test_github_oauth_is_requested_only_after_agent_selects_a_repository_write()
         agent.query = (
             "Inspect this public GitHub repository: "
             "https://github.com/ldc902/ai-business-ecosystem "
-            'You should create a "test commit" in the README.md file of that repository.'
+            'You should create a commit in the README.md file of that repository.'
         )
 
         class GitHubWriteSelectionLLM:
@@ -3148,7 +3148,7 @@ def test_paused_github_run_resumes_the_same_step_without_replaying_completed_age
         agents[1].query = (
             "Inspect this public GitHub repository: "
             "https://github.com/ldc902/ai-business-ecosystem "
-            "You should create a \"test commit\" in the README.md file of that repository."
+            "You should create a commit in the README.md file of that repository."
         )
         agents[1].web_research_enabled = False
         provider = Provider(
