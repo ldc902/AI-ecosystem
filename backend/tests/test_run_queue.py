@@ -184,3 +184,26 @@ def test_exhausted_abandoned_runs_are_terminalized():
         await engine.dispose()
 
     asyncio.run(scenario())
+
+def test_running_row_without_a_lease_is_not_stolen_from_inline_or_auth_resume_execution():
+    async def scenario():
+        engine, sessions = _sessions()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+        async with sessions() as session:
+            session.add(RunRecord(
+                id="inline-run",
+                prompt="Running outside durable worker queue",
+                strategy="workflow",
+                status="running",
+                execution_state={"request": {"agent_ids": ["agent-1"], "connections": []}},
+            ))
+            await session.commit()
+            lease = await claim_next_run(
+                session, "worker-a",
+                now=datetime(2026, 12, 11, tzinfo=timezone.utc),
+            )
+            assert lease is None
+        await engine.dispose()
+
+    asyncio.run(scenario())
