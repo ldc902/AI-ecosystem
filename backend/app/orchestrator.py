@@ -13,6 +13,9 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
+from app.agent_core import (
+    AgentExecutionGraph, BudgetExceeded, RunBudget, build_consensus_instructions,
+)
 from app.llm import LLMService, ProviderRuntime
 from app.models import (
     Agent, AgentExecution, AgentIntegrationAccess, AgentToolAction,
@@ -541,73 +544,19 @@ class AgentOrchestrator:
                 for connection in request.connections
             ]
 
-        incoming: dict[str, list[str]] = {agent_id: [] for agent_id in request.agent_ids}
-        outgoing: dict[str, list[str]] = {agent_id: [] for agent_id in request.agent_ids}
-        for source_id, target_id in edge_pairs:
-            if source_id not in by_id or target_id not in by_id:
-                raise ValueError("Every arrow must connect boxes included in this workflow.")
-            if source_id == target_id:
-                raise ValueError("A box cannot connect to itself.")
-            if target_id not in outgoing[source_id]:
-                outgoing[source_id].append(target_id)
-                incoming[target_id].append(source_id)
-
-        source_agents = [
-            agent for agent in selected_agents if not incoming[agent.id]
-        ]
-        def _agent_task_prompt(item: Agent, fallback_prompt: str = "") -> str:
-            query = str(item.query or "").strip()
-            user_question = str(item.user_question or "").strip()
-            effective_task = query or user_question or str(fallback_prompt or "").strip()
-            if (
-                query
-                and user_question
-                and " ".join(query.split()) != " ".join(user_question.split())
-            ):
-                return effective_task + "\n\nSupplemental user question:\n" + user_question
-            return effective_task
-
-        prompt_parts = []
-        for source_agent in source_agents:
-            source_query = _agent_task_prompt(source_agent)
-            if source_query:
-                prompt_parts.append((source_agent.name, source_query))
-        if not prompt_parts:
-            raise ValueError(
-                "Every source box needs a query or a legacy user question before the workflow can run."
-            )
-        prompt = (
-            prompt_parts[0][1]
-            if len(prompt_parts) == 1
-            else "\n\n".join(f"## {name}\n{query_text}" for name, query_text in prompt_parts)
-        )
-
-        # Stable topological ordering lets branches execute independently and
-        # lets merge nodes wait for all of their connected upstream inputs.
-        request_order = {agent_id: index for index, agent_id in enumerate(request.agent_ids)}
-        indegree = {agent_id: len(incoming[agent_id]) for agent_id in request.agent_ids}
-        ready = sorted(
-            [agent_id for agent_id, degree in indegree.items() if degree == 0],
-            key=request_order.__getitem__,
-        )
-        execution_ids: list[str] = []
-        while ready:
-            current_id = ready.pop(0)
-            execution_ids.append(current_id)
-            for target_id in outgoing[current_id]:
-                indegree[target_id] -= 1
-                if indegree[target_id] == 0:
-                    ready.append(target_id)
-                    ready.sort(key=request_order.__getitem__)
-
-        if len(execution_ids) != len(request.agent_ids):
-            raise ValueError("Workflow arrows cannot contain a cycle.")
-
+        graph = AgentExecutionGraph.build(request.agent_ids, edge_pairs)
+        incoming: dict[str, list[str]] = {
+            agent_id: list(graph.incoming[agent_id]) for agent_id in graph.agent_ids
+        }
+        outgoing: dict[str, list[str]] = {
+            agent_id: list(graph.outgoing[agent_id]) for agent_id in graph.agent_ids
+        }
+        source_agents = [by_id[agent_id] for agent_id in graph.sources]
         # Every acyclic graph may have one or several source boxes. Each
         # source starts from its own query; downstream boxes receive the
         # handoffs from whichever boxes point into them.
 
-        agents = [by_id[agent_id] for agent_id in execution_ids]
+        agents = [by_id[agent_id] for agent_id in graph.order]
 
         def _task_text_for_agent(item: Agent) -> str:
             return _agent_task_prompt(item)
@@ -693,6 +642,7 @@ class AgentOrchestrator:
                 "handoffs": {},
                 "current_agent_id": None,
                 "current_agent_state": None,
+                "budget": RunBudget.for_agents(agents).to_state(),
             }
             run = RunRecord(
                 prompt=prompt,
@@ -703,6 +653,12 @@ class AgentOrchestrator:
             session.add(run)
             await session.commit()
             await session.refresh(run)
+
+        saved_budget_state = execution_state.get("budget")
+        saved_agent_state = execution_state.get("current_agent_state")
+        if isinstance(saved_agent_state, dict) and isinstance(saved_agent_state.get("budget"), dict):
+            saved_budget_state = saved_agent_state["budget"]
+        budget = RunBudget.from_state(saved_budget_state, agents)
 
         def provider_for(agent: Agent) -> ProviderRuntime | None:
             return providers.get(agent.model.split("/", 1)[0])
@@ -744,6 +700,7 @@ class AgentOrchestrator:
                 f"Agent query: {actual_prompt[:1200]}",
                 f"Agent user question: {str(agent.user_question or '')[:1200]}",
                 f"Agent maximum output tokens: {agent.max_tokens}",
+                "Run resource budget remaining: " + json.dumps(budget.summary(), sort_keys=True),
                 f"Agent research status: {web_search_status or 'No research status recorded.'}",
             ]
             if web_queries:
@@ -888,6 +845,15 @@ class AgentOrchestrator:
             started = time.perf_counter()
             actual_prompt = _agent_task_prompt(agent, prompt)
             context = list(context or [])
+            parent_ids = incoming.get(agent.id, [])
+            if len(parent_ids) > 1:
+                context.insert(
+                    0,
+                    (
+                        "Agent Core consensus protocol",
+                        build_consensus_instructions([by_id[parent_id].name for parent_id in parent_ids]),
+                    ),
+                )
             agent_task_text = "\n".join(
                 part for part in (
                     str(agent.query or ""),
@@ -962,6 +928,7 @@ class AgentOrchestrator:
                             else:
                                 break
                         else:
+                            budget.reserve_model_call(min(512, agent.max_tokens))
                             try:
                                 async with self._llm_semaphore:
                                     decision = await planner(
@@ -1028,6 +995,12 @@ class AgentOrchestrator:
                             )
                             break
     
+                        try:
+                            budget.consume_research_search()
+                        except BudgetExceeded as exc:
+                            web_search_status = f"Research stopped by the run-wide resource budget: {exc}."
+                            research_notes.append(web_search_status)
+                            break
                         web_queries.append(query_text)
                         try:
                             async with self._web_semaphore:
@@ -2282,6 +2255,7 @@ class AgentOrchestrator:
                         "sent_email_count": sent_email_count,
                         "generated_video_count": generated_video_count,
                         "generated_video_seconds": generated_video_seconds,
+                        "budget": budget.to_state(),
                     }
                 if (
                     resume_state is None
@@ -2674,6 +2648,7 @@ class AgentOrchestrator:
                                 pending_tool_calls_counted = 0
                             else:
                                 async with self._llm_semaphore:
+                                    budget.reserve_model_call(agent.max_tokens)
                                     turn = await self.llm.complete_with_tools(
                                         agent=agent,
                                         provider=provider_for(agent),
@@ -2763,11 +2738,12 @@ class AgentOrchestrator:
                                 tool_name = str(call.get("name") or "")
                                 tool_result: dict[str, Any]
                                 tool_fingerprint = None
-                                if tool_call_count > 12:
+                                if tool_call_count > 12 or budget.tool_calls >= budget.max_tool_calls:
                                     tool_result = {
                                         "error": "The agent reached its limit of 12 external tool calls for this run step."
                                     }
                                 else:
+                                    budget.consume_tool_call()
                                     try:
                                         raw_arguments = call.get("arguments") or "{}"
                                         arguments = (
@@ -5023,6 +4999,7 @@ class AgentOrchestrator:
                             "No text-only fallback was attempted."
                         )
                 elif not output:
+                    budget.reserve_model_call(agent.max_tokens)
                     async with self._llm_semaphore:
                         output = await self.llm.complete(
                             agent=agent,
@@ -5157,6 +5134,7 @@ class AgentOrchestrator:
                         "handoffs": handoffs,
                         "current_agent_id": None,
                         "current_agent_state": None,
+                        "budget": budget.to_state(),
                     }
                     await session.commit()
                     continue
@@ -5180,6 +5158,7 @@ class AgentOrchestrator:
                         "handoffs": handoffs,
                         "current_agent_id": agent.id,
                         "current_agent_state": pause.agent_state,
+                        "budget": budget.to_state(),
                     }
                     run.status = "waiting_for_connection"
                     run.result = (
@@ -5207,6 +5186,7 @@ class AgentOrchestrator:
                     "handoffs": handoffs,
                     "current_agent_id": None,
                     "current_agent_state": None,
+                    "budget": budget.to_state(),
                 }
                 await session.commit()
 
