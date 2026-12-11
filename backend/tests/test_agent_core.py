@@ -4,6 +4,8 @@ import pytest
 
 from app.agent_core import (
     AgentExecutionGraph,
+    AgentExecutionSnapshot,
+    ExecutionSnapshotError,
     BudgetExceeded,
     RunBudget,
     build_consensus_instructions,
@@ -166,3 +168,110 @@ def test_restored_run_budget_fails_closed_when_usage_counter_is_missing(
     restored = RunBudget.from_state(state, agents)
 
     assert restored.summary()[remaining_key] == 0
+
+
+
+def _snapshot_agent():
+    return SimpleNamespace(
+        id="agent-1",
+        name="Researcher",
+        role="Research specialist",
+        description="Checks evidence.",
+        query="Research current battery recycling methods.",
+        user_question=None,
+        model="openai/gpt-test",
+        system_prompt="Use evidence and state uncertainty.",
+        max_tokens=900,
+        node_type="specialist",
+        web_research_enabled=True,
+        max_research_searches=2,
+        research_instructions="Prefer official sources.",
+        enabled=True,
+        config={"agent": "Careful research."},
+    )
+
+
+def _snapshot_provider():
+    return SimpleNamespace(
+        provider_type="openai",
+        name="OpenAI",
+        api_base="https://api.openai.com/v1",
+        enabled=True,
+        api_key_encrypted="encrypted-secret-one",
+    )
+
+
+def test_execution_snapshot_round_trips_and_pins_request_agent_and_provider_route():
+    request = {"agent_ids": ["agent-1"], "connections": []}
+    agent = _snapshot_agent()
+    provider = _snapshot_provider()
+    snapshot = AgentExecutionSnapshot.build(
+        request, [agent], "Shared workspace rules.", [provider]
+    )
+
+    restored = AgentExecutionSnapshot.from_state(snapshot.to_state())
+    restored.verify_matches(
+        request, [agent], "Shared workspace rules.", [provider]
+    )
+
+    assert restored.sha256 == snapshot.sha256
+    assert restored.to_state()["agents"][0]["agent_id"] == "agent-1"
+    assert "system_prompt" not in str(restored.to_state())
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        lambda request, agent, provider: request.update({"connections": [{"source_id": "a", "target_id": "b"}]}),
+        lambda request, agent, provider: setattr(agent, "system_prompt", "A changed system prompt."),
+        lambda request, agent, provider: setattr(agent, "max_tokens", 901),
+        lambda request, agent, provider: setattr(agent, "config", {"agent": "Changed context."}),
+        lambda request, agent, provider: setattr(provider, "api_base", "https://other.example/v1"),
+    ],
+)
+def test_execution_snapshot_rejects_request_agent_or_provider_drift(change):
+    request = {"agent_ids": ["agent-1"], "connections": []}
+    agent = _snapshot_agent()
+    provider = _snapshot_provider()
+    snapshot = AgentExecutionSnapshot.build(
+        request, [agent], "Shared workspace rules.", [provider]
+    )
+    change(request, agent, provider)
+
+    with pytest.raises(ExecutionSnapshotError, match="changed after this run"):
+        snapshot.verify_matches(
+            request, [agent], "Shared workspace rules.", [provider]
+        )
+
+
+def test_execution_snapshot_allows_provider_credential_rotation():
+    request = {"agent_ids": ["agent-1"], "connections": []}
+    agent = _snapshot_agent()
+    provider = _snapshot_provider()
+    snapshot = AgentExecutionSnapshot.build(
+        request, [agent], "Shared workspace rules.", [provider]
+    )
+    provider.api_key_encrypted = "encrypted-secret-two"
+
+    snapshot.verify_matches(
+        request, [agent], "Shared workspace rules.", [provider]
+    )
+
+
+def test_execution_snapshot_rejects_tampered_or_incomplete_manifests():
+    snapshot = AgentExecutionSnapshot.build(
+        {"agent_ids": ["agent-1"], "connections": []},
+        [_snapshot_agent()],
+        "Shared workspace rules.",
+        [_snapshot_provider()],
+    )
+    tampered = snapshot.to_state()
+    tampered["agents"][0]["sha256"] = "0" * 64
+
+    with pytest.raises(ExecutionSnapshotError, match="integrity validation"):
+        AgentExecutionSnapshot.from_state(tampered)
+
+    incomplete = snapshot.to_state()
+    incomplete.pop("providers")
+    with pytest.raises(ExecutionSnapshotError, match="missing or malformed"):
+        AgentExecutionSnapshot.from_state(incomplete)
