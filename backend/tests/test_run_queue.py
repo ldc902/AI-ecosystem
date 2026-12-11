@@ -62,7 +62,7 @@ def test_claim_is_exclusive_renewable_and_releasable():
             )
 
         async with sessions() as session:
-            assert await release_run_lease(session, first.run_id, first.token)
+            assert await release_run_lease(session, first.run_id, first.token, now=now + timedelta(seconds=11))
             assert not await run_lease_is_live(session, first.run_id, first.token, now=now)
 
         async with sessions() as session:
