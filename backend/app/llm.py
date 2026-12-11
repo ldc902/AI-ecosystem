@@ -212,12 +212,15 @@ def _agent_core_runtime_context(agent: Agent) -> str:
     sections = []
     budget = str(getattr(agent, "agent_core_budget_context", "") or "").strip()
     consensus = str(getattr(agent, "agent_core_consensus_context", "") or "").strip()
+    evidence = str(getattr(agent, "agent_core_evidence_context", "") or "").strip()
     if budget:
         sections.append(
             "Current run-wide resource budget (hard remaining quotas):\n" + budget
         )
     if consensus:
         sections.append("Multi-agent synthesis and consensus protocol:\n" + consensus)
+    if evidence:
+        sections.append("Evidence provenance and citation protocol:\n" + evidence)
     return "\n\n".join(sections)
 
 
