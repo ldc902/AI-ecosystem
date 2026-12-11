@@ -5324,6 +5324,9 @@ class AgentOrchestrator:
                 # the model-call budget or an external side effect may have advanced.
                 checkpoint_state = dict(run.execution_state or {})
                 checkpoint_state["current_agent_id"] = agent.id
+                # This marker authorizes only the first post-auth resume dispatch.
+                # Removing it before dispatch prevents a crash mid-step from replaying it.
+                checkpoint_state.pop("resume_after_auth", None)
                 checkpoint_state["current_agent_state"] = (
                     current_agent_state if agent.id == current_agent_id else None
                 )
@@ -5434,7 +5437,13 @@ class AgentOrchestrator:
         await session.refresh(run, attribute_names=["steps"])
         return run
 
-    async def resume_waiting_run(self, run_id: str, session_factory) -> RunRecord | None:
+    async def resume_waiting_run(
+        self,
+        run_id: str,
+        session_factory,
+        *,
+        queue_only: bool = False,
+    ) -> RunRecord | None:
         """Resume a paused workflow only after all of its requested connections are resolved."""
         async with session_factory() as session:
             run = await session.scalar(
@@ -5475,6 +5484,18 @@ class AgentOrchestrator:
                 return run
 
             request = RunCreate.model_validate(request_payload)
+            if queue_only:
+                # Authentication is resolved. Re-enter through the durable
+                # multi-worker queue instead of executing inside this API task.
+                checkpoint["resume_after_auth"] = True
+                run.execution_state = checkpoint
+                run.status = "queued"
+                run.result = "Authentication was resolved; the workflow is queued to resume."
+                run.completed_at = None
+                await session.commit()
+                await session.refresh(run, attribute_names=["steps"])
+                return run
+
             run.status = "running"
             run.result = None
             run.completed_at = None
