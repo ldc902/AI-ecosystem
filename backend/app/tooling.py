@@ -542,7 +542,7 @@ async def execute_openapi_operation(
             ):
                 disposition = response.headers.get("content-disposition", "")
                 match = re.search(
-                    r"""filename\\*?=(?:UTF-8''|")?([^";]+)""",
+                    r"""filename\*?=(?:UTF-8''|")?([^";]+)""",
                     disposition,
                     re.IGNORECASE,
                 )
