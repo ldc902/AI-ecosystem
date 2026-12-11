@@ -531,11 +531,16 @@ class AgentOrchestrator:
             with session.no_autoflush:
                 lease_row = (await session.execute(statement)).first()
             moment = datetime.now(timezone.utc)
+            expires_at = lease_row[1] if lease_row is not None else None
+            if expires_at is not None and expires_at.tzinfo is None:
+                # SQLite drops timezone metadata on DateTime values; interpret
+                # stored UTC timestamps consistently with PostgreSQL.
+                expires_at = expires_at.replace(tzinfo=timezone.utc)
             if (
                 lease_row is None
                 or lease_row[0] != lease_token
-                or lease_row[1] is None
-                or lease_row[1] <= moment
+                or expires_at is None
+                or expires_at <= moment
             ):
                 raise RunLeaseLost("The workflow worker lease is no longer valid.")
 
