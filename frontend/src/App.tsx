@@ -3469,13 +3469,75 @@ function resolveProductAssetPath (htmlPath: string, reference: string) {
   return parts.join('/')
 }
 
+const BINARY_PRODUCT_FILE_PREFIX = "__AI_ECOSYSTEM_BINARY_BASE64__:";
+
+function isBinaryProductFileContent(content: string): boolean {
+  return content.startsWith(BINARY_PRODUCT_FILE_PREFIX)
+}
+
+function decodeBinaryProductFileContent(content: string): Uint8Array {
+  if (!isBinaryProductFileContent(content)) {
+    throw new Error("This repository file is not a binary upload.")
+  }
+  const binary = atob(content.slice(BINARY_PRODUCT_FILE_PREFIX.length))
+  const bytes = new Uint8Array(binary.length)
+  for (let index = 0; index < binary.length; index += 1) {
+    bytes[index] = binary.charCodeAt(index)
+  }
+  return bytes
+}
+
+function repositoryFileMimeType(path: string): string {
+  const extension = path.split(".").pop()?.toLowerCase() ?? ""
+  const mimeTypes: Record<string, string> = {
+    pdf: "application/pdf",
+    doc: "application/msword",
+    docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    xls: "application/vnd.ms-excel",
+    xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    ppt: "application/vnd.ms-powerpoint",
+    pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+    zip: "application/zip",
+    gz: "application/gzip",
+    png: "image/png",
+    jpg: "image/jpeg",
+    jpeg: "image/jpeg",
+    gif: "image/gif",
+    webp: "image/webp",
+    svg: "image/svg+xml",
+    mp3: "audio/mpeg",
+    wav: "audio/wav",
+    mp4: "video/mp4",
+    webm: "video/webm"
+  }
+  return mimeTypes[extension] ?? "application/octet-stream"
+}
+
+function downloadWorkspaceProductFile(path: string, content: string) {
+  const blob = isBinaryProductFileContent(content)
+    ? (() => {
+        const bytes = decodeBinaryProductFileContent(content)
+        const buffer = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer
+        return new Blob([buffer], { type: repositoryFileMimeType(path) })
+      })()
+    : new Blob([content], { type: "text/plain;charset=utf-8" })
+  const url = URL.createObjectURL(blob)
+  const anchor = document.createElement("a")
+  anchor.href = url
+  anchor.download = path.split("/").pop() || "repository-file"
+  document.body.appendChild(anchor)
+  anchor.click()
+  anchor.remove()
+  window.setTimeout(() => URL.revokeObjectURL(url), 1500)
+}
+
 function buildSandboxedProductPreview (product: WorkspaceProductDetail) {
   const files = product.files
-  const htmlPath = files['index.html'] !== undefined
+  const htmlPath = files['index.html'] !== undefined && !isBinaryProductFileContent(files['index.html'])
     ? 'index.html'
-    : files['index.htm'] !== undefined
+    : files['index.htm'] !== undefined && !isBinaryProductFileContent(files['index.htm'])
       ? 'index.htm'
-      : Object.keys(files).find(path => /\.html?$/i.test(path)) ?? ''
+      : Object.keys(files).find(path => /\.html?$/i.test(path) && !isBinaryProductFileContent(files[path])) ?? ''
   if (!htmlPath) return ''
 
   let html = files[htmlPath] ?? ''
@@ -3484,7 +3546,7 @@ function buildSandboxedProductPreview (product: WorkspaceProductDetail) {
     (_match, before: string, _quote: string, reference: string, after: string) => {
       const assetPath = resolveProductAssetPath(htmlPath, reference)
       const source = assetPath ? files[assetPath] : undefined
-      if (source === undefined) return '<!-- external or missing script omitted from sandboxed preview -->'
+      if (source === undefined || isBinaryProductFileContent(source)) return '<!-- external, binary or missing script omitted from sandboxed preview -->'
       const safeSource = source.replace(/<\/script/gi, '<\\/script')
       return '<script' + before + after + '>' + safeSource + '</script>'
     }
@@ -3496,7 +3558,7 @@ function buildSandboxedProductPreview (product: WorkspaceProductDetail) {
       if (!/\brel\s*=\s*(["'])[^"']*stylesheet[^"']*\1/i.test(attrs)) return match
       const assetPath = resolveProductAssetPath(htmlPath, reference)
       const source = assetPath ? files[assetPath] : undefined
-      if (source === undefined) return '<!-- external or missing stylesheet omitted from sandboxed preview -->'
+      if (source === undefined || isBinaryProductFileContent(source)) return '<!-- external, binary or missing stylesheet omitted from sandboxed preview -->'
       return '<style>' + source.replace(/<\/style/gi, '<\\/style') + '</style>'
     }
   )
@@ -3664,13 +3726,44 @@ const RESOURCE_FILTERS: Array<{ id: WorkspaceResourceFilter; label: string }> = 
 const REPOSITORY_UPLOAD_MAX_FILES = 100
 const REPOSITORY_UPLOAD_MAX_FILE_BYTES = 300_000
 const REPOSITORY_UPLOAD_MAX_TOTAL_BYTES = 3_000_000
-const REPOSITORY_UPLOAD_TEXT_EXTENSIONS = new Set([
+const REPOSITORY_TEXT_EXTENSIONS = new Set([
   'txt', 'md', 'markdown', 'rst', 'log', 'csv', 'tsv',
   'json', 'jsonl', 'ipynb', 'yaml', 'yml', 'xml',
   'html', 'htm', 'css', 'js', 'jsx', 'mjs', 'cjs',
   'ts', 'tsx', 'py', 'sql', 'toml', 'ini', 'cfg',
   'sh', 'ps1', 'bat', 'svg'
 ])
+
+function encodeBinaryFile(buffer: ArrayBuffer): string {
+  const bytes = new Uint8Array(buffer)
+  let binary = ""
+  const chunkSize = 0x8000
+  for (let offset = 0; offset < bytes.length; offset += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(offset, offset + chunkSize))
+  }
+  return BINARY_PRODUCT_FILE_PREFIX + btoa(binary)
+}
+
+function uploadedFileContent(file: File, buffer: ArrayBuffer): string {
+  const extension = file.name.includes(".")
+    ? file.name.split(".").pop()?.toLowerCase() ?? ""
+    : ""
+  const mimeType = file.type.toLowerCase()
+  const likelyText = REPOSITORY_TEXT_EXTENSIONS.has(extension) ||
+    mimeType.startsWith("text/") ||
+    ["application/json", "application/xml", "application/javascript", "application/x-yaml"].includes(mimeType)
+
+  if (likelyText) {
+    try {
+      return new TextDecoder("utf-8", { fatal: true }).decode(buffer)
+    } catch {
+      return encodeBinaryFile(buffer)
+    }
+  }
+
+  // Unknown extensions and non-text MIME types are kept byte-for-byte.
+  return encodeBinaryFile(buffer)
+}
 
 function classifyWorkspaceResource(path: string): WorkspaceResourceKind {
   const fileName = path.split('/').pop()?.toLowerCase() ?? ''
@@ -4076,13 +4169,6 @@ function ProductsPage ({
       const contents: Record<string, string> = {}
       let totalBytes = 0
       for (const file of uploadFiles) {
-        const extension = file.name.includes('.') ? file.name.split('.').pop()?.toLowerCase() ?? '' : ''
-        if (!REPOSITORY_UPLOAD_TEXT_EXTENSIONS.has(extension) && !file.type.toLowerCase().startsWith('text/')) {
-          throw new Error(
-            'Unsupported file type: ' + file.name +
-            '. Upload UTF-8 text, CSV, JSON, YAML, Markdown, or source-code files.'
-          )
-        }
         if (file.size > REPOSITORY_UPLOAD_MAX_FILE_BYTES) {
           throw new Error(file.name + ' exceeds the 300 KB per-file upload limit.')
         }
@@ -4093,11 +4179,8 @@ function ProductsPage ({
         if (Object.prototype.hasOwnProperty.call(contents, file.name)) {
           throw new Error('Two selected files have the same name: ' + file.name + '. Rename one before uploading.')
         }
-        try {
-          contents[file.name] = new TextDecoder('utf-8', { fatal: true }).decode(await file.arrayBuffer())
-        } catch {
-          throw new Error(file.name + ' is not valid UTF-8 text and cannot be uploaded to a source repository.')
-        }
+        const buffer = await file.arrayBuffer()
+        contents[file.name] = uploadedFileContent(file, buffer)
       }
 
       const created = await api.createProduct({
@@ -4152,7 +4235,7 @@ function ProductsPage ({
           <div>
             <div className='eyebrow'>ADD USER DATA</div>
             <h2 id='repository-upload-title'>Upload to a private repository</h2>
-            <p>Choose any agent repository. Your files are saved as a new project under that agent’s private workspace.</p>
+            <p>Choose any agent repository. Documents, spreadsheets, images, media, archives, and source files are saved as a new project under that agent’s private workspace.</p>
           </div>
           <div className='repository-upload-icon'><Upload size={18} /></div>
         </div>
@@ -4204,12 +4287,11 @@ function ProductsPage ({
                 ref={uploadFileInputRef}
                 type='file'
                 multiple
-                accept='.txt,.md,.markdown,.rst,.log,.csv,.tsv,.json,.jsonl,.ipynb,.yaml,.yml,.xml,.html,.htm,.css,.js,.jsx,.mjs,.cjs,.ts,.tsx,.py,.sql,.toml,.ini,.cfg,.sh,.ps1,.bat,.svg,text/*'
-                onChange={event => setUploadFiles(Array.from(event.target.files ?? []))}
+                  onChange={event => setUploadFiles(Array.from(event.target.files ?? []))}
                 disabled={uploading}
               />
             </label>
-            <span className='repository-upload-limit'>UTF-8 text files · 100 files max · 300 KB each · 3 MB total</span>
+            <span className='repository-upload-limit'>Any file type · 100 files max · 300 KB each · 3 MB total · credential and private-key files blocked</span>
           </div>
           {uploadFiles.length > 0 && (
             <div className='repository-upload-selected' aria-live='polite'>
@@ -4620,6 +4702,7 @@ function ProductsPage ({
           {Object.entries(selectedProduct.files).sort(([a], [b]) => a.localeCompare(b)).map(([path, content]) => {
             const kind = classifyWorkspaceResource(path)
             const timestamps = selectedProduct.file_metadata[path]
+            const isBinary = isBinaryProductFileContent(content)
             return (
               <details className='product-source-file' key={path} open={selectedFilePath === path}>
                 <summary>
@@ -4632,7 +4715,20 @@ function ProductsPage ({
                   </span>
                   <span className={'repository-kind-badge kind-' + kind}>{RESOURCE_KIND_LABELS[kind]}</span>
                 </summary>
-                <pre>{content.length > 20000 ? content.slice(0, 20000) + '\n...[preview truncated]' : content}</pre>
+                {isBinary ? (
+                  <div className='product-source-binary'>
+                    <span>Original binary file · {(decodeBinaryProductFileContent(content).byteLength / 1024).toFixed(1)} KB</span>
+                    <button
+                      type='button'
+                      className='button button-secondary button-small'
+                      onClick={() => downloadWorkspaceProductFile(path, content)}
+                    >
+                      <Download size={13} /> Download original file
+                    </button>
+                  </div>
+                ) : (
+                  <pre>{content.length > 20000 ? content.slice(0, 20000) + '\n...[preview truncated]' : content}</pre>
+                )}
               </details>
             )
           })}
