@@ -618,14 +618,18 @@ def _system_content(agent: Agent, system_prompt_override: str | None = None) -> 
         if default_context else ""
     )
     identity = f"Agent name: {agent.name}"
+    operational_policies = (
+        ()
+        if bool(getattr(agent, "agent_core_evaluation_mode", False))
+        else (AUTONOMOUS_AGENT_POLICY, COLLABORATION_GUARDRAILS)
+    )
     return "\n\n".join(
         part for part in (
             authored_prompt,
             common_context_block,
             context_block,
             identity,
-            AUTONOMOUS_AGENT_POLICY,
-            COLLABORATION_GUARDRAILS,
+            *operational_policies,
             _agent_core_runtime_context(agent),
         ) if part
     )
@@ -1133,6 +1137,7 @@ class LLMService:
             system_prompt="",
             config={"agent": ""},
             common_agent_configuration="",
+            agent_core_evaluation_mode=True,
         )
         instructions = (
             "You are a constrained evidence-review model. The input contains candidate claims "
