@@ -472,6 +472,50 @@ def test_run_policy_requires_review_for_partial_steps_and_unresolved_actions():
     assert "action_approval_pending" in codes
 
 
+def test_run_policy_requires_semantic_review_when_known_sources_are_cited():
+    base_step = {
+        "agent_id": "researcher",
+        "status": "completed",
+        "evidence": {
+            "review_required": False,
+            "cited_source_ids": ["research-source-S1"],
+        },
+    }
+    missing_review = assess_run_policy(
+        steps=[base_step],
+        actions=[],
+        expected_agent_ids=["researcher"],
+        expected_terminal_agent_ids=["researcher"],
+        completed_terminal_agent_ids=["researcher"],
+        final_output_present=True,
+    )
+    assert missing_review["verdict"] == "review"
+    assert any(
+        finding["code"] == "semantic_claim_review_missing_or_invalid"
+        for finding in missing_review["findings"]
+    )
+
+    review_required = assess_run_policy(
+        steps=[{
+            **base_step,
+            "evidence": {
+                **base_step["evidence"],
+                "semantic_review": {"review_required": True, "status": "review_required"},
+            },
+        }],
+        actions=[],
+        expected_agent_ids=["researcher"],
+        expected_terminal_agent_ids=["researcher"],
+        completed_terminal_agent_ids=["researcher"],
+        final_output_present=True,
+    )
+    assert review_required["verdict"] == "review"
+    assert any(
+        finding["code"] == "semantic_claim_review_required"
+        for finding in review_required["findings"]
+    )
+
+
 def test_run_policy_fails_closed_for_missing_audit_and_terminal_output():
     report = assess_run_policy(
         steps=[
