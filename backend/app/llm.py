@@ -207,6 +207,20 @@ def _configured_common_agent_context(agent: Agent) -> str:
     return str(getattr(agent, "common_agent_configuration", "") or "").strip()
 
 
+def _agent_core_runtime_context(agent: Agent) -> str:
+    """Render non-persistent orchestration instructions for the current model turn."""
+    sections = []
+    budget = str(getattr(agent, "agent_core_budget_context", "") or "").strip()
+    consensus = str(getattr(agent, "agent_core_consensus_context", "") or "").strip()
+    if budget:
+        sections.append(
+            "Current run-wide resource budget (hard remaining quotas):\n" + budget
+        )
+    if consensus:
+        sections.append("Multi-agent synthesis and consensus protocol:\n" + consensus)
+    return "\n\n".join(sections)
+
+
 def _compact_system_content(agent: Agent) -> str:
     """Build a smaller safety-preserving system prompt for a TPM retry."""
     authored_prompt = str(agent.system_prompt or "")
@@ -250,6 +264,7 @@ def _compact_system_content(agent: Agent) -> str:
             context_block,
             identity,
             guardrails,
+            _agent_core_runtime_context(agent),
         ) if part
     )[:TPM_RETRY_SYSTEM_PROMPT_CHARS]
 
@@ -607,6 +622,7 @@ def _system_content(agent: Agent, system_prompt_override: str | None = None) -> 
             identity,
             AUTONOMOUS_AGENT_POLICY,
             COLLABORATION_GUARDRAILS,
+            _agent_core_runtime_context(agent),
         ) if part
     )
 
