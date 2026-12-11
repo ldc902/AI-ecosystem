@@ -578,6 +578,7 @@ def assess_output_evidence(
                 str(raw.get("content_sha256"))[:64]
                 if raw.get("content_sha256") is not None else None
             ),
+            "content_excerpt": str(raw.get("content_excerpt") or "")[:1200],
         }
         previous = records_by_id.get(source_id)
         if previous is not None and previous["url"] != record["url"]:
@@ -838,5 +839,352 @@ def assess_run_policy(
             "This gate checks workflow completeness, audit presence, and action-journal "
             "state. It does not perform semantic claim verification, judge the quality "
             "or safety of generated content, or replace required human approval."
+        ),
+    }
+
+
+
+SEMANTIC_REVIEW_MAX_CLAIMS = 6
+SEMANTIC_REVIEW_MAX_SOURCES = 8
+SEMANTIC_REVIEW_EXCERPT_CHARS = 1200
+SEMANTIC_REVIEW_TOKENS_PER_CALL = 512
+_SEMANTIC_ASSESSMENTS = {
+    "supported",
+    "partially_supported",
+    "unsupported",
+    "contradicted",
+    "insufficient_evidence",
+}
+
+
+@dataclass
+class SemanticReviewBudget:
+    """Separately checkpointed allowance for model-based source review."""
+
+    max_calls: int
+    max_output_tokens: int
+    calls_used: int = 0
+    reserved_output_tokens: int = 0
+
+    VERSION = 1
+    MAX_CALLS = 12
+    MAX_OUTPUT_TOKENS = MAX_CALLS * SEMANTIC_REVIEW_TOKENS_PER_CALL
+    MAX_OUTPUT_TOKENS_PER_CALL = SEMANTIC_REVIEW_TOKENS_PER_CALL
+
+    @classmethod
+    def for_agents(cls, agents: Sequence[object]) -> "SemanticReviewBudget":
+        calls = min(cls.MAX_CALLS, max(1, len(agents)))
+        return cls(
+            max_calls=calls,
+            max_output_tokens=calls * SEMANTIC_REVIEW_TOKENS_PER_CALL,
+        )
+
+    @classmethod
+    def from_state(cls, state: dict | None, agents: Sequence[object]) -> "SemanticReviewBudget":
+        defaults = cls.for_agents(agents)
+        if (
+            not isinstance(state, dict)
+            or type(state.get("version")) is not int
+            or state.get("version") != cls.VERSION
+        ):
+            return cls(max_calls=0, max_output_tokens=0)
+
+        def safe_limit(key: str, fallback: int, hard_max: int) -> int:
+            value = state.get(key)
+            if type(value) is not int or value < 0:
+                return 0
+            return min(value, fallback, hard_max)
+
+        max_calls = safe_limit("max_calls", defaults.max_calls, cls.MAX_CALLS)
+        max_output_tokens = safe_limit(
+            "max_output_tokens", defaults.max_output_tokens, cls.MAX_OUTPUT_TOKENS
+        )
+
+        def safe_used(key: str, limit: int) -> int:
+            value = state.get(key)
+            if type(value) is not int or value < 0:
+                return limit
+            return value
+
+        return cls(
+            max_calls=max_calls,
+            max_output_tokens=max_output_tokens,
+            calls_used=safe_used("calls_used", max_calls),
+            reserved_output_tokens=safe_used("reserved_output_tokens", max_output_tokens),
+        )
+
+    def reserve_review_call(self) -> None:
+        tokens = SEMANTIC_REVIEW_TOKENS_PER_CALL
+        if self.calls_used + 1 > self.max_calls:
+            raise BudgetExceeded("the semantic-review call allowance is exhausted")
+        if self.reserved_output_tokens + tokens > self.max_output_tokens:
+            raise BudgetExceeded("the semantic-review output-token allowance is exhausted")
+        self.calls_used += 1
+        self.reserved_output_tokens += tokens
+
+    def to_state(self) -> dict[str, int]:
+        return {
+            "version": self.VERSION,
+            "max_calls": self.max_calls,
+            "max_output_tokens": self.max_output_tokens,
+            "calls_used": self.calls_used,
+            "reserved_output_tokens": self.reserved_output_tokens,
+        }
+
+    def summary(self) -> dict[str, int]:
+        return {
+            "review_calls_remaining": max(0, self.max_calls - self.calls_used),
+            "reserved_review_tokens_remaining": max(
+                0, self.max_output_tokens - self.reserved_output_tokens
+            ),
+        }
+
+
+def build_semantic_review_input(
+    output: str,
+    sources: Sequence[dict[str, Any]],
+) -> dict[str, Any]:
+    """Select bounded sentences with known citations and their exact excerpts."""
+    source_by_id: dict[str, dict[str, str]] = {}
+    for raw in sources:
+        if not isinstance(raw, dict):
+            continue
+        source_id = str(raw.get("source_id") or "").strip()
+        url = str(raw.get("url") or "").strip()
+        if not source_id or not url:
+            continue
+        source_by_id[source_id] = {
+            "source_id": source_id,
+            "title": str(raw.get("title") or "")[:300],
+            "url": url[:1200],
+            "excerpt": str(raw.get("content_excerpt") or "")[:SEMANTIC_REVIEW_EXCERPT_CHARS],
+        }
+
+    text = str(output or "")
+    sentences = [
+        part.strip()
+        for part in re.split(r"(?<=[.!?])\s+|\n+", text)
+        if part.strip()
+        and not part.lstrip().startswith(("#", "|", "- ", "* "))
+        and not part.lstrip().startswith(chr(96) * 3)
+    ]
+    cited_sentences = []
+    for sentence in sentences:
+        source_ids = sorted(
+            set(_SOURCE_CITATION_PATTERN.findall(sentence)) & set(source_by_id)
+        )
+        if source_ids:
+            cited_sentences.append((sentence[:900], source_ids))
+
+    if not cited_sentences:
+        return {
+            "status": "not_applicable",
+            "claims": [],
+            "sources": [],
+            "omitted_claim_count": 0,
+            "unavailable_claim_ids": [],
+            "uncited_sentence_count": len(sentences),
+        }
+
+    selected = cited_sentences[:SEMANTIC_REVIEW_MAX_CLAIMS]
+    omitted_claim_count = max(0, len(cited_sentences) - len(selected))
+    claims: list[dict[str, Any]] = []
+    unavailable_claim_ids: list[str] = []
+    selected_source_ids: set[str] = set()
+    for index, (sentence, source_ids) in enumerate(selected, start=1):
+        claim_id = f"C{index}"
+        if any(not source_by_id[source_id]["excerpt"].strip() for source_id in source_ids):
+            unavailable_claim_ids.append(claim_id)
+            continue
+        claims.append({
+            "claim_id": claim_id,
+            "text": sentence,
+            "source_ids": source_ids[:4],
+        })
+        selected_source_ids.update(source_ids[:4])
+
+    if omitted_claim_count or unavailable_claim_ids:
+        input_status = "incomplete"
+    elif not claims:
+        input_status = "not_assessed"
+    else:
+        input_status = "ready"
+
+    selected_sources = [
+        source_by_id[source_id]
+        for source_id in sorted(selected_source_ids)[:SEMANTIC_REVIEW_MAX_SOURCES]
+    ]
+    allowed_source_ids = {item["source_id"] for item in selected_sources}
+    filtered_claims = []
+    for claim in claims:
+        if set(claim["source_ids"]).issubset(allowed_source_ids):
+            filtered_claims.append(claim)
+        else:
+            unavailable_claim_ids.append(claim["claim_id"])
+    if len(filtered_claims) != len(claims):
+        input_status = "incomplete"
+
+    return {
+        "status": input_status,
+        "claims": filtered_claims,
+        "sources": selected_sources,
+        "omitted_claim_count": omitted_claim_count,
+        "unavailable_claim_ids": sorted(set(unavailable_claim_ids)),
+        "uncited_sentence_count": max(0, len(sentences) - len(cited_sentences)),
+    }
+
+
+def assess_semantic_claim_review(
+    model_output: str,
+    review_input: dict[str, Any],
+    *,
+    reviewer_model: str,
+    reviewer_independence: str,
+    budget: dict[str, int] | None = None,
+) -> dict[str, Any]:
+    """Validate model review IDs and verify supporting quotes against source excerpts."""
+    expected_claims = {
+        str(item.get("claim_id")): item
+        for item in (review_input.get("claims") or [])
+        if isinstance(item, dict) and item.get("claim_id")
+    }
+    allowed_sources = {
+        str(item.get("source_id")): str(item.get("excerpt") or "")
+        for item in (review_input.get("sources") or [])
+        if isinstance(item, dict) and item.get("source_id")
+    }
+    response_text = str(model_output or "").strip()
+    fence = chr(96) * 3
+    if response_text.startswith(fence):
+        response_lines = response_text.splitlines()
+        if response_lines and response_lines[0].strip().lower() in {fence, fence + "json"}:
+            response_lines = response_lines[1:]
+        if response_lines and response_lines[-1].strip() == fence:
+            response_lines = response_lines[:-1]
+        response_text = "\n".join(response_lines)
+    try:
+        payload = json.loads(response_text)
+    except (TypeError, ValueError, json.JSONDecodeError):
+        payload = None
+
+    if not isinstance(payload, dict) or not isinstance(payload.get("claims"), list):
+        return {
+            "version": 1,
+            "status": "unavailable",
+            "review_required": True,
+            "reviewer_model": str(reviewer_model or "")[:240],
+            "reviewer_independence": reviewer_independence,
+            "reviewed_claim_count": 0,
+            "findings": ["The semantic reviewer did not return the required structured JSON."],
+            "claims": [],
+            "budget": budget or {},
+            "semantic_support_verified": False,
+            "limitations": (
+                "This is a model-generated second-pass assessment, not proof of source entailment "
+                "or factual truth."
+            ),
+        }
+
+    response_by_id: dict[str, dict[str, Any]] = {}
+    malformed = False
+    for item in payload["claims"]:
+        if not isinstance(item, dict):
+            malformed = True
+            continue
+        claim_id = str(item.get("claim_id") or "")
+        if claim_id not in expected_claims or claim_id in response_by_id:
+            malformed = True
+            continue
+        response_by_id[claim_id] = item
+
+    findings: list[str] = []
+    validated_claims: list[dict[str, Any]] = []
+    for claim_id, claim in expected_claims.items():
+        result = response_by_id.get(claim_id)
+        if result is None:
+            findings.append(f"Missing semantic assessment for {claim_id}.")
+            continue
+
+        assessment = str(result.get("assessment") or "").strip().lower()
+        if assessment not in _SEMANTIC_ASSESSMENTS:
+            assessment = "unverified"
+            findings.append(f"Invalid assessment label for {claim_id}.")
+
+        raw_source_ids = result.get("source_ids")
+        if not isinstance(raw_source_ids, list) or any(
+            not isinstance(value, str) for value in raw_source_ids
+        ):
+            cited_source_ids = []
+            source_ids_valid = False
+        else:
+            cited_source_ids = list(dict.fromkeys(raw_source_ids))
+            source_ids_valid = (
+                bool(cited_source_ids)
+                and set(cited_source_ids).issubset(set(claim["source_ids"]))
+                and set(cited_source_ids).issubset(set(allowed_sources))
+            )
+        if not source_ids_valid:
+            findings.append(f"Invalid source IDs in semantic assessment for {claim_id}.")
+            assessment = "unverified"
+
+        quote = " ".join(str(result.get("supporting_quote") or "").split())[:400]
+        quote_verified = False
+        if quote and source_ids_valid:
+            normalized_quote = quote.casefold()
+            quote_verified = any(
+                normalized_quote in " ".join(allowed_sources[source_id].split()).casefold()
+                for source_id in cited_source_ids
+            )
+        if assessment in {"supported", "partially_supported", "contradicted"} and not quote_verified:
+            assessment = "unverified"
+            findings.append(
+                f"The support quotation for {claim_id} was absent or did not match its cited excerpt."
+            )
+
+        confidence = str(result.get("confidence") or "low").strip().lower()
+        if confidence not in {"high", "medium", "low"}:
+            confidence = "low"
+            findings.append(f"Invalid confidence value for {claim_id}.")
+
+        validated_claims.append({
+            "claim_id": claim_id,
+            "text": str(claim.get("text") or "")[:900],
+            "source_ids": cited_source_ids if source_ids_valid else [],
+            "assessment": assessment,
+            "confidence": confidence,
+            "supporting_quote": quote if quote_verified else "",
+            "quote_verified_against_excerpt": quote_verified,
+            "rationale": " ".join(str(result.get("rationale") or "").split())[:500],
+        })
+        if assessment != "supported":
+            findings.append(f"{claim_id} was assessed as {assessment}.")
+
+    if malformed or set(response_by_id) != set(expected_claims):
+        findings.append("The reviewer response contained duplicate, extra, or malformed claim entries.")
+    if review_input.get("omitted_claim_count"):
+        findings.append("The review packet omitted claims because the claim-count limit was reached.")
+    if review_input.get("unavailable_claim_ids"):
+        findings.append("One or more cited claims did not have all required source excerpts.")
+
+    review_required = bool(findings)
+    return {
+        "version": 1,
+        "status": "review_required" if review_required else "assessed",
+        "review_required": review_required,
+        "reviewer_model": str(reviewer_model or "")[:240],
+        "reviewer_independence": reviewer_independence,
+        "reviewed_claim_count": len(validated_claims),
+        "omitted_claim_count": int(review_input.get("omitted_claim_count") or 0),
+        "unavailable_claim_ids": list(review_input.get("unavailable_claim_ids") or []),
+        "uncited_sentence_count": int(review_input.get("uncited_sentence_count") or 0),
+        "findings": findings[:100],
+        "claims": validated_claims,
+        "budget": budget or {},
+        "semantic_support_verified": False,
+        "limitations": (
+            "This is a model-generated second-pass assessment of cited sentences. Exact quote "
+            "matching checks only that the quotation appears in an excerpt; it does not prove "
+            "entailment, source reliability, completeness, or factual truth. Uncited claims "
+            "are not semantically reviewed."
         ),
     }
