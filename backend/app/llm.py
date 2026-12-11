@@ -1068,10 +1068,10 @@ class LLMService:
         # explicitly reports an evidence gap but omits its query, fall back to the
         # original task rather than silently reporting that no search was needed.
         rationale_needs_search = bool(re.search(
-            r"\\b(?:new|another|additional)\\s+search\\s+(?:is\\s+)?(?:needed|required|necessary)\\b"
-            r"|\\b(?:insufficient|missing|incomplete|absent)\\s+(?:relevant\\s+)?(?:evidence|information)\\b"
-            r"|\\b(?:does not|doesn't|cannot|can't)\\s+provide.{0,80}\\b(?:evidence|information)\\b"
-            r"|\\bevidence gap\\b",
+            r"\b(?:new|another|additional)\s+search\s+(?:is\s+)?(?:needed|required|necessary)\b"
+            r"|\b(?:insufficient|missing|incomplete|absent)\s+(?:relevant\s+)?(?:evidence|information)\b"
+            r"|\b(?:does not|doesn't|cannot|can't)\s+provide.{0,80}\b(?:evidence|information)\b"
+            r"|\bevidence gap\b",
             rationale,
             re.IGNORECASE,
         ))
