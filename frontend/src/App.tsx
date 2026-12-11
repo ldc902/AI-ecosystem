@@ -754,7 +754,7 @@ function App () {
     },
     {
       id: 'products' as const,
-      label: 'Repositories',
+      label: 'Private',
       icon: FolderGit2,
       count: products.length
     },
