@@ -2333,6 +2333,7 @@ class AgentOrchestrator:
                             else status
                         )
                         action.status = journal_status
+                        action.arguments = arguments
                         action.result = result_text[:12_000]
                         action.error = (
                             (
@@ -3033,6 +3034,59 @@ class AgentOrchestrator:
                                             }
 
                                         if native_action_spec is not None:
+                                            # Keep private message bodies, large prompt payloads,
+                                            # and code/file contents out of persisted audit fields.
+                                            # The journal fingerprint still hashes the full request.
+                                            native_stored_arguments = arguments
+                                            if tool_name == "github_repository_operation":
+                                                native_stored_arguments = {
+                                                    key: arguments.get(key)
+                                                    for key in (
+                                                        "operation", "repository", "product_id",
+                                                        "branch", "pull_request_number",
+                                                        "source_branch", "file_path",
+                                                    )
+                                                    if key in arguments
+                                                }
+                                            elif tool_name == "publish_workspace_product_to_github":
+                                                native_stored_arguments = {
+                                                    key: arguments.get(key)
+                                                    for key in ("product_id", "repository")
+                                                    if key in arguments
+                                                }
+                                            elif tool_name == "send_workspace_email":
+                                                native_stored_arguments = {
+                                                    "to": arguments.get("to"),
+                                                    "subject": str(arguments.get("subject") or "")[:200],
+                                                    "recipient_count": len(
+                                                        arguments.get("to")
+                                                        if isinstance(arguments.get("to"), list)
+                                                        else [arguments.get("to")]
+                                                        if arguments.get("to")
+                                                        else []
+                                                    ),
+                                                }
+                                            elif tool_name == "generate_workspace_video":
+                                                native_stored_arguments = {
+                                                    "prompt": str(arguments.get("prompt") or "")[:1200],
+                                                    "duration": arguments.get("duration"),
+                                                    "resolution": arguments.get("resolution"),
+                                                    "aspect_ratio": arguments.get("aspect_ratio"),
+                                                }
+                                            elif tool_name in {
+                                                "generate_workspace_image", "generate_workspace_animation"
+                                            }:
+                                                native_stored_arguments = {
+                                                    key: (
+                                                        str(value)[:1200] if key == "prompt" else value
+                                                    )
+                                                    for key, value in arguments.items()
+                                                    if key in {
+                                                        "prompt", "model", "size", "quality",
+                                                        "output_format", "count", "frame_count",
+                                                        "frame_duration_ms",
+                                                    }
+                                                }
                                             current_native_action_reservation = await reserve_external_action(
                                                 session,
                                                 run_id=run.id,
@@ -3040,6 +3094,7 @@ class AgentOrchestrator:
                                                 agent_name=agent.name,
                                                 tool_name=tool_name,
                                                 arguments=arguments,
+                                                stored_arguments=native_stored_arguments,
                                                 **native_action_spec,
                                             )
                                             await ensure_run_lease(lock_row=True)
