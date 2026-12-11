@@ -2027,17 +2027,20 @@ async def share_workspace_asset_to_shared_repository(
     path = f"generated-media/{asset.id}/{safe_name}"
     encoded = BINARY_PRODUCT_FILE_PREFIX + base64.b64encode(asset.data).decode("ascii")
     repository = await _get_or_create_workspace_shared_repository(session)
-    await _upsert_workspace_repository_file(
-        session,
-        repository,
-        path,
-        encoded,
-        source_type="agent-generated",
-        source_url=asset.source_url,
-        uploader_name=asset.agent_name or "Agent",
-        agent_id=asset.agent_id,
-        agent_name=asset.agent_name,
-    )
+    try:
+        await _upsert_workspace_repository_file(
+            session,
+            repository,
+            path,
+            encoded,
+            source_type="agent-generated",
+            source_url=asset.source_url,
+            uploader_name=asset.agent_name or "Agent",
+            agent_id=asset.agent_id,
+            agent_name=asset.agent_name,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     try:
         await session.commit()
     except IntegrityError as exc:
