@@ -409,6 +409,7 @@ function ProviderCard ({
 
 function App () {
   const [tab, setTab] = useState<Tab>('overview')
+  const [repositoriesExpanded, setRepositoriesExpanded] = useState(true)
   const [providers, setProviders] = useState<Provider[]>([])
   const [agents, setAgents] = useState<Agent[]>([])
   const [commonAgentConfiguration, setCommonAgentConfiguration] = useState('')
@@ -755,18 +756,6 @@ function App () {
       count: integrations.length
     },
     {
-      id: 'products' as const,
-      label: 'Private',
-      icon: FolderGit2,
-      count: products.length
-    },
-    {
-      id: 'assets' as const,
-      label: 'Assets',
-      icon: Images,
-      count: assets.length
-    },
-    {
       id: 'workflow' as const,
       label: 'Agent workflow',
       icon: Workflow,
@@ -774,6 +763,14 @@ function App () {
     },
     { id: 'runs' as const, label: 'Run history', icon: Activity }
   ]
+  const repositoryNavigation = [
+    { id: 'products' as const, label: 'Private', count: products.length },
+    { id: 'assets' as const, label: 'Shared', count: assets.length }
+  ]
+  const currentNavLabel =
+    repositoryNavigation.find(item => item.id === tab)?.label ??
+    nav.find(item => item.id === tab)?.label ??
+    'Workspace'
 
   return (
     <div className='app-shell'>
@@ -803,6 +800,35 @@ function App () {
               </button>
             )
           })}
+          <div className='nav-repositories'>
+            <button
+              type='button'
+              className={'nav-item nav-repositories-trigger ' + (tab === 'products' || tab === 'assets' ? 'nav-active' : '')}
+              onClick={() => setRepositoriesExpanded(value => !value)}
+              aria-expanded={repositoriesExpanded}
+              aria-controls='repository-subnavigation'
+            >
+              <FolderGit2 size={17} />
+              <span>Repositories</span>
+              <ChevronRight size={14} className={'nav-repositories-chevron ' + (repositoriesExpanded ? 'expanded' : '')} />
+            </button>
+            {repositoriesExpanded && (
+              <div className='nav-submenu' id='repository-subnavigation'>
+                {repositoryNavigation.map(item => (
+                  <button
+                    type='button'
+                    key={item.id}
+                    className={'nav-subitem ' + (tab === item.id ? 'nav-subitem-active' : '')}
+                    onClick={() => setTab(item.id)}
+                  >
+                    <span className='nav-subitem-dot' />
+                    <span>{item.label}</span>
+                    <small>{item.count}</small>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
         </nav>
         <div className='sidebar-bottom'>
           <div className='connection-card'>
@@ -844,7 +870,7 @@ function App () {
           <div className='crumb'>
             <span>Workspace</span>
             <ChevronRight size={14} />
-            <strong>{nav.find(item => item.id === tab)?.label}</strong>
+            <strong>{currentNavLabel}</strong>
           </div>
           <div className='top-actions'>
             <div
@@ -1032,7 +1058,12 @@ function App () {
                 <ProductsPage products={products} agents={agents} workflowAgentIds={workflowIds} onRefresh={async () => { await load(true) }} />
               )}
               {tab === 'assets' && (
-                <AssetsPage assets={assets} onRefresh={async () => { await load(true) }} />
+                <AssetsPage
+                  assets={assets}
+                  integrations={integrations}
+                  workflowAgentIds={workflowIds.filter(id => agents.some(agent => agent.id === id && agent.enabled))}
+                  onRefresh={async () => { await load(true) }}
+                />
               )}
               {tab === 'workflow' && (
                 <WorkflowPage
