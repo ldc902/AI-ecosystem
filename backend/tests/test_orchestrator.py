@@ -2976,6 +2976,12 @@ def test_explicit_github_test_commit_is_routed_before_model_tool_selection():
 
             assert paused.status == "waiting_for_connection"
             assert llm.calls == 0
+            assert (
+                paused.execution_state["current_agent_state"]["direct_tool_result_as_final"]
+                is True
+            )
+            saved_direct_call = paused.execution_state["current_agent_state"]["direct_tool_call"]
+            assert saved_direct_call["name"] == "github_repository_operation"
             pending_calls = (
                 paused.execution_state["current_agent_state"]["pending_tool_calls"]
             )
