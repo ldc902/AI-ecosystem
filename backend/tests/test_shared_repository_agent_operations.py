@@ -302,7 +302,7 @@ def test_member_agent_can_list_read_write_and_share_project_files_and_assets():
                     connections=[],
                 ),
             )
-            assert run.status == "completed"
+            assert run.status == "partial"  # Two deliberately rejected cross-agent sharing attempts.
 
             results = _tool_results(llm, member.id)
             assert results["group-repository-" + member.id + "-1"]["repositories"][0]["repository_id"] == repository_id
@@ -310,7 +310,7 @@ def test_member_agent_can_list_read_write_and_share_project_files_and_assets():
             assert results["group-repository-" + member.id + "-3"]["status"] == "saved"
             assert results["group-repository-" + member.id + "-4"]["status"] == "shared"
             assert results["group-repository-" + member.id + "-5"]["status"] == "shared"
-            assert "private product" in results["group-repository-" + member.id + "-6"]["error"].lower()
+            assert "different or unassigned agent warehouse" in results["group-repository-" + member.id + "-6"]["error"].lower()
             assert "member agent" in results["group-repository-" + member.id + "-7"]["error"].lower()
 
             rows = list((await session.scalars(
@@ -426,7 +426,7 @@ def test_non_member_agent_cannot_discover_read_or_write_a_group_repository():
                 session,
                 RunCreate(agent_ids=[non_member.id], connections=[]),
             )
-            assert run.status == "completed"
+            assert run.status == "partial"  # Read and write attempts are intentionally denied.
 
             results = _tool_results(llm, non_member.id)
             assert results["group-repository-" + non_member.id + "-1"]["repositories"] == []
