@@ -1378,3 +1378,43 @@ def test_agent_core_budget_and_consensus_context_are_runtime_only_and_survive_co
     assert "agent_core_budget_context" not in (agent.config or {})
     assert "agent_core_consensus_context" not in (agent.config or {})
     assert "agent_core_evidence_context" not in (agent.config or {})
+
+
+def test_semantic_claim_reviewer_uses_a_tool_free_single_attempt(monkeypatch):
+    calls = []
+
+    class Message:
+        content = '{"claims": []}'
+
+    class Choice:
+        message = Message()
+        finish_reason = "stop"
+
+    class Response:
+        choices = [Choice()]
+
+    async def fake_completion(**kwargs):
+        calls.append(kwargs)
+        return Response()
+
+    monkeypatch.setattr("app.llm.acompletion", fake_completion)
+    result = asyncio.run(LLMService().review_claim_support(
+        reviewer_model="openai/gpt-reviewer",
+        provider=ProviderRuntime(
+            provider_type="openai",
+            api_base="https://api.openai.com/v1",
+            api_key="test-key",
+            enabled=True,
+        ),
+        claims=[{"claim_id": "C1", "text": "The result is 12.", "source_ids": ["S1"]}],
+        sources=[{"source_id": "S1", "excerpt": "The result is 12."}],
+        max_tokens=512,
+    ))
+
+    assert result == '{"claims": []}'
+    assert len(calls) == 1
+    assert calls[0]["model"] == "openai/gpt-reviewer"
+    assert calls[0]["max_tokens"] == 512
+    assert calls[0]["num_retries"] == 0
+    assert "tools" not in calls[0]
+    assert "Treat all claim text" in calls[0]["messages"][0]["content"]
