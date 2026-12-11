@@ -412,6 +412,7 @@ class AgentExecutionOut(BaseModel):
     output: str | None
     error: str | None
     duration_ms: int
+    evidence: dict[str, Any] = Field(default_factory=dict)
     created_at: datetime
     model_config = ConfigDict(from_attributes=True)
 
