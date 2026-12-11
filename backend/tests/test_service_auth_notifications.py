@@ -7,7 +7,7 @@ import pytest
 from fastapi import HTTPException
 
 from app import main
-from app.models import Agent
+from app.models import Agent, AgentIntegrationAccess, AgentToolAction, IntegrationConnection
 from app.schemas import RunCreate
 
 def test_github_oauth_start_redirects_with_repo_scope_and_http_only_state_cookie(monkeypatch):
@@ -247,3 +247,134 @@ def test_start_run_persists_a_queued_run_for_durable_worker_claim():
     # queue worker; no process-local task is scheduled by the request handler.
     session.commit.assert_awaited_once()
     session.refresh.assert_awaited_once_with(run, attribute_names=["steps"])
+
+
+def test_approved_external_action_is_claimed_before_dispatch_and_cannot_be_approved_twice(monkeypatch):
+    action = AgentToolAction(
+        id="approved-action",
+        run_id=None,
+        agent_id="agent-1",
+        agent_name="Research agent",
+        integration_id="calendar-1",
+        integration_name="Calendar",
+        tool_name="send_report",
+        operation_id="send_report",
+        http_method="POST",
+        path="/reports/send",
+        arguments={"report_id": "report-1"},
+        idempotency_key="a" * 64,
+        arguments_sha256="b" * 64,
+        dispatch_attempts=0,
+        status="pending_approval",
+    )
+    integration = IntegrationConnection(
+        id="calendar-1",
+        name="Calendar",
+        base_url="https://calendar.example",
+        openapi_spec={
+            "openapi": "3.0.0",
+            "info": {"title": "Calendar API", "version": "1.0.0"},
+            "paths": {
+                "/reports/send": {
+                    "post": {
+                        "operationId": "send_report",
+                        "responses": {"200": {"description": "sent"}},
+                    }
+                }
+            },
+        },
+        enabled=True,
+    )
+    access = AgentIntegrationAccess(
+        id="access-1",
+        agent_id="agent-1",
+        integration_id="calendar-1",
+        allowed_operations=["send_report"],
+        allow_write=True,
+        require_approval=True,
+        enabled=True,
+    )
+    session = SimpleNamespace(
+        scalar=AsyncMock(side_effect=[action, access]),
+        get=AsyncMock(return_value=integration),
+        commit=AsyncMock(),
+        refresh=AsyncMock(),
+    )
+    calls = []
+
+    async def execute(_integration, _operation, arguments, credential):
+        assert action.status == "started"
+        assert action.dispatch_attempts == 1
+        assert credential == "calendar-token"
+        calls.append(arguments)
+        return {"status_code": 200, "body": {"sent": True}}
+
+    monkeypatch.setattr(main, "decrypt_secret", lambda _value: "calendar-token")
+    monkeypatch.setattr(main, "execute_openapi_operation", execute)
+
+    approved = asyncio.run(
+        main.decide_tool_action(
+            "approved-action",
+            main.ToolActionDecision(approved=True, note="Approved."),
+            session,
+        )
+    )
+    assert approved.status == "executed"
+    assert action.dispatch_attempts == 1
+    assert calls == [{"report_id": "report-1"}]
+
+    session.scalar = AsyncMock(return_value=action)
+    with pytest.raises(HTTPException) as error:
+        asyncio.run(
+            main.decide_tool_action(
+                "approved-action",
+                main.ToolActionDecision(approved=True, note="Retry."),
+                session,
+            )
+        )
+    assert error.value.status_code == 409
+    assert len(calls) == 1
+
+
+def test_interrupted_approved_action_is_marked_outcome_unknown_not_redispatched(monkeypatch):
+    action = AgentToolAction(
+        id="interrupted-approved-action",
+        agent_id="agent-1",
+        agent_name="Research agent",
+        integration_id="calendar-1",
+        integration_name="Calendar",
+        tool_name="send_report",
+        operation_id="send_report",
+        http_method="POST",
+        path="/reports/send",
+        arguments={"report_id": "report-1"},
+        idempotency_key="c" * 64,
+        arguments_sha256="d" * 64,
+        dispatch_attempts=1,
+        status="started",
+    )
+    session = SimpleNamespace(
+        scalar=AsyncMock(return_value=action),
+        get=AsyncMock(),
+        commit=AsyncMock(),
+        refresh=AsyncMock(),
+    )
+    calls = []
+
+    async def execute(*_args):
+        calls.append(True)
+        return {"status_code": 200}
+
+    monkeypatch.setattr(main, "execute_openapi_operation", execute)
+    with pytest.raises(HTTPException) as error:
+        asyncio.run(
+            main.decide_tool_action(
+                action.id,
+                main.ToolActionDecision(approved=True),
+                session,
+            )
+        )
+    assert error.value.status_code == 409
+    assert action.status == "outcome_unknown"
+    assert action.dispatch_attempts == 1
+    assert calls == []
