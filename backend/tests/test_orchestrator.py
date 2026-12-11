@@ -4778,7 +4778,9 @@ def test_evidence_provenance_flows_across_agents_and_unknown_citations_require_r
                 RunCreate(agent_ids=["question-1", "agent-1", "agent-2"]),
             )
 
-            assert run.status == "partial"
+            assert run.status == "partial", (
+                f"status={run.status}, result={run.result!r}, policy={run.policy!r}"
+            )
             assert run.policy["engine"] == "deterministic_run_completion_policy"
             assert run.policy["verdict"] == "review"
             assert run.policy["human_review_required"] is True
