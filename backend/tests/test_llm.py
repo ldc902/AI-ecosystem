@@ -1346,3 +1346,29 @@ def test_tool_completion_omits_tool_choice_when_no_tools_are_available(monkeypat
     assert "tools" not in captured
     assert "tool_choice" not in captured
     assert "parallel_tool_calls" not in captured
+
+def test_agent_core_budget_and_consensus_context_are_runtime_only_and_survive_compaction():
+    agent = Agent(
+        id="agent-core-runtime-context",
+        name="Consensus analyst",
+        model="ollama/qwen3:1.7b",
+        system_prompt="Evaluate the task carefully.",
+        config={"agent": "Keep operating context stable."},
+    )
+    agent.agent_core_budget_context = (
+        '{"model_calls_remaining": 8, "tool_calls_remaining": 5}'
+    )
+    agent.agent_core_consensus_context = (
+        "Compare upstream evidence; do not force agreement; report confidence."
+    )
+
+    full_prompt = _system_content(agent)
+    compact_prompt = _compact_system_content(agent)
+
+    for prompt in (full_prompt, compact_prompt):
+        assert "Current run-wide resource budget" in prompt
+        assert "model_calls_remaining" in prompt
+        assert "Multi-agent synthesis and consensus protocol" in prompt
+        assert "do not force agreement" in prompt
+    assert "agent_core_budget_context" not in (agent.config or {})
+    assert "agent_core_consensus_context" not in (agent.config or {})
