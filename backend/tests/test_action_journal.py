@@ -2,13 +2,15 @@ import asyncio
 import json
 from datetime import datetime, timezone
 
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+import pytest
 
 from app.action_journal import (
     external_action_fingerprints,
     reserve_external_action,
 )
-from app.models import Base, RunRecord
+from app.models import AgentToolAction, Base, RunRecord
 
 
 def _sessions():
@@ -239,6 +241,44 @@ def test_reserved_action_can_be_dispatched_after_worker_stops_before_dispatch_bo
             assert action.should_dispatch is False
             assert action.disposition == "not_dispatched"
             assert action.tool_result()["executed"] is False
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_database_unique_constraint_prevents_duplicate_run_action_reservations():
+    async def scenario():
+        engine, sessions = _sessions()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        async with sessions() as session:
+            session.add(_run())
+            await session.commit()
+            first = await _reserve(session)
+            await session.commit()
+            duplicate = AgentToolAction(
+                id="duplicate-action",
+                run_id="journal-run",
+                agent_id="agent-1",
+                agent_name="Assistant",
+                integration_id="calendar-service",
+                integration_name="Calendar",
+                tool_name="send_report",
+                operation_id="send_report",
+                http_method="POST",
+                path="/reports/send",
+                arguments={"report_id": "r-1"},
+                idempotency_key=first.action.idempotency_key,
+                arguments_sha256=first.action.arguments_sha256,
+                dispatch_attempts=0,
+                status="reserved",
+            )
+            session.add(duplicate)
+            with pytest.raises(IntegrityError):
+                await session.flush()
+            await session.rollback()
 
         await engine.dispose()
 
