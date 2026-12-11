@@ -4729,6 +4729,18 @@ def test_evidence_provenance_flows_across_agents_and_unknown_citations_require_r
         async def complete(self, **kwargs):
             await super().complete(**kwargs)
             agent_id = kwargs["agent"].id
+
+        async def review_claim_support(self, **kwargs):
+            claim = kwargs["claims"][0]
+            source = kwargs["sources"][0]
+            return json.dumps({"claims": [{
+                "claim_id": claim["claim_id"],
+                "assessment": "supported",
+                "confidence": "high",
+                "source_ids": [source["source_id"]],
+                "supporting_quote": source["excerpt"][:70],
+                "rationale": "The source excerpt directly supports the cited sentence.",
+            }]})
             if agent_id == "agent-1":
                 return (
                     "The retrieved report describes the battery recycling process "
@@ -4780,6 +4792,12 @@ def test_evidence_provenance_flows_across_agents_and_unknown_citations_require_r
             assert researcher.status == "completed"
             assert researcher.evidence["status"] == "checked"
             assert researcher.evidence["cited_source_ids"] == [source_id]
+            assert researcher.evidence["sources"][0]["content_excerpt"]
+            semantic = researcher.evidence["semantic_review"]
+            assert semantic["status"] == "assessed"
+            assert semantic["review_required"] is False
+            assert semantic["reviewer_independence"] == "same_model_second_pass"
+            assert semantic["claims"][0]["quote_verified_against_excerpt"] is True
 
             assert reviewer.status == "partial"
             assert reviewer.evidence["status"] == "review_required"
