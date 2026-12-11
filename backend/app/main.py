@@ -164,7 +164,11 @@ async def _execute_queued_run(lease: RunLease) -> None:
             {execution_task, heartbeat_task},
             return_when=asyncio.FIRST_COMPLETED,
         )
-        if heartbeat_task in done:
+        if execution_task in done:
+            # Prefer a completed result when both tasks wake in the same event
+            # loop turn; otherwise an already-finished run could retain its lease.
+            await execution_task
+        else:
             # A heartbeat task only completes by losing or failing to renew its
             # lease. Cancel the stale execution and leave the row for expiry/reclaim.
             try:
@@ -173,7 +177,7 @@ async def _execute_queued_run(lease: RunLease) -> None:
                 execution_task.cancel()
                 await asyncio.gather(execution_task, return_exceptions=True)
                 return
-        await execution_task
+            await execution_task
     except RunLeaseLost:
         execution_task.cancel()
         await asyncio.gather(execution_task, return_exceptions=True)
