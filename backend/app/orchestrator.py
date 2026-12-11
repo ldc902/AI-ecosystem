@@ -5692,7 +5692,7 @@ class AgentOrchestrator:
                 semantic_report = await review_semantic_claims(
                     agent,
                     output,
-                    evidence_sources,
+                    evidence_report.get("sources") or [],
                 )
                 evidence_report["semantic_review"] = semantic_report
                 evidence_report["review_required"] = bool(
