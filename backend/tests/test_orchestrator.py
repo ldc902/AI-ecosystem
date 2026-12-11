@@ -40,6 +40,8 @@ class StubLLM:
                 "common_agent_configuration": getattr(agent, "common_agent_configuration", ""),
                 "max_tokens": max_tokens,
                 "context": context or [],
+                "agent_core_budget_context": getattr(agent, "agent_core_budget_context", ""),
+                "agent_core_consensus_context": getattr(agent, "agent_core_consensus_context", ""),
                 "prompt": prompt,
                 "web_evidence": web_evidence or [],
                 "web_search_status": web_search_status,
@@ -804,6 +806,9 @@ def test_specialist_can_merge_context_from_multiple_incoming_arrows():
             assert run.status == "completed"
             synthesis_call = next(call for call in llm.calls if call["agent"] == "Synthesis")
             assert [name for name, _ in synthesis_call["context"]] == ["Researcher", "Reviewer"]
+            assert "Researcher, Reviewer" in synthesis_call["agent_core_consensus_context"]
+            assert "Do not force agreement" in synthesis_call["agent_core_consensus_context"]
+            assert "model_calls_remaining" in synthesis_call["agent_core_budget_context"]
             for _, context in synthesis_call["context"]:
                 assert "Answer from Market brief" in context
                 assert "## Working context used by this cell" in context
