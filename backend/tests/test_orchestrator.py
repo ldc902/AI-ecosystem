@@ -357,7 +357,9 @@ def test_agent_exception_creates_failure_handoff_instead_of_skipping_downstream(
                 ),
             )
 
-            assert run.status == "partial"
+            assert run.status == "partial", (
+                f"status={run.status}, result={run.result!r}, policy={run.policy!r}"
+            )
             assert run.result == "Answer from Researcher"
             failed_step = next(step for step in run.steps if step.agent_id == "question-1")
             downstream_step = next(step for step in run.steps if step.agent_id == "agent-1")
