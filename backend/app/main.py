@@ -61,6 +61,15 @@ from app.schemas import (
 from app.security import constant_time_equal, decrypt_secret, encrypt_secret
 from app.tooling import execute_openapi_operation, fetch_openapi_document, validate_openapi_spec
 from app.products import build_product_archive, validate_product_files
+from app.run_queue import (
+    RunLease,
+    RunLeaseLost,
+    claim_next_run,
+    fail_exhausted_runs,
+    release_run_lease,
+    renew_run_lease,
+    retry_or_fail_owned_run,
+)
 
 
 DEFAULT_PROVIDERS = [
@@ -84,80 +93,126 @@ DEFAULT_PROVIDERS = [
 logger = logging.getLogger(__name__)
 orchestrator = AgentOrchestrator()
 
-# Keep strong references to background resume tasks until completion. The event
-# loop holds only weak references, so bare create_task() calls are not sufficient.
+
+# Authentication resumes remain process-local, but queued execution itself is
+# coordinated by durable database leases shared by every API worker.
 _paused_run_resume_tasks: dict[str, asyncio.Task] = {}
-_queued_run_tasks: dict[str, asyncio.Task] = {}
+QUEUE_POLL_INTERVAL_SECONDS = 1
+LEASE_HEARTBEAT_INTERVAL_SECONDS = 20
 
 
-def _finish_queued_run(run_id: str, task: asyncio.Task) -> None:
-    if _queued_run_tasks.get(run_id) is task:
-        _queued_run_tasks.pop(run_id, None)
-    try:
-        task.result()
-    except asyncio.CancelledError:
-        return
-    except Exception:
-        logger.exception("Queued workflow execution failed for %s", run_id)
-
-
-async def _execute_queued_run(run_id: str, payload: RunCreate) -> None:
-    async with SessionLocal() as session:
+async def _queued_run_heartbeat(lease: RunLease) -> None:
+    while True:
+        await asyncio.sleep(LEASE_HEARTBEAT_INTERVAL_SECONDS)
         try:
-            await orchestrator.execute(session, payload, queued_run_id=run_id)
+            async with SessionLocal() as session:
+                renewed = await renew_run_lease(
+                    session, lease.run_id, lease.token
+                )
         except Exception as exc:
-            logger.exception("Could not execute queued workflow %s", run_id)
-            run = await session.get(RunRecord, run_id)
-            if run is not None and run.status in {"queued", "running"}:
+            raise RunLeaseLost(
+                "Could not confirm the workflow worker lease; execution was stopped safely."
+            ) from exc
+        if not renewed:
+            raise RunLeaseLost(
+                "This worker no longer owns the workflow execution lease."
+            )
+
+
+async def _execute_queued_run(lease: RunLease) -> None:
+    async def execute_claimed_run():
+        async with SessionLocal() as session:
+            run = await session.scalar(
+                select(RunRecord).where(
+                    RunRecord.id == lease.run_id,
+                    RunRecord.execution_lease_token == lease.token,
+                )
+            )
+            if run is None:
+                raise RunLeaseLost("The claimed workflow lease is no longer owned.")
+            saved_request = (run.execution_state or {}).get("request")
+            try:
+                payload = RunCreate.model_validate(saved_request)
+            except Exception as exc:
                 run.status = "failed"
-                run.result = "Workflow execution failed: " + str(exc)[:1800]
+                run.result = (
+                    "Queued workflow could not be recovered because its saved request "
+                    "is invalid: " + str(exc)[:1200]
+                )
                 run.execution_state = None
+                run.execution_last_error = str(exc)[:1800]
                 run.completed_at = datetime.now(timezone.utc)
                 await session.commit()
+                return
+            await orchestrator.execute(
+                session,
+                payload,
+                queued_run_id=lease.run_id,
+                lease_token=lease.token,
+            )
 
-
-def schedule_queued_run(run_id: str, payload: RunCreate) -> None:
-    existing = _queued_run_tasks.get(run_id)
-    if existing is not None and not existing.done():
+    execution_task = asyncio.create_task(
+        execute_claimed_run(),
+        name="execute-queued-run-" + lease.run_id,
+    )
+    heartbeat_task = asyncio.create_task(
+        _queued_run_heartbeat(lease),
+        name="heartbeat-queued-run-" + lease.run_id,
+    )
+    try:
+        done, _ = await asyncio.wait(
+            {execution_task, heartbeat_task},
+            return_when=asyncio.FIRST_COMPLETED,
+        )
+        if heartbeat_task in done:
+            # A heartbeat task only completes by losing or failing to renew its
+            # lease. Cancel the stale execution and leave the row for expiry/reclaim.
+            try:
+                await heartbeat_task
+            except RunLeaseLost:
+                execution_task.cancel()
+                await asyncio.gather(execution_task, return_exceptions=True)
+                return
+        await execution_task
+    except RunLeaseLost:
+        execution_task.cancel()
+        await asyncio.gather(execution_task, return_exceptions=True)
         return
-    task = asyncio.create_task(
-        _execute_queued_run(run_id, payload),
-        name=f"execute-queued-run-{run_id}",
-    )
-    _queued_run_tasks[run_id] = task
-    task.add_done_callback(
-        lambda finished: _finish_queued_run(run_id, finished)
-    )
+    except asyncio.CancelledError:
+        execution_task.cancel()
+        await asyncio.gather(execution_task, return_exceptions=True)
+        raise
+    except Exception as exc:
+        logger.exception("Could not execute queued workflow %s", lease.run_id)
+        async with SessionLocal() as session:
+            await retry_or_fail_owned_run(
+                session, lease.run_id, lease.token, str(exc)
+            )
+    else:
+        async with SessionLocal() as session:
+            await release_run_lease(session, lease.run_id, lease.token)
+    finally:
+        heartbeat_task.cancel()
+        await asyncio.gather(heartbeat_task, return_exceptions=True)
 
 
-async def resume_queued_runs() -> None:
-    """Recover queued workflow runs after an application restart."""
-    async with SessionLocal() as session:
-        queued_runs = list((await session.scalars(
-            select(RunRecord).where(RunRecord.status == "queued")
-        )).all())
-        saved_requests = [
-            (run.id, (run.execution_state or {}).get("request"))
-            for run in queued_runs
-        ]
-
-    for run_id, saved_request in saved_requests:
+async def _queued_run_worker() -> None:
+    """Poll and claim durable work; multiple processes safely share this loop."""
+    worker_id = "api-worker-" + str(uuid4())
+    while True:
         try:
-            payload = RunCreate.model_validate(saved_request)
-        except Exception as exc:
             async with SessionLocal() as session:
-                run = await session.get(RunRecord, run_id)
-                if run is not None and run.status == "queued":
-                    run.status = "failed"
-                    run.result = (
-                        "Queued workflow could not be recovered because its saved request "
-                        "is invalid: " + str(exc)[:1200]
-                    )
-                    run.execution_state = None
-                    run.completed_at = datetime.now(timezone.utc)
-                    await session.commit()
-            continue
-        schedule_queued_run(run_id, payload)
+                await fail_exhausted_runs(session)
+                lease = await claim_next_run(session, worker_id)
+            if lease is None:
+                await asyncio.sleep(QUEUE_POLL_INTERVAL_SECONDS)
+                continue
+            await _execute_queued_run(lease)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("Durable workflow queue worker encountered an error")
+            await asyncio.sleep(QUEUE_POLL_INTERVAL_SECONDS)
 
 
 def _finish_paused_run_resume(run_id: str, task: asyncio.Task) -> None:
@@ -249,9 +304,15 @@ async def lifespan(_: FastAPI):
             await connection.run_sync(Base.metadata.create_all)
     await seed_providers()
     asyncio.create_task(resume_ready_waiting_runs())
-    await resume_queued_runs()
-    yield
-    await engine.dispose()
+    queue_worker = asyncio.create_task(
+        _queued_run_worker(), name="durable-workflow-queue-worker"
+    )
+    try:
+        yield
+    finally:
+        queue_worker.cancel()
+        await asyncio.gather(queue_worker, return_exceptions=True)
+        await engine.dispose()
 
 
 app = FastAPI(
@@ -1185,7 +1246,6 @@ async def start_run(payload: RunCreate, session: AsyncSession = Depends(get_sess
     session.add(run)
     await session.commit()
     await session.refresh(run, attribute_names=["steps"])
-    schedule_queued_run(run.id, payload)
     return run
 
 
