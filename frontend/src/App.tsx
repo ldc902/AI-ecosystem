@@ -3798,10 +3798,8 @@ function ProductsPage ({
     product.file_paths.forEach(path => { counts[classifyWorkspaceResource(path)] += 1 })
     return counts
   }, { images: 0, videos: 0, audio: 0, documents: 0, other: 0 })
-  // Keep repositories visible after their final resource file is deleted.
-  const resourceWarehouses = productWarehouses.filter(warehouse =>
-    warehouse.products.length > 0
-  )
+  // Show every agent repository, including agents that have not created any data yet.
+  const resourceWarehouses = productWarehouses
   const normalizedResourceSearch = resourceSearch.trim().toLowerCase()
   const resourceMatches = (warehouseName: string, product: WorkspaceProductSummary, path: string) => {
     const matchesType = resourceTypeFilter === 'all' || classifyWorkspaceResource(path) === resourceTypeFilter
