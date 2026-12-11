@@ -14,7 +14,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
 from app.agent_core import (
-    AgentExecutionGraph, BudgetExceeded, RunBudget, build_consensus_instructions,
+    AgentExecutionGraph,
+    AgentExecutionSnapshot,
+    BudgetExceeded,
+    ExecutionSnapshotError,
+    RunBudget,
+    build_consensus_instructions,
 )
 from app.llm import LLMService, ProviderRuntime
 from app.models import (
@@ -641,6 +646,14 @@ class AgentOrchestrator:
                 enabled=row.enabled,
             )
 
+        request_snapshot_payload = request.model_dump(mode="json")
+        execution_snapshot = AgentExecutionSnapshot.build(
+            request_snapshot_payload,
+            agents,
+            common_agent_configuration,
+            provider_rows,
+        )
+
         if resume_run_id or queued_run_id:
             existing_run_id = resume_run_id or queued_run_id
             run = await session.get(RunRecord, existing_run_id)
@@ -651,15 +664,65 @@ class AgentOrchestrator:
                     else "The queued workflow run no longer exists."
                 )
             execution_state = dict(run.execution_state or {})
-            if not isinstance(execution_state.get("request"), dict):
+            saved_request = execution_state.get("request")
+            if not isinstance(saved_request, dict):
                 raise ValueError(
                     "The paused workflow is missing its saved execution checkpoint."
                     if resume_run_id
                     else "The queued workflow is missing its saved execution request."
                 )
+
+            snapshot_error = None
+            if saved_request != request_snapshot_payload:
+                snapshot_error = "The saved workflow request changed after the run was created."
+            else:
+                saved_snapshot = execution_state.get("agent_snapshot")
+                if saved_snapshot is None:
+                    # Older queued records may be sealed once, before any agent has
+                    # executed. A partially completed legacy checkpoint cannot be
+                    # safely reconstructed from mutable live configuration.
+                    has_progress = bool(
+                        execution_state.get("completed_agent_ids")
+                        or execution_state.get("current_agent_id")
+                        or execution_state.get("current_agent_state")
+                    )
+                    if has_progress:
+                        snapshot_error = (
+                            "This older workflow checkpoint has progress but no immutable "
+                            "configuration snapshot; it cannot be resumed safely."
+                        )
+                    else:
+                        execution_state["agent_snapshot"] = execution_snapshot.to_state()
+                        execution_state.setdefault(
+                            "budget", RunBudget.for_agents(agents).to_state()
+                        )
+                else:
+                    try:
+                        restored_snapshot = AgentExecutionSnapshot.from_state(saved_snapshot)
+                        restored_snapshot.verify_matches(
+                            request_snapshot_payload,
+                            agents,
+                            common_agent_configuration,
+                            provider_rows,
+                        )
+                    except ExecutionSnapshotError as exc:
+                        snapshot_error = str(exc)
+
+            if snapshot_error is not None:
+                run.status = "failed"
+                run.result = (
+                    "Workflow execution stopped because its saved configuration could not "
+                    "be verified. Start a new run with the current configuration."
+                )
+                run.execution_state = None
+                run.completed_at = datetime.now(timezone.utc)
+                await session.commit()
+                raise ValueError(snapshot_error)
+
             run.status = "running"
             run.result = None
             run.completed_at = None
+            run.execution_state = execution_state
             await session.commit()
         else:
             execution_state = {
@@ -671,6 +734,7 @@ class AgentOrchestrator:
                 "current_agent_id": None,
                 "current_agent_state": None,
                 "budget": RunBudget.for_agents(agents).to_state(),
+                "agent_snapshot": execution_snapshot.to_state(),
             }
             run = RunRecord(
                 prompt=prompt,
@@ -5174,6 +5238,7 @@ class AgentOrchestrator:
                         "current_agent_id": None,
                         "current_agent_state": None,
                         "budget": budget.to_state(),
+                        "agent_snapshot": execution_snapshot.to_state(),
                     }
                     await session.commit()
                     continue
@@ -5198,6 +5263,7 @@ class AgentOrchestrator:
                         "current_agent_id": agent.id,
                         "current_agent_state": pause.agent_state,
                         "budget": budget.to_state(),
+                        "agent_snapshot": execution_snapshot.to_state(),
                     }
                     run.status = "waiting_for_connection"
                     run.result = (
@@ -5226,6 +5292,7 @@ class AgentOrchestrator:
                     "current_agent_id": None,
                     "current_agent_state": None,
                     "budget": budget.to_state(),
+                        "agent_snapshot": execution_snapshot.to_state(),
                 }
                 await session.commit()
 
