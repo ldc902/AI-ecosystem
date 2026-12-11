@@ -1,3 +1,4 @@
+import json
 from types import SimpleNamespace
 
 import pytest
@@ -9,8 +10,11 @@ from app.agent_core import (
     BudgetExceeded,
     BudgetStateInvalid,
     RunBudget,
+    SemanticReviewBudget,
     assess_output_evidence,
     assess_run_policy,
+    assess_semantic_claim_review,
+    build_semantic_review_input,
     build_consensus_instructions,
 )
 
@@ -513,3 +517,99 @@ def test_run_policy_accepts_confirmed_safe_action_refusals_as_terminal():
     assert report["completion_allowed"] is True
     assert report["checked_action_count"] == 3
     assert report["findings"] == []
+
+
+def test_semantic_review_input_selects_only_known_cited_sentences_and_source_excerpts():
+    sources = [{
+        "source_id": "research-source-S1",
+        "title": "Recycling report",
+        "url": "https://example.org/recycling",
+        "content_excerpt": "The plant processed 12,000 tonnes of battery waste in 2025.",
+    }]
+    packet = build_semantic_review_input(
+        "The plant processed 12,000 tonnes in 2025 [research-source-S1]. "
+        "A separate sentence is not cited.",
+        sources,
+    )
+
+    assert packet["status"] == "ready"
+    assert packet["claims"][0]["claim_id"] == "C1"
+    assert packet["claims"][0]["source_ids"] == ["research-source-S1"]
+    assert packet["sources"][0]["excerpt"].startswith("The plant processed")
+    assert packet["uncited_sentence_count"] == 1
+
+
+def test_semantic_review_requires_exact_source_ids_and_grounded_quotes():
+    packet = build_semantic_review_input(
+        "The plant processed 12,000 tonnes in 2025 [research-source-S1].",
+        [{
+            "source_id": "research-source-S1",
+            "title": "Report",
+            "url": "https://example.org/report",
+            "content_excerpt": "The plant processed 12,000 tonnes of battery waste in 2025.",
+        }],
+    )
+    report = assess_semantic_claim_review(
+        json.dumps({"claims": [{
+            "claim_id": "C1",
+            "assessment": "supported",
+            "confidence": "high",
+            "source_ids": ["research-source-S1"],
+            "supporting_quote": "The plant processed 12,000 tonnes of battery waste",
+            "rationale": "The excerpt directly matches the statement.",
+        }]}),
+        packet,
+        reviewer_model="provider/reviewer",
+        reviewer_independence="different_configured_model",
+    )
+
+    assert report["status"] == "assessed"
+    assert report["review_required"] is False
+    assert report["claims"][0]["quote_verified_against_excerpt"] is True
+    assert report["semantic_support_verified"] is False
+
+
+def test_semantic_review_downgrades_unmatched_quote_and_unknown_source_ids():
+    packet = build_semantic_review_input(
+        "Output rose by 40 percent [research-source-S1].",
+        [{
+            "source_id": "research-source-S1",
+            "title": "Report",
+            "url": "https://example.org/report",
+            "content_excerpt": "Output rose by 10 percent during the year.",
+        }],
+    )
+    report = assess_semantic_claim_review(
+        json.dumps({"claims": [{
+            "claim_id": "C1",
+            "assessment": "supported",
+            "confidence": "high",
+            "source_ids": ["invented-source-S9"],
+            "supporting_quote": "Output rose by 40 percent",
+            "rationale": "Claim appears supported.",
+        }]}),
+        packet,
+        reviewer_model="provider/reviewer",
+        reviewer_independence="same_model_second_pass",
+    )
+
+    assert report["status"] == "review_required"
+    assert report["review_required"] is True
+    assert report["claims"][0]["assessment"] == "unverified"
+    assert report["claims"][0]["quote_verified_against_excerpt"] is False
+
+
+def test_semantic_review_budget_has_an_independent_fail_closed_checkpoint():
+    agents = _agents()
+    budget = SemanticReviewBudget.for_agents(agents)
+    budget.reserve_review_call()
+    state = budget.to_state()
+    restored = SemanticReviewBudget.from_state(state, agents)
+
+    assert restored.to_state() == state
+    assert restored.summary()["review_calls_remaining"] == budget.max_calls - 1
+
+    del state["calls_used"]
+    malformed = SemanticReviewBudget.from_state(state, agents)
+    assert malformed.summary()["review_calls_remaining"] == 0
+    assert SemanticReviewBudget.from_state(None, agents).max_calls == 0
