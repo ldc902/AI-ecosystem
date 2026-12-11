@@ -552,6 +552,34 @@ class AgentOrchestrator:
             agent_id: list(graph.outgoing[agent_id]) for agent_id in graph.agent_ids
         }
         source_agents = [by_id[agent_id] for agent_id in graph.sources]
+
+        def _agent_task_prompt(item: Agent, fallback_prompt: str = "") -> str:
+            query = str(item.query or "").strip()
+            user_question = str(item.user_question or "").strip()
+            effective_task = query or user_question or str(fallback_prompt or "").strip()
+            if (
+                query
+                and user_question
+                and " ".join(query.split()) != " ".join(user_question.split())
+            ):
+                return effective_task + "\\n\\nSupplemental user question:\\n" + user_question
+            return effective_task
+
+        prompt_parts = []
+        for source_agent in source_agents:
+            source_query = _agent_task_prompt(source_agent)
+            if source_query:
+                prompt_parts.append((source_agent.name, source_query))
+        if not prompt_parts:
+            raise ValueError(
+                "Every source box needs a query or a legacy user question before the workflow can run."
+            )
+        prompt = (
+            prompt_parts[0][1]
+            if len(prompt_parts) == 1
+            else "\\n\\n".join(f"## {name}\\n{query_text}" for name, query_text in prompt_parts)
+        )
+
         # Every acyclic graph may have one or several source boxes. Each
         # source starts from its own query; downstream boxes receive the
         # handoffs from whichever boxes point into them.
