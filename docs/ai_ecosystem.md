@@ -1,25 +1,39 @@
-- This is a real-world project, not a demo project, and its construction and deployment must receive substantial investment
+- This is a real-world project, not a demo project; its development and deployment must receive substantial investment
 
-- Agents within a workflow form an AI ecosystem
+- The agents in one workflow form an AI ecosystem
 
-- The AI ecosystem is self-sufficient and fully self-operating, with minimal human intervention
+- The AI ecosystem is self-sufficient and fully autonomous, with minimal human intervention
 
-- Each agent must be able to operate independently and perform most tasks:
-    - Be able to plan and develop strategies
-    - Be able to invest and build
-    - Be able to design and create
-    - Be able to write code, link and connect source code, software, and plugins
-    - Be able to research documentation
-    - Be able to create software, websites, games, services, images, films, videos,...
-    - ...
-- Within a workflow, each agent can automatically create a new agent
+- Each agent must be capable of operating independently and proactively upon receiving a query, and must be able to perform most tasks:
+     + Be capable of planning and developing strategies
+     + Be capable of investing and building
+     + Be capable of designing and creating
+     + Be capable of writing code, linking and connecting source code, software, and plugins
+     + Be capable of researching documentation
+     + Be capable of creating software, websites, games, services, images, films, videos,...
+     + ...
 
-- Two forms of agent operation can coexist within a workflow:
-    + An agent operating independently
-    + Agents linked together automatically (by agents) or manually (by humans)
+- Within one workflow:
+     + The (query, context, response) of one agent will be passed to the immediately following adjacent agent
+     + Each agent can automatically create a new agent (proactively or passively (by the user or the immediately preceding adjacent agent))
+     + Every agent remembers the context and conversation history of the workflow and working session
+
+- Two forms of agent operation can coexist within one workflow:
+     + One agent operating independently 
+     + Agents linked together automatically (by agents) or manually (by humans)
+
+- Each agent owns a private storage repository, which only that agent is permitted to access
+
+- Shared storage repository among agents: allows agents within the workflow to share and use data from the repository
+
+- Shared storage repository between users and agents: allows users and agents within the workflow to share and use data from the repository
+
+- Shared storage repository for a group of agents within a workflow: allows a group of agents within the workflow to share and use data from the repository
 
 - The AI ecosystem's budget will be maintained by the agents
 
 - The architecture of the AI ecosystem must integrate advanced, modern, and powerful technologies
+
+- The directives above are mandatory but are not limiting; they can be expanded, supplemented, or upgraded during the development of the AI ecosystem
 
 - Proposed technologies: langchain, langgraph, langsmith, n8n.io, cloud.dify.ai, railway.com, dify.ai, OpenHands, litellm.ai, cloud...
