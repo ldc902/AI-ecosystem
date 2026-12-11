@@ -367,7 +367,10 @@ class AgentExecutionSnapshot:
 
         provider_fingerprints: list[tuple[str, str]] = []
         seen_providers: set[str] = set()
-        for provider in providers:
+        for provider in sorted(
+            providers,
+            key=lambda item: str(getattr(item, "provider_type", "")),
+        ):
             provider_type = getattr(provider, "provider_type", None)
             if (
                 not isinstance(provider_type, str)
