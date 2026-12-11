@@ -20,8 +20,11 @@ from app.agent_core import (
     BudgetStateInvalid,
     ExecutionSnapshotError,
     RunBudget,
+    SemanticReviewBudget,
     assess_output_evidence,
     assess_run_policy,
+    assess_semantic_claim_review,
+    build_semantic_review_input,
     build_consensus_instructions,
 )
 from app.llm import LLMService, ProviderRuntime
@@ -759,6 +762,10 @@ class AgentOrchestrator:
                         execution_state.setdefault(
                             "budget", RunBudget.for_agents(agents).to_state()
                         )
+                        execution_state.setdefault(
+                            "semantic_review_budget",
+                            SemanticReviewBudget.for_agents(agents).to_state(),
+                        )
                 else:
                     try:
                         restored_snapshot = AgentExecutionSnapshot.from_state(saved_snapshot)
@@ -800,6 +807,7 @@ class AgentOrchestrator:
                 "current_agent_id": None,
                 "current_agent_state": None,
                 "budget": RunBudget.for_agents(agents).to_state(),
+                "semantic_review_budget": SemanticReviewBudget.for_agents(agents).to_state(),
                 "agent_snapshot": execution_snapshot.to_state(),
             }
             run = RunRecord(
@@ -830,8 +838,138 @@ class AgentOrchestrator:
             await session.commit()
             raise ValueError(str(exc)) from exc
 
+        saved_semantic_budget_state = execution_state.get("semantic_review_budget")
+        if not isinstance(saved_semantic_budget_state, dict) and isinstance(saved_agent_state, dict):
+            saved_semantic_budget_state = saved_agent_state.get("semantic_review_budget")
+        semantic_review_budget = SemanticReviewBudget.from_state(
+            saved_semantic_budget_state,
+            agents,
+        )
+
         def provider_for(agent: Agent) -> ProviderRuntime | None:
             return providers.get(agent.model.split("/", 1)[0])
+
+        def semantic_reviewer_route(agent: Agent) -> tuple[str, ProviderRuntime | None, str]:
+            own_provider = provider_for(agent)
+            for candidate in agents:
+                if candidate.id == agent.id or candidate.model == agent.model:
+                    continue
+                candidate_provider = provider_for(candidate)
+                if candidate_provider is None or not candidate_provider.enabled:
+                    continue
+                if candidate_provider.provider_type != "ollama" and not candidate_provider.api_key:
+                    continue
+                return candidate.model, candidate_provider, "different_configured_model"
+            return agent.model, own_provider, "same_model_second_pass"
+
+        async def review_semantic_claims(
+            agent: Agent,
+            output: str,
+            evidence_sources: list[dict[str, Any]],
+        ) -> dict[str, Any]:
+            review_input = build_semantic_review_input(output, evidence_sources)
+            budget_summary = semantic_review_budget.summary()
+            if review_input["status"] == "not_applicable":
+                return {
+                    "version": 1,
+                    "status": "not_applicable",
+                    "review_required": False,
+                    "reviewer_model": None,
+                    "reviewer_independence": "not_used",
+                    "reviewed_claim_count": 0,
+                    "uncited_sentence_count": review_input["uncited_sentence_count"],
+                    "budget": budget_summary,
+                    "claims": [],
+                    "findings": [],
+                    "semantic_support_verified": False,
+                    "limitations": "No sentence with a known source citation was available for semantic review.",
+                }
+            if review_input["status"] != "ready":
+                return {
+                    "version": 1,
+                    "status": "not_assessed",
+                    "review_required": True,
+                    "reviewer_model": None,
+                    "reviewer_independence": "not_used",
+                    "reviewed_claim_count": 0,
+                    "omitted_claim_count": review_input["omitted_claim_count"],
+                    "unavailable_claim_ids": review_input["unavailable_claim_ids"],
+                    "uncited_sentence_count": review_input["uncited_sentence_count"],
+                    "budget": budget_summary,
+                    "claims": [],
+                    "findings": ["The bounded review packet was incomplete or lacked source excerpts."],
+                    "semantic_support_verified": False,
+                    "limitations": "Cited claims without a matching stored source excerpt cannot be assessed.",
+                }
+
+            reviewer = getattr(self.llm, "review_claim_support", None)
+            if not callable(reviewer):
+                return {
+                    "version": 1,
+                    "status": "unavailable",
+                    "review_required": True,
+                    "reviewer_model": None,
+                    "reviewer_independence": "unavailable",
+                    "reviewed_claim_count": 0,
+                    "budget": budget_summary,
+                    "claims": [],
+                    "findings": ["The configured LLM adapter does not expose semantic claim review."],
+                    "semantic_support_verified": False,
+                    "limitations": "Semantic review was not run; citation identity is not semantic support.",
+                }
+            try:
+                semantic_review_budget.reserve_review_call()
+            except BudgetExceeded as exc:
+                return {
+                    "version": 1,
+                    "status": "budget_exhausted",
+                    "review_required": True,
+                    "reviewer_model": None,
+                    "reviewer_independence": "not_used",
+                    "reviewed_claim_count": 0,
+                    "budget": semantic_review_budget.summary(),
+                    "claims": [],
+                    "findings": [str(exc)],
+                    "semantic_support_verified": False,
+                    "limitations": "The separate semantic-review allowance was exhausted; no review call was sent.",
+                }
+
+            reviewer_model, reviewer_provider, independence = semantic_reviewer_route(agent)
+            try:
+                raw_review = await reviewer(
+                    reviewer_model=reviewer_model,
+                    provider=reviewer_provider,
+                    claims=review_input["claims"],
+                    sources=review_input["sources"],
+                    max_tokens=SemanticReviewBudget.MAX_OUTPUT_TOKENS_PER_CALL,
+                )
+            except Exception as review_error:
+                logger.warning(
+                    "Semantic claim review unavailable run_id=%s agent_id=%s (%s)",
+                    run.id,
+                    agent.id,
+                    review_error.__class__.__name__,
+                )
+                return {
+                    "version": 1,
+                    "status": "unavailable",
+                    "review_required": True,
+                    "reviewer_model": reviewer_model,
+                    "reviewer_independence": independence,
+                    "reviewed_claim_count": 0,
+                    "budget": semantic_review_budget.summary(),
+                    "claims": [],
+                    "findings": ["The semantic review call failed; the answer remains unverified."],
+                    "semantic_support_verified": False,
+                    "limitations": "A model-based review is advisory and does not prove entailment or truth.",
+                }
+            return assess_semantic_claim_review(
+                raw_review,
+                review_input,
+                reviewer_model=reviewer_model,
+                reviewer_independence=independence,
+                budget=semantic_review_budget.summary(),
+            )
 
         image_provider = providers.get("openai")
         image_generation_enabled = supports_openai_image_generation(image_provider)
@@ -1043,6 +1181,7 @@ class AgentOrchestrator:
                         "content_sha256": hashlib.sha256(
                             str(source.content or "").encode("utf-8")
                         ).hexdigest(),
+                        "content_excerpt": str(source.content or "")[:1200],
                     })
                 return records
 
@@ -2507,6 +2646,7 @@ class AgentOrchestrator:
                         "generated_video_count": generated_video_count,
                         "generated_video_seconds": generated_video_seconds,
                         "budget": budget.to_state(),
+                        "semantic_review_budget": semantic_review_budget.to_state(),
                     }
                 if (
                     resume_state is None
@@ -5543,11 +5683,24 @@ class AgentOrchestrator:
                             web_evidence=web_evidence or None,
                             web_search_status=web_search_status,
                         )
+                evidence_sources = inherited_evidence_sources + source_records_for_agent()
                 evidence_report = assess_output_evidence(
                     output,
-                    inherited_evidence_sources + source_records_for_agent(),
+                    evidence_sources,
                     execution_failed=tool_execution_failed,
                 )
+                semantic_report = await review_semantic_claims(
+                    agent,
+                    output,
+                    evidence_sources,
+                )
+                evidence_report["semantic_review"] = semantic_report
+                evidence_report["review_required"] = bool(
+                    evidence_report.get("review_required")
+                    or semantic_report.get("review_required")
+                )
+                if evidence_report["review_required"]:
+                    evidence_report["status"] = "review_required"
                 step = AgentExecution(
                     run_id=run.id,
                     agent_id=agent.id,
@@ -5694,6 +5847,7 @@ class AgentOrchestrator:
                         "current_agent_id": None,
                         "current_agent_state": None,
                         "budget": budget.to_state(),
+                        "semantic_review_budget": semantic_review_budget.to_state(),
                         "agent_snapshot": execution_snapshot.to_state(),
                     }
                     await ensure_run_lease(lock_row=True)
@@ -5712,6 +5866,7 @@ class AgentOrchestrator:
                     current_agent_state if agent.id == current_agent_id else None
                 )
                 checkpoint_state["budget"] = budget.to_state()
+                checkpoint_state["semantic_review_budget"] = semantic_review_budget.to_state()
                 checkpoint_state["agent_snapshot"] = execution_snapshot.to_state()
                 run.execution_state = checkpoint_state
                 await ensure_run_lease(lock_row=True)
@@ -5753,6 +5908,7 @@ class AgentOrchestrator:
                         "current_agent_id": agent.id,
                         "current_agent_state": pause.agent_state,
                         "budget": budget.to_state(),
+                        "semantic_review_budget": semantic_review_budget.to_state(),
                         "agent_snapshot": execution_snapshot.to_state(),
                     }
                     run.status = "waiting_for_connection"
@@ -5789,6 +5945,7 @@ class AgentOrchestrator:
                     "current_agent_id": None,
                     "current_agent_state": None,
                     "budget": budget.to_state(),
+                    "semantic_review_budget": semantic_review_budget.to_state(),
                     "agent_snapshot": execution_snapshot.to_state(),
                 }
                 await ensure_run_lease(lock_row=True)
