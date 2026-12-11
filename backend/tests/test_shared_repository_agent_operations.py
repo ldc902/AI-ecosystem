@@ -305,13 +305,18 @@ def test_member_agent_can_list_read_write_and_share_project_files_and_assets():
             assert run.status == "partial"  # Two deliberately rejected cross-agent sharing attempts.
 
             results = _tool_results(llm, member.id)
-            assert results["group-repository-" + member.id + "-1"]["repositories"][0]["repository_id"] == repository_id
+            listed_ids = {
+                item["repository_id"]
+                for item in results["group-repository-" + member.id + "-1"]["repositories"]
+            }
+            assert repository_id in listed_ids
+            assert "workspace-shared-repo" in listed_ids
             assert results["group-repository-" + member.id + "-2"]["content"] == uploaded_bytes.decode("utf-8")
             assert results["group-repository-" + member.id + "-3"]["status"] == "saved"
             assert results["group-repository-" + member.id + "-4"]["status"] == "shared"
             assert results["group-repository-" + member.id + "-5"]["status"] == "shared"
             assert "different or unassigned agent warehouse" in results["group-repository-" + member.id + "-6"]["error"].lower()
-            assert "member agent" in results["group-repository-" + member.id + "-7"]["error"].lower()
+            assert "permitted workflow" in results["group-repository-" + member.id + "-7"]["error"].lower()
 
             rows = list((await session.scalars(
                 select(WorkspaceRepositoryFile).where(
@@ -359,9 +364,11 @@ def test_member_agent_can_list_read_write_and_share_project_files_and_assets():
                 call for call in llm.calls if call["agent_id"] == non_member.id
             ]
             assert non_member_calls
-            assert "Group repositories available to you as a member agent" not in " ".join(
+            non_member_context = " ".join(
                 value for _, value in non_member_calls[0]["context"]
             )
+            assert "Restricted group" not in non_member_context
+            assert "Workspace shared repository" in non_member_context
 
         await engine.dispose()
 
@@ -429,7 +436,9 @@ def test_non_member_agent_cannot_discover_read_or_write_a_group_repository():
             assert run.status == "partial"  # Read and write attempts are intentionally denied.
 
             results = _tool_results(llm, non_member.id)
-            assert results["group-repository-" + non_member.id + "-1"]["repositories"] == []
+            listed_repositories = results["group-repository-" + non_member.id + "-1"]["repositories"]
+            assert any(item["repository_id"] == "workspace-shared-repo" for item in listed_repositories)
+            assert not any(item["repository_id"] == repository_id for item in listed_repositories)
             assert "not a member" in results["group-repository-" + non_member.id + "-2"]["error"].lower()
             assert "not a member" in results["group-repository-" + non_member.id + "-3"]["error"].lower()
 

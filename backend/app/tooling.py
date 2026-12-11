@@ -449,6 +449,9 @@ async def execute_openapi_operation(
     operation: dict[str, Any],
     arguments: dict[str, Any],
     credential: str | None,
+    *,
+    capture_binary: bool = False,
+    max_file_bytes: int = 300_000,
 ) -> dict[str, Any]:
     """Execute one pre-authorized OpenAPI operation with bounded network access."""
     if not isinstance(arguments, dict):
@@ -478,7 +481,7 @@ async def execute_openapi_operation(
     base = urlsplit(integration.base_url)
     base_path = base.path.rstrip("/")
     final_url = f"{base.scheme}://{base.netloc}{base_path}/{path.lstrip('/')}"
-    headers = {"Accept": "application/json, image/*, video/*, audio/*"}
+    headers = {"Accept": "application/json, text/*, image/*, video/*, audio/*, application/pdf, application/octet-stream"}
     if credential:
         if integration.auth_type == "bearer":
             headers["Authorization"] = "Bearer " + credential
@@ -505,7 +508,20 @@ async def execute_openapi_operation(
                 if guessed_type:
                     normalized_content_type = guessed_type.lower()
             is_media = normalized_content_type.startswith(("image/", "video/", "audio/"))
-            response_limit = MAX_OPENAPI_MEDIA_BYTES if is_media else MAX_RESPONSE_BYTES
+            is_json = (
+                normalized_content_type == "application/json"
+                or normalized_content_type.endswith("+json")
+            )
+            is_text = normalized_content_type.startswith("text/") or is_json or normalized_content_type in {
+                "application/xml", "application/javascript", "application/x-yaml",
+                "application/yaml", "application/x-www-form-urlencoded",
+            }
+            is_binary_document = not is_text and bool(normalized_content_type)
+            response_limit = (
+                max(1, min(int(max_file_bytes), MAX_OPENAPI_MEDIA_BYTES))
+                if capture_binary
+                else MAX_OPENAPI_MEDIA_BYTES if is_media else MAX_RESPONSE_BYTES
+            )
             collected = bytearray()
             truncated = False
             async for chunk in response.aiter_bytes():
@@ -516,7 +532,36 @@ async def execute_openapi_operation(
                     break
 
             media_content = None
-            if is_media and 200 <= response.status_code < 300 and not truncated and collected:
+            file_content = None
+            if (
+                capture_binary
+                and is_binary_document
+                and 200 <= response.status_code < 300
+                and not truncated
+                and collected
+            ):
+                disposition = response.headers.get("content-disposition", "")
+                match = re.search(
+                    r"""filename\*?=(?:UTF-8''|")?([^";]+)""",
+                    disposition,
+                    re.IGNORECASE,
+                )
+                filename = (
+                    match.group(1).strip().strip('"')
+                    if match
+                    else urlsplit(final_url).path.rsplit("/", 1)[-1]
+                )
+                filename = re.sub(r"[^A-Za-z0-9._-]+", "-", filename).strip("-._")[:180]
+                file_content = {
+                    "name": filename or "",
+                    "mimeType": normalized_content_type or "application/octet-stream",
+                    "data": base64.b64encode(bytes(collected)).decode("ascii"),
+                }
+                response_body: Any = (
+                    f"Binary {normalized_content_type} response ({len(collected)} bytes) "
+                    "was captured for the shared repository."
+                )
+            elif is_media and 200 <= response.status_code < 300 and not truncated and collected:
                 disposition = response.headers.get("content-disposition", "")
                 match = re.search(
                     r"""filename\*?=(?:UTF-8''|")?([^";]+)""",
@@ -561,4 +606,12 @@ async def execute_openapi_operation(
             }
             if media_content is not None:
                 result["media_content"] = media_content
+                if capture_binary:
+                    file_content = {
+                        "name": media_content["name"],
+                        "mimeType": media_content["mimeType"],
+                        "data": media_content["data"],
+                    }
+            if file_content is not None:
+                result["file_content"] = file_content
             return result

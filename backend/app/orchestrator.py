@@ -388,6 +388,78 @@ def _explicit_workspace_product_list_call(
     }
 
 
+def _explicit_github_test_file_commit_call(
+    query: str,
+    available_tools: list[dict],
+) -> dict | None:
+    """Route a very explicit GitHub test-file commit without LLM tool selection.
+
+    Small local models can confuse the app's in-workspace shared repositories with
+    remote GitHub repositories. This bounded path handles only a test commit to one
+    explicitly named file in one explicitly linked github.com repository. All GitHub
+    authentication and write-authorization checks still run in the normal dispatcher.
+    """
+    task = " ".join(str(query or "").split())
+    if not task or not re.search(r"\btest\s+commit\b", task, re.IGNORECASE):
+        return None
+    if not github_write_matches_task(task, "commit_file"):
+        return None
+
+    repository_matches = re.findall(
+        r"https?://(?:www\.)?github\.com/([^/\s?#\"'<>]+)/([^/\s?#\"'<>]+)",
+        task,
+        re.IGNORECASE,
+    )
+    repositories = set()
+    for owner, repository_name in repository_matches:
+        safe_owner = owner.strip(".,;:!?)")
+        safe_repository = repository_name.strip(".,;:!?)")
+        safe_repository = re.sub(r"\.git$", "", safe_repository, flags=re.IGNORECASE)
+        if (
+            re.fullmatch(r"[A-Za-z0-9_.-]{1,100}", safe_owner)
+            and re.fullmatch(r"[A-Za-z0-9_.-]{1,100}", safe_repository)
+        ):
+            repositories.add(f"{safe_owner}/{safe_repository}")
+    if len(repositories) != 1:
+        return None
+
+    file_matches = re.findall(
+        r"(?<![A-Za-z0-9_./-])((?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+"
+        r"\.(?:md|markdown|rst|txt|json|ya?ml|toml|ini|cfg|csv|ts|tsx|js|jsx|py|go|rs|java|sh|html|css|xml))\b",
+        task,
+        re.IGNORECASE,
+    )
+    unique_paths = {item.casefold(): item for item in file_matches}
+    if len(unique_paths) != 1:
+        return None
+    file_path = next(iter(unique_paths.values()))
+    if (
+        file_path.startswith("/")
+        or any(part in {"", ".", ".."} for part in file_path.split("/"))
+    ):
+        return None
+
+    available_names = {
+        str((item.get("function") or {}).get("name") or "")
+        for item in available_tools
+        if isinstance(item, dict)
+    }
+    if "github_repository_operation" not in available_names:
+        return None
+
+    return {
+        "id": "direct-github-test-file-commit",
+        "name": "github_repository_operation",
+        "arguments": json.dumps({
+            "operation": "commit_file",
+            "repository": next(iter(repositories)),
+            "file_path": file_path,
+            "append_text": "<!-- AI Ecosystem test commit -->",
+            "commit_message": f"Test commit: update {file_path}",
+        }),
+    }
+
+
 class ServiceAuthPause(Exception):
     """Signal that a run must pause until a required service is connected."""
 
@@ -1356,13 +1428,12 @@ class AgentOrchestrator:
                         "function": {
                             "name": "workspace_group_repository_operation",
                             "description": (
-                                "Work with durable repositories shared by a selected subset of the current workflow agents. "
-                                "A group repository always includes at least two agents but fewer than all workflow agents. "
-                                "Use list to discover the group repositories available to you; membership is checked by the runtime. "
-                                "Use create to establish a new group repository, providing at least two other-or-self member IDs from the saved workflow. "
-                                "Use read_file to read text files, write_file to save agent-generated text, share_product_file to copy a file from your own private workspace product, "
-                                "or share_asset to copy a generated media asset created by a member. "
-                                "Only member agents can list, read, or contribute to a repository. Do not expose private project files from another agent."
+                                "Work only with the app's in-workspace shared repository and subset group repositories; never use this for GitHub.com URLs, git remotes, or externally hosted repositories. For any remote GitHub repository, use github_repository_operation instead. "
+                                "The workspace repository is shared with every enabled agent in the saved workflow; group repositories are visible only to their selected member agents. "
+                                "Use list to discover repositories available to you. Use create only to establish a new subset group repository, with at least two members and at least one workflow agent excluded. "
+                                "Use read_file to read text files, write_file to create or replace shared text, share_product_file to copy a file from your own private workspace product, "
+                                "or share_asset to copy generated media produced by an agent in the repository's permitted workflow. "
+                                "Only use repositories returned by list or explicitly identified by the user. Never access another agent's private product warehouse."
                             ),
                             "parameters": {
                                 "type": "object",
@@ -1462,7 +1533,7 @@ class AgentOrchestrator:
                                 "Inspect explicitly named public repositories with read-only GitHub API requests; these reads work without a saved GitHub credential. Read tools include repository metadata, branches, recent commits, commit changed files, pull requests, and CI checks. Private repositories and account-wide repository discovery require an enabled saved GitHub credential. "
                                 "Remote writes—including creating branches, pushing, opening pull requests, submitting reviews, and merging—require an enabled saved GitHub credential and the task-specific authorization checks below. "
                                 "A direct request such as “make a commit on/to this named repository” is explicit authorization for the requested commit; it does not need a second confirmation. "
-                                "For a single explicitly named file, prefer commit_file: it appends the supplied text on a generated ai-ecosystem/* review branch and never writes to the default branch. This does not require a separate workspace-product automation grant. "
+                                "A github.com URL or owner/repository reference always identifies a remote GitHub repository, not an in-app shared repository. For a single explicitly named file, use commit_file: it appends the supplied text on a generated ai-ecosystem/* review branch and never writes to the default branch. This does not require a separate workspace-product automation grant. "
                                 "When a GitHub account or write operation needs login, create a durable workspace service notification with a Sign in to GitHub action; never ask the user to paste a personal access token. "
                                 f"{github_write_credential_note}"
                                 "Any saved credential is sent only to https://api.github.com. Never ask the user to paste credentials. "
@@ -2298,44 +2369,78 @@ class AgentOrchestrator:
                 pending_tool_calls_counted = int((resume_state or {}).get("pending_tool_calls_counted", 0))
                 tool_context = list(context)
                 if not local_only_powershell_task:
-                    group_repositories = list((await session.scalars(
+                    saved_workflow = await session.get(WorkflowDiagram, "workspace")
+                    saved_workflow_ids = set(
+                        getattr(saved_workflow, "node_ids", None) or []
+                    ) if saved_workflow else set()
+                    workspace_shared_repository = await session.get(
+                        WorkspaceRepository, "workspace-shared-repo"
+                    )
+                    if workspace_shared_repository is None and agent.id in saved_workflow_ids:
+                        workspace_shared_repository = WorkspaceRepository(
+                            id="workspace-shared-repo",
+                            name="Workspace shared repository",
+                            description=(
+                                "Shared data repository available to every enabled agent in the saved workflow "
+                                "and the workspace user."
+                            ),
+                            scope="workspace",
+                            agent_ids=[],
+                        )
+                        session.add(workspace_shared_repository)
+                        await session.flush()
+
+                    all_shared_repositories = list((await session.scalars(
                         select(WorkspaceRepository)
-                        .where(WorkspaceRepository.scope == "group")
+                        .where(WorkspaceRepository.scope.in_(["group", "workspace"]))
                         .order_by(WorkspaceRepository.updated_at.desc())
                         .limit(100)
                     )).all())
-                    group_repositories = [
-                        item for item in group_repositories
-                        if agent.id in (item.agent_ids or [])
+                    all_shared_repositories = [
+                        item for item in all_shared_repositories
+                        if (
+                            item.scope == "group"
+                            and agent.id in (item.agent_ids or [])
+                        ) or (
+                            item.scope == "workspace"
+                            and agent.id in saved_workflow_ids
+                            and agent.id in set(request.agent_ids or [])
+                        )
                     ]
-                    if group_repositories:
-                        group_repository_ids = [item.id for item in group_repositories]
-                        group_files = list((await session.scalars(
+                    if all_shared_repositories:
+                        shared_repository_ids = [item.id for item in all_shared_repositories]
+                        shared_files = list((await session.scalars(
                             select(WorkspaceRepositoryFile)
-                            .where(WorkspaceRepositoryFile.repository_id.in_(group_repository_ids))
+                            .where(WorkspaceRepositoryFile.repository_id.in_(shared_repository_ids))
                             .order_by(WorkspaceRepositoryFile.repository_id, WorkspaceRepositoryFile.path)
                         )).all())
-                        group_files_by_repository: dict[str, list[str]] = {}
-                        for group_file in group_files:
-                            group_files_by_repository.setdefault(group_file.repository_id, []).append(
-                                f"{group_file.path} ({group_file.size_bytes} bytes, {group_file.source_type})"
+                        files_by_repository: dict[str, list[str]] = {}
+                        for shared_file in shared_files:
+                            files_by_repository.setdefault(shared_file.repository_id, []).append(
+                                f"{shared_file.path} ({shared_file.size_bytes} bytes, {shared_file.source_type})"
                             )
-                        membership_context = [
-                            "Group repositories available to you as a member agent:"
+                        repository_context = [
+                            "Shared repositories available to you in this workflow:"
                         ]
-                        for group_repository in group_repositories:
-                            membership_context.append(
-                                f"- {group_repository.name} [repository_id={group_repository.id}]; "
-                                f"members={', '.join(group_repository.agent_ids or [])}; "
-                                f"files={'; '.join(group_files_by_repository.get(group_repository.id, [])) or 'none'}"
+                        for shared_repository in all_shared_repositories:
+                            member_label = (
+                                "all enabled agents in the saved workflow"
+                                if shared_repository.scope == "workspace"
+                                else ", ".join(shared_repository.agent_ids or [])
                             )
-                        membership_context.append(
-                            "Use workspace_group_repository_operation to read or contribute. "
-                            "Only repositories listed here are available to you."
+                            repository_context.append(
+                                f"- {shared_repository.name} [repository_id={shared_repository.id}, "
+                                f"scope={shared_repository.scope}]; members={member_label}; "
+                                f"files={'; '.join(files_by_repository.get(shared_repository.id, [])) or 'none'}"
+                            )
+                        repository_context.append(
+                            "Use workspace_group_repository_operation only to read or contribute to these in-app repositories; this context does not describe GitHub remotes or external repository URLs. "
+                            "Workspace-scoped repositories are open to every enabled saved-workflow agent; "
+                            "group-scoped repositories require explicit membership."
                         )
                         tool_context.append((
-                            "Group-shared repositories",
-                            "\n".join(membership_context)[:7000],
+                            "Shared workflow repositories",
+                            "\n".join(repository_context)[:9000],
                         ))
                 autonomy_reassessment_used = bool(
                     (resume_state or {}).get("autonomy_reassessment_used", False)
@@ -2369,6 +2474,8 @@ class AgentOrchestrator:
                         "tool_history": list(tool_history),
                         "pending_tool_calls": list(pending_calls),
                         "pending_tool_calls_counted": 1 if pending_calls else 0,
+                        "direct_tool_call": direct_tool_call,
+                        "direct_tool_result_as_final": direct_tool_result_as_final,
                         "tool_call_count": tool_call_count,
                         "tool_turns_used": tool_turns_used,
                         "generated_image_count": generated_image_count,
@@ -2731,30 +2838,51 @@ class AgentOrchestrator:
                             "no LLM tool-selection or web-research turn was needed."
                         )
 
-                direct_workspace_tool_call = None
-                direct_tool_result_as_final = False
+                direct_tool_call = (
+                    dict((resume_state or {}).get("direct_tool_call") or {})
+                    or None
+                )
+                direct_tool_result_as_final = bool(
+                    (resume_state or {}).get("direct_tool_result_as_final", False)
+                )
                 direct_tool_result_content = None
                 if resume_state is None and not pending_tool_calls:
                     explicit_tool_request_text = " ".join(dict.fromkeys(
                         part.strip()
-                        for part in (actual_prompt, str(agent.user_question or ""))
+                        for part in (
+                            actual_prompt,
+                            str(agent.query or ""),
+                            str(agent.user_question or ""),
+                        )
                         if part and part.strip()
                     ))
-                    direct_workspace_tool_call = _explicit_workspace_product_list_call(
+                    direct_tool_call = _explicit_workspace_product_list_call(
                         explicit_tool_request_text,
                         available_tools,
                     )
-                    # The backend has already fulfilled the explicit exactly-once
-                    # request. Do not ask the model for another tool turn, which could
-                    # repeat the same read or add unrelated actions.
-                    direct_tool_result_as_final = direct_workspace_tool_call is not None
-                    if direct_workspace_tool_call is not None:
-                        pending_tool_calls = [direct_workspace_tool_call]
-                        pending_tool_calls_counted = 0
-                        research_notes.append(
-                            "Executed the explicitly requested read-only list_workspace_products "
-                            "call directly in the backend; no model tool-choice decision was needed."
+                    if direct_tool_call is None:
+                        direct_tool_call = _explicit_github_test_file_commit_call(
+                            explicit_tool_request_text,
+                            available_tools,
                         )
+                    # Bounded, unambiguous one-call requests should not depend on a
+                    # small model choosing between similarly named repository tools.
+                    # GitHub writes still pass through the normal authentication and
+                    # explicit-authorization checks in the tool dispatcher.
+                    direct_tool_result_as_final = direct_tool_call is not None
+                    if direct_tool_call is not None:
+                        pending_tool_calls = [direct_tool_call]
+                        pending_tool_calls_counted = 0
+                        if direct_tool_call["name"] == "list_workspace_products":
+                            research_notes.append(
+                                "Executed the explicitly requested read-only list_workspace_products "
+                                "call directly in the backend; no model tool-choice decision was needed."
+                            )
+                        else:
+                            research_notes.append(
+                                "Routed the explicit GitHub test-file commit to github_repository_operation "
+                                "directly; normal GitHub sign-in and write-authorization checks still apply."
+                            )
 
                 if not output and available_tools and callable(getattr(self.llm, "complete_with_tools", None)):
                     tool_mode_started = True
@@ -2887,15 +3015,32 @@ class AgentOrchestrator:
                                                 raise ValueError("Unsupported group repository operation.")
 
                                             if operation == "list":
+                                                saved_workflow = await session.get(WorkflowDiagram, "workspace")
+                                                saved_workflow_ids = set(
+                                                    getattr(saved_workflow, "node_ids", None) or []
+                                                ) if saved_workflow else set()
+                                                enabled_workflow_ids = set((await session.scalars(
+                                                    select(Agent.id).where(
+                                                        Agent.enabled.is_(True),
+                                                        Agent.id.in_(saved_workflow_ids),
+                                                    )
+                                                )).all()) if saved_workflow_ids else set()
                                                 repositories = list((await session.scalars(
                                                     select(WorkspaceRepository)
-                                                    .where(WorkspaceRepository.scope == "group")
+                                                    .where(WorkspaceRepository.scope.in_(["group", "workspace"]))
                                                     .order_by(WorkspaceRepository.updated_at.desc())
                                                     .limit(100)
                                                 )).all())
                                                 repositories = [
                                                     item for item in repositories
-                                                    if agent.id in (item.agent_ids or [])
+                                                    if (
+                                                        item.scope == "group"
+                                                        and agent.id in (item.agent_ids or [])
+                                                    ) or (
+                                                        item.scope == "workspace"
+                                                        and agent.id in enabled_workflow_ids
+                                                        and agent.id in set(request.agent_ids or [])
+                                                    )
                                                 ]
                                                 repository_ids = [item.id for item in repositories]
                                                 repository_files = list((await session.scalars(
@@ -2912,7 +3057,12 @@ class AgentOrchestrator:
                                                             "repository_id": item.id,
                                                             "name": item.name,
                                                             "description": item.description,
-                                                            "agent_ids": list(item.agent_ids or []),
+                                                            "scope": item.scope,
+                                                            "agent_ids": (
+                                                                sorted(enabled_workflow_ids)
+                                                                if item.scope == "workspace"
+                                                                else list(item.agent_ids or [])
+                                                            ),
                                                             "files": [
                                                                 {
                                                                     "path": file_item.path,
@@ -2926,7 +3076,7 @@ class AgentOrchestrator:
                                                         }
                                                         for item in repositories
                                                     ],
-                                                    "message": "Only repositories where the calling agent is a member are returned.",
+                                                    "message": "Workspace repositories are available to all enabled saved-workflow agents; group repositories are returned only to their selected members.",
                                                 }
 
                                             elif operation == "create":
@@ -3003,12 +3153,24 @@ class AgentOrchestrator:
                                             else:
                                                 repository_id = str(arguments.get("repository_id") or "").strip()
                                                 repository = await session.get(WorkspaceRepository, repository_id)
-                                                if (
-                                                    repository is None
-                                                    or repository.scope != "group"
-                                                    or agent.id not in (repository.agent_ids or [])
-                                                ):
-                                                    raise ValueError("The group repository does not exist or this agent is not a member.")
+                                                saved_workflow = await session.get(WorkflowDiagram, "workspace")
+                                                saved_workflow_ids = set(
+                                                    getattr(saved_workflow, "node_ids", None) or []
+                                                ) if saved_workflow else set()
+                                                if repository is None:
+                                                    raise ValueError("The shared repository does not exist or is not available to this agent.")
+                                                if repository.scope == "group":
+                                                    is_repository_member = agent.id in (repository.agent_ids or [])
+                                                elif repository.scope == "workspace":
+                                                    is_repository_member = (
+                                                        agent.id in saved_workflow_ids
+                                                        and agent.id in set(request.agent_ids or [])
+                                                        and agent.enabled
+                                                    )
+                                                else:
+                                                    is_repository_member = False
+                                                if not is_repository_member:
+                                                    raise ValueError("The shared repository does not exist or this agent is not a member of its workflow scope.")
 
                                                 if operation == "read_file":
                                                     path = str(arguments.get("path") or "").strip()
@@ -3169,12 +3331,17 @@ class AgentOrchestrator:
                                                     if not asset_id:
                                                         raise ValueError("Provide the ID of a generated media asset.")
                                                     asset = await session.get(WorkspaceAsset, asset_id)
+                                                    eligible_asset_agents = (
+                                                        set(repository.agent_ids or [])
+                                                        if repository.scope == "group"
+                                                        else set(saved_workflow_ids)
+                                                    )
                                                     if (
                                                         asset is None
-                                                        or asset.agent_id not in (repository.agent_ids or [])
+                                                        or asset.agent_id not in eligible_asset_agents
                                                         or not asset.data
                                                     ):
-                                                        raise ValueError("The asset must contain binary data and belong to a member agent.")
+                                                        raise ValueError("The asset must contain binary data and belong to an agent in this repository's permitted workflow.")
                                                     safe_name = re.sub(
                                                         r"[^A-Za-z0-9._-]+",
                                                         "-",
@@ -5362,8 +5529,8 @@ class AgentOrchestrator:
                                 )
                                 preserve_exact_direct_result = (
                                     direct_tool_result_as_final
-                                    and direct_workspace_tool_call is not None
-                                    and str(call.get("id") or "") == direct_workspace_tool_call["id"]
+                                    and direct_tool_call is not None
+                                    and str(call.get("id") or "") == direct_tool_call["id"]
                                 )
                                 if len(tool_result_content) > 6_000 and not preserve_exact_direct_result:
                                     tool_result_content = (
@@ -5371,8 +5538,8 @@ class AgentOrchestrator:
                                         + "\n...[tool result truncated for model context]"
                                     )
                                 if (
-                                    direct_workspace_tool_call is not None
-                                    and str(call.get("id") or "") == direct_workspace_tool_call["id"]
+                                    direct_tool_call is not None
+                                    and str(call.get("id") or "") == direct_tool_call["id"]
                                 ):
                                     direct_tool_result_content = tool_result_content
                                 tool_history.append({
@@ -5423,7 +5590,31 @@ class AgentOrchestrator:
                                 direct_tool_result_as_final
                                 and direct_tool_result_content is not None
                             ):
-                                output = direct_tool_result_content
+                                if (
+                                    direct_tool_call is not None
+                                    and direct_tool_call.get("name") == "github_repository_operation"
+                                ):
+                                    try:
+                                        direct_result = json.loads(direct_tool_result_content)
+                                    except (TypeError, ValueError, json.JSONDecodeError):
+                                        direct_result = {}
+                                    if direct_result.get("status") == "committed":
+                                        output = (
+                                            f"Created the requested test commit in "
+                                            f"{direct_result.get('repository', 'the GitHub repository')} "
+                                            f"for {direct_result.get('path', 'the selected file')} "
+                                            f"on review branch {direct_result.get('branch', 'ai-ecosystem/*')}. "
+                                            f"Commit: {direct_result.get('commit_url', '')}. "
+                                            "The repository's default branch was not changed."
+                                        )
+                                    else:
+                                        output = str(
+                                            direct_result.get("message")
+                                            or direct_result.get("error")
+                                            or direct_tool_result_content
+                                        )
+                                else:
+                                    output = direct_tool_result_content
                                 break
                             if tool_call_count >= 12:
                                 output = (

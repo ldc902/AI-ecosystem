@@ -2,7 +2,9 @@ from contextlib import asynccontextmanager
 import asyncio
 from datetime import datetime, timezone
 from io import BytesIO
+import base64
 import hmac
+import json
 import logging
 import mimetypes
 import re
@@ -62,12 +64,15 @@ from app.schemas import (
     WorkspaceRepositoryCreate,
     WorkspaceRepositoryFileOut,
     WorkspaceRepositoryFilesUpload,
+    WorkspaceRepositoryImport,
     WorkspaceRepositorySummaryOut,
 )
 from app.security import constant_time_equal, decrypt_secret, encrypt_secret
 from app.tooling import execute_openapi_operation, fetch_openapi_document, validate_openapi_spec
 from app.products import (
+    BINARY_PRODUCT_FILE_PREFIX,
     MAX_PRODUCT_FILES,
+    MAX_PRODUCT_FILE_BYTES,
     MAX_PRODUCT_TOTAL_BYTES,
     build_product_archive,
     decode_binary_product_file,
@@ -1820,6 +1825,321 @@ async def _shared_repository_files(
     )).all())
 
 
+WORKSPACE_SHARED_REPOSITORY_ID = "workspace-shared-repo"
+
+
+async def _get_or_create_workspace_shared_repository(
+    session: AsyncSession,
+) -> WorkspaceRepository:
+    repository = await session.get(WorkspaceRepository, WORKSPACE_SHARED_REPOSITORY_ID)
+    if repository is not None:
+        if repository.scope != "workspace":
+            raise HTTPException(status_code=409, detail="The workspace shared repository ID is already in use.")
+        return repository
+
+    repository = WorkspaceRepository(
+        id=WORKSPACE_SHARED_REPOSITORY_ID,
+        name="Workspace shared repository",
+        description="Shared data repository available to every enabled agent in the saved workflow and the workspace user.",
+        scope="workspace",
+        agent_ids=[],
+    )
+    session.add(repository)
+    await session.flush()
+    return repository
+
+
+async def _upsert_workspace_repository_file(
+    session: AsyncSession,
+    repository: WorkspaceRepository,
+    path: str,
+    content: str,
+    *,
+    source_type: str,
+    source_url: str | None,
+    uploader_name: str,
+    agent_id: str | None = None,
+    agent_name: str | None = None,
+) -> WorkspaceRepositoryFile:
+    safe_files = validate_product_files({path: content})
+    safe_path, safe_content = next(iter(safe_files.items()))
+    data = (
+        decode_binary_product_file(safe_content, path=safe_path)
+        if is_binary_product_file(safe_content)
+        else safe_content.encode("utf-8")
+    )
+    rows = await _shared_repository_files(session, repository.id)
+    by_path = {item.path: item for item in rows}
+    existing = by_path.get(safe_path)
+    file_count = len(rows) + (0 if existing else 1)
+    total_bytes = sum(
+        int(item.size_bytes or 0)
+        for item in rows if item.path != safe_path
+    ) + len(data)
+    if file_count > MAX_PRODUCT_FILES:
+        raise HTTPException(status_code=422, detail=f"A shared workspace repository can contain at most {MAX_PRODUCT_FILES} files.")
+    if len(data) > MAX_PRODUCT_FILE_BYTES:
+        raise HTTPException(status_code=422, detail=f"File '{safe_path}' exceeds the {MAX_PRODUCT_FILE_BYTES}-byte limit.")
+    if total_bytes > MAX_PRODUCT_TOTAL_BYTES:
+        raise HTTPException(status_code=422, detail=f"A shared workspace repository cannot exceed {MAX_PRODUCT_TOTAL_BYTES} bytes.")
+
+    now = datetime.now(timezone.utc)
+    row = existing or WorkspaceRepositoryFile(
+        id=str(uuid4()),
+        repository_id=repository.id,
+        path=safe_path,
+        created_at=now,
+    )
+    if existing is None:
+        session.add(row)
+    row.mime_type = mimetypes.guess_type(safe_path)[0] or "application/octet-stream"
+    row.data = data
+    row.size_bytes = len(data)
+    row.source_type = source_type
+    row.source_url = source_url
+    row.uploader_name = str(uploader_name or "Workspace user")[:180]
+    row.agent_id = agent_id
+    row.agent_name = agent_name
+    row.updated_at = now
+    repository.updated_at = now
+    return row
+
+
+@app.get(
+    "/api/v1/workspace-repository",
+    response_model=WorkspaceRepositorySummaryOut,
+)
+async def get_workspace_shared_repository(
+    session: AsyncSession = Depends(get_session),
+):
+    repository = await _get_or_create_workspace_shared_repository(session)
+    await session.commit()
+    await session.refresh(repository)
+    return workspace_repository_output(
+        repository,
+        await _shared_repository_files(session, repository.id),
+    )
+
+
+@app.post(
+    "/api/v1/workspace-repository/files",
+    response_model=WorkspaceRepositorySummaryOut,
+)
+async def upload_workspace_shared_repository_files(
+    payload: WorkspaceRepositoryFilesUpload,
+    session: AsyncSession = Depends(get_session),
+):
+    try:
+        safe_files = validate_product_files(payload.files)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    repository = await _get_or_create_workspace_shared_repository(session)
+    existing = await _shared_repository_files(session, repository.id)
+    existing_by_path = {item.path: item for item in existing}
+    new_paths = set(safe_files).difference(existing_by_path)
+    if len(existing_by_path) + len(new_paths) > MAX_PRODUCT_FILES:
+        raise HTTPException(status_code=422, detail=f"A shared workspace repository can contain at most {MAX_PRODUCT_FILES} files.")
+    resulting_total = sum(
+        int(item.size_bytes or 0)
+        for item in existing
+        if item.path not in safe_files
+    ) + sum(product_file_size(value, path=path) for path, value in safe_files.items())
+    if resulting_total > MAX_PRODUCT_TOTAL_BYTES:
+        raise HTTPException(status_code=422, detail=f"A shared workspace repository cannot exceed {MAX_PRODUCT_TOTAL_BYTES} bytes.")
+
+    now = datetime.now(timezone.utc)
+    for path, value in safe_files.items():
+        data = (
+            decode_binary_product_file(value, path=path)
+            if is_binary_product_file(value)
+            else value.encode("utf-8")
+        )
+        row = existing_by_path.get(path)
+        if row is None:
+            row = WorkspaceRepositoryFile(
+                id=str(uuid4()),
+                repository_id=repository.id,
+                path=path,
+                created_at=now,
+            )
+            session.add(row)
+        row.mime_type = mimetypes.guess_type(path)[0] or "application/octet-stream"
+        row.data = data
+        row.size_bytes = len(data)
+        row.source_type = "upload"
+        row.source_url = None
+        row.uploader_name = "Workspace user"
+        row.agent_id = None
+        row.agent_name = None
+        row.updated_at = now
+    repository.updated_at = now
+    try:
+        await session.commit()
+    except IntegrityError as exc:
+        await session.rollback()
+        raise HTTPException(status_code=409, detail="A shared workspace repository file could not be saved.") from exc
+    await session.refresh(repository)
+    return workspace_repository_output(
+        repository,
+        await _shared_repository_files(session, repository.id),
+    )
+
+
+@app.get("/api/v1/workspace-repository/files/{file_path:path}")
+async def download_workspace_shared_repository_file(
+    file_path: str,
+    session: AsyncSession = Depends(get_session),
+):
+    repository = await _get_or_create_workspace_shared_repository(session)
+    file_row = await session.scalar(
+        select(WorkspaceRepositoryFile).where(
+            WorkspaceRepositoryFile.repository_id == repository.id,
+            WorkspaceRepositoryFile.path == file_path,
+        )
+    )
+    if file_row is None:
+        raise HTTPException(status_code=404, detail="Shared workspace repository file not found.")
+    filename = re.sub(r"[^A-Za-z0-9._-]+", "-", file_path.rsplit("/", 1)[-1]).strip("-._") or "repository-file"
+    return StreamingResponse(
+        BytesIO(file_row.data),
+        media_type=file_row.mime_type or "application/octet-stream",
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename[:150]}"',
+            "X-Content-Type-Options": "nosniff",
+            "Cache-Control": "private, no-store",
+        },
+    )
+
+
+@app.post(
+    "/api/v1/workspace-repository/share-assets/{asset_id}",
+    response_model=WorkspaceRepositorySummaryOut,
+)
+async def share_workspace_asset_to_shared_repository(
+    asset_id: str,
+    session: AsyncSession = Depends(get_session),
+):
+    asset = await session.get(WorkspaceAsset, asset_id)
+    if asset is None or not asset.data:
+        raise HTTPException(status_code=404, detail="A stored generated asset with binary data was not found.")
+    safe_name = re.sub(r"[^A-Za-z0-9._-]+", "-", asset.name or "generated-asset").strip("-._")[:120] or "generated-asset"
+    path = f"generated-media/{asset.id}/{safe_name}"
+    encoded = BINARY_PRODUCT_FILE_PREFIX + base64.b64encode(asset.data).decode("ascii")
+    repository = await _get_or_create_workspace_shared_repository(session)
+    try:
+        await _upsert_workspace_repository_file(
+            session,
+            repository,
+            path,
+            encoded,
+            source_type="agent-generated",
+            source_url=asset.source_url,
+            uploader_name=asset.agent_name or "Agent",
+            agent_id=asset.agent_id,
+            agent_name=asset.agent_name,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    try:
+        await session.commit()
+    except IntegrityError as exc:
+        await session.rollback()
+        raise HTTPException(status_code=409, detail="The generated asset could not be shared to the repository.") from exc
+    await session.refresh(repository)
+    return workspace_repository_output(
+        repository,
+        await _shared_repository_files(session, repository.id),
+    )
+
+
+@app.post(
+    "/api/v1/workspace-repository/import",
+    response_model=WorkspaceRepositorySummaryOut,
+)
+async def import_workspace_repository_file_from_integration(
+    payload: WorkspaceRepositoryImport,
+    session: AsyncSession = Depends(get_session),
+):
+    integration = await session.get(IntegrationConnection, payload.integration_id)
+    if integration is None or not integration.enabled:
+        raise HTTPException(status_code=404, detail="The selected external service integration is unavailable.")
+    if integration.connector_type != "openapi" or not integration.openapi_spec:
+        raise HTTPException(status_code=422, detail="Repository imports currently require a connected OpenAPI integration.")
+    try:
+        operations = validate_openapi_spec(integration.openapi_spec)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail="The selected integration has an invalid API specification: " + str(exc)) from exc
+    operation = next(
+        (item for item in operations if item["operation_id"] == payload.operation_id),
+        None,
+    )
+    if operation is None:
+        raise HTTPException(status_code=404, detail="The selected read operation was not found on this integration.")
+    if operation["method"] != "GET":
+        raise HTTPException(status_code=403, detail="Only GET operations can import file content into the shared repository.")
+    try:
+        credential = decrypt_secret(integration.credential_encrypted)
+        result = await execute_openapi_operation(
+            integration,
+            operation,
+            payload.arguments,
+            credential,
+            capture_binary=True,
+            max_file_bytes=MAX_PRODUCT_FILE_BYTES,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail="The external service request failed: " + str(exc)[:500]) from exc
+
+    status_code = int(result.get("status_code") or 0)
+    if not 200 <= status_code < 300:
+        raise HTTPException(status_code=502, detail=f"The external service returned HTTP {status_code}.")
+    if result.get("truncated"):
+        raise HTTPException(status_code=422, detail=f"The external response exceeds the {MAX_PRODUCT_FILE_BYTES}-byte per-file limit.")
+    file_content = result.get("file_content")
+    if isinstance(file_content, dict) and isinstance(file_content.get("data"), str):
+        try:
+            raw_bytes = base64.b64decode(file_content["data"], validate=True)
+        except (ValueError, base64.binascii.Error) as exc:
+            raise HTTPException(status_code=502, detail="The external service returned invalid binary content.") from exc
+        encoded_content = BINARY_PRODUCT_FILE_PREFIX + base64.b64encode(raw_bytes).decode("ascii")
+    else:
+        body = result.get("body")
+        if isinstance(body, (dict, list)):
+            encoded_content = json.dumps(body, ensure_ascii=False, indent=2)
+        elif isinstance(body, str):
+            encoded_content = body
+        else:
+            encoded_content = json.dumps(body, ensure_ascii=False, indent=2)
+    try:
+        safe_files = validate_product_files({payload.path: encoded_content})
+        path = next(iter(safe_files))
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    source_url = integration.base_url.rstrip("/") + "/" + str(operation["path"]).lstrip("/")
+    repository = await _get_or_create_workspace_shared_repository(session)
+    await _upsert_workspace_repository_file(
+        session,
+        repository,
+        path,
+        encoded_content,
+        source_type="external-service",
+        source_url=source_url[:2000],
+        uploader_name=f"Imported by workspace user from {integration.name}",
+    )
+    try:
+        await session.commit()
+    except IntegrityError as exc:
+        await session.rollback()
+        raise HTTPException(status_code=409, detail="The external file could not be saved to the shared repository.") from exc
+    await session.refresh(repository)
+    return workspace_repository_output(
+        repository,
+        await _shared_repository_files(session, repository.id),
+    )
+
+
 @app.get(
     "/api/v1/shared-repositories",
     response_model=list[WorkspaceRepositorySummaryOut],
@@ -2052,6 +2372,20 @@ def integration_output(
         enabled=integration.enabled,
         has_credential=bool(integration.credential_encrypted),
         operation_ids=operation_ids,
+        read_operations=(
+            [
+                {
+                    "operation_id": item["operation_id"],
+                    "method": item["method"],
+                    "path": item["path"],
+                    "summary": item["summary"],
+                }
+                for item in validate_openapi_spec(integration.openapi_spec)
+                if item["method"] == "GET"
+            ]
+            if integration.connector_type == "openapi" and integration.openapi_spec
+            else []
+        ),
         accesses=access_views,
         created_at=integration.created_at,
         last_connected_at=integration.last_connected_at,

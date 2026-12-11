@@ -554,6 +554,7 @@ class IntegrationOut(BaseModel):
     enabled: bool
     has_credential: bool
     operation_ids: list[str]
+    read_operations: list[dict[str, str]] = Field(default_factory=list)
     accesses: list[dict[str, Any]] = Field(default_factory=list)
     created_at: datetime
     last_connected_at: datetime | None = None
@@ -767,6 +768,21 @@ class WorkspaceRepositoryCreate(BaseModel):
 
 class WorkspaceRepositoryFilesUpload(BaseModel):
     files: dict[str, str] = Field(min_length=1)
+
+
+class WorkspaceRepositoryImport(BaseModel):
+    integration_id: str = Field(min_length=1, max_length=36)
+    operation_id: str = Field(min_length=1, max_length=150)
+    path: str = Field(min_length=1, max_length=240)
+    arguments: dict[str, Any] = Field(default_factory=dict)
+
+    @field_validator("integration_id", "operation_id", "path")
+    @classmethod
+    def trim_import_fields(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("Integration, operation and destination path are required.")
+        return cleaned
 
 
 class WorkspaceAssetSummaryOut(BaseModel):

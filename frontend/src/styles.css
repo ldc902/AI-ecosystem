@@ -2734,3 +2734,311 @@ input::placeholder, textarea::placeholder { color: #586881; }
 @media (max-width: 760px) {
   .repository-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
+
+
+/* Repositories navigation groups private agent stores and the workflow-wide store. */
+.nav-repositories { display: grid; gap: 2px; }
+.nav-repositories-trigger { cursor: pointer; }
+.nav-repositories-chevron { flex: 0 0 auto; transition: transform .18s ease; }
+.nav-repositories-chevron.expanded { transform: rotate(90deg); }
+.nav-submenu {
+  display: grid;
+  gap: 3px;
+  margin: 1px 0 7px 21px;
+  padding: 4px 0 4px 11px;
+  border-left: 1px solid rgba(123, 148, 193, .22);
+}
+.nav-subitem {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 8px 10px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  color: #8292ad;
+  background: transparent;
+  text-align: left;
+  font-size: 11px;
+  transition: .18s ease;
+}
+.nav-subitem:hover { color: #e5ebfa; background: rgba(118,145,204,.08); }
+.nav-subitem > span:nth-child(2) { flex: 1; }
+.nav-subitem small { color: #7787a3; font: 9px "DM Mono", monospace; }
+.nav-subitem-active {
+  color: #eaf0ff;
+  border-color: rgba(108,140,255,.16);
+  background: rgba(85,116,218,.13);
+}
+.nav-subitem-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: #657998;
+}
+.nav-subitem-active .nav-subitem-dot { background: #90a8ff; box-shadow: 0 0 0 3px rgba(144,168,255,.1); }
+
+/* Workspace-wide user and agent shared repository. */
+.workspace-shared-repository-panel {
+  padding: 19px;
+  margin-bottom: 26px;
+}
+.workspace-shared-repository-panel > .panel-heading { margin-bottom: 17px; }
+.workspace-repository-actions {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 13px;
+  align-items: stretch;
+}
+.workspace-repository-upload,
+.workspace-repository-import {
+  display: grid;
+  align-content: start;
+  gap: 11px;
+  min-width: 0;
+  padding: 15px;
+  border: 1px solid rgba(138,160,199,.16);
+  border-radius: 11px;
+  background: rgba(7,14,25,.28);
+}
+.workspace-repository-upload > div:first-child,
+.workspace-repository-import-heading > div {
+  display: grid;
+  gap: 4px;
+}
+.workspace-repository-upload strong,
+.workspace-repository-import-heading strong {
+  color: #e4ecfa;
+  font-size: 12px;
+}
+.workspace-repository-upload span,
+.workspace-repository-import-heading span {
+  color: #8da0bd;
+  font-size: 10px;
+  line-height: 1.5;
+}
+.workspace-repository-upload > small,
+.workspace-repository-import small {
+  color: #8296b3;
+  font-size: 9px;
+  line-height: 1.5;
+}
+.workspace-repository-upload .repository-upload-file-picker { justify-self: start; }
+.workspace-repository-import-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.workspace-repository-import-heading > svg { color: #92a8db; flex: 0 0 auto; }
+.workspace-repository-import .repository-upload-field {
+  display: grid;
+  gap: 6px;
+}
+.workspace-repository-import textarea {
+  width: 100%;
+  min-height: 74px;
+  resize: vertical;
+  padding: 9px 10px;
+  color: #dce6f6;
+  border: 1px solid rgba(138,160,199,.2);
+  border-radius: 7px;
+  background: rgba(4,10,19,.55);
+  font: 10px/1.55 "DM Mono", monospace;
+}
+.workspace-repository-import textarea:focus {
+  outline: 1px solid rgba(125,151,246,.55);
+  border-color: rgba(125,151,246,.55);
+}
+.workspace-repository-no-integrations {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 12px;
+  border: 1px dashed rgba(138,160,199,.24);
+  border-radius: 8px;
+  color: #93a7c4;
+  background: rgba(5,12,22,.22);
+}
+.workspace-repository-no-integrations > svg { flex: 0 0 auto; margin-top: 2px; }
+.workspace-repository-no-integrations strong {
+  color: #dce6f6;
+  font-size: 11px;
+}
+.workspace-repository-no-integrations p {
+  margin: 4px 0 0;
+  color: #8296b3;
+  font-size: 10px;
+  line-height: 1.6;
+}
+.workspace-repository-files-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 23px 0 10px;
+  padding-top: 16px;
+  border-top: 1px solid rgba(138,160,199,.14);
+}
+.workspace-repository-files-heading > div {
+  display: grid;
+  gap: 4px;
+}
+.workspace-repository-files-heading strong {
+  color: #e4ecfa;
+  font-size: 12px;
+}
+.workspace-repository-files-heading span {
+  color: #8296b3;
+  font-size: 9px;
+}
+.workspace-repository-file-list { display: grid; gap: 7px; }
+.workspace-repository-file {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  min-width: 0;
+  padding: 10px 11px;
+  border: 1px solid rgba(138,160,199,.13);
+  border-radius: 8px;
+  background: rgba(6,13,24,.3);
+}
+.workspace-repository-file-icon {
+  display: grid;
+  place-items: center;
+  flex: 0 0 auto;
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  color: #a8c2f4;
+  background: rgba(49,79,132,.17);
+}
+.workspace-repository-file-copy {
+  display: grid;
+  gap: 4px;
+  flex: 1;
+  min-width: 0;
+}
+.workspace-repository-file-copy strong {
+  color: #dce6f6;
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+.workspace-repository-file-copy small {
+  color: #8195b2;
+  font-size: 9px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.inline-success {
+  margin-top: 10px;
+  color: #85d9bb;
+  font-size: 10px;
+  line-height: 1.5;
+}
+.workspace-generated-assets-section { margin-top: 27px; }
+.workspace-generated-assets-heading {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 15px;
+  margin-bottom: 13px;
+}
+.workspace-generated-assets-heading h2 {
+  margin: 7px 0 5px;
+  color: #edf2fc;
+  font: 600 19px "Space Grotesk", sans-serif;
+}
+.workspace-generated-assets-heading p {
+  max-width: 740px;
+  margin: 0;
+  color: #879bb9;
+  font-size: 11px;
+  line-height: 1.55;
+}
+.workspace-generated-assets-heading > span {
+  flex: 0 0 auto;
+  color: #8195b2;
+  font-size: 9px;
+}
+
+@media (max-width: 900px) {
+  .workspace-repository-actions { grid-template-columns: 1fr; }
+}
+@media (max-width: 640px) {
+  .workspace-shared-repository-panel { padding: 13px; }
+  .workspace-repository-file { align-items: flex-start; flex-wrap: wrap; }
+  .workspace-repository-file-copy { flex-basis: calc(100% - 46px); }
+  .workspace-repository-file > button { margin-left: 43px; }
+  .workspace-generated-assets-heading { align-items: flex-start; flex-direction: column; }
+}
+
+
+/* Manual OpenAPI service registration form. */
+.integration-create-panel {
+  display: grid;
+  gap: 14px;
+  padding: 19px;
+  margin-bottom: 25px;
+}
+.integration-create-panel > .panel-heading { margin-bottom: 0; }
+.integration-create-panel > .panel-description {
+  margin: -5px 0 0;
+  color: #899bb8;
+  font-size: 11px;
+  line-height: 1.6;
+}
+.integration-create-spec {
+  display: grid;
+  gap: 10px;
+  padding: 13px;
+  border: 1px solid rgba(138,160,199,.15);
+  border-radius: 9px;
+  background: rgba(7,14,25,.24);
+}
+.integration-create-spec > div {
+  display: grid;
+  gap: 6px;
+}
+.integration-create-spec > div > small {
+  color: #8296b3;
+  font-size: 9px;
+  line-height: 1.5;
+}
+.integration-create-json {
+  display: grid;
+  gap: 8px;
+}
+.integration-create-json summary {
+  width: fit-content;
+  color: #9cb2dc;
+  cursor: pointer;
+  font-size: 10px;
+}
+.integration-create-json textarea {
+  width: 100%;
+  min-height: 120px;
+  padding: 10px;
+  resize: vertical;
+  color: #dce6f6;
+  border: 1px solid rgba(138,160,199,.2);
+  border-radius: 7px;
+  background: rgba(4,10,19,.55);
+  font: 10px/1.55 "DM Mono", monospace;
+}
+.integration-create-json textarea:focus {
+  outline: 1px solid rgba(125,151,246,.55);
+  border-color: rgba(125,151,246,.55);
+}
+.integration-create-panel input:disabled {
+  opacity: .45;
+  cursor: not-allowed;
+}
+.integration-auth-grid { align-items: end; }
+.integration-private-network-toggle {
+  width: fit-content;
+  max-width: 100%;
+}
+@media (max-width: 640px) {
+  .integration-create-panel { padding: 13px; }
+}

@@ -273,7 +273,7 @@ def test_openapi_binary_image_response_is_returned_as_media_content(monkeypatch)
         def stream(self, method, url, params=None, json=None, headers=None):
             assert method == "GET"
             assert url == "https://api.example.com/v1/image"
-            assert headers["Accept"] == "application/json, image/*, video/*, audio/*"
+            assert headers["Accept"] == "application/json, text/*, image/*, video/*, audio/*, application/pdf, application/octet-stream"
             assert headers["Authorization"] == "Bearer service-secret"
             return FakeResponse()
 
