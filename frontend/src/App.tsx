@@ -4413,7 +4413,7 @@ function ProductsPage ({
                 value={sharedRepositoryName}
                 onChange={event => setSharedRepositoryName(event.target.value)}
                 placeholder='e.g. Research and strategy'
-                maxLength={180}
+                maxLength={160}
                 required
                 disabled={creatingSharedRepository}
               />
