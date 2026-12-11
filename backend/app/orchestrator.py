@@ -844,7 +844,14 @@ class AgentOrchestrator:
         ) -> tuple[AgentExecution, str | None, str | None]:
             started = time.perf_counter()
             actual_prompt = _agent_task_prompt(agent, prompt)
-            context = list(context or [])
+            context = [
+                (name, value) for name, value in (context or [])
+                if name != "Run-wide resource budget"
+            ]
+            context.insert(
+                0,
+                ("Run-wide resource budget", json.dumps(budget.summary(), sort_keys=True)),
+            )
             parent_ids = incoming.get(agent.id, [])
             if len(parent_ids) > 1:
                 context.insert(
@@ -2738,9 +2745,13 @@ class AgentOrchestrator:
                                 tool_name = str(call.get("name") or "")
                                 tool_result: dict[str, Any]
                                 tool_fingerprint = None
-                                if tool_call_count > 12 or budget.tool_calls >= budget.max_tool_calls:
+                                if tool_call_count > 12:
                                     tool_result = {
                                         "error": "The agent reached its limit of 12 external tool calls for this run step."
+                                    }
+                                elif budget.tool_calls >= budget.max_tool_calls:
+                                    tool_result = {
+                                        "error": "The workflow reached its run-wide external-tool allowance."
                                     }
                                 else:
                                     budget.consume_tool_call()
