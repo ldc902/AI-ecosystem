@@ -400,13 +400,13 @@ def _explicit_github_test_file_commit_call(
     authentication and write-authorization checks still run in the normal dispatcher.
     """
     task = " ".join(str(query or "").split())
-    if not task or not re.search(r"\\btest\\s+commit\\b", task, re.IGNORECASE):
+    if not task or not re.search(r"\btest\s+commit\b", task, re.IGNORECASE):
         return None
     if not github_write_matches_task(task, "commit_file"):
         return None
 
     repository_matches = re.findall(
-        r"https?://(?:www\\.)?github\\.com/([^/\\s?#\"'<>]+)/([^/\\s?#\"'<>]+)",
+        r"https?://(?:www\.)?github\.com/([^/\s?#\"'<>]+)/([^/\s?#\"'<>]+)",
         task,
         re.IGNORECASE,
     )
@@ -414,7 +414,7 @@ def _explicit_github_test_file_commit_call(
     for owner, repository_name in repository_matches:
         safe_owner = owner.strip(".,;:!?)")
         safe_repository = repository_name.strip(".,;:!?)")
-        safe_repository = re.sub(r"\\.git$", "", safe_repository, flags=re.IGNORECASE)
+        safe_repository = re.sub(r"\.git$", "", safe_repository, flags=re.IGNORECASE)
         if (
             re.fullmatch(r"[A-Za-z0-9_.-]{1,100}", safe_owner)
             and re.fullmatch(r"[A-Za-z0-9_.-]{1,100}", safe_repository)
@@ -425,7 +425,7 @@ def _explicit_github_test_file_commit_call(
 
     file_matches = re.findall(
         r"(?<![A-Za-z0-9_./-])((?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+"
-        r"\\.(?:md|markdown|rst|txt|json|ya?ml|toml|ini|cfg|csv|ts|tsx|js|jsx|py|go|rs|java|sh|html|css|xml))\\b",
+        r"\.(?:md|markdown|rst|txt|json|ya?ml|toml|ini|cfg|csv|ts|tsx|js|jsx|py|go|rs|java|sh|html|css|xml))\b",
         task,
         re.IGNORECASE,
     )
