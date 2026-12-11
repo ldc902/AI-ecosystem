@@ -22,9 +22,9 @@
      + One agent operating independently 
      + Agents linked together automatically (by agents) or manually (by humans)
 
-- Each agent owns a private storage repository, which only that agent itself is permitted to access. The data in the repository can be created by agents or uploaded by users
+- Each agent owns a private storage repository, which only that agent itself is permitted to access and use. The data in the repository can be created by agents or uploaded by users
 
-- Shared repository for all agents: allows users and agents within the workflow to share and use data from the repository. The data in the repository can be created by agents or uploaded by users
+- Shared storage repository for all agents: allows all agents in the workflow to share and use data from the repository. The data in the repository can be created by agents or uploaded by users
 
 - Shared repository for a group of agents within a workflow: allows a group of agents within the workflow to share and use data from the repository. The repository can be created automatically (by an agent) or manually (by a user). The data in each repository can be created by agents or uploaded by users
 
