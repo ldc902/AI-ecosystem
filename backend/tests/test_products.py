@@ -7,8 +7,12 @@ from fastapi import HTTPException
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app import main
-from app.models import Base, WorkspaceProduct
-from app.schemas import WorkspaceProductBulkFileDelete, WorkspaceProductFileRename
+from app.models import Agent, Base, WorkspaceProduct
+from app.schemas import (
+    WorkspaceProductBulkFileDelete,
+    WorkspaceProductCreate,
+    WorkspaceProductFileRename,
+)
 
 from app.products import (
     MAX_PRODUCT_FILE_BYTES,
@@ -145,6 +149,71 @@ def test_product_archive_rejects_path_traversal_before_packaging():
     with pytest.raises(ValueError, match="\\.\\."):
         build_product_archive("Demo", {"../secret.txt": "secret"})
 
+
+
+def test_workspace_product_create_api_uploads_bundle_to_selected_agent_repository():
+    async def scenario():
+        engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+        sessions = async_sessionmaker(engine, expire_on_commit=False)
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        async with sessions() as session:
+            agent = Agent(
+                id="agent-upload-target",
+                name="Research Analyst",
+                model="gpt-4o-mini",
+                system_prompt="You are a research analyst.",
+            )
+            session.add(agent)
+            await session.commit()
+
+            created = await main.create_workspace_product(
+                WorkspaceProductCreate(
+                    name="Uploaded research data",
+                    description="Reference files provided by the user.",
+                    agent_id=agent.id,
+                    files={
+                        "sources.csv": "title,url\\nExample,https://example.com\\n",
+                        "notes.md": "# Research notes\\nUser-provided reference material.",
+                    },
+                ),
+                session=session,
+            )
+
+            assert created.created_by_agent_id == agent.id
+            assert created.created_by_agent_name == agent.name
+            assert created.name == "Uploaded research data"
+            assert created.file_count == 2
+            stored = await session.get(WorkspaceProduct, created.id)
+            assert stored is not None
+            assert stored.files["sources.csv"].startswith("title,url")
+
+            with pytest.raises(HTTPException) as invalid_file:
+                await main.create_workspace_product(
+                    WorkspaceProductCreate(
+                        name="Unsafe upload",
+                        agent_id=agent.id,
+                        files={"../outside.txt": "must not be stored"},
+                    ),
+                    session=session,
+                )
+            assert invalid_file.value.status_code == 422
+
+            with pytest.raises(HTTPException) as missing_agent:
+                await main.create_workspace_product(
+                    WorkspaceProductCreate(
+                        name="Missing target",
+                        agent_id="does-not-exist",
+                        files={"notes.txt": "test"},
+                    ),
+                    session=session,
+                )
+            assert missing_agent.value.status_code == 404
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
 
 
 def test_workspace_product_api_lists_reads_and_downloads_saved_source():
