@@ -51,7 +51,10 @@ Index(
 
 class RunRecord(Base):
     __tablename__ = "runs"
-    __table_args__ = (Index("ix_runs_created_at", "created_at"),)
+    __table_args__ = (
+        Index("ix_runs_created_at", "created_at"),
+        Index("ix_runs_queue_claim", "status", "execution_next_attempt_at", "created_at"),
+    )
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
     prompt: Mapped[str] = mapped_column(Text)
     strategy: Mapped[str] = mapped_column(String(30))
