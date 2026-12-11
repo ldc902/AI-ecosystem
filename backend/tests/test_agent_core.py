@@ -73,7 +73,7 @@ def test_run_budget_reserves_model_output_and_tracks_usage():
 
 def test_run_budget_rejects_exhaustion_without_mutating_usage():
     budget = RunBudget(
-        max_model_calls=1,
+        max_model_calls=2,
         max_output_tokens=128,
         max_research_searches=1,
         max_tool_calls=1,
