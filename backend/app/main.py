@@ -52,6 +52,7 @@ from app.schemas import (
     WorkspaceAgentConfigurationUpdate,
     WorkspaceProductBulkFileDelete,
     WorkspaceProductBulkFileDeleteOut,
+    WorkspaceProductCreate,
     WorkspaceProductDetailOut,
     WorkspaceProductFileRename,
     WorkspaceProductGitAutomationUpdate,
@@ -60,7 +61,12 @@ from app.schemas import (
 )
 from app.security import constant_time_equal, decrypt_secret, encrypt_secret
 from app.tooling import execute_openapi_operation, fetch_openapi_document, validate_openapi_spec
-from app.products import build_product_archive, validate_product_files
+from app.products import (
+    build_product_archive,
+    validate_product_description,
+    validate_product_files,
+    validate_product_name,
+)
 
 
 DEFAULT_PROVIDERS = [
@@ -1371,6 +1377,45 @@ def workspace_product_output(
         payload["files"] = files
         return WorkspaceProductDetailOut(**payload)
     return WorkspaceProductSummaryOut(**payload)
+
+
+@app.post(
+    "/api/v1/products",
+    response_model=WorkspaceProductSummaryOut,
+    status_code=201,
+)
+async def create_workspace_product(
+    payload: WorkspaceProductCreate,
+    session: AsyncSession = Depends(get_session),
+):
+    """Create a user-uploaded source bundle inside the selected agent repository."""
+    agent = await session.get(Agent, payload.agent_id)
+    if agent is None:
+        raise HTTPException(status_code=404, detail="The selected agent repository was not found.")
+
+    try:
+        name = validate_product_name(payload.name)
+        description = validate_product_description(payload.description)
+        files = validate_product_files(payload.files)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    product = WorkspaceProduct(
+        name=name,
+        description=description,
+        files=files,
+        created_by_agent_id=agent.id,
+        created_by_agent_name=agent.name,
+        run_id=None,
+    )
+    session.add(product)
+    try:
+        await session.commit()
+    except IntegrityError as exc:
+        await session.rollback()
+        raise HTTPException(status_code=409, detail="The uploaded repository bundle could not be saved.") from exc
+    await session.refresh(product)
+    return workspace_product_output(product)
 
 
 @app.get("/api/v1/products", response_model=list[WorkspaceProductSummaryOut])

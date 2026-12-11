@@ -54,6 +54,7 @@ import {
   Film,
   FileAudio,
   Search,
+  Upload,
   Pencil
 } from 'lucide-react'
 import {
@@ -754,7 +755,7 @@ function App () {
     },
     {
       id: 'products' as const,
-      label: 'Repositories',
+      label: 'Private',
       icon: FolderGit2,
       count: products.length
     },
@@ -3468,13 +3469,75 @@ function resolveProductAssetPath (htmlPath: string, reference: string) {
   return parts.join('/')
 }
 
+const BINARY_PRODUCT_FILE_PREFIX = "__AI_ECOSYSTEM_BINARY_BASE64__:";
+
+function isBinaryProductFileContent(content: string): boolean {
+  return content.startsWith(BINARY_PRODUCT_FILE_PREFIX)
+}
+
+function decodeBinaryProductFileContent(content: string): Uint8Array {
+  if (!isBinaryProductFileContent(content)) {
+    throw new Error("This repository file is not a binary upload.")
+  }
+  const binary = atob(content.slice(BINARY_PRODUCT_FILE_PREFIX.length))
+  const bytes = new Uint8Array(binary.length)
+  for (let index = 0; index < binary.length; index += 1) {
+    bytes[index] = binary.charCodeAt(index)
+  }
+  return bytes
+}
+
+function repositoryFileMimeType(path: string): string {
+  const extension = path.split(".").pop()?.toLowerCase() ?? ""
+  const mimeTypes: Record<string, string> = {
+    pdf: "application/pdf",
+    doc: "application/msword",
+    docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    xls: "application/vnd.ms-excel",
+    xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    ppt: "application/vnd.ms-powerpoint",
+    pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+    zip: "application/zip",
+    gz: "application/gzip",
+    png: "image/png",
+    jpg: "image/jpeg",
+    jpeg: "image/jpeg",
+    gif: "image/gif",
+    webp: "image/webp",
+    svg: "image/svg+xml",
+    mp3: "audio/mpeg",
+    wav: "audio/wav",
+    mp4: "video/mp4",
+    webm: "video/webm"
+  }
+  return mimeTypes[extension] ?? "application/octet-stream"
+}
+
+function downloadWorkspaceProductFile(path: string, content: string) {
+  const blob = isBinaryProductFileContent(content)
+    ? (() => {
+        const bytes = decodeBinaryProductFileContent(content)
+        const buffer = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer
+        return new Blob([buffer], { type: repositoryFileMimeType(path) })
+      })()
+    : new Blob([content], { type: "text/plain;charset=utf-8" })
+  const url = URL.createObjectURL(blob)
+  const anchor = document.createElement("a")
+  anchor.href = url
+  anchor.download = path.split("/").pop() || "repository-file"
+  document.body.appendChild(anchor)
+  anchor.click()
+  anchor.remove()
+  window.setTimeout(() => URL.revokeObjectURL(url), 1500)
+}
+
 function buildSandboxedProductPreview (product: WorkspaceProductDetail) {
   const files = product.files
-  const htmlPath = files['index.html'] !== undefined
+  const htmlPath = files['index.html'] !== undefined && !isBinaryProductFileContent(files['index.html'])
     ? 'index.html'
-    : files['index.htm'] !== undefined
+    : files['index.htm'] !== undefined && !isBinaryProductFileContent(files['index.htm'])
       ? 'index.htm'
-      : Object.keys(files).find(path => /\.html?$/i.test(path)) ?? ''
+      : Object.keys(files).find(path => /\.html?$/i.test(path) && !isBinaryProductFileContent(files[path])) ?? ''
   if (!htmlPath) return ''
 
   let html = files[htmlPath] ?? ''
@@ -3483,7 +3546,7 @@ function buildSandboxedProductPreview (product: WorkspaceProductDetail) {
     (_match, before: string, _quote: string, reference: string, after: string) => {
       const assetPath = resolveProductAssetPath(htmlPath, reference)
       const source = assetPath ? files[assetPath] : undefined
-      if (source === undefined) return '<!-- external or missing script omitted from sandboxed preview -->'
+      if (source === undefined || isBinaryProductFileContent(source)) return '<!-- external, binary or missing script omitted from sandboxed preview -->'
       const safeSource = source.replace(/<\/script/gi, '<\\/script')
       return '<script' + before + after + '>' + safeSource + '</script>'
     }
@@ -3495,7 +3558,7 @@ function buildSandboxedProductPreview (product: WorkspaceProductDetail) {
       if (!/\brel\s*=\s*(["'])[^"']*stylesheet[^"']*\1/i.test(attrs)) return match
       const assetPath = resolveProductAssetPath(htmlPath, reference)
       const source = assetPath ? files[assetPath] : undefined
-      if (source === undefined) return '<!-- external or missing stylesheet omitted from sandboxed preview -->'
+      if (source === undefined || isBinaryProductFileContent(source)) return '<!-- external, binary or missing stylesheet omitted from sandboxed preview -->'
       return '<style>' + source.replace(/<\/style/gi, '<\\/style') + '</style>'
     }
   )
@@ -3660,6 +3723,48 @@ const RESOURCE_FILTERS: Array<{ id: WorkspaceResourceFilter; label: string }> = 
   { id: 'other', label: 'Other' }
 ]
 
+const REPOSITORY_UPLOAD_MAX_FILES = 100
+const REPOSITORY_UPLOAD_MAX_FILE_BYTES = 300_000
+const REPOSITORY_UPLOAD_MAX_TOTAL_BYTES = 3_000_000
+const REPOSITORY_TEXT_EXTENSIONS = new Set([
+  'txt', 'md', 'markdown', 'rst', 'log', 'csv', 'tsv',
+  'json', 'jsonl', 'ipynb', 'yaml', 'yml', 'xml',
+  'html', 'htm', 'css', 'js', 'jsx', 'mjs', 'cjs',
+  'ts', 'tsx', 'py', 'sql', 'toml', 'ini', 'cfg',
+  'sh', 'ps1', 'bat', 'svg'
+])
+
+function encodeBinaryFile(buffer: ArrayBuffer): string {
+  const bytes = new Uint8Array(buffer)
+  let binary = ""
+  const chunkSize = 0x8000
+  for (let offset = 0; offset < bytes.length; offset += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(offset, offset + chunkSize))
+  }
+  return BINARY_PRODUCT_FILE_PREFIX + btoa(binary)
+}
+
+function uploadedFileContent(file: File, buffer: ArrayBuffer): string {
+  const extension = file.name.includes(".")
+    ? file.name.split(".").pop()?.toLowerCase() ?? ""
+    : ""
+  const mimeType = file.type.toLowerCase()
+  const likelyText = REPOSITORY_TEXT_EXTENSIONS.has(extension) ||
+    mimeType.startsWith("text/") ||
+    ["application/json", "application/xml", "application/javascript", "application/x-yaml"].includes(mimeType)
+
+  if (likelyText) {
+    try {
+      return new TextDecoder("utf-8", { fatal: true }).decode(buffer)
+    } catch {
+      return encodeBinaryFile(buffer)
+    }
+  }
+
+  // Unknown extensions and non-text MIME types are kept byte-for-byte.
+  return encodeBinaryFile(buffer)
+}
+
 function classifyWorkspaceResource(path: string): WorkspaceResourceKind {
   const fileName = path.split('/').pop()?.toLowerCase() ?? ''
   const extension = fileName.includes('.') ? fileName.slice(fileName.lastIndexOf('.')) : ''
@@ -3730,6 +3835,17 @@ function ProductsPage ({
   const [selectedResourceKeys, setSelectedResourceKeys] = useState<Set<string>>(() => new Set())
   const selectAllResourcesRef = useRef<HTMLInputElement | null>(null)
   const [error, setError] = useState('')
+  const [uploadAgentId, setUploadAgentId] = useState(agents[0]?.id ?? '')
+  const [uploadProjectName, setUploadProjectName] = useState('')
+  const [uploadDescription, setUploadDescription] = useState('')
+  const [uploadFiles, setUploadFiles] = useState<File[]>([])
+  const [uploading, setUploading] = useState(false)
+  const uploadFileInputRef = useRef<HTMLInputElement | null>(null)
+
+  useEffect(() => {
+    if (agents.some(agent => agent.id === uploadAgentId)) return
+    setUploadAgentId(agents[0]?.id ?? '')
+  }, [agents, uploadAgentId])
 
   const toggleWarehouse = (warehouseId: string) => {
     setExpandedWarehouseIds(current => {
@@ -4026,6 +4142,73 @@ function ProductsPage ({
     }
   }
 
+  const uploadToAgentRepository = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    const targetAgent = agents.find(agent => agent.id === uploadAgentId)
+    if (!targetAgent) {
+      setError('Choose the agent repository that should receive these files.')
+      return
+    }
+    if (!uploadProjectName.trim()) {
+      setError('Enter a name for the uploaded data project.')
+      return
+    }
+    if (!uploadFiles.length) {
+      setError('Choose at least one file to upload.')
+      return
+    }
+    if (uploadFiles.length > REPOSITORY_UPLOAD_MAX_FILES) {
+      setError('A project can contain at most ' + REPOSITORY_UPLOAD_MAX_FILES + ' files.')
+      return
+    }
+
+    setUploading(true)
+    setError('')
+    setResourceNotice('')
+    try {
+      const contents: Record<string, string> = {}
+      let totalBytes = 0
+      for (const file of uploadFiles) {
+        if (file.size > REPOSITORY_UPLOAD_MAX_FILE_BYTES) {
+          throw new Error(file.name + ' exceeds the 300 KB per-file upload limit.')
+        }
+        totalBytes += file.size
+        if (totalBytes > REPOSITORY_UPLOAD_MAX_TOTAL_BYTES) {
+          throw new Error('The selected files exceed the 3 MB total upload limit.')
+        }
+        if (Object.prototype.hasOwnProperty.call(contents, file.name)) {
+          throw new Error('Two selected files have the same name: ' + file.name + '. Rename one before uploading.')
+        }
+        const buffer = await file.arrayBuffer()
+        contents[file.name] = uploadedFileContent(file, buffer)
+      }
+
+      const created = await api.createProduct({
+        name: uploadProjectName,
+        description: uploadDescription,
+        agent_id: targetAgent.id,
+        files: contents
+      })
+      await onRefresh()
+      setSelectedWarehouseId(targetAgent.id)
+      setResourceSearch('')
+      setResourceTypeFilter('all')
+      setExpandedWarehouseIds(current => new Set(current).add(targetAgent.id))
+      setUploadProjectName('')
+      setUploadDescription('')
+      setUploadFiles([])
+      if (uploadFileInputRef.current) uploadFileInputRef.current.value = ''
+      setResourceNotice(
+        'Uploaded ' + created.file_count + ' file' + (created.file_count === 1 ? '' : 's') +
+        ' to ' + targetAgent.name + '’s private repository as “' + created.name + '”.'
+      )
+    } catch (issue) {
+      setError(issue instanceof Error ? issue.message : 'Could not upload data to this agent repository.')
+    } finally {
+      setUploading(false)
+    }
+  }
+
   return (
     <>
       <PageTitle
@@ -4047,6 +4230,90 @@ function ProductsPage ({
         <Settings2 size={14} />
         Resource types are detected from file names and extensions. This is a browsing aid, not metadata written into your source files.
       </div>
+      <section className='panel repository-upload-panel' aria-labelledby='repository-upload-title'>
+        <div className='repository-explorer-heading'>
+          <div>
+            <div className='eyebrow'>ADD USER DATA</div>
+            <h2 id='repository-upload-title'>Upload to a private repository</h2>
+            <p>Choose any agent repository. Documents, spreadsheets, images, media, archives, and source files are saved as a new project under that agent’s private workspace.</p>
+          </div>
+          <div className='repository-upload-icon'><Upload size={18} /></div>
+        </div>
+        <form className='repository-upload-form' onSubmit={event => void uploadToAgentRepository(event)}>
+          <div className='repository-upload-fields'>
+            <label className='repository-agent-select'>
+              <span>Target agent repository</span>
+              <select
+                value={uploadAgentId}
+                onChange={event => setUploadAgentId(event.target.value)}
+                disabled={!agents.length || uploading}
+                required
+              >
+                {!agents.length && <option value=''>No agents available</option>}
+                {agents.map(agent => (
+                  <option value={agent.id} key={agent.id}>{agent.name || 'Unnamed agent'}</option>
+                ))}
+              </select>
+            </label>
+            <label className='repository-upload-field'>
+              <span>Project name</span>
+              <input
+                type='text'
+                value={uploadProjectName}
+                onChange={event => setUploadProjectName(event.target.value)}
+                placeholder='e.g. Market research data'
+                maxLength={160}
+                required
+                disabled={uploading}
+              />
+            </label>
+          </div>
+          <label className='repository-upload-field'>
+            <span>Description <small>(optional)</small></span>
+            <textarea
+              value={uploadDescription}
+              onChange={event => setUploadDescription(event.target.value)}
+              placeholder='Describe the data and how the selected agent should use it.'
+              maxLength={2000}
+              rows={2}
+              disabled={uploading}
+            />
+          </label>
+          <div className='repository-upload-file-row'>
+            <label className='repository-upload-file-picker'>
+              <Upload size={15} />
+              <span>{uploadFiles.length ? 'Change selected files' : 'Choose files to upload'}</span>
+              <input
+                ref={uploadFileInputRef}
+                type='file'
+                multiple
+                  onChange={event => setUploadFiles(Array.from(event.target.files ?? []))}
+                disabled={uploading}
+              />
+            </label>
+            <span className='repository-upload-limit'>Any file type · 100 files max · 300 KB each · 3 MB total · credential and private-key files blocked</span>
+          </div>
+          {uploadFiles.length > 0 && (
+            <div className='repository-upload-selected' aria-live='polite'>
+              <strong>{uploadFiles.length} selected</strong>
+              {uploadFiles.map((file, index) => (
+                <span key={file.name + ':' + index}>{file.name} · {(file.size / 1024).toFixed(1)} KB</span>
+              ))}
+            </div>
+          )}
+          <div className='repository-upload-submit-row'>
+            <span>Files are validated for safe paths and credential names before being saved.</span>
+            <button
+              type='submit'
+              className='button button-primary'
+              disabled={!agents.length || !uploadProjectName.trim() || !uploadFiles.length || uploading}
+            >
+              {uploading ? <LoaderCircle size={14} className='spin' /> : <Upload size={14} />}
+              {uploading ? 'Uploading…' : 'Upload to repository'}
+            </button>
+          </div>
+        </form>
+      </section>
       <section className='panel repository-explorer-controls' aria-label='Workspace resource explorer'>
         <div className='repository-explorer-heading'>
           <div>
@@ -4435,6 +4702,7 @@ function ProductsPage ({
           {Object.entries(selectedProduct.files).sort(([a], [b]) => a.localeCompare(b)).map(([path, content]) => {
             const kind = classifyWorkspaceResource(path)
             const timestamps = selectedProduct.file_metadata[path]
+            const isBinary = isBinaryProductFileContent(content)
             return (
               <details className='product-source-file' key={path} open={selectedFilePath === path}>
                 <summary>
@@ -4447,7 +4715,20 @@ function ProductsPage ({
                   </span>
                   <span className={'repository-kind-badge kind-' + kind}>{RESOURCE_KIND_LABELS[kind]}</span>
                 </summary>
-                <pre>{content.length > 20000 ? content.slice(0, 20000) + '\n...[preview truncated]' : content}</pre>
+                {isBinary ? (
+                  <div className='product-source-binary'>
+                    <span>Original binary file · {(decodeBinaryProductFileContent(content).byteLength / 1024).toFixed(1)} KB</span>
+                    <button
+                      type='button'
+                      className='button button-secondary button-small'
+                      onClick={() => downloadWorkspaceProductFile(path, content)}
+                    >
+                      <Download size={13} /> Download original file
+                    </button>
+                  </div>
+                ) : (
+                  <pre>{content.length > 20000 ? content.slice(0, 20000) + '\n...[preview truncated]' : content}</pre>
+                )}
               </details>
             )
           })}

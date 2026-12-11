@@ -337,6 +337,15 @@ export const api = {
     }
     return response.blob();
   },
+  createProduct: (body: {
+    name: string;
+    description: string;
+    agent_id: string;
+    files: Record<string, string>;
+  }) => request<WorkspaceProductSummary>("/products", {
+    method: "POST",
+    body: JSON.stringify(body)
+  }),
   products: () => request<WorkspaceProductSummary[]>("/products?limit=100"),
   product: (id: string) => request<WorkspaceProductDetail>("/products/" + encodeURIComponent(id)),
   renameProductFile: (id: string, body: { old_path: string; new_path: string }) =>
