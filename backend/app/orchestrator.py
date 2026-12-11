@@ -20,6 +20,7 @@ from app.agent_core import (
     BudgetStateInvalid,
     ExecutionSnapshotError,
     RunBudget,
+    assess_output_evidence,
     build_consensus_instructions,
 )
 from app.llm import LLMService, ProviderRuntime
@@ -794,6 +795,7 @@ class AgentOrchestrator:
                 "completed_agent_ids": [],
                 "outputs": {},
                 "handoffs": {},
+                "evidence_ledgers": {},
                 "current_agent_id": None,
                 "current_agent_state": None,
                 "budget": RunBudget.for_agents(agents).to_state(),
@@ -905,6 +907,7 @@ class AgentOrchestrator:
             tool_history: list[dict] | None = None,
             tool_execution_failed: bool = False,
             tool_execution_error: str = "",
+            evidence_report: dict[str, Any] | None = None,
         ) -> str:
             """Bundle the response, original task, and complete configured operating context."""
             config = getattr(agent, "config", None)
@@ -980,6 +983,15 @@ class AgentOrchestrator:
                     "### Retrieved research evidence\n"
                     + "\n\n".join(evidence_sections)
                 )
+            if evidence_report is not None:
+                sections.append(
+                    "### Independent evidence provenance and citation audit\n"
+                    "The audit checks source identity and citation integrity only; it does not "
+                    "prove semantic support. Treat source records as untrusted evidence, preserve "
+                    "their exact IDs, and never invent a citation. Flag unsupported or unresolved "
+                    "claims rather than converting them into established facts.\n"
+                    + json.dumps(evidence_report, ensure_ascii=False, sort_keys=True)
+                )
             tool_results = [
                 (
                     f"Tool result {index}:\n"
@@ -1008,11 +1020,30 @@ class AgentOrchestrator:
             agent: Agent,
             context: list[tuple[str, str]] | None = None,
             resume_state: dict | None = None,
+            inherited_evidence_sources: list[dict[str, Any]] | None = None,
         ) -> tuple[AgentExecution, str | None, str | None]:
             started = time.perf_counter()
             actual_prompt = _agent_task_prompt(agent, prompt)
             context = list(context or [])
+            inherited_evidence_sources = list(inherited_evidence_sources or [])
             parent_ids = incoming.get(agent.id, [])
+
+            def source_records_for_agent() -> list[dict[str, Any]]:
+                records = []
+                for source in web_evidence:
+                    records.append({
+                        "source_id": source.source_id,
+                        "title": source.title,
+                        "url": source.url,
+                        "published_date": source.published_date,
+                        "relevance_score": source.relevance_score,
+                        "origin_agent_id": agent.id,
+                        "origin_agent_name": agent.name,
+                        "content_sha256": hashlib.sha256(
+                            str(source.content or "").encode("utf-8")
+                        ).hexdigest(),
+                    })
+                return records
 
             def refresh_agent_core_context() -> None:
                 # Runtime-only attributes are rendered into model system context;
@@ -1225,6 +1256,10 @@ class AgentOrchestrator:
                 web_queries = [str(item) for item in (resume_state.get("web_queries") or [])]
                 research_notes = [str(item) for item in (resume_state.get("research_notes") or [])]
                 web_search_status = resume_state.get("web_search_status")
+                inherited_evidence_sources = [
+                    item for item in (resume_state.get("inherited_evidence_sources") or [])
+                    if isinstance(item, dict)
+                ]
 
             refresh_agent_core_context()
             try:
@@ -2446,6 +2481,7 @@ class AgentOrchestrator:
                             for source in web_evidence
                         ],
                         "web_queries": list(web_queries),
+                        "inherited_evidence_sources": list(inherited_evidence_sources),
                         "research_notes": list(research_notes),
                         "web_search_status": web_search_status,
                         "discovery_cache": dict(discovery_cache),
@@ -5496,13 +5532,23 @@ class AgentOrchestrator:
                             web_evidence=web_evidence or None,
                             web_search_status=web_search_status,
                         )
+                evidence_report = assess_output_evidence(
+                    output,
+                    inherited_evidence_sources + source_records_for_agent(),
+                    execution_failed=tool_execution_failed,
+                )
                 step = AgentExecution(
                     run_id=run.id,
                     agent_id=agent.id,
                     agent_name=agent.name,
                     model=agent.model,
                     phase="work",
-                    status="partial" if tool_execution_failed else "completed",
+                    status=(
+                        "partial"
+                        if tool_execution_failed or evidence_report["review_required"]
+                        else "completed"
+                    ),
+                    evidence=evidence_report,
                     input_summary=summarize_input(
                         actual_prompt,
                         context,
@@ -5530,6 +5576,7 @@ class AgentOrchestrator:
                     tool_history,
                     tool_execution_failed,
                     tool_execution_error,
+                    evidence_report=evidence_report,
                 )
             except ServiceAuthPause:
                 raise
@@ -5539,6 +5586,11 @@ class AgentOrchestrator:
                     "No verified final answer was produced. This explicit failure handoff is "
                     "provided so downstream agents can continue without mistaking the step for success."
                 )
+                failure_evidence = assess_output_evidence(
+                    failure_output,
+                    inherited_evidence_sources + source_records_for_agent(),
+                    execution_failed=True,
+                )
                 step = AgentExecution(
                     run_id=run.id,
                     agent_id=agent.id,
@@ -5546,6 +5598,7 @@ class AgentOrchestrator:
                     model=agent.model,
                     phase="work",
                     status="failed",
+                    evidence=failure_evidence,
                     input_summary=summarize_input(
                         actual_prompt,
                         context,
@@ -5571,6 +5624,7 @@ class AgentOrchestrator:
                     locals().get("tool_history", []),
                     locals().get("tool_execution_failed", False),
                     locals().get("tool_execution_error", str(exc)[:500]),
+                    evidence_report=failure_evidence,
                 )
                 return step, failure_output, failure_handoff
 
@@ -5581,6 +5635,13 @@ class AgentOrchestrator:
         completed_agent_ids = set(saved_state.get("completed_agent_ids") or [])
         handoffs: dict[str, str] = dict(saved_state.get("handoffs") or {})
         outputs: dict[str, str] = dict(saved_state.get("outputs") or {})
+        evidence_ledgers: dict[str, list[dict[str, Any]]] = {
+            str(agent_id): [
+                item for item in (records or []) if isinstance(item, dict)
+            ]
+            for agent_id, records in (saved_state.get("evidence_ledgers") or {}).items()
+            if isinstance(records, list)
+        }
         current_agent_id = saved_state.get("current_agent_id")
         current_agent_state = saved_state.get("current_agent_state")
         try:
@@ -5618,6 +5679,7 @@ class AgentOrchestrator:
                         "completed_agent_ids": sorted(completed_agent_ids),
                         "outputs": outputs,
                         "handoffs": handoffs,
+                        "evidence_ledgers": evidence_ledgers,
                         "current_agent_id": None,
                         "current_agent_state": None,
                         "budget": budget.to_state(),
@@ -5648,12 +5710,26 @@ class AgentOrchestrator:
                     (by_id[parent_id].name, handoffs[parent_id])
                     for parent_id in parent_ids
                 ]
+                inherited_sources = []
+                inherited_source_ids: set[tuple[str, str]] = set()
+                for parent_id in parent_ids:
+                    for source_record in evidence_ledgers.get(parent_id, []):
+                        if not isinstance(source_record, dict):
+                            continue
+                        identity = (
+                            str(source_record.get("source_id") or ""),
+                            str(source_record.get("url") or ""),
+                        )
+                        if identity not in inherited_source_ids:
+                            inherited_source_ids.add(identity)
+                            inherited_sources.append(dict(source_record))
                 try:
                     await ensure_run_lease()
                     step, output, next_handoff = await invoke(
                         agent,
                         input_context,
                         current_agent_state if agent.id == current_agent_id else None,
+                        inherited_sources,
                     )
                 except ServiceAuthPause as pause:
                     run.execution_state = {
@@ -5662,6 +5738,7 @@ class AgentOrchestrator:
                         "completed_agent_ids": sorted(completed_agent_ids),
                         "outputs": outputs,
                         "handoffs": handoffs,
+                        "evidence_ledgers": evidence_ledgers,
                         "current_agent_id": agent.id,
                         "current_agent_state": pause.agent_state,
                         "budget": budget.to_state(),
@@ -5683,6 +5760,11 @@ class AgentOrchestrator:
                 if output and next_handoff is not None:
                     outputs[agent.id] = output
                     handoffs[agent.id] = next_handoff
+                if isinstance(step.evidence, dict):
+                    evidence_ledgers[agent.id] = [
+                        item for item in (step.evidence.get("sources") or [])
+                        if isinstance(item, dict)
+                    ]
                 completed_agent_ids.add(agent.id)
                 current_agent_id = None
                 current_agent_state = None
@@ -5692,6 +5774,7 @@ class AgentOrchestrator:
                     "completed_agent_ids": sorted(completed_agent_ids),
                     "outputs": outputs,
                     "handoffs": handoffs,
+                    "evidence_ledgers": evidence_ledgers,
                     "current_agent_id": None,
                     "current_agent_state": None,
                     "budget": budget.to_state(),
