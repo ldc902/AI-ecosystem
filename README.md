@@ -231,3 +231,10 @@ Each agent handoff also carries a structured **evidence provenance ledger**. Sou
 **Privacy and usage:** when an agent's search is enabled, its planned query is sent to Tavily. Retrieved page excerpts are sent to that agent's configured model provider and then carried, with its answer, to downstream agents' configured model providers as part of the workflow context hand-off. Do not enable search for tasks containing secrets or data you are not permitted to share with these services. Tavily usage is subject to your account's limits and pricing.
 
 This first adapter searches publicly indexed web pages. It does not log in to private websites, bypass access controls, browse arbitrary authenticated sessions, or connect to local files and databases. Those can be added later as separate, permissioned connectors.
+
+
+### Deterministic run-completion policy gate
+
+Before a workflow is marked **completed**, an independent provider-neutral policy evaluator verifies that every submitted graph node has an execution record, every terminal graph branch produced output, every execution step has a valid persisted evidence-audit record, no step or evidence audit requires review, and every external action in the run's journal reached a confirmed `executed` state. Missing graph executions or terminal output denies completion; partial/failed steps, malformed or missing audits, pending approvals, blocked actions and ambiguous remote outcomes force **partial / human review**. The structured policy report is persisted on the run and returned by the run-history API.
+
+This is a conservative completion gate, not an evaluator of semantic correctness, model safety, product quality, legal compliance, or the appropriateness of requested actions. It does not automatically approve or dispatch actions and does not supersede the existing per-integration permission and human-approval checks. Those wider policy, quality-benchmark and semantic evaluation capabilities remain future work.
