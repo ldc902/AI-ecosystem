@@ -1356,13 +1356,12 @@ class AgentOrchestrator:
                         "function": {
                             "name": "workspace_group_repository_operation",
                             "description": (
-                                "Work with durable repositories shared by a selected subset of the current workflow agents. "
-                                "A group repository always includes at least two agents but fewer than all workflow agents. "
-                                "Use list to discover the group repositories available to you; membership is checked by the runtime. "
-                                "Use create to establish a new group repository, providing at least two other-or-self member IDs from the saved workflow. "
-                                "Use read_file to read text files, write_file to save agent-generated text, share_product_file to copy a file from your own private workspace product, "
-                                "or share_asset to copy a generated media asset created by a member. "
-                                "Only member agents can list, read, or contribute to a repository. Do not expose private project files from another agent."
+                                "Work with the workspace-wide shared repository and subset group repositories. "
+                                "The workspace repository is shared with every enabled agent in the saved workflow; group repositories are visible only to their selected member agents. "
+                                "Use list to discover repositories available to you. Use create only to establish a new subset group repository, with at least two members and at least one workflow agent excluded. "
+                                "Use read_file to read text files, write_file to create or replace shared text, share_product_file to copy a file from your own private workspace product, "
+                                "or share_asset to copy generated media produced by an agent in the repository's permitted workflow. "
+                                "Only use repositories returned by list or explicitly identified by the user. Never access another agent's private product warehouse."
                             ),
                             "parameters": {
                                 "type": "object",
@@ -2298,44 +2297,78 @@ class AgentOrchestrator:
                 pending_tool_calls_counted = int((resume_state or {}).get("pending_tool_calls_counted", 0))
                 tool_context = list(context)
                 if not local_only_powershell_task:
-                    group_repositories = list((await session.scalars(
+                    saved_workflow = await session.get(WorkflowDiagram, "workspace")
+                    saved_workflow_ids = set(
+                        getattr(saved_workflow, "node_ids", None) or []
+                    ) if saved_workflow else set()
+                    workspace_shared_repository = await session.get(
+                        WorkspaceRepository, "workspace-shared-repo"
+                    )
+                    if workspace_shared_repository is None and agent.id in saved_workflow_ids:
+                        workspace_shared_repository = WorkspaceRepository(
+                            id="workspace-shared-repo",
+                            name="Workspace shared repository",
+                            description=(
+                                "Shared data repository available to every enabled agent in the saved workflow "
+                                "and the workspace user."
+                            ),
+                            scope="workspace",
+                            agent_ids=[],
+                        )
+                        session.add(workspace_shared_repository)
+                        await session.flush()
+
+                    all_shared_repositories = list((await session.scalars(
                         select(WorkspaceRepository)
-                        .where(WorkspaceRepository.scope == "group")
+                        .where(WorkspaceRepository.scope.in_(["group", "workspace"]))
                         .order_by(WorkspaceRepository.updated_at.desc())
                         .limit(100)
                     )).all())
-                    group_repositories = [
-                        item for item in group_repositories
-                        if agent.id in (item.agent_ids or [])
+                    all_shared_repositories = [
+                        item for item in all_shared_repositories
+                        if (
+                            item.scope == "group"
+                            and agent.id in (item.agent_ids or [])
+                        ) or (
+                            item.scope == "workspace"
+                            and agent.id in saved_workflow_ids
+                            and agent.id in set(request.agent_ids or [])
+                        )
                     ]
-                    if group_repositories:
-                        group_repository_ids = [item.id for item in group_repositories]
-                        group_files = list((await session.scalars(
+                    if all_shared_repositories:
+                        shared_repository_ids = [item.id for item in all_shared_repositories]
+                        shared_files = list((await session.scalars(
                             select(WorkspaceRepositoryFile)
-                            .where(WorkspaceRepositoryFile.repository_id.in_(group_repository_ids))
+                            .where(WorkspaceRepositoryFile.repository_id.in_(shared_repository_ids))
                             .order_by(WorkspaceRepositoryFile.repository_id, WorkspaceRepositoryFile.path)
                         )).all())
-                        group_files_by_repository: dict[str, list[str]] = {}
-                        for group_file in group_files:
-                            group_files_by_repository.setdefault(group_file.repository_id, []).append(
-                                f"{group_file.path} ({group_file.size_bytes} bytes, {group_file.source_type})"
+                        files_by_repository: dict[str, list[str]] = {}
+                        for shared_file in shared_files:
+                            files_by_repository.setdefault(shared_file.repository_id, []).append(
+                                f"{shared_file.path} ({shared_file.size_bytes} bytes, {shared_file.source_type})"
                             )
-                        membership_context = [
-                            "Group repositories available to you as a member agent:"
+                        repository_context = [
+                            "Shared repositories available to you in this workflow:"
                         ]
-                        for group_repository in group_repositories:
-                            membership_context.append(
-                                f"- {group_repository.name} [repository_id={group_repository.id}]; "
-                                f"members={', '.join(group_repository.agent_ids or [])}; "
-                                f"files={'; '.join(group_files_by_repository.get(group_repository.id, [])) or 'none'}"
+                        for shared_repository in all_shared_repositories:
+                            member_label = (
+                                "all enabled agents in the saved workflow"
+                                if shared_repository.scope == "workspace"
+                                else ", ".join(shared_repository.agent_ids or [])
                             )
-                        membership_context.append(
+                            repository_context.append(
+                                f"- {shared_repository.name} [repository_id={shared_repository.id}, "
+                                f"scope={shared_repository.scope}]; members={member_label}; "
+                                f"files={'; '.join(files_by_repository.get(shared_repository.id, [])) or 'none'}"
+                            )
+                        repository_context.append(
                             "Use workspace_group_repository_operation to read or contribute. "
-                            "Only repositories listed here are available to you."
+                            "Workspace-scoped repositories are open to every enabled saved-workflow agent; "
+                            "group-scoped repositories require explicit membership."
                         )
                         tool_context.append((
-                            "Group-shared repositories",
-                            "\n".join(membership_context)[:7000],
+                            "Shared workflow repositories",
+                            "\n".join(repository_context)[:9000],
                         ))
                 autonomy_reassessment_used = bool(
                     (resume_state or {}).get("autonomy_reassessment_used", False)
@@ -2887,15 +2920,32 @@ class AgentOrchestrator:
                                                 raise ValueError("Unsupported group repository operation.")
 
                                             if operation == "list":
+                                                saved_workflow = await session.get(WorkflowDiagram, "workspace")
+                                                saved_workflow_ids = set(
+                                                    getattr(saved_workflow, "node_ids", None) or []
+                                                ) if saved_workflow else set()
+                                                enabled_workflow_ids = set((await session.scalars(
+                                                    select(Agent.id).where(
+                                                        Agent.enabled.is_(True),
+                                                        Agent.id.in_(saved_workflow_ids),
+                                                    )
+                                                )).all()) if saved_workflow_ids else set()
                                                 repositories = list((await session.scalars(
                                                     select(WorkspaceRepository)
-                                                    .where(WorkspaceRepository.scope == "group")
+                                                    .where(WorkspaceRepository.scope.in_(["group", "workspace"]))
                                                     .order_by(WorkspaceRepository.updated_at.desc())
                                                     .limit(100)
                                                 )).all())
                                                 repositories = [
                                                     item for item in repositories
-                                                    if agent.id in (item.agent_ids or [])
+                                                    if (
+                                                        item.scope == "group"
+                                                        and agent.id in (item.agent_ids or [])
+                                                    ) or (
+                                                        item.scope == "workspace"
+                                                        and agent.id in enabled_workflow_ids
+                                                        and agent.id in set(request.agent_ids or [])
+                                                    )
                                                 ]
                                                 repository_ids = [item.id for item in repositories]
                                                 repository_files = list((await session.scalars(
@@ -2912,7 +2962,12 @@ class AgentOrchestrator:
                                                             "repository_id": item.id,
                                                             "name": item.name,
                                                             "description": item.description,
-                                                            "agent_ids": list(item.agent_ids or []),
+                                                            "scope": item.scope,
+                                                            "agent_ids": (
+                                                                sorted(enabled_workflow_ids)
+                                                                if item.scope == "workspace"
+                                                                else list(item.agent_ids or [])
+                                                            ),
                                                             "files": [
                                                                 {
                                                                     "path": file_item.path,
@@ -2926,7 +2981,7 @@ class AgentOrchestrator:
                                                         }
                                                         for item in repositories
                                                     ],
-                                                    "message": "Only repositories where the calling agent is a member are returned.",
+                                                    "message": "Workspace repositories are available to all enabled saved-workflow agents; group repositories are returned only to their selected members.",
                                                 }
 
                                             elif operation == "create":
@@ -3003,12 +3058,24 @@ class AgentOrchestrator:
                                             else:
                                                 repository_id = str(arguments.get("repository_id") or "").strip()
                                                 repository = await session.get(WorkspaceRepository, repository_id)
-                                                if (
-                                                    repository is None
-                                                    or repository.scope != "group"
-                                                    or agent.id not in (repository.agent_ids or [])
-                                                ):
-                                                    raise ValueError("The group repository does not exist or this agent is not a member.")
+                                                saved_workflow = await session.get(WorkflowDiagram, "workspace")
+                                                saved_workflow_ids = set(
+                                                    getattr(saved_workflow, "node_ids", None) or []
+                                                ) if saved_workflow else set()
+                                                if repository is None:
+                                                    raise ValueError("The shared repository does not exist or is not available to this agent.")
+                                                if repository.scope == "group":
+                                                    is_repository_member = agent.id in (repository.agent_ids or [])
+                                                elif repository.scope == "workspace":
+                                                    is_repository_member = (
+                                                        agent.id in saved_workflow_ids
+                                                        and agent.id in set(request.agent_ids or [])
+                                                        and agent.enabled
+                                                    )
+                                                else:
+                                                    is_repository_member = False
+                                                if not is_repository_member:
+                                                    raise ValueError("The shared repository does not exist or this agent is not a member of its workflow scope.")
 
                                                 if operation == "read_file":
                                                     path = str(arguments.get("path") or "").strip()
@@ -3169,12 +3236,17 @@ class AgentOrchestrator:
                                                     if not asset_id:
                                                         raise ValueError("Provide the ID of a generated media asset.")
                                                     asset = await session.get(WorkspaceAsset, asset_id)
+                                                    eligible_asset_agents = (
+                                                        set(repository.agent_ids or [])
+                                                        if repository.scope == "group"
+                                                        else set(saved_workflow_ids)
+                                                    )
                                                     if (
                                                         asset is None
-                                                        or asset.agent_id not in (repository.agent_ids or [])
+                                                        or asset.agent_id not in eligible_asset_agents
                                                         or not asset.data
                                                     ):
-                                                        raise ValueError("The asset must contain binary data and belong to a member agent.")
+                                                        raise ValueError("The asset must contain binary data and belong to an agent in this repository's permitted workflow.")
                                                     safe_name = re.sub(
                                                         r"[^A-Za-z0-9._-]+",
                                                         "-",
