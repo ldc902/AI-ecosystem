@@ -149,29 +149,35 @@ class RunBudget:
                 requested = fallback
             return max(0, min(fallback, hard_max, requested))
 
-        def used(key: str) -> int:
-            try:
-                return max(0, int(state.get(key, 0)))
-            except (TypeError, ValueError, OverflowError):
-                return 0
-
-        return cls(
-            max_model_calls=bounded_limit(
+        limits = {
+            "max_model_calls": bounded_limit(
                 "max_model_calls", defaults.max_model_calls, cls.HARD_MAX_MODEL_CALLS
             ),
-            max_output_tokens=bounded_limit(
+            "max_output_tokens": bounded_limit(
                 "max_output_tokens", defaults.max_output_tokens, cls.HARD_MAX_OUTPUT_TOKENS
             ),
-            max_research_searches=bounded_limit(
+            "max_research_searches": bounded_limit(
                 "max_research_searches", defaults.max_research_searches, cls.HARD_MAX_RESEARCH_SEARCHES
             ),
-            max_tool_calls=bounded_limit(
+            "max_tool_calls": bounded_limit(
                 "max_tool_calls", defaults.max_tool_calls, cls.HARD_MAX_TOOL_CALLS
             ),
-            model_calls=used("model_calls"),
-            reserved_output_tokens=used("reserved_output_tokens"),
-            research_searches=used("research_searches"),
-            tool_calls=used("tool_calls"),
+        }
+
+        def used(key: str, limit_key: str) -> int:
+            # A corrupt checkpoint must never replenish consumed quota. Valid
+            # checkpoints contain non-negative integer counters for every field.
+            value = state.get(key)
+            if type(value) is not int or value < 0:
+                return limits[limit_key]
+            return value
+
+        return cls(
+            **limits,
+            model_calls=used("model_calls", "max_model_calls"),
+            reserved_output_tokens=used("reserved_output_tokens", "max_output_tokens"),
+            research_searches=used("research_searches", "max_research_searches"),
+            tool_calls=used("tool_calls", "max_tool_calls"),
         )
 
     def reserve_model_call(self, max_output_tokens: int) -> None:
