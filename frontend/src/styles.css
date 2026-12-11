@@ -2506,3 +2506,23 @@ input::placeholder, textarea::placeholder { color: #586881; }
   .repository-upload-fields { grid-template-columns: minmax(0, 1fr); }
   .repository-upload-submit-row { align-items: flex-start; }
 }
+
+
+.product-source-binary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin: 0;
+  padding: 12px;
+  border-top: 1px solid rgba(138,160,199,.12);
+  color: #8fa2bf;
+  background: rgba(5,12,22,.28);
+  font-size: 10px;
+}
+.product-source-binary .button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
