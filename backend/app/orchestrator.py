@@ -2308,6 +2308,11 @@ class AgentOrchestrator:
                     await session.flush()
                     return integration, access, discovered_operations
 
+                # Set only while one native external adapter is being dispatched.
+                # Product-action audit writes update this row instead of creating a
+                # second record that could disagree with the idempotency journal.
+                current_native_action_reservation = None
+
                 async def record_product_action(
                     tool_name: str,
                     operation_id: str,
@@ -2319,6 +2324,32 @@ class AgentOrchestrator:
                     integration_name: str = "Internal product workspace",
                     path: str = "/api/v1/products",
                 ) -> None:
+                    if current_native_action_reservation is not None:
+                        action = current_native_action_reservation.action
+                        dispatch_started = action.status == "started"
+                        journal_status = (
+                            "outcome_unknown"
+                            if status == "failed" and dispatch_started
+                            else status
+                        )
+                        action.status = journal_status
+                        action.result = result_text[:12_000]
+                        action.error = (
+                            (
+                                "The provider call began but returned no durable success result. "
+                                + str(error_text or result_text)
+                            )[:1000]
+                            if journal_status == "outcome_unknown"
+                            else error_text[:1000] if error_text else None
+                        )
+                        action.completed_at = (
+                            None
+                            if journal_status in {"pending_approval", "waiting_for_auth"}
+                            else datetime.now(timezone.utc)
+                        )
+                        await session.flush()
+                        return
+
                     action = AgentToolAction(
                         id=str(uuid4()),
                         run_id=run.id,
@@ -2911,6 +2942,8 @@ class AgentOrchestrator:
                                 tool_name = str(call.get("name") or "")
                                 tool_result: dict[str, Any]
                                 tool_fingerprint = None
+                                current_native_action_reservation = None
+                                native_action_started = False
                                 if tool_call_count > 12:
                                     tool_result = {
                                         "error": "The agent reached its limit of 12 external tool calls for this run step."
@@ -2937,7 +2970,109 @@ class AgentOrchestrator:
                                                 completed_tool_call_results[tool_fingerprint],
                                             )
 
-                                        if tool_name == "github_repository_operation":
+                                        # Native provider adapters bypass the generic
+                                        # MCP/OpenAPI dispatcher, so reserve them here.
+                                        # Their dispatch boundary is committed separately,
+                                        # immediately before the provider request.
+                                        native_action_spec = None
+                                        native_github_operation = (
+                                            str(arguments.get("operation") or "").strip().lower()
+                                            if tool_name == "github_repository_operation"
+                                            else ""
+                                        )
+                                        if native_github_operation in {
+                                            "clone_repository", "pull", "create_branch",
+                                            "push", "commit_file", "create_pull_request",
+                                            "submit_review", "merge_pull_request",
+                                        }:
+                                            native_action_spec = {
+                                                "integration_id": "native-github",
+                                                "integration_name": "GitHub repository adapter",
+                                                "operation_id": native_github_operation,
+                                                "http_method": "GITHUB",
+                                                "path": (
+                                                    "/repositories/"
+                                                    + str(arguments.get("repository") or "tracked-upstream")
+                                                    + "/"
+                                                    + native_github_operation
+                                                )[:1000],
+                                            }
+                                        elif tool_name == "publish_workspace_product_to_github":
+                                            native_action_spec = {
+                                                "integration_id": "github-publisher",
+                                                "integration_name": "GitHub repository publisher",
+                                                "operation_id": "publish_workspace_product_to_github",
+                                                "http_method": "GITHUB",
+                                                "path": "/git/refs",
+                                            }
+                                        elif tool_name == "send_workspace_email":
+                                            native_action_spec = {
+                                                "integration_id": "resend-email-sender",
+                                                "integration_name": "Resend email",
+                                                "operation_id": "send_workspace_email",
+                                                "http_method": "HTTPS",
+                                                "path": "/emails",
+                                            }
+                                        elif tool_name == "generate_workspace_video":
+                                            native_action_spec = {
+                                                "integration_id": "fal-video-generator",
+                                                "integration_name": "fal.ai Kling 4.0",
+                                                "operation_id": "generate_workspace_video",
+                                                "http_method": "HTTPS",
+                                                "path": "/kling/v4/text-to-video",
+                                            }
+                                        elif tool_name in {
+                                            "generate_workspace_image", "generate_workspace_animation"
+                                        }:
+                                            native_action_spec = {
+                                                "integration_id": "openai-image-generator",
+                                                "integration_name": "OpenAI GPT Image",
+                                                "operation_id": tool_name,
+                                                "http_method": "HTTPS",
+                                                "path": "/v1/images/generations",
+                                            }
+
+                                        if native_action_spec is not None:
+                                            current_native_action_reservation = await reserve_external_action(
+                                                session,
+                                                run_id=run.id,
+                                                agent_id=agent.id,
+                                                agent_name=agent.name,
+                                                tool_name=tool_name,
+                                                arguments=arguments,
+                                                **native_action_spec,
+                                            )
+                                            await ensure_run_lease(lock_row=True)
+                                            await session.commit()
+
+                                        async def start_native_external_action() -> None:
+                                            nonlocal native_action_started
+                                            reservation = current_native_action_reservation
+                                            if reservation is None:
+                                                return
+                                            if not reservation.should_dispatch:
+                                                raise RuntimeError(
+                                                    "A previously journaled native action must not be dispatched again."
+                                                )
+                                            action = reservation.action
+                                            if action.status != "reserved":
+                                                raise RuntimeError(
+                                                    "The native action is not in a dispatchable journal state."
+                                                )
+                                            await ensure_run_lease(lock_row=True)
+                                            action.status = "started"
+                                            action.dispatch_attempts = int(
+                                                action.dispatch_attempts or 0
+                                            ) + 1
+                                            await session.commit()
+                                            native_action_started = True
+
+                                        if (
+                                            current_native_action_reservation is not None
+                                            and not current_native_action_reservation.should_dispatch
+                                        ):
+                                            tool_result = current_native_action_reservation.tool_result()
+                                        elif tool_name == "github_repository_operation":
                                             operation = str(arguments.get("operation") or "").strip().lower()
                                             supported_operations = {
                                                 "check_connection", "list_repositories", "inspect_repository", "list_branches",
@@ -3002,6 +3137,13 @@ class AgentOrchestrator:
                                                 "create_pull_request", "submit_review", "merge_pull_request",
                                             }
                                             if credential_required and not github_remote_write_enabled:
+                                                if current_native_action_reservation is not None:
+                                                    journal_action = current_native_action_reservation.action
+                                                    journal_action.status = "waiting_for_auth"
+                                                    journal_action.error = "GitHub authorization is required before this operation can continue."
+                                                    journal_action.completed_at = None
+                                                    await ensure_run_lease(lock_row=True)
+                                                    await session.commit()
                                                 auth_pause_message = (
                                                     "The agent checked the workspace GitHub connection and found no active sign-in. "
                                                     "Sign in using this notification; the same run will continue automatically."
@@ -3121,6 +3263,7 @@ class AgentOrchestrator:
                                                         file_path = str(arguments.get("file_path") or "").strip()
                                                         if not file_path or file_path.casefold() not in explicit_lower:
                                                             raise ValueError("The exact file path must be explicitly named in the original user task.")
+                                                        await start_native_external_action()
                                                         tool_result = await commit_github_file(
                                                             github_token,
                                                             repository=repository,
@@ -3130,6 +3273,7 @@ class AgentOrchestrator:
                                                             run_id=run.id,
                                                         )
                                                     elif operation == "clone_repository":
+                                                        await start_native_external_action()
                                                         snapshot = await clone_github_repository(
                                                             github_token,
                                                             repository,
@@ -3175,6 +3319,7 @@ class AgentOrchestrator:
                                                     elif operation == "pull":
                                                         if product is None:
                                                             raise ValueError("Pull requires a workspace product_id.")
+                                                        await start_native_external_action()
                                                         pull_result = await pull_github_repository(
                                                             github_token,
                                                             repository=repository,
@@ -3222,6 +3367,7 @@ class AgentOrchestrator:
                                                                 repository,
                                                                 source_branch,
                                                             )
+                                                        await start_native_external_action()
                                                         branch_result = await create_github_branch(
                                                             github_token,
                                                             repository=repository,
@@ -3248,6 +3394,7 @@ class AgentOrchestrator:
                                                             raise ValueError("The target branch must be explicitly named in the original user task or covered by the product's automatic review-branch grant.")
                                                         if not product.git_remote_sha or product.git_remote_base_files is None:
                                                             raise ValueError("This product has no fetched upstream baseline. Clone the repository or create a remote branch for the product first.")
+                                                        await start_native_external_action()
                                                         push_result = await push_github_product(
                                                             github_token,
                                                             repository=repository,
@@ -3323,6 +3470,7 @@ class AgentOrchestrator:
                                                                     "message": "An open pull request already exists for this tracked review branch.",
                                                                 }
                                                         if pull_result is None:
+                                                            await start_native_external_action()
                                                             pull_result = await create_github_pull_request(
                                                                 github_token,
                                                                 repository=repository,
@@ -3344,6 +3492,7 @@ class AgentOrchestrator:
                                                             raise ValueError("A request-changes review must be explicitly requested.")
                                                         if event == "COMMENT" and not re.search(r"\b(?:review|comment|feedback)\b", explicit_lower):
                                                             raise ValueError("A review comment must be explicitly requested.")
+                                                        await start_native_external_action()
                                                         tool_result = await submit_github_pull_request_review(
                                                             github_token,
                                                             repository=repository,
@@ -3356,6 +3505,7 @@ class AgentOrchestrator:
                                                         number_match = re.search(r"\b(?:pr|pull request)\s*#?\s*(\d+)\b", explicit_lower)
                                                         if not number_match or int(number_match.group(1)) != number:
                                                             raise ValueError("The pull request number must be explicitly named in the original user task.")
+                                                        await start_native_external_action()
                                                         tool_result = await merge_github_pull_request(
                                                             github_token,
                                                             repository=repository,
@@ -3405,6 +3555,13 @@ class AgentOrchestrator:
                                                     auth_required = github_authentication_failed(github_error)
                                                     if auth_required:
                                                         pause_title, pause_message = _github_reconnect_notice(github_error)
+                                                        if current_native_action_reservation is not None:
+                                                            journal_action = current_native_action_reservation.action
+                                                            journal_action.status = "waiting_for_auth"
+                                                            journal_action.error = error_message
+                                                            journal_action.completed_at = None
+                                                            await ensure_run_lease(lock_row=True)
+                                                            await session.commit()
                                                         await notify_service_auth_required("github", pause_title,
                                                             pause_message, "/api/v1/auth/github/start")
                                                         raise ServiceAuthPause(
@@ -3709,6 +3866,7 @@ class AgentOrchestrator:
                                                 _require_agent_product_ownership(product, agent)
                                                 product_files = validate_product_files(product.files or {})
                                                 try:
+                                                    await start_native_external_action()
                                                     publish_result = await publish_workspace_product(
                                                         github_token,
                                                         repository=target_repository,
@@ -3798,6 +3956,13 @@ class AgentOrchestrator:
                                                     auth_required = github_authentication_failed(publish_error)
                                                     if auth_required:
                                                         pause_title, pause_message = _github_reconnect_notice(publish_error)
+                                                        if current_native_action_reservation is not None:
+                                                            journal_action = current_native_action_reservation.action
+                                                            journal_action.status = "waiting_for_auth"
+                                                            journal_action.error = error_message
+                                                            journal_action.completed_at = None
+                                                            await ensure_run_lease(lock_row=True)
+                                                            await session.commit()
                                                         await notify_service_auth_required("github", pause_title,
                                                             pause_message, "/api/v1/auth/github/start")
                                                         raise ServiceAuthPause(
@@ -3910,6 +4075,7 @@ class AgentOrchestrator:
                                                 }
                                             else:
                                                 try:
+                                                    await start_native_external_action()
                                                     email_result = await send_resend_email(
                                                         str(resend_provider.api_key or ""),
                                                         to=arguments.get("to"),
@@ -3917,8 +4083,9 @@ class AgentOrchestrator:
                                                         text_body=arguments.get("text_body"),
                                                         html_body=arguments.get("html_body"),
                                                         idempotency_key=(
-                                                            f"{run.id}:{agent.id}:"
-                                                            f"{call.get('id') or tool_call_count}"
+                                                            current_native_action_reservation.action.idempotency_key
+                                                            if current_native_action_reservation is not None
+                                                            else f"{run.id}:{agent.id}:{call.get('id') or tool_call_count}"
                                                         ),
                                                     )
                                                     sent_email_count += 1
@@ -4007,6 +4174,7 @@ class AgentOrchestrator:
                                                 }
                                             else:
                                                 try:
+                                                    await start_native_external_action()
                                                     video_result = await generate_fal_video(
                                                         str(fal_provider.api_key or ""),
                                                         str(arguments.get("prompt") or ""),
@@ -4161,6 +4329,7 @@ class AgentOrchestrator:
                                                     image_arguments["frame_count"] = int(arguments.get("frame_count", 9))
                                                     image_arguments["frame_duration_ms"] = int(arguments.get("frame_duration_ms", 200))
                                                 try:
+                                                    await start_native_external_action()
                                                     generated_assets = await generate_openai_images(
                                                         str(image_provider.api_key or ""),
                                                         str(arguments.get("prompt") or ""),
@@ -5060,6 +5229,64 @@ class AgentOrchestrator:
                                         raise
                                     except Exception as tool_error:
                                         tool_result = {"error": str(tool_error)[:1000]}
+
+                                if current_native_action_reservation is not None:
+                                    journal_action = current_native_action_reservation.action
+                                    journal_payload = (
+                                        tool_result if isinstance(tool_result, dict) else {}
+                                    )
+                                    journal_status_text = str(
+                                        journal_payload.get("status") or ""
+                                    ).strip().lower()
+                                    journal_failed = (
+                                        bool(journal_payload.get("error"))
+                                        or bool(journal_payload.get("isError"))
+                                        or journal_status_text in {
+                                            "failed", "error", "conflict", "timeout"
+                                        }
+                                        or journal_payload.get("success") is False
+                                    )
+                                    if journal_action.status == "reserved":
+                                        if journal_payload.get("blocked"):
+                                            journal_action.status = "blocked"
+                                        elif journal_status_text == "pending_approval":
+                                            journal_action.status = "pending_approval"
+                                        elif journal_failed:
+                                            journal_action.status = "failed"
+                                        else:
+                                            journal_action.status = "executed"
+                                            journal_action.result = json.dumps(
+                                                journal_payload, ensure_ascii=False, default=str
+                                            )[:12_000]
+                                        journal_action.error = (
+                                            str(
+                                                journal_payload.get("error")
+                                                or journal_payload.get("message")
+                                                or "The native action was not dispatched."
+                                            )[:1000]
+                                            if journal_action.status in {"blocked", "failed"}
+                                            else None
+                                        )
+                                    elif journal_action.status == "started":
+                                        if journal_failed:
+                                            journal_action.status = "outcome_unknown"
+                                            journal_action.error = str(
+                                                journal_payload.get("error")
+                                                or journal_payload.get("message")
+                                                or "The provider call began without a durable success result."
+                                            )[:1000]
+                                        else:
+                                            journal_action.status = "executed"
+                                            journal_action.result = json.dumps(
+                                                journal_payload, ensure_ascii=False, default=str
+                                            )[:12_000]
+                                            journal_action.error = None
+                                    if journal_action.status not in {
+                                        "pending_approval", "waiting_for_auth"
+                                    } and journal_action.completed_at is None:
+                                        journal_action.completed_at = datetime.now(timezone.utc)
+                                    await session.flush()
+                                    current_native_action_reservation = None
 
                                 result_payload = (
                                     tool_result if isinstance(tool_result, dict) else {}
