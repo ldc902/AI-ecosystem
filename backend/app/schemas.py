@@ -749,7 +749,7 @@ class WorkspaceRepositorySummaryOut(BaseModel):
 
 
 class WorkspaceRepositoryCreate(BaseModel):
-    name: str = Field(min_length=1, max_length=180)
+    name: str = Field(min_length=1, max_length=160)
     description: str = Field(default="", max_length=2_000)
     agent_ids: list[str] = Field(min_length=2, max_length=11)
     files: dict[str, str] = Field(default_factory=dict)
