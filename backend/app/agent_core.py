@@ -85,6 +85,10 @@ class BudgetExceeded(RuntimeError):
     """Raised when a run-wide resource quota has been consumed."""
 
 
+class BudgetStateInvalid(ValueError):
+    """A persisted run-budget ledger cannot be restored safely."""
+
+
 @dataclass
 class RunBudget:
     """Checkpointable upper bounds for model, research, and tool activity.
@@ -142,14 +146,21 @@ class RunBudget:
     ) -> "RunBudget":
         """Restore a checkpoint without allowing it to expand policy ceilings."""
         defaults = cls.for_agents(agents)
-        if not isinstance(state, dict) or state.get("version") != cls.VERSION:
-            return defaults
+        if (
+            not isinstance(state, dict)
+            or type(state.get("version")) is not int
+            or state.get("version") != cls.VERSION
+        ):
+            raise BudgetStateInvalid(
+                "The saved run-budget checkpoint is missing or has an unsupported version."
+            )
 
         def bounded_limit(key: str, fallback: int, hard_max: int) -> int:
-            try:
-                requested = int(state.get(key, fallback))
-            except (TypeError, ValueError, OverflowError):
-                requested = fallback
+            requested = state.get(key)
+            if type(requested) is not int or requested < 0:
+                # A missing or malformed ceiling must never be replaced by a fresh
+                # allowance. Zero safely disables that resource for this run.
+                return 0
             return max(0, min(fallback, hard_max, requested))
 
         limits = {
