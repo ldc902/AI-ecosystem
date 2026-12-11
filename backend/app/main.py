@@ -145,15 +145,22 @@ async def _execute_queued_run(lease: RunLease) -> None:
                     select(AgentToolAction).where(
                         AgentToolAction.run_id == run.id,
                         AgentToolAction.idempotency_key.is_not(None),
-                        AgentToolAction.status == "started",
+                        AgentToolAction.status.in_(["reserved", "started"]),
                     )
                 )).all())
                 for action in uncertain_actions:
-                    action.status = "outcome_unknown"
-                    action.error = (
-                        "The worker stopped during this agent step before a terminal "
-                        "tool result was persisted. Automatic redispatch is disabled."
-                    )
+                    if action.status == "reserved":
+                        action.status = "not_dispatched"
+                        action.error = (
+                            "The worker stopped after reserving this action but before "
+                            "the durable dispatch boundary. No remote call was attempted."
+                        )
+                    else:
+                        action.status = "outcome_unknown"
+                        action.error = (
+                            "The worker stopped after dispatch began but before a terminal "
+                            "tool result was persisted. Automatic redispatch is disabled."
+                        )
                     action.completed_at = datetime.now(timezone.utc)
 
                 run.status = "failed"
