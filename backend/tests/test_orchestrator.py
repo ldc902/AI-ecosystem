@@ -4650,3 +4650,54 @@ def test_orchestrator_refuses_an_expired_worker_lease_before_agent_execution():
         await engine.dispose()
 
     asyncio.run(scenario())
+
+
+def test_resolved_auth_pause_can_be_requeued_without_inline_execution():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        payload = RunCreate(agent_ids=["question-1"], connections=[])
+        paused = RunRecord(
+            id="auth-resume-queued",
+            prompt="Resume after account connection",
+            strategy="workflow",
+            status="waiting_for_connection",
+            execution_state={
+                "version": 1,
+                "request": payload.model_dump(mode="json"),
+                "completed_agent_ids": [],
+                "outputs": {},
+                "handoffs": {},
+                "current_agent_id": "question-1",
+                "current_agent_state": {"resume_token": "opaque-state"},
+            },
+        )
+        notice = ServiceNotification(
+            id="auth-resume-notice",
+            service="github",
+            run_id=paused.id,
+            title="Connect GitHub",
+            message="Authentication has been refreshed.",
+            status="resolved",
+            login_path="/api/v1/auth/github/start",
+            resolved_at=datetime.now(timezone.utc),
+        )
+        llm = StubLLM()
+        async with sessions() as session:
+            session.add_all([paused, notice])
+            await session.commit()
+
+        resumed = await AgentOrchestrator(llm).resume_waiting_run(
+            paused.id, sessions, queue_only=True
+        )
+        assert resumed is not None
+        assert resumed.status == "queued"
+        assert resumed.execution_state["resume_after_auth"] is True
+        assert resumed.execution_state["current_agent_id"] == "question-1"
+        assert llm.calls == []
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
