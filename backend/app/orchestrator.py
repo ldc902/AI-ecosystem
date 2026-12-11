@@ -5330,7 +5330,7 @@ class AgentOrchestrator:
                     "current_agent_id": None,
                     "current_agent_state": None,
                     "budget": budget.to_state(),
-                        "agent_snapshot": execution_snapshot.to_state(),
+                    "agent_snapshot": execution_snapshot.to_state(),
                 }
                 await session.commit()
 
