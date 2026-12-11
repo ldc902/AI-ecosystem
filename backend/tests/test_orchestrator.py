@@ -4556,6 +4556,7 @@ def test_paused_run_fails_closed_when_saved_budget_version_is_corrupt():
             await connection.run_sync(Base.metadata.create_all)
 
         agent = _create_agents()[0]
+        _materialize_agent_defaults(agent)
         payload = RunCreate(agent_ids=[agent.id], connections=[])
         snapshot = AgentExecutionSnapshot.build(
             payload.model_dump(mode="json"),
