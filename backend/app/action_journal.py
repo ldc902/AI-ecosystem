@@ -190,7 +190,6 @@ async def reserve_external_action(
             action.error = None
             action.result = None
             action.completed_at = None
-            action.dispatch_attempts = int(action.dispatch_attempts or 0) + 1
             await session.flush()
             return ActionReservation(action, True, "reauthenticated_retry")
         if action.status == "started":
@@ -224,7 +223,7 @@ async def reserve_external_action(
         arguments=arguments,
         idempotency_key=idempotency_key,
         arguments_sha256=arguments_sha256,
-        dispatch_attempts=1,
+        dispatch_attempts=0,
         status="started",
     )
     session.add(action)
