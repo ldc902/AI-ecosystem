@@ -161,6 +161,7 @@ async def reserve_external_action(
     http_method: str,
     path: str,
     arguments: dict[str, Any],
+    stored_arguments: dict[str, Any] | None = None,
 ) -> ActionReservation:
     """Reserve a new action or return the prior run-scoped journal entry.
 
@@ -234,7 +235,9 @@ async def reserve_external_action(
         operation_id=operation_id[:160],
         http_method=http_method[:12],
         path=path[:1000],
-        arguments=arguments,
+        # The fingerprint always covers the full request. Callers may store a
+        # redacted audit projection when request payloads contain private content.
+        arguments=stored_arguments if stored_arguments is not None else arguments,
         idempotency_key=idempotency_key,
         arguments_sha256=arguments_sha256,
         dispatch_attempts=0,
