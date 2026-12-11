@@ -207,3 +207,35 @@ def test_running_row_without_a_lease_is_not_stolen_from_inline_or_auth_resume_ex
         await engine.dispose()
 
     asyncio.run(scenario())
+
+
+def test_failed_in_progress_agent_checkpoint_is_not_automatically_retried():
+    async def scenario():
+        engine, sessions = _sessions()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+        run = _queued_run(max_attempts=4)
+        run.execution_state["current_agent_id"] = "agent-1"
+        async with sessions() as session:
+            session.add(run)
+            await session.commit()
+            now = datetime(2026, 12, 11, tzinfo=timezone.utc)
+            lease = await claim_next_run(session, "worker-a", now=now)
+
+        async with sessions() as session:
+            failed = await session.get(RunRecord, run.id)
+            failed.status = "failed"
+            await session.commit()
+            outcome = await retry_or_fail_owned_run(
+                session, run.id, lease.token,
+                "worker stopped while agent was executing", now=now,
+            )
+            assert outcome == "failed"
+            failed = await session.get(RunRecord, run.id)
+            assert failed.status == "failed"
+            assert failed.execution_state is None
+            assert "worker stopped while agent" in failed.execution_last_error
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
