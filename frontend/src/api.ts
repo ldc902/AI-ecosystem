@@ -35,6 +35,12 @@ export type IntegrationConnection = {
   enabled: boolean;
   has_credential: boolean;
   operation_ids: string[];
+  read_operations: Array<{
+    operation_id: string;
+    method: string;
+    path: string;
+    summary: string;
+  }>;
   accesses: IntegrationAccess[];
   created_at: string;
   last_connected_at: string | null;
@@ -358,6 +364,48 @@ export const api = {
         if (typeof body?.detail === "string") message = body.detail;
       } catch {
         // Retain the HTTP status error for non-JSON responses.
+      }
+      throw new Error(message);
+    }
+    return response.blob();
+  },
+  workspaceRepository: () =>
+    request<WorkspaceRepositorySummary>("/workspace-repository"),
+  uploadWorkspaceRepositoryFiles: (files: Record<string, string>) =>
+    request<WorkspaceRepositorySummary>("/workspace-repository/files", {
+      method: "POST",
+      body: JSON.stringify({ files })
+    }),
+  shareWorkspaceAsset: (assetId: string) =>
+    request<WorkspaceRepositorySummary>(
+      "/workspace-repository/share-assets/" + encodeURIComponent(assetId),
+      { method: "POST" }
+    ),
+  importWorkspaceRepositoryFile: (body: {
+    integration_id: string;
+    operation_id: string;
+    path: string;
+    arguments: Record<string, unknown>;
+  }) => request<WorkspaceRepositorySummary>("/workspace-repository/import", {
+    method: "POST",
+    body: JSON.stringify(body)
+  }),
+  downloadWorkspaceRepositoryFile: async (path: string): Promise<Blob> => {
+    const headers = new Headers();
+    const token = getAppKey();
+    if (token) headers.set("Authorization", "Bearer " + token);
+    const encodedPath = path.split("/").map(encodeURIComponent).join("/");
+    const response = await fetch(
+      "/api/v1/workspace-repository/files/" + encodedPath,
+      { headers }
+    );
+    if (!response.ok) {
+      let message = "Could not download the shared repository file (" + response.status + ").";
+      try {
+        const body = await response.json();
+        if (typeof body?.detail === "string") message = body.detail;
+      } catch {
+        // Preserve the HTTP status for non-JSON responses.
       }
       throw new Error(message);
     }
