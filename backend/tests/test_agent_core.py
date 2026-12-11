@@ -10,6 +10,7 @@ from app.agent_core import (
     BudgetStateInvalid,
     RunBudget,
     assess_output_evidence,
+    assess_run_policy,
     build_consensus_instructions,
 )
 
@@ -399,3 +400,90 @@ def test_evidence_audit_distinguishes_absent_sources_from_unknown_citations():
     assert failed["review_required"] is True
     assert failed["output_nonempty"] is False
 
+
+
+def test_run_policy_allows_a_complete_run_with_valid_step_audits():
+    report = assess_run_policy(
+        steps=[
+            {
+                "agent_id": "research",
+                "status": "completed",
+                "evidence": {
+                    "review_required": False,
+                    "status": "not_assessed",
+                    "output_nonempty": True,
+                },
+            },
+            {
+                "agent_id": "synthesis",
+                "status": "completed",
+                "evidence": {
+                    "review_required": False,
+                    "status": "checked",
+                    "output_nonempty": True,
+                },
+            },
+        ],
+        actions=[{"action_id": "a1", "tool_name": "write_file", "status": "executed"}],
+        expected_agent_ids=["research", "synthesis"],
+        expected_terminal_agent_ids=["synthesis"],
+        completed_terminal_agent_ids=["synthesis"],
+        final_output_present=True,
+    )
+
+    assert report["verdict"] == "allow"
+    assert report["completion_allowed"] is True
+    assert report["human_review_required"] is False
+    assert report["finding_count"] == 0
+    assert report["checked_step_count"] == 2
+    assert report["checked_action_count"] == 1
+
+
+def test_run_policy_requires_review_for_partial_steps_and_unresolved_actions():
+    report = assess_run_policy(
+        steps=[
+            {
+                "agent_id": "reviewer",
+                "status": "partial",
+                "evidence": {"review_required": True, "status": "review_required"},
+            }
+        ],
+        actions=[
+            {"action_id": "unknown-action", "tool_name": "send_email", "status": "outcome_unknown"},
+            {"action_id": "pending-action", "tool_name": "publish", "status": "pending_approval"},
+        ],
+        expected_agent_ids=["reviewer"],
+        expected_terminal_agent_ids=["reviewer"],
+        completed_terminal_agent_ids=["reviewer"],
+        final_output_present=True,
+    )
+
+    assert report["verdict"] == "review"
+    assert report["completion_allowed"] is False
+    assert report["human_review_required"] is True
+    codes = {item["code"] for item in report["findings"]}
+    assert "agent_step_partial" in codes
+    assert "evidence_review_required" in codes
+    assert "action_outcome_unknown" in codes
+    assert "action_approval_pending" in codes
+
+
+def test_run_policy_fails_closed_for_missing_audit_and_terminal_output():
+    report = assess_run_policy(
+        steps=[
+            {"agent_id": "legacy", "status": "completed", "evidence": {}},
+        ],
+        actions=[],
+        expected_agent_ids=["legacy", "missing-node"],
+        expected_terminal_agent_ids=["legacy", "missing-branch"],
+        completed_terminal_agent_ids=["legacy"],
+        final_output_present=False,
+    )
+
+    assert report["verdict"] == "deny"
+    assert report["completion_allowed"] is False
+    codes = {item["code"] for item in report["findings"]}
+    assert "evidence_audit_missing_or_invalid" in codes
+    assert "agent_execution_missing" in codes
+    assert "terminal_output_missing" in codes
+    assert "final_output_missing" in codes
