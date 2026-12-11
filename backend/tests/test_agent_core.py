@@ -275,3 +275,24 @@ def test_execution_snapshot_rejects_tampered_or_incomplete_manifests():
     incomplete.pop("providers")
     with pytest.raises(ExecutionSnapshotError, match="missing or malformed"):
         AgentExecutionSnapshot.from_state(incomplete)
+
+def test_execution_snapshot_is_stable_when_provider_rows_are_returned_in_a_different_order():
+    request = {"agent_ids": ["agent-1"], "connections": []}
+    agent = _snapshot_agent()
+    openai = _snapshot_provider()
+    local = SimpleNamespace(
+        provider_type="ollama",
+        name="Local Ollama",
+        api_base="http://127.0.0.1:11434",
+        enabled=True,
+        api_key_encrypted=None,
+    )
+
+    first = AgentExecutionSnapshot.build(
+        request, [agent], "Shared workspace rules.", [openai, local]
+    )
+    second = AgentExecutionSnapshot.build(
+        request, [agent], "Shared workspace rules.", [local, openai]
+    )
+
+    assert first.sha256 == second.sha256
