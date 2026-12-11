@@ -844,14 +844,18 @@ class AgentOrchestrator:
         ) -> tuple[AgentExecution, str | None, str | None]:
             started = time.perf_counter()
             actual_prompt = _agent_task_prompt(agent, prompt)
-            context = [
-                (name, value) for name, value in (context or [])
-                if name != "Run-wide resource budget"
-            ]
-            context.insert(
-                0,
-                ("Run-wide resource budget", json.dumps(budget.summary(), sort_keys=True)),
-            )
+            def refresh_budget_context(items: list[tuple[str, str]]) -> list[tuple[str, str]]:
+                refreshed = [
+                    (name, value) for name, value in items
+                    if name != "Run-wide resource budget"
+                ]
+                refreshed.insert(
+                    0,
+                    ("Run-wide resource budget", json.dumps(budget.summary(), sort_keys=True)),
+                )
+                return refreshed
+
+            context = refresh_budget_context(list(context or []))
             parent_ids = incoming.get(agent.id, [])
             if len(parent_ids) > 1:
                 context.insert(
@@ -935,6 +939,7 @@ class AgentOrchestrator:
                             else:
                                 break
                         else:
+                            context = refresh_budget_context(context)
                             budget.reserve_model_call(min(512, agent.max_tokens))
                             try:
                                 async with self._llm_semaphore:
@@ -1062,6 +1067,7 @@ class AgentOrchestrator:
                 research_notes = [str(item) for item in (resume_state.get("research_notes") or [])]
                 web_search_status = resume_state.get("web_search_status")
 
+            context = refresh_budget_context(context)
             try:
                 enabled_integrations = list((await session.scalars(
                     select(IntegrationConnection).where(
@@ -2654,6 +2660,7 @@ class AgentOrchestrator:
                                 already_counted_calls = pending_tool_calls_counted
                                 pending_tool_calls_counted = 0
                             else:
+                                tool_context = refresh_budget_context(tool_context)
                                 async with self._llm_semaphore:
                                     budget.reserve_model_call(agent.max_tokens)
                                     turn = await self.llm.complete_with_tools(
@@ -5010,6 +5017,7 @@ class AgentOrchestrator:
                             "No text-only fallback was attempted."
                         )
                 elif not output:
+                    context = refresh_budget_context(context)
                     budget.reserve_model_call(agent.max_tokens)
                     async with self._llm_semaphore:
                         output = await self.llm.complete(
