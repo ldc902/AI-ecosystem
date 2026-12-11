@@ -4527,3 +4527,55 @@ def test_legacy_partial_checkpoint_without_execution_snapshot_is_not_resumed():
         await engine.dispose()
 
     asyncio.run(scenario())
+
+def test_paused_run_fails_closed_when_saved_budget_version_is_corrupt():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        agent = _create_agents()[0]
+        payload = RunCreate(agent_ids=[agent.id], connections=[])
+        snapshot = AgentExecutionSnapshot.build(
+            payload.model_dump(mode="json"),
+            [agent],
+            "",
+            [],
+        )
+        paused = RunRecord(
+            id="paused-corrupt-budget-run",
+            prompt=agent.query,
+            strategy="workflow",
+            status="waiting_for_connection",
+            execution_state={
+                "version": 1,
+                "request": payload.model_dump(mode="json"),
+                "completed_agent_ids": [],
+                "outputs": {},
+                "handoffs": {},
+                "current_agent_id": agent.id,
+                "current_agent_state": {"phase": "waiting_for_auth"},
+                "budget": {"version": 999},
+                "agent_snapshot": snapshot.to_state(),
+            },
+        )
+        llm = StubLLM()
+        async with sessions() as session:
+            session.add_all([agent, paused])
+            await session.commit()
+
+            with pytest.raises(ValueError, match="unsupported version"):
+                await AgentOrchestrator(llm).execute(
+                    session,
+                    payload,
+                    resume_run_id=paused.id,
+                )
+
+            await session.refresh(paused)
+            assert paused.status == "failed"
+            assert paused.execution_state is None
+            assert llm.calls == []
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
