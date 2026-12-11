@@ -156,15 +156,20 @@ async def run_lease_is_live(
 
 
 async def release_run_lease(
-    session: AsyncSession, run_id: str, token: str
+    session: AsyncSession,
+    run_id: str,
+    token: str,
+    *,
+    now: datetime | None = None,
 ) -> bool:
-    """Clear a lease after a terminal result or an explicit authentication pause."""
+    """Clear a still-live lease after a terminal result or authentication pause."""
+    moment = now or utc_now()
     result = await session.execute(
         update(RunRecord)
         .where(
             RunRecord.id == run_id,
             RunRecord.execution_lease_token == token,
-            RunRecord.execution_lease_expires_at > utc_now(),
+            RunRecord.execution_lease_expires_at > moment,
         )
         .values(
             execution_lease_owner=None,
