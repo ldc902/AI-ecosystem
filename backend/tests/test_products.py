@@ -1,4 +1,5 @@
 import asyncio
+import base64
 import io
 import zipfile
 
@@ -18,7 +19,10 @@ from app.products import (
     MAX_PRODUCT_FILE_BYTES,
     MAX_PRODUCT_FILES,
     MAX_PRODUCT_TOTAL_BYTES,
+    BINARY_PRODUCT_FILE_PREFIX,
     build_product_archive,
+    decode_binary_product_file,
+    is_binary_product_file,
     validate_product_description,
     validate_product_files,
     validate_product_name,
@@ -80,6 +84,39 @@ def test_product_file_tree_enforces_total_size_limit():
     }
     with pytest.raises(ValueError, match="cannot exceed"):
         validate_product_files(files)
+
+
+def test_binary_product_files_are_validated_by_original_byte_size_and_preserved_in_zip():
+    pdf_bytes = b"%PDF-1.7\\n\\x00\\xffbinary-pdf-content\\n"
+    encoded = BINARY_PRODUCT_FILE_PREFIX + base64.b64encode(pdf_bytes).decode("ascii")
+
+    validated = validate_product_files({"reports/sample.pdf": encoded})
+
+    assert validated["reports/sample.pdf"] == encoded
+    assert is_binary_product_file(validated["reports/sample.pdf"])
+    assert decode_binary_product_file(validated["reports/sample.pdf"]) == pdf_bytes
+
+    archive_bytes = build_product_archive("Uploaded files", validated)
+    with zipfile.ZipFile(io.BytesIO(archive_bytes)) as archive:
+        assert archive.read("reports/sample.pdf") == pdf_bytes
+
+
+def test_binary_product_file_rejects_invalid_base64():
+    with pytest.raises(ValueError, match="invalid Base64"):
+        validate_product_files({
+            "documents/report.pdf": BINARY_PRODUCT_FILE_PREFIX + "not-valid-base64!"
+        })
+
+
+def test_binary_product_file_limits_use_decoded_bytes_not_base64_length():
+    within_limit = b"\\x00" * MAX_PRODUCT_FILE_BYTES
+    over_limit = b"\\x00" * (MAX_PRODUCT_FILE_BYTES + 1)
+    within_encoded = BINARY_PRODUCT_FILE_PREFIX + base64.b64encode(within_limit).decode("ascii")
+    over_encoded = BINARY_PRODUCT_FILE_PREFIX + base64.b64encode(over_limit).decode("ascii")
+
+    assert validate_product_files({"archive.zip": within_encoded})["archive.zip"] == within_encoded
+    with pytest.raises(ValueError, match="exceeds"):
+        validate_product_files({"archive.zip": over_encoded})
 
 
 def test_workspace_product_tracks_creation_and_modification_dates_per_resource():
