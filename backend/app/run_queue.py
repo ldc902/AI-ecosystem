@@ -91,6 +91,7 @@ async def claim_next_run(
             RunRecord.id == candidate.id,
             _eligible_run_filter(moment),
         )
+        .execution_options(synchronize_session=False)
         .values(
             status="running",
             execution_lease_owner=worker_id[:120],
