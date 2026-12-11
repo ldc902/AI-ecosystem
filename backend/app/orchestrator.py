@@ -1372,7 +1372,7 @@ class AgentOrchestrator:
                                         "enum": ["list", "create", "read_file", "write_file", "share_product_file", "share_asset"],
                                     },
                                     "repository_id": {"type": "string", "maxLength": 36},
-                                    "name": {"type": "string", "minLength": 1, "maxLength": 180},
+                                    "name": {"type": "string", "minLength": 1, "maxLength": 160},
                                     "description": {"type": "string", "maxLength": 2000},
                                     "agent_ids": {
                                         "type": "array",
