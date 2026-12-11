@@ -4834,6 +4834,7 @@ class AgentOrchestrator:
                                                         # Count and commit the dispatch boundary before
                                                         # making the external call. A reservation waiting
                                                         # for approval is not a dispatch attempt.
+                                                        action.status = "started"
                                                         action.dispatch_attempts = int(
                                                             action.dispatch_attempts or 0
                                                         ) + 1
