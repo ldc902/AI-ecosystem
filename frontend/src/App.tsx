@@ -54,6 +54,7 @@ import {
   Film,
   FileAudio,
   Search,
+  Upload,
   Pencil
 } from 'lucide-react'
 import {
@@ -3660,6 +3661,17 @@ const RESOURCE_FILTERS: Array<{ id: WorkspaceResourceFilter; label: string }> = 
   { id: 'other', label: 'Other' }
 ]
 
+const REPOSITORY_UPLOAD_MAX_FILES = 100
+const REPOSITORY_UPLOAD_MAX_FILE_BYTES = 300_000
+const REPOSITORY_UPLOAD_MAX_TOTAL_BYTES = 3_000_000
+const REPOSITORY_UPLOAD_TEXT_EXTENSIONS = new Set([
+  'txt', 'md', 'markdown', 'rst', 'log', 'csv', 'tsv',
+  'json', 'jsonl', 'ipynb', 'yaml', 'yml', 'xml',
+  'html', 'htm', 'css', 'js', 'jsx', 'mjs', 'cjs',
+  'ts', 'tsx', 'py', 'sql', 'toml', 'ini', 'cfg',
+  'sh', 'ps1', 'bat', 'svg'
+])
+
 function classifyWorkspaceResource(path: string): WorkspaceResourceKind {
   const fileName = path.split('/').pop()?.toLowerCase() ?? ''
   const extension = fileName.includes('.') ? fileName.slice(fileName.lastIndexOf('.')) : ''
@@ -3730,6 +3742,17 @@ function ProductsPage ({
   const [selectedResourceKeys, setSelectedResourceKeys] = useState<Set<string>>(() => new Set())
   const selectAllResourcesRef = useRef<HTMLInputElement | null>(null)
   const [error, setError] = useState('')
+  const [uploadAgentId, setUploadAgentId] = useState(agents[0]?.id ?? '')
+  const [uploadProjectName, setUploadProjectName] = useState('')
+  const [uploadDescription, setUploadDescription] = useState('')
+  const [uploadFiles, setUploadFiles] = useState<File[]>([])
+  const [uploading, setUploading] = useState(false)
+  const uploadFileInputRef = useRef<HTMLInputElement | null>(null)
+
+  useEffect(() => {
+    if (agents.some(agent => agent.id === uploadAgentId)) return
+    setUploadAgentId(agents[0]?.id ?? '')
+  }, [agents, uploadAgentId])
 
   const toggleWarehouse = (warehouseId: string) => {
     setExpandedWarehouseIds(current => {
@@ -4026,6 +4049,83 @@ function ProductsPage ({
     }
   }
 
+  const uploadToAgentRepository = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    const targetAgent = agents.find(agent => agent.id === uploadAgentId)
+    if (!targetAgent) {
+      setError('Choose the agent repository that should receive these files.')
+      return
+    }
+    if (!uploadProjectName.trim()) {
+      setError('Enter a name for the uploaded data project.')
+      return
+    }
+    if (!uploadFiles.length) {
+      setError('Choose at least one file to upload.')
+      return
+    }
+    if (uploadFiles.length > REPOSITORY_UPLOAD_MAX_FILES) {
+      setError('A project can contain at most ' + REPOSITORY_UPLOAD_MAX_FILES + ' files.')
+      return
+    }
+
+    setUploading(true)
+    setError('')
+    setResourceNotice('')
+    try {
+      const contents: Record<string, string> = {}
+      let totalBytes = 0
+      for (const file of uploadFiles) {
+        const extension = file.name.includes('.') ? file.name.split('.').pop()?.toLowerCase() ?? '' : ''
+        if (!REPOSITORY_UPLOAD_TEXT_EXTENSIONS.has(extension) && !file.type.toLowerCase().startsWith('text/')) {
+          throw new Error(
+            'Unsupported file type: ' + file.name +
+            '. Upload UTF-8 text, CSV, JSON, YAML, Markdown, or source-code files.'
+          )
+        }
+        if (file.size > REPOSITORY_UPLOAD_MAX_FILE_BYTES) {
+          throw new Error(file.name + ' exceeds the 300 KB per-file upload limit.')
+        }
+        totalBytes += file.size
+        if (totalBytes > REPOSITORY_UPLOAD_MAX_TOTAL_BYTES) {
+          throw new Error('The selected files exceed the 3 MB total upload limit.')
+        }
+        if (Object.prototype.hasOwnProperty.call(contents, file.name)) {
+          throw new Error('Two selected files have the same name: ' + file.name + '. Rename one before uploading.')
+        }
+        try {
+          contents[file.name] = new TextDecoder('utf-8', { fatal: true }).decode(await file.arrayBuffer())
+        } catch {
+          throw new Error(file.name + ' is not valid UTF-8 text and cannot be uploaded to a source repository.')
+        }
+      }
+
+      const created = await api.createProduct({
+        name: uploadProjectName,
+        description: uploadDescription,
+        agent_id: targetAgent.id,
+        files: contents
+      })
+      await onRefresh()
+      setSelectedWarehouseId(targetAgent.id)
+      setResourceSearch('')
+      setResourceTypeFilter('all')
+      setExpandedWarehouseIds(current => new Set(current).add(targetAgent.id))
+      setUploadProjectName('')
+      setUploadDescription('')
+      setUploadFiles([])
+      if (uploadFileInputRef.current) uploadFileInputRef.current.value = ''
+      setResourceNotice(
+        'Uploaded ' + created.file_count + ' file' + (created.file_count === 1 ? '' : 's') +
+        ' to ' + targetAgent.name + '’s private repository as “' + created.name + '”.'
+      )
+    } catch (issue) {
+      setError(issue instanceof Error ? issue.message : 'Could not upload data to this agent repository.')
+    } finally {
+      setUploading(false)
+    }
+  }
+
   return (
     <>
       <PageTitle
@@ -4047,6 +4147,91 @@ function ProductsPage ({
         <Settings2 size={14} />
         Resource types are detected from file names and extensions. This is a browsing aid, not metadata written into your source files.
       </div>
+      <section className='panel repository-upload-panel' aria-labelledby='repository-upload-title'>
+        <div className='repository-explorer-heading'>
+          <div>
+            <div className='eyebrow'>ADD USER DATA</div>
+            <h2 id='repository-upload-title'>Upload to a private repository</h2>
+            <p>Choose any agent repository. Your files are saved as a new project under that agent’s private workspace.</p>
+          </div>
+          <div className='repository-upload-icon'><Upload size={18} /></div>
+        </div>
+        <form className='repository-upload-form' onSubmit={event => void uploadToAgentRepository(event)}>
+          <div className='repository-upload-fields'>
+            <label className='repository-agent-select'>
+              <span>Target agent repository</span>
+              <select
+                value={uploadAgentId}
+                onChange={event => setUploadAgentId(event.target.value)}
+                disabled={!agents.length || uploading}
+                required
+              >
+                {!agents.length && <option value=''>No agents available</option>}
+                {agents.map(agent => (
+                  <option value={agent.id} key={agent.id}>{agent.name || 'Unnamed agent'}</option>
+                ))}
+              </select>
+            </label>
+            <label className='repository-upload-field'>
+              <span>Project name</span>
+              <input
+                type='text'
+                value={uploadProjectName}
+                onChange={event => setUploadProjectName(event.target.value)}
+                placeholder='e.g. Market research data'
+                maxLength={160}
+                required
+                disabled={uploading}
+              />
+            </label>
+          </div>
+          <label className='repository-upload-field'>
+            <span>Description <small>(optional)</small></span>
+            <textarea
+              value={uploadDescription}
+              onChange={event => setUploadDescription(event.target.value)}
+              placeholder='Describe the data and how the selected agent should use it.'
+              maxLength={2000}
+              rows={2}
+              disabled={uploading}
+            />
+          </label>
+          <div className='repository-upload-file-row'>
+            <label className='repository-upload-file-picker'>
+              <Upload size={15} />
+              <span>{uploadFiles.length ? 'Change selected files' : 'Choose files to upload'}</span>
+              <input
+                ref={uploadFileInputRef}
+                type='file'
+                multiple
+                accept='.txt,.md,.markdown,.rst,.log,.csv,.tsv,.json,.jsonl,.ipynb,.yaml,.yml,.xml,.html,.htm,.css,.js,.jsx,.mjs,.cjs,.ts,.tsx,.py,.sql,.toml,.ini,.cfg,.sh,.ps1,.bat,.svg,text/*'
+                onChange={event => setUploadFiles(Array.from(event.target.files ?? []))}
+                disabled={uploading}
+              />
+            </label>
+            <span className='repository-upload-limit'>UTF-8 text files · 100 files max · 300 KB each · 3 MB total</span>
+          </div>
+          {uploadFiles.length > 0 && (
+            <div className='repository-upload-selected' aria-live='polite'>
+              <strong>{uploadFiles.length} selected</strong>
+              {uploadFiles.map((file, index) => (
+                <span key={file.name + ':' + index}>{file.name} · {(file.size / 1024).toFixed(1)} KB</span>
+              ))}
+            </div>
+          )}
+          <div className='repository-upload-submit-row'>
+            <span>Files are validated for safe paths and credential names before being saved.</span>
+            <button
+              type='submit'
+              className='button button-primary'
+              disabled={!agents.length || !uploadProjectName.trim() || !uploadFiles.length || uploading}
+            >
+              {uploading ? <LoaderCircle size={14} className='spin' /> : <Upload size={14} />}
+              {uploading ? 'Uploading…' : 'Upload to repository'}
+            </button>
+          </div>
+        </form>
+      </section>
       <section className='panel repository-explorer-controls' aria-label='Workspace resource explorer'>
         <div className='repository-explorer-heading'>
           <div>
