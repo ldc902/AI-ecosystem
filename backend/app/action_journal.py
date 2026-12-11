@@ -204,6 +204,8 @@ async def reserve_external_action(
             return ActionReservation(action, True, "reauthenticated_retry")
         if action.status == "reserved":
             return ActionReservation(action, True, "reserved")
+        if action.status == "not_dispatched":
+            return ActionReservation(action, False, "not_dispatched")
         if action.status == "started":
             action.status = "outcome_unknown"
             action.error = (
