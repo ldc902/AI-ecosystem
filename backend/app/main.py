@@ -135,8 +135,9 @@ async def _execute_queued_run(lease: RunLease) -> None:
                 lease_expiry = lease_expiry.replace(tzinfo=timezone.utc)
             if lease_expiry is None or lease_expiry <= datetime.now(timezone.utc):
                 raise RunLeaseLost("The claimed workflow lease expired before execution began.")
-            current_agent_id = (run.execution_state or {}).get("current_agent_id")
-            if current_agent_id:
+            checkpoint = run.execution_state or {}
+            current_agent_id = checkpoint.get("current_agent_id")
+            if current_agent_id and not checkpoint.get("resume_after_auth"):
                 # The last durable checkpoint shows that a worker had already
                 # entered this agent. Do not replay a potentially non-idempotent
                 # model/tool step after a crash or expired lease.
@@ -260,7 +261,7 @@ def schedule_paused_run_resume(run_id: str | None) -> None:
     if existing is not None and not existing.done():
         return
     task = asyncio.create_task(
-        orchestrator.resume_waiting_run(run_id, SessionLocal),
+        orchestrator.resume_waiting_run(run_id, SessionLocal, queue_only=True),
         name=f"resume-paused-run-{run_id}",
     )
     _paused_run_resume_tasks[run_id] = task
