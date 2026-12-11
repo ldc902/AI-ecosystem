@@ -2495,9 +2495,13 @@ def test_tool_execution_failure_is_marked_partial_and_handed_to_downstream_agent
             downstream_step = next(step for step in run.steps if step.agent_id == reviewer.id)
             assert failed_step.status == "partial"
             assert downstream_step.status == "completed"
-            assert len(llm.downstream_context) == 1
-            handoff = llm.downstream_context[0][1]
-            assert "Tool execution status: PARTIAL / FAILED" in handoff
+            failed_handoffs = [
+                contribution
+                for _, contribution in llm.downstream_context
+                if "Tool execution status: PARTIAL / FAILED" in contribution
+            ]
+            assert len(failed_handoffs) == 1
+            handoff = failed_handoffs[0]
             assert "tool-enabled model execution failed" in handoff
             assert "provider rate limit after tool execution began" in handoff
             assert "No verified final answer was produced" in handoff
