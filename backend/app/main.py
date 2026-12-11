@@ -141,6 +141,21 @@ async def _execute_queued_run(lease: RunLease) -> None:
                 # The last durable checkpoint shows that a worker had already
                 # entered this agent. Do not replay a potentially non-idempotent
                 # model/tool step after a crash or expired lease.
+                uncertain_actions = list((await session.scalars(
+                    select(AgentToolAction).where(
+                        AgentToolAction.run_id == run.id,
+                        AgentToolAction.idempotency_key.is_not(None),
+                        AgentToolAction.status == "started",
+                    )
+                )).all())
+                for action in uncertain_actions:
+                    action.status = "outcome_unknown"
+                    action.error = (
+                        "The worker stopped during this agent step before a terminal "
+                        "tool result was persisted. Automatic redispatch is disabled."
+                    )
+                    action.completed_at = datetime.now(timezone.utc)
+
                 run.status = "failed"
                 run.execution_state = None
                 run.execution_last_error = (
