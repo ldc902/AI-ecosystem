@@ -16,6 +16,7 @@ from app.models import (
     WorkspaceAgentConfiguration, WorkspaceAsset, WorkspaceProduct,
 )
 from app.orchestrator import AgentOrchestrator
+from app.run_queue import RunLeaseLost
 from app.schemas import RunCreate, WorkflowConnection
 from app.web_research import WebResearchResult, WebSource
 
