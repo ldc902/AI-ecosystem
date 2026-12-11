@@ -4722,3 +4722,78 @@ def test_resolved_auth_pause_can_be_requeued_without_inline_execution():
         await engine.dispose()
 
     asyncio.run(scenario())
+
+def test_evidence_provenance_flows_across_agents_and_unknown_citations_require_review():
+    class CitationLLM(StubLLM):
+        async def complete(self, **kwargs):
+            await super().complete(**kwargs)
+            agent_id = kwargs["agent"].id
+            if agent_id == "agent-1":
+                return (
+                    "The retrieved report describes the battery recycling process "
+                    "[researcher-agent-1-r1-S1]."
+                )
+            if agent_id == "agent-2":
+                return (
+                    "The inherited report supports this review, but this second claim "
+                    "uses a fabricated source [fabricated-source-S9]."
+                )
+            return "The workflow question was received."
+
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        agents = _create_agents()
+        agents[1].web_research_enabled = True
+        agents[1].max_research_searches = 1
+        agents[2].web_research_enabled = False
+        llm = CitationLLM()
+        searcher = StubWebSearch()
+
+        async with sessions() as session:
+            session.add_all(agents)
+            await session.commit()
+            run = await AgentOrchestrator(
+                llm,
+                web_searcher=searcher,
+            ).execute(
+                session,
+                RunCreate(agent_ids=["question-1", "agent-1", "agent-2"]),
+            )
+
+            assert run.status == "partial"
+            assert len(searcher.queries) == 1
+            researcher = next(step for step in run.steps if step.agent_id == "agent-1")
+            reviewer = next(step for step in run.steps if step.agent_id == "agent-2")
+
+            source_id = "researcher-agent-1-r1-S1"
+            assert researcher.status == "completed"
+            assert researcher.evidence["status"] == "checked"
+            assert researcher.evidence["cited_source_ids"] == [source_id]
+
+            assert reviewer.status == "partial"
+            assert reviewer.evidence["status"] == "review_required"
+            assert reviewer.evidence["unknown_source_ids"] == ["fabricated-source-S9"]
+            inherited = next(
+                source for source in reviewer.evidence["sources"]
+                if source["source_id"] == source_id
+            )
+            assert inherited["origin_agent_id"] == "agent-1"
+            assert inherited["origin_agent_name"] == "Researcher"
+            assert inherited["content_sha256"]
+            assert reviewer.evidence["source_support_verified"] is False
+
+            reviewer_context = next(
+                item[1] for item in llm.calls[2]["context"]
+                if item[0] == "Researcher"
+            )
+            assert "Independent evidence provenance and citation audit" in reviewer_context
+            assert source_id in reviewer_context
+            assert "source_support_verified" in reviewer_context
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
