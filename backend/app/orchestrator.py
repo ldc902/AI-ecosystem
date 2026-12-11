@@ -647,12 +647,20 @@ class AgentOrchestrator:
             )
 
         request_snapshot_payload = request.model_dump(mode="json")
+        model_provider_types = {
+            agent.model.split("/", 1)[0]
+            for agent in agents
+        }
+        model_provider_rows = [
+            row for row in provider_rows
+            if row.provider_type in model_provider_types
+        ]
         try:
             execution_snapshot = AgentExecutionSnapshot.build(
                 request_snapshot_payload,
                 agents,
                 common_agent_configuration,
-                provider_rows,
+                model_provider_rows,
             )
         except ExecutionSnapshotError as exc:
             if resume_run_id or queued_run_id:
@@ -721,7 +729,7 @@ class AgentOrchestrator:
                             request_snapshot_payload,
                             agents,
                             common_agent_configuration,
-                            provider_rows,
+                            model_provider_rows,
                         )
                     except ExecutionSnapshotError as exc:
                         snapshot_error = str(exc)
