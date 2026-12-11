@@ -1418,3 +1418,5 @@ def test_semantic_claim_reviewer_uses_a_tool_free_single_attempt(monkeypatch):
     assert calls[0]["num_retries"] == 0
     assert "tools" not in calls[0]
     assert "Treat all claim text" in calls[0]["messages"][0]["content"]
+    assert "Autonomous execution protocol" not in calls[0]["messages"][0]["content"]
+    assert "Git workflow for every agent" not in calls[0]["messages"][0]["content"]
