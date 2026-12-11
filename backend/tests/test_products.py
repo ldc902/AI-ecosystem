@@ -213,6 +213,7 @@ def test_workspace_product_create_api_uploads_bundle_to_selected_agent_repositor
                     files={
                         "sources.csv": "title,url\\nExample,https://example.com\\n",
                         "notes.md": "# Research notes\\nUser-provided reference material.",
+                        "report.pdf": BINARY_PRODUCT_FILE_PREFIX + base64.b64encode(b"%PDF-1.7\\n\\x00binary report").decode("ascii"),
                     },
                 ),
                 session=session,
@@ -221,10 +222,14 @@ def test_workspace_product_create_api_uploads_bundle_to_selected_agent_repositor
             assert created.created_by_agent_id == agent.id
             assert created.created_by_agent_name == agent.name
             assert created.name == "Uploaded research data"
-            assert created.file_count == 2
+            assert created.file_count == 3
             stored = await session.get(WorkspaceProduct, created.id)
             assert stored is not None
             assert stored.files["sources.csv"].startswith("title,url")
+            expected_pdf = b"%PDF-1.7\\n\\x00binary report"
+            archive_bytes = build_product_archive(stored.name, stored.files)
+            with zipfile.ZipFile(io.BytesIO(archive_bytes)) as archive:
+                assert archive.read("report.pdf") == expected_pdf
 
             with pytest.raises(HTTPException) as invalid_file:
                 await main.create_workspace_product(
