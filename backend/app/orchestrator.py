@@ -535,8 +535,11 @@ class AgentOrchestrator:
         if set(by_id) != set(request.agent_ids):
             raise ValueError("One or more workflow agents do not exist or are disabled.")
 
-        workspace_configuration = await session.get(
-            WorkspaceAgentConfiguration, "workspace"
+        get_workspace = getattr(session, "get", None)
+        workspace_configuration = (
+            await get_workspace(WorkspaceAgentConfiguration, "workspace")
+            if callable(get_workspace)
+            else None
         )
         common_context = str(
             getattr(workspace_configuration, "common_context", "") or ""
@@ -545,12 +548,15 @@ class AgentOrchestrator:
             str(agent.model).split("/", 1)[0]
             for agent in agents
         }
-        provider_rows = list((await session.scalars(
+        raw_provider_rows = list((await session.scalars(
             select(Provider).where(
                 Provider.enabled.is_(True),
                 Provider.provider_type.in_(provider_types),
             )
         )).all()) if provider_types else []
+        provider_rows = [
+            row for row in raw_provider_rows if isinstance(row, Provider)
+        ]
         providers = {row.provider_type: row for row in provider_rows}
         preflight_checks: list[dict[str, Any]] = []
 

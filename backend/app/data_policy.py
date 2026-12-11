@@ -19,7 +19,7 @@ MAX_SCAN_DEPTH = 16
 
 _PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("email_address", re.compile(
-        r"(?i)(?<![A-Z0-9._%+-])[A-Z0-9._%+-]{1,64}@[A-Z0-9.-]+\.[A-Z]{2,24}(?![A-Z0-9.-])"
+        r"(?i)(?<![A-Z0-9._%+-])[A-Z0-9._%+-]{1,64}@[A-Z0-9.-]+\.[A-Z]{2,24}(?![A-Z0-9-])"
     )),
     ("government_id_us_ssn", re.compile(
         r"(?<!\d)(?!000|666|9\d\d)\d{3}-(?!00)\d{2}-(?!0000)\d{4}(?!\d)"
@@ -119,6 +119,11 @@ def scan_outbound_values(values: object) -> dict:
             matches = pattern.findall(text)
             if category == "payment_card":
                 counts[category] += sum(1 for item in matches if _luhn_valid(item))
+            elif category == "phone_number":
+                counts[category] += sum(
+                    1 for item in matches
+                    if 7 <= sum(char.isdigit() for char in item) <= 12
+                )
             else:
                 counts[category] += len(matches)
 
