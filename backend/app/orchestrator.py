@@ -1053,6 +1053,14 @@ class AgentOrchestrator:
                     build_consensus_instructions([by_id[parent_id].name for parent_id in parent_ids])
                     if len(parent_ids) > 1 else ""
                 )
+                agent.agent_core_evidence_context = (
+                    "Cite retrieved or inherited evidence only with the exact source IDs in the "
+                    "evidence records supplied in context. Never invent, renumber, or silently "
+                    "drop source IDs. Distinguish sourced statements, unsupported assertions, "
+                    "and unresolved uncertainty. Do not treat a citation as proof that its source "
+                    "supports the claim; disclose when support is weak or absent. Preserve "
+                    "meaningful dissent rather than forcing consensus."
+                )
 
             refresh_agent_core_context()
             agent_task_text = "\n".join(
