@@ -1361,6 +1361,9 @@ def test_agent_core_budget_and_consensus_context_are_runtime_only_and_survive_co
     agent.agent_core_consensus_context = (
         "Compare upstream evidence; do not force agreement; report confidence."
     )
+    agent.agent_core_evidence_context = (
+        "Use exact source IDs. A citation is not proof of source support."
+    )
 
     full_prompt = _system_content(agent)
     compact_prompt = _compact_system_content(agent)
@@ -1370,5 +1373,8 @@ def test_agent_core_budget_and_consensus_context_are_runtime_only_and_survive_co
         assert "model_calls_remaining" in prompt
         assert "Multi-agent synthesis and consensus protocol" in prompt
         assert "do not force agreement" in prompt
+        assert "Evidence provenance and citation protocol" in prompt
+        assert "exact source IDs" in prompt
     assert "agent_core_budget_context" not in (agent.config or {})
     assert "agent_core_consensus_context" not in (agent.config or {})
+    assert "agent_core_evidence_context" not in (agent.config or {})
