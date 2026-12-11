@@ -650,6 +650,21 @@ class WorkspaceProductSummaryOut(BaseModel):
     updated_at: datetime
 
 
+class WorkspaceProductCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=160)
+    description: str = Field(default="", max_length=2_000)
+    agent_id: str = Field(min_length=1, max_length=36)
+    files: dict[str, str] = Field(min_length=1)
+
+    @field_validator("agent_id")
+    @classmethod
+    def trim_agent_id(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("Choose an agent repository to receive these files.")
+        return cleaned
+
+
 class WorkspaceProductGitAutomationUpdate(BaseModel):
     git_auto_push_enabled: bool = False
     git_auto_draft_pr_enabled: bool = False
