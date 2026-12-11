@@ -562,7 +562,7 @@ class AgentOrchestrator:
                 and user_question
                 and " ".join(query.split()) != " ".join(user_question.split())
             ):
-                return effective_task + "\\n\\nSupplemental user question:\\n" + user_question
+                return effective_task + "\n\nSupplemental user question:\n" + user_question
             return effective_task
 
         prompt_parts = []
@@ -577,7 +577,7 @@ class AgentOrchestrator:
         prompt = (
             prompt_parts[0][1]
             if len(prompt_parts) == 1
-            else "\\n\\n".join(f"## {name}\\n{query_text}" for name, query_text in prompt_parts)
+            else "\n\n".join(f"## {name}\n{query_text}" for name, query_text in prompt_parts)
         )
 
         # Every acyclic graph may have one or several source boxes. Each
