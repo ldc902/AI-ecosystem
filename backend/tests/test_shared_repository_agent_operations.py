@@ -316,7 +316,7 @@ def test_member_agent_can_list_read_write_and_share_project_files_and_assets():
             assert results["group-repository-" + member.id + "-4"]["status"] == "shared"
             assert results["group-repository-" + member.id + "-5"]["status"] == "shared"
             assert "different or unassigned agent warehouse" in results["group-repository-" + member.id + "-6"]["error"].lower()
-            assert "member agent" in results["group-repository-" + member.id + "-7"]["error"].lower()
+            assert "permitted workflow" in results["group-repository-" + member.id + "-7"]["error"].lower()
 
             rows = list((await session.scalars(
                 select(WorkspaceRepositoryFile).where(
