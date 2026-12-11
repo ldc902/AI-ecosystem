@@ -4765,6 +4765,13 @@ def test_evidence_provenance_flows_across_agents_and_unknown_citations_require_r
             )
 
             assert run.status == "partial"
+            assert run.policy["engine"] == "deterministic_run_completion_policy"
+            assert run.policy["verdict"] == "review"
+            assert run.policy["human_review_required"] is True
+            assert any(
+                finding["code"] == "evidence_review_required"
+                for finding in run.policy["findings"]
+            )
             assert len(searcher.queries) == 1
             researcher = next(step for step in run.steps if step.agent_id == "agent-1")
             reviewer = next(step for step in run.steps if step.agent_id == "agent-2")
