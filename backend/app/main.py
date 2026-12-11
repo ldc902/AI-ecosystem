@@ -331,7 +331,9 @@ async def lifespan(_: FastAPI):
         async with engine.begin() as connection:
             await connection.run_sync(Base.metadata.create_all)
     await seed_providers()
-    asyncio.create_task(resume_ready_waiting_runs())
+    paused_recovery = asyncio.create_task(
+        resume_ready_waiting_runs(), name="recover-auth-paused-runs"
+    )
     queue_worker = asyncio.create_task(
         _queued_run_worker(), name="durable-workflow-queue-worker"
     )
@@ -339,7 +341,16 @@ async def lifespan(_: FastAPI):
         yield
     finally:
         queue_worker.cancel()
-        await asyncio.gather(queue_worker, return_exceptions=True)
+        paused_recovery.cancel()
+        paused_resume_tasks = list(_paused_run_resume_tasks.values())
+        for task in paused_resume_tasks:
+            task.cancel()
+        await asyncio.gather(
+            queue_worker,
+            paused_recovery,
+            *paused_resume_tasks,
+            return_exceptions=True,
+        )
         await engine.dispose()
 
 
