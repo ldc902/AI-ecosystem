@@ -124,3 +124,45 @@ def test_consensus_contract_requires_disagreement_and_confidence_reporting():
     assert "Do not force agreement" in prompt
     assert "confidence level" in prompt
     assert "Researcher, Reviewer" in prompt
+
+@pytest.mark.parametrize(
+    ("counter", "remaining_key"),
+    [
+        ("model_calls", "model_calls_remaining"),
+        ("reserved_output_tokens", "reserved_output_tokens_remaining"),
+        ("research_searches", "research_searches_remaining"),
+        ("tool_calls", "tool_calls_remaining"),
+    ],
+)
+@pytest.mark.parametrize("invalid_usage", [-1, "not-an-integer", None, True])
+def test_restored_run_budget_fails_closed_on_invalid_usage_counters(
+    counter, remaining_key, invalid_usage
+):
+    agents = _agents()
+    state = RunBudget.for_agents(agents).to_state()
+    state[counter] = invalid_usage
+
+    restored = RunBudget.from_state(state, agents)
+
+    assert restored.summary()[remaining_key] == 0
+
+
+@pytest.mark.parametrize(
+    ("counter", "remaining_key"),
+    [
+        ("model_calls", "model_calls_remaining"),
+        ("reserved_output_tokens", "reserved_output_tokens_remaining"),
+        ("research_searches", "research_searches_remaining"),
+        ("tool_calls", "tool_calls_remaining"),
+    ],
+)
+def test_restored_run_budget_fails_closed_when_usage_counter_is_missing(
+    counter, remaining_key
+):
+    agents = _agents()
+    state = RunBudget.for_agents(agents).to_state()
+    del state[counter]
+
+    restored = RunBudget.from_state(state, agents)
+
+    assert restored.summary()[remaining_key] == 0
