@@ -4831,6 +4831,14 @@ class AgentOrchestrator:
                                                             f"Tool action {integration.name}.{operation.get('operation_id') or operation.get('name')} is awaiting human approval."
                                                         )
                                                     else:
+                                                        # Count and commit the dispatch boundary before
+                                                        # making the external call. A reservation waiting
+                                                        # for approval is not a dispatch attempt.
+                                                        action.dispatch_attempts = int(
+                                                            action.dispatch_attempts or 0
+                                                        ) + 1
+                                                        await ensure_run_lease(lock_row=True)
+                                                        await session.commit()
                                                         try:
                                                             if is_mcp:
                                                                 result = await call_mcp_tool(
