@@ -7,6 +7,7 @@ from app.agent_core import (
     AgentExecutionSnapshot,
     ExecutionSnapshotError,
     BudgetExceeded,
+    BudgetStateInvalid,
     RunBudget,
     build_consensus_instructions,
 )
@@ -296,3 +297,35 @@ def test_execution_snapshot_is_stable_when_provider_rows_are_returned_in_a_diffe
     )
 
     assert first.sha256 == second.sha256
+
+
+
+@pytest.mark.parametrize(
+    "invalid_state",
+    [None, {}, {"version": True}, {"version": 2}],
+)
+def test_run_budget_rejects_missing_or_unsupported_checkpoint_versions(invalid_state):
+    with pytest.raises(BudgetStateInvalid, match="missing or has an unsupported version"):
+        RunBudget.from_state(invalid_state, _agents())
+
+
+@pytest.mark.parametrize(
+    ("limit_key", "remaining_key"),
+    [
+        ("max_model_calls", "model_calls_remaining"),
+        ("max_output_tokens", "reserved_output_tokens_remaining"),
+        ("max_research_searches", "research_searches_remaining"),
+        ("max_tool_calls", "tool_calls_remaining"),
+    ],
+)
+@pytest.mark.parametrize("invalid_limit", [None, "larger-than-policy", True, -1])
+def test_run_budget_disables_a_resource_when_its_saved_ceiling_is_invalid(
+    limit_key, remaining_key, invalid_limit
+):
+    agents = _agents()
+    state = RunBudget.for_agents(agents).to_state()
+    state[limit_key] = invalid_limit
+
+    restored = RunBudget.from_state(state, agents)
+
+    assert restored.summary()[remaining_key] == 0
