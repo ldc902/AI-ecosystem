@@ -190,6 +190,7 @@ export type Run = {
   strategy: string;
   status: string;
   result: string | null;
+  policy: Record<string, unknown>;
   created_at: string;
   completed_at: string | null;
   steps: AgentExecution[];
@@ -378,6 +379,13 @@ export const api = {
     }
     return response.blob();
   },
-  run: (body: { agent_ids: string[]; connections: WorkflowConnection[] }) =>
+  run: (body: {
+    agent_ids: string[];
+    connections: WorkflowConnection[];
+    data_policy: {
+      classification: "public" | "confidential" | "sensitive";
+      allow_external_provider_sharing: boolean;
+    };
+  }) =>
     request<Run>("/runs/start", { method: "POST", body: JSON.stringify(body) })
 };

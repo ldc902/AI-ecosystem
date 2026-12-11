@@ -1438,6 +1438,10 @@ function WorkflowPage ({
   onRun: (body: {
     agent_ids: string[]
     connections: WorkflowConnection[]
+    data_policy: {
+      classification: 'public' | 'confidential' | 'sensitive'
+      allow_external_provider_sharing: boolean
+    }
   }) => Promise<void>
 }) {
   const [commonAgentConfigurationDraft, setCommonAgentConfigurationDraft] = useState(commonAgentConfiguration)
@@ -1462,6 +1466,10 @@ function WorkflowPage ({
   const [researchInstructions, setResearchInstructions] = useState('')
   const [creating, setCreating] = useState(false)
   const [running, setRunning] = useState(false)
+  const [dataClassification, setDataClassification] = useState<
+    'public' | 'confidential' | 'sensitive'
+  >('public')
+  const [allowExternalProviderSharing, setAllowExternalProviderSharing] = useState(false)
   const [error, setError] = useState('')
   const [canvasError, setCanvasError] = useState('')
   const [keyDialogProvider, setKeyDialogProvider] = useState<Provider | null>(
@@ -2371,7 +2379,11 @@ function WorkflowPage ({
     try {
       await onRun({
         agent_ids: workflowIds,
-        connections: workflowConnections
+        connections: workflowConnections,
+        data_policy: {
+          classification: dataClassification,
+          allow_external_provider_sharing: allowExternalProviderSharing
+        }
       })
     } catch (issue) {
       setCanvasError(
@@ -3093,6 +3105,51 @@ function WorkflowPage ({
                   (workflowConnections.length === 1 ? '' : 's') +
                   ' · drag a right output dot to any left input, or click an arrow to remove it'}
           </small>
+          <section className='run-data-policy-panel' aria-labelledby='run-data-policy-title'>
+            <div className='run-data-policy-heading'>
+              <div>
+                <div className='eyebrow'>DATA SHARING</div>
+                <h3 id='run-data-policy-title'>Run data policy</h3>
+              </div>
+              <span className='run-data-policy-default'>External sharing off by default</span>
+            </div>
+            <div className='run-data-policy-fields'>
+              <label className='run-data-classification' htmlFor='run-data-classification'>
+                <span>Data classification</span>
+                <select
+                  id='run-data-classification'
+                  value={dataClassification}
+                  onChange={event => {
+                    const value = event.target.value as 'public' | 'confidential' | 'sensitive'
+                    setDataClassification(value)
+                    if (value === 'sensitive') setAllowExternalProviderSharing(false)
+                  }}
+                  disabled={running}
+                >
+                  <option value='public'>Public</option>
+                  <option value='confidential'>Confidential</option>
+                  <option value='sensitive'>Sensitive · loopback model providers only</option>
+                </select>
+              </label>
+              <label className='run-data-consent'>
+                <input
+                  type='checkbox'
+                  checked={allowExternalProviderSharing}
+                  disabled={running || dataClassification === 'sensitive'}
+                  onChange={event => setAllowExternalProviderSharing(event.target.checked)}
+                />
+                <span>
+                  I consent to sending this run’s prompts, agent context, generated handoffs,
+                  and research excerpts to configured external AI and web-search providers.
+                </span>
+              </label>
+            </div>
+            <p className='run-data-policy-note'>
+              External provider sharing requires this consent. Sensitive runs are restricted to
+              providers configured on a loopback address. A pattern-based privacy screen blocks
+              common secrets and personal identifiers, but it is not comprehensive DLP.
+            </p>
+          </section>
           <div className='workflow-run-footer'>
             <small>Each box uses its own saved maximum output-token setting.</small>
             <button

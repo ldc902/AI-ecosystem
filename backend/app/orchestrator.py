@@ -4,6 +4,7 @@ import json
 import logging
 import re
 import time
+from types import SimpleNamespace
 from typing import Any
 from email.utils import parseaddr
 from datetime import datetime, timezone
@@ -13,6 +14,7 @@ from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
+from app.data_policy import assess_provider_dispatch, ProviderDataPolicyBlocked
 from app.agent_core import (
     AgentExecutionGraph,
     AgentExecutionSnapshot,
@@ -513,6 +515,120 @@ class AgentOrchestrator:
         self._llm_semaphore = asyncio.Semaphore(max(1, max_concurrent_calls))
         self._web_semaphore = asyncio.Semaphore(max(1, min(max_concurrent_calls, 3)))
 
+    async def validate_run_data_policy(
+        self,
+        session: AsyncSession,
+        request: RunCreate,
+        *,
+        selected_agents: list[Agent] | None = None,
+    ) -> dict[str, Any]:
+        """Preflight provider-sharing policy before accepting a queued workflow."""
+        agents = selected_agents
+        if agents is None:
+            agents = list((await session.scalars(
+                select(Agent).where(
+                    Agent.enabled.is_(True),
+                    Agent.id.in_(request.agent_ids),
+                )
+            )).all())
+        by_id = {agent.id: agent for agent in agents}
+        if set(by_id) != set(request.agent_ids):
+            raise ValueError("One or more workflow agents do not exist or are disabled.")
+
+        workspace_configuration = await session.get(
+            WorkspaceAgentConfiguration, "workspace"
+        )
+        common_context = str(
+            getattr(workspace_configuration, "common_context", "") or ""
+        ).strip()
+        provider_types = {
+            str(agent.model).split("/", 1)[0]
+            for agent in agents
+        }
+        provider_rows = list((await session.scalars(
+            select(Provider).where(
+                Provider.enabled.is_(True),
+                Provider.provider_type.in_(provider_types),
+            )
+        )).all()) if provider_types else []
+        providers = {row.provider_type: row for row in provider_rows}
+        preflight_checks: list[dict[str, Any]] = []
+
+        tavily_configured = bool(getattr(self.web_searcher, "configured", False))
+        tavily_provider = SimpleNamespace(
+            provider_type="tavily",
+            api_base="https://api.tavily.com",
+        )
+
+        for agent_id in request.agent_ids:
+            agent = by_id[agent_id]
+            task_text = "\n".join(
+                part for part in (
+                    str(agent.query or ""),
+                    str(agent.user_question or ""),
+                ) if part
+            )
+            local_deterministic_task = (
+                _is_explicit_local_only_powershell_task(task_text)
+                or _explicit_local_powershell_file_task(task_text) is not None
+                or _explicit_local_git_pdf_task(task_text) is not None
+            )
+            provider = providers.get(str(agent.model).split("/", 1)[0])
+            model_values = [
+                agent.name,
+                agent.model,
+                agent.query,
+                agent.user_question,
+                agent.system_prompt,
+                agent.research_instructions,
+                agent.config or {},
+                common_context,
+            ]
+            if not local_deterministic_task:
+                check = assess_provider_dispatch(
+                    request.data_policy,
+                    provider,
+                    model_values,
+                    destination="model_provider",
+                )
+                if provider is not None:
+                    preflight_checks.append(check)
+                if check["decision"] == "blocked":
+                    raise ProviderDataPolicyBlocked(check)
+
+            if (
+                tavily_configured
+                and agent.web_research_enabled
+                and not local_deterministic_task
+            ):
+                search_check = assess_provider_dispatch(
+                    request.data_policy,
+                    tavily_provider,
+                    [task_text, agent.research_instructions, common_context],
+                    destination="web_search_provider",
+                )
+                preflight_checks.append(search_check)
+                if search_check["decision"] == "blocked":
+                    raise ProviderDataPolicyBlocked(search_check)
+
+        return {
+            "version": 1,
+            "classification": request.data_policy.classification,
+            "external_sharing_consent": request.data_policy.allow_external_provider_sharing,
+            "preflight_checks": preflight_checks,
+            "runtime_checks": [],
+            "runtime_check_count": 0,
+            "scanner": {
+                "name": "bounded_pattern_screen_v1",
+                "maximum_characters_per_dispatch": 2_000_000,
+                "limitations": (
+                    "Pattern-based screening is not comprehensive DLP and is not proof "
+                    "that data is safe to share. It scans model-provider and Tavily "
+                    "dispatch content, not every native tool, integration, file, or action payload."
+                ),
+            },
+        }
+
     async def execute(
         self,
         session: AsyncSession,
@@ -685,6 +801,28 @@ class AgentOrchestrator:
                 enabled=row.enabled,
             )
 
+        try:
+            data_policy_preflight = await self.validate_run_data_policy(
+                session, request, selected_agents=agents
+            )
+        except ProviderDataPolicyBlocked as exc:
+            if resume_run_id or queued_run_id:
+                stopped = await session.get(
+                    RunRecord, resume_run_id or queued_run_id
+                )
+                if stopped is not None:
+                    await ensure_run_lease(lock_row=True)
+                    stopped.policy = {
+                        **(stopped.policy or {}),
+                        "data_policy": exc.report,
+                    }
+                    stopped.status = "failed"
+                    stopped.result = str(exc)
+                    stopped.execution_state = None
+                    stopped.completed_at = datetime.now(timezone.utc)
+                    await session.commit()
+            raise
+
         request_snapshot_payload = request.model_dump(mode="json")
         model_provider_types = {
             agent.model.split("/", 1)[0]
@@ -814,6 +952,7 @@ class AgentOrchestrator:
                 prompt=prompt,
                 strategy="workflow",
                 status="running",
+                policy={"data_policy": data_policy_preflight},
                 execution_state=execution_state,
             )
             session.add(run)
@@ -845,6 +984,7 @@ class AgentOrchestrator:
             saved_semantic_budget_state,
             agents,
         )
+        runtime_data_policy_checks: list[dict[str, Any]] = []
 
         def provider_for(agent: Agent) -> ProviderRuntime | None:
             return providers.get(agent.model.split("/", 1)[0])
@@ -935,6 +1075,29 @@ class AgentOrchestrator:
                 }
 
             reviewer_model, reviewer_provider, independence = semantic_reviewer_route(agent)
+            review_dispatch = assess_provider_dispatch(
+                request.data_policy,
+                reviewer_provider,
+                [review_input["claims"], review_input["sources"]],
+                destination="semantic_review_provider",
+            )
+            runtime_data_policy_checks.append(review_dispatch)
+            if review_dispatch["decision"] == "blocked":
+                return {
+                    "version": 1,
+                    "status": "unavailable",
+                    "review_required": True,
+                    "reviewer_model": reviewer_model,
+                    "reviewer_independence": independence,
+                    "reviewed_claim_count": 0,
+                    "budget": semantic_review_budget.summary(),
+                    "claims": [],
+                    "findings": [
+                        "Semantic review was not sent because the outbound data-sharing policy blocked the provider."
+                    ],
+                    "semantic_support_verified": False,
+                    "limitations": "The semantic evaluator did not receive this payload; the claim remains unverified.",
+                }
             try:
                 raw_review = await reviewer(
                     reviewer_model=reviewer_model,
@@ -1166,6 +1329,60 @@ class AgentOrchestrator:
             context = list(context or [])
             inherited_evidence_sources = list(inherited_evidence_sources or [])
             parent_ids = incoming.get(agent.id, [])
+            dispatch_checks: list[dict[str, Any]] = []
+
+            def model_dispatch_check(extra_values: object = None) -> dict[str, Any]:
+                values = [
+                    actual_prompt,
+                    agent.name,
+                    agent.model,
+                    agent.system_prompt,
+                    agent.query,
+                    agent.user_question,
+                    agent.research_instructions,
+                    agent.config or {},
+                    common_agent_configuration,
+                    context,
+                    inherited_evidence_sources,
+                    web_evidence,
+                    web_search_status,
+                    getattr(agent, "agent_core_consensus_context", ""),
+                    getattr(agent, "agent_core_evidence_context", ""),
+                    extra_values,
+                ]
+                report = assess_provider_dispatch(
+                    request.data_policy,
+                    provider_for(agent),
+                    values,
+                    destination="model_provider",
+                )
+                dispatch_checks.append(report)
+                runtime_data_policy_checks.append(report)
+                if report["decision"] == "blocked":
+                    raise ProviderDataPolicyBlocked(report)
+                return report
+
+            def web_search_dispatch_check(query_text: str) -> dict[str, Any]:
+                if not bool(getattr(self.web_searcher, "configured", False)):
+                    return {
+                        "version": 1,
+                        "destination": "web_search_provider",
+                        "decision": "not_checked",
+                        "reason_code": "search_provider_not_configured",
+                        "screening": None,
+                    }
+                report = assess_provider_dispatch(
+                    request.data_policy,
+                    SimpleNamespace(
+                        provider_type="tavily",
+                        api_base="https://api.tavily.com",
+                    ),
+                    [query_text],
+                    destination="web_search_provider",
+                )
+                dispatch_checks.append(report)
+                runtime_data_policy_checks.append(report)
+                return report
 
             def source_records_for_agent() -> list[dict[str, Any]]:
                 records = []
@@ -1280,6 +1497,7 @@ class AgentOrchestrator:
                             budget.reserve_model_call(min(512, agent.max_tokens))
                             refresh_agent_core_context()
                             try:
+                                model_dispatch_check([web_evidence, web_queries, research_notes])
                                 async with self._llm_semaphore:
                                     decision = await planner(
                                         agent=agent,
@@ -1302,7 +1520,9 @@ class AgentOrchestrator:
                                 if decision_stops:
                                     break
                                 query_text = getattr(decision, "query", None)
-                            except Exception:
+                            except Exception as planning_error:
+                                if isinstance(planning_error, ProviderDataPolicyBlocked):
+                                    raise
                                 if not web_queries:
                                     query_parts = [actual_prompt[:1000]]
                                     common_context = str(
@@ -1352,6 +1572,13 @@ class AgentOrchestrator:
                             research_notes.append(web_search_status)
                             break
                         web_queries.append(query_text)
+                        search_policy = web_search_dispatch_check(query_text)
+                        if search_policy["decision"] == "blocked":
+                            web_search_status = (
+                                "Web search was skipped because the outbound data-sharing policy blocked this query."
+                            )
+                            research_notes.append(web_search_status)
+                            break
                         try:
                             async with self._web_semaphore:
                                 research_result = await self.web_searcher.search(
@@ -3041,6 +3268,13 @@ class AgentOrchestrator:
                                 async with self._llm_semaphore:
                                     budget.reserve_model_call(agent.max_tokens)
                                     refresh_agent_core_context()
+                                    model_dispatch_check([
+                                        tool_context,
+                                        tool_history,
+                                        available_tools,
+                                        web_evidence,
+                                        web_search_status,
+                                    ])
                                     turn = await self.llm.complete_with_tools(
                                         agent=agent,
                                         provider=provider_for(agent),
@@ -5673,6 +5907,7 @@ class AgentOrchestrator:
                 elif not output:
                     budget.reserve_model_call(agent.max_tokens)
                     refresh_agent_core_context()
+                    model_dispatch_check([context, web_evidence, web_search_status])
                     async with self._llm_semaphore:
                         output = await self.llm.complete(
                             agent=agent,
@@ -5695,6 +5930,12 @@ class AgentOrchestrator:
                     evidence_report.get("sources") or [],
                 )
                 evidence_report["semantic_review"] = semantic_report
+                evidence_report["data_policy"] = {
+                    "version": 1,
+                    "classification": request.data_policy.classification,
+                    "external_sharing_consent": request.data_policy.allow_external_provider_sharing,
+                    "dispatch_checks": list(dispatch_checks),
+                }
                 evidence_report["review_required"] = bool(
                     evidence_report.get("review_required")
                     or semantic_report.get("review_required")
@@ -5755,6 +5996,12 @@ class AgentOrchestrator:
                     inherited_evidence_sources + source_records_for_agent(),
                     execution_failed=True,
                 )
+                failure_evidence["data_policy"] = {
+                    "version": 1,
+                    "classification": request.data_policy.classification,
+                    "external_sharing_consent": request.data_policy.allow_external_provider_sharing,
+                    "dispatch_checks": list(dispatch_checks),
+                }
                 step = AgentExecution(
                     run_id=run.id,
                     agent_id=agent.id,
@@ -6000,6 +6247,13 @@ class AgentOrchestrator:
                 ],
                 final_output_present=bool(final_result and final_result.strip()),
             )
+            data_policy_record = dict(
+                (run.policy or {}).get("data_policy")
+                or data_policy_preflight
+            )
+            data_policy_record["runtime_checks"] = list(runtime_data_policy_checks)
+            data_policy_record["runtime_check_count"] = len(runtime_data_policy_checks)
+            run.policy["data_policy"] = data_policy_record
             run.result = final_result
             if not final_result:
                 run.status = "failed"

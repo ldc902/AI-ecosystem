@@ -53,6 +53,31 @@ class StubLLM:
         return f"Answer from {agent.name}"
 
 
+class EmailOutputLLM(StubLLM):
+    async def complete(
+        self,
+        agent,
+        provider,
+        prompt,
+        context=None,
+        max_tokens=1200,
+        system_prompt_override=None,
+        web_evidence=None,
+        web_search_status=None,
+    ):
+        await super().complete(
+            agent,
+            provider,
+            prompt,
+            context=context,
+            max_tokens=max_tokens,
+            system_prompt_override=system_prompt_override,
+            web_evidence=web_evidence,
+            web_search_status=web_search_status,
+        )
+        return "Contact the customer at alice@example.com for follow-up."
+
+
 class StubWebSearch:
     def __init__(self):
         self.queries = []
@@ -139,6 +164,85 @@ def _materialize_agent_defaults(agent):
         agent.research_instructions = ""
     if agent.enabled is None:
         agent.enabled = True
+
+
+
+def test_external_model_provider_requires_run_level_sharing_consent_before_dispatch():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        agent = _create_agents()[0]
+        provider = Provider(
+            id="stub-provider",
+            provider_type="stub",
+            name="Test external provider",
+            api_base="https://models.example/v1",
+            enabled=True,
+        )
+        llm = StubLLM()
+        async with sessions() as session:
+            session.add_all([agent, provider])
+            await session.commit()
+            with pytest.raises(ValueError, match="provider-sharing consent"):
+                await AgentOrchestrator(llm).execute(
+                    session,
+                    RunCreate(agent_ids=[agent.id], connections=[]),
+                )
+            assert llm.calls == []
+            assert await session.scalar(select(RunRecord)) is None
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_sensitive_handoff_is_redacted_from_external_downstream_model_dispatch():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        agents = _create_agents()[:2]
+        provider = Provider(
+            id="stub-provider",
+            provider_type="stub",
+            name="Test external provider",
+            api_base="https://models.example/v1",
+            enabled=True,
+        )
+        llm = EmailOutputLLM()
+        async with sessions() as session:
+            session.add_all([*agents, provider])
+            await session.commit()
+            run = await AgentOrchestrator(llm).execute(
+                session,
+                RunCreate(
+                    agent_ids=["question-1", "agent-1"],
+                    data_policy={
+                        "classification": "confidential",
+                        "allow_external_provider_sharing": True,
+                    },
+                ),
+            )
+            assert len(llm.calls) == 1
+            assert run.status == "partial"
+            blocked_step = next(
+                step for step in run.steps if step.agent_id == "agent-1"
+            )
+            policy_report = blocked_step.evidence["data_policy"]
+            assert policy_report["dispatch_checks"][-1]["decision"] == "blocked"
+            assert "email_address" in policy_report["dispatch_checks"][-1]["screening"]["detected_categories"]
+            assert "alice@example.com" not in str(policy_report)
+            assert "alice@example.com" not in (blocked_step.error or "")
+            assert "alice@example.com" not in (blocked_step.output or "")
+            assert run.policy["data_policy"]["runtime_check_count"] >= 2
+            assert "alice@example.com" not in str(run.policy)
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
 
 
 def test_queued_run_executes_against_its_precreated_record():

@@ -189,6 +189,39 @@ def test_run_requires_an_ordered_workflow_and_defaults_output_tokens():
     run = RunCreate(agent_ids=["question-1", "specialist-1"])
     assert run.agent_ids == ["question-1", "specialist-1"]
     assert run.max_tokens == 1200
+    assert run.data_policy.classification == "public"
+    assert run.data_policy.allow_external_provider_sharing is False
+
+
+def test_run_data_policy_is_explicit_and_rejects_unknown_fields():
+    run = RunCreate(
+        agent_ids=["question-1"],
+        data_policy={
+            "classification": "confidential",
+            "allow_external_provider_sharing": True,
+        },
+    )
+    assert run.model_dump(mode="json")["data_policy"] == {
+        "classification": "confidential",
+        "allow_external_provider_sharing": True,
+    }
+    with pytest.raises(ValidationError):
+        RunCreate(
+            agent_ids=["question-1"],
+            data_policy={
+                "classification": "top_secret",
+                "allow_external_provider_sharing": True,
+            },
+        )
+    with pytest.raises(ValidationError):
+        RunCreate(
+            agent_ids=["question-1"],
+            data_policy={
+                "classification": "public",
+                "allow_external_provider_sharing": True,
+                "unexpected": "must not be ignored",
+            },
+        )
 
 
 def test_blank_prompts_and_duplicate_agents_are_rejected():

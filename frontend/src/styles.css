@@ -2371,3 +2371,73 @@ input::placeholder, textarea::placeholder { color: #586881; }
   .repository-global-type-filters { gap: 5px; }
   .repository-global-type-filter { min-height: 32px; padding: 5px 7px; font-size: 9px; }
 }
+
+
+.run-data-policy-panel {
+  margin-top: 22px;
+  padding: 16px;
+  border: 1px solid rgba(136,157,196,.2);
+  border-radius: 12px;
+  background: rgba(7,14,25,.34);
+}
+.run-data-policy-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  margin-bottom: 14px;
+}
+.run-data-policy-heading h3 {
+  margin: 4px 0 0;
+  color: #dce6f8;
+  font-size: 14px;
+}
+.run-data-policy-default {
+  color: #9eacc4;
+  font-size: 10px;
+}
+.run-data-policy-fields {
+  display: grid;
+  grid-template-columns: minmax(190px, .7fr) minmax(260px, 1.3fr);
+  align-items: center;
+  gap: 18px;
+}
+.run-data-classification {
+  display: grid;
+  gap: 7px;
+  color: #aab9d1;
+  font-size: 11px;
+  font-weight: 600;
+}
+.run-data-classification select {
+  width: 100%;
+  min-height: 40px;
+}
+.run-data-consent {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  color: #b8c5da;
+  font-size: 11px;
+  line-height: 1.55;
+}
+.run-data-consent input {
+  flex: 0 0 auto;
+  margin-top: 2px;
+  accent-color: #8ea6f4;
+}
+.run-data-consent input:disabled { opacity: .48; }
+.run-data-policy-note {
+  margin: 12px 0 0;
+  color: #8496b4;
+  font-size: 10px;
+  line-height: 1.6;
+}
+@media (max-width: 720px) {
+  .run-data-policy-heading,
+  .run-data-policy-fields {
+    grid-template-columns: 1fr;
+    align-items: start;
+  }
+  .run-data-policy-heading { display: grid; }
+}

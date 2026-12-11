@@ -1224,6 +1224,13 @@ async def start_run(payload: RunCreate, session: AsyncSession = Depends(get_sess
             detail="One or more workflow agents do not exist or are disabled.",
         )
 
+    try:
+        data_policy_report = await orchestrator.validate_run_data_policy(
+            session, payload, selected_agents=selected_agents
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
     edge_pairs = (
         [
             (payload.agent_ids[index], payload.agent_ids[index + 1])
@@ -1302,6 +1309,7 @@ async def start_run(payload: RunCreate, session: AsyncSession = Depends(get_sess
         prompt=prompt,
         strategy="workflow",
         status="queued",
+        policy={"data_policy": data_policy_report},
         execution_state=execution_state,
     )
     session.add(run)
