@@ -109,8 +109,8 @@ def test_binary_product_file_rejects_invalid_base64():
 
 
 def test_binary_product_file_limits_use_decoded_bytes_not_base64_length():
-    within_limit = b"\\x00" * MAX_PRODUCT_FILE_BYTES
-    over_limit = b"\\x00" * (MAX_PRODUCT_FILE_BYTES + 1)
+    within_limit = bytes(MAX_PRODUCT_FILE_BYTES)
+    over_limit = bytes(MAX_PRODUCT_FILE_BYTES + 1)
     within_encoded = BINARY_PRODUCT_FILE_PREFIX + base64.b64encode(within_limit).decode("ascii")
     over_encoded = BINARY_PRODUCT_FILE_PREFIX + base64.b64encode(over_limit).decode("ascii")
 
