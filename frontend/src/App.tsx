@@ -3337,6 +3337,223 @@ function IntegrationReconnectForm ({
 }
 
 
+function IntegrationCreateForm ({
+  onCreated
+}: {
+  onCreated: () => Promise<void>
+}) {
+  const [name, setName] = useState('')
+  const [baseUrl, setBaseUrl] = useState('')
+  const [openapiUrl, setOpenapiUrl] = useState('')
+  const [openapiJson, setOpenapiJson] = useState('')
+  const [authType, setAuthType] = useState<'none' | 'bearer' | 'api_key'>('none')
+  const [credential, setCredential] = useState('')
+  const [credentialHeader, setCredentialHeader] = useState('Authorization')
+  const [credentialPrefix, setCredentialPrefix] = useState('Bearer ')
+  const [allowPrivateNetwork, setAllowPrivateNetwork] = useState(false)
+  const [creating, setCreating] = useState(false)
+  const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
+
+  const submit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    setCreating(true)
+    setError('')
+    setNotice('')
+    try {
+      const nameValue = name.trim()
+      const baseValue = baseUrl.trim().replace(/\\/$/, '')
+      const specUrlValue = openapiUrl.trim()
+      const specJsonValue = openapiJson.trim()
+      if (!nameValue || !baseValue)
+        throw new Error('Enter a service name and API base URL.')
+      if (Boolean(specUrlValue) === Boolean(specJsonValue))
+        throw new Error('Provide either an OpenAPI document URL or OpenAPI JSON, but not both.')
+      if (authType !== 'none' && !credential.trim())
+        throw new Error('Enter the service credential for the selected authentication type.')
+
+      const body: {
+        name: string
+        base_url: string
+        openapi_url?: string
+        openapi_spec?: Record<string, unknown>
+        auth_type: 'none' | 'bearer' | 'api_key'
+        credential?: string
+        credential_header: string
+        credential_prefix: string
+        allow_private_network: boolean
+      } = {
+        name: nameValue,
+        base_url: baseValue,
+        auth_type: authType,
+        credential_header: credentialHeader.trim() || 'Authorization',
+        credential_prefix: credentialPrefix,
+        allow_private_network: allowPrivateNetwork
+      }
+      if (specUrlValue) {
+        body.openapi_url = specUrlValue
+      } else {
+        let parsed: unknown
+        try {
+          parsed = JSON.parse(specJsonValue)
+        } catch {
+          throw new Error('OpenAPI JSON is not valid JSON.')
+        }
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed))
+          throw new Error('OpenAPI JSON must be an object.')
+        body.openapi_spec = parsed as Record<string, unknown>
+      }
+      if (authType !== 'none') body.credential = credential.trim()
+
+      await api.createIntegration(body)
+      setName('')
+      setBaseUrl('')
+      setOpenapiUrl('')
+      setOpenapiJson('')
+      setAuthType('none')
+      setCredential('')
+      setCredentialHeader('Authorization')
+      setCredentialPrefix('Bearer ')
+      setAllowPrivateNetwork(false)
+      setNotice('Service connection added. Its read-only operations are now available in Repositories → Shared.')
+      await onCreated()
+    } catch (issue) {
+      setError(issue instanceof Error ? issue.message : 'Could not add this service connection.')
+    } finally {
+      setCreating(false)
+    }
+  }
+
+  return (
+    <form className='panel integration-create-panel' onSubmit={event => void submit(event)}>
+      <div className='panel-heading'>
+        <div>
+          <div className='eyebrow'>CONNECT A DATA SOURCE</div>
+          <h2>Add external service</h2>
+        </div>
+        <Plug size={18} />
+      </div>
+      <p className='panel-description'>
+        Register an OpenAPI-compatible service so its read operations can import files into the workspace shared repository.
+        The service API and its OpenAPI document must be reachable by the backend.
+      </p>
+      <div className='form-grid two'>
+        <div>
+          <label className='field-label'>Service name</label>
+          <input
+            value={name}
+            onChange={event => setName(event.target.value)}
+            minLength={2}
+            maxLength={120}
+            required
+            placeholder='Google Drive'
+          />
+        </div>
+        <div>
+          <label className='field-label'>API base URL</label>
+          <input
+            type='url'
+            value={baseUrl}
+            onChange={event => setBaseUrl(event.target.value)}
+            required
+            placeholder='https://www.googleapis.com/drive/v3'
+          />
+        </div>
+      </div>
+      <div className='integration-create-spec'>
+        <div>
+          <label className='field-label'>OpenAPI document URL</label>
+          <input
+            type='url'
+            value={openapiUrl}
+            onChange={event => setOpenapiUrl(event.target.value)}
+            placeholder='https://service.example.com/openapi.json'
+            disabled={Boolean(openapiJson.trim())}
+          />
+          <small>Use a public HTTPS URL that returns an OpenAPI 3.x JSON document (maximum 2 MB).</small>
+        </div>
+        <details className='integration-create-json'>
+          <summary>Or paste OpenAPI JSON</summary>
+          <textarea
+            value={openapiJson}
+            onChange={event => setOpenapiJson(event.target.value)}
+            rows={5}
+            spellCheck={false}
+            placeholder='{"openapi":"3.0.0","info":{...},"paths":{...}}'
+            disabled={Boolean(openapiUrl.trim())}
+          />
+        </details>
+      </div>
+      <div className='form-grid two integration-auth-grid'>
+        <div>
+          <label className='field-label'>Authentication</label>
+          <select
+            value={authType}
+            onChange={event => setAuthType(event.target.value as 'none' | 'bearer' | 'api_key')}
+          >
+            <option value='none'>No credential</option>
+            <option value='bearer'>Bearer token</option>
+            <option value='api_key'>API key header</option>
+          </select>
+        </div>
+        <div>
+          <label className='field-label'>{authType === 'api_key' ? 'API key header name' : 'Credential header name'}</label>
+          <input
+            value={credentialHeader}
+            onChange={event => setCredentialHeader(event.target.value)}
+            disabled={authType === 'none'}
+            placeholder='Authorization'
+          />
+        </div>
+        {authType !== 'none' && (
+          <>
+            <div>
+              <label className='field-label'>{authType === 'bearer' ? 'Bearer token' : 'API key'}</label>
+              <input
+                type='password'
+                autoComplete='new-password'
+                value={credential}
+                onChange={event => setCredential(event.target.value)}
+                required
+                placeholder='Paste service credential'
+              />
+            </div>
+            <div>
+              <label className='field-label'>Credential prefix</label>
+              <input
+                value={credentialPrefix}
+                onChange={event => setCredentialPrefix(event.target.value)}
+                placeholder={authType === 'bearer' ? 'Bearer ' : '(leave blank for raw key)'}
+              />
+            </div>
+          </>
+        )}
+      </div>
+      <label className='switch-label integration-private-network-toggle'>
+        <input
+          type='checkbox'
+          checked={allowPrivateNetwork}
+          onChange={event => setAllowPrivateNetwork(event.target.checked)}
+        />
+        <span>Allow a trusted private-network endpoint (HTTP/internal URL)</span>
+      </label>
+      <small className='field-help'>
+        Credentials are encrypted before storage. This form supports no-auth, bearer-token and API-key authentication;
+        interactive OAuth consent and automatic token refresh are not currently supported.
+      </small>
+      {error && <div className='inline-error'>{error}</div>}
+      {notice && <div className='inline-success' role='status'>{notice}</div>}
+      <div className='form-footer'>
+        <span>Only GET and HEAD operations can be imported into the shared repository.</span>
+        <button type='submit' className='button button-primary button-small' disabled={creating}>
+          {creating ? <LoaderCircle size={14} className='spin' /> : <Plus size={14} />}
+          {creating ? 'Connecting…' : 'Add service connection'}
+        </button>
+      </div>
+    </form>
+  )
+}
+
 function IntegrationsPage ({
   integrations,
   agents,
@@ -3359,6 +3576,12 @@ function IntegrationsPage ({
             <RefreshCw size={14} /> Refresh status
           </button>
         }
+      />
+
+      <IntegrationCreateForm
+        onCreated={async () => {
+          await onRefresh()
+        }}
       />
 
       <section className='panel autonomous-capabilities-summary'>
