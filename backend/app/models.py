@@ -171,6 +171,11 @@ class AgentToolAction(Base):
     __table_args__ = (
         Index("ix_agent_tool_actions_status_created", "status", "created_at"),
         Index("ix_agent_tool_actions_run_id", "run_id"),
+        UniqueConstraint(
+            "run_id",
+            "idempotency_key",
+            name="uq_agent_tool_actions_run_idempotency",
+        ),
     )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
@@ -184,6 +189,9 @@ class AgentToolAction(Base):
     http_method: Mapped[str] = mapped_column(String(12))
     path: Mapped[str] = mapped_column(String(1000))
     arguments: Mapped[dict] = mapped_column(JSON, default=dict, nullable=False)
+    idempotency_key: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    arguments_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    dispatch_attempts: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
     status: Mapped[str] = mapped_column(String(30), default="started", nullable=False)
     result: Mapped[str | None] = mapped_column(Text, nullable=True)
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
