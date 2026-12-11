@@ -1256,10 +1256,12 @@ class AgentOrchestrator:
                 web_queries = [str(item) for item in (resume_state.get("web_queries") or [])]
                 research_notes = [str(item) for item in (resume_state.get("research_notes") or [])]
                 web_search_status = resume_state.get("web_search_status")
-                inherited_evidence_sources = [
-                    item for item in (resume_state.get("inherited_evidence_sources") or [])
-                    if isinstance(item, dict)
-                ]
+                saved_inherited_evidence = resume_state.get("inherited_evidence_sources")
+                if isinstance(saved_inherited_evidence, list):
+                    inherited_evidence_sources = [
+                        item for item in saved_inherited_evidence
+                        if isinstance(item, dict)
+                    ]
 
             refresh_agent_core_context()
             try:
