@@ -6019,6 +6019,11 @@ class AgentOrchestrator:
                 await self._mark_run_terminal(session, run.id, "cancelled")
             raise
         except Exception:
+            logger.exception(
+                "Agent workflow failed run_id=%s lease_run_id=%s",
+                getattr(run, "id", None),
+                lease_run_id,
+            )
             await self._mark_run_terminal(
                 session, run.id, "failed", lease_token=lease_token
             )
