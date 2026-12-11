@@ -487,3 +487,29 @@ def test_run_policy_fails_closed_for_missing_audit_and_terminal_output():
     assert "agent_execution_missing" in codes
     assert "terminal_output_missing" in codes
     assert "final_output_missing" in codes
+
+
+def test_run_policy_accepts_confirmed_safe_action_refusals_as_terminal():
+    report = assess_run_policy(
+        steps=[
+            {
+                "agent_id": "agent-1",
+                "status": "completed",
+                "evidence": {"review_required": False, "status": "not_assessed"},
+            }
+        ],
+        actions=[
+            {"action_id": "blocked-write", "tool_name": "send_email", "status": "blocked"},
+            {"action_id": "denied-write", "tool_name": "publish", "status": "denied"},
+            {"action_id": "never-dispatched", "tool_name": "create_branch", "status": "not_dispatched"},
+        ],
+        expected_agent_ids=["agent-1"],
+        expected_terminal_agent_ids=["agent-1"],
+        completed_terminal_agent_ids=["agent-1"],
+        final_output_present=True,
+    )
+
+    assert report["verdict"] == "allow"
+    assert report["completion_allowed"] is True
+    assert report["checked_action_count"] == 3
+    assert report["findings"] == []
