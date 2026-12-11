@@ -411,3 +411,23 @@ class BudgetTransaction(Base):
     note: Mapped[str] = mapped_column(Text, nullable=False)
     idempotency_key: Mapped[str | None] = mapped_column(String(180), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class AgentUsageRecord(Base):
+    """Provider-reported model token usage for one agent invocation."""
+
+    __tablename__ = "agent_usage_records"
+    __table_args__ = (
+        Index("ix_agent_usage_agent_created", "agent_id", "created_at"),
+        Index("ix_agent_usage_run_id", "run_id"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
+    agent_id: Mapped[str] = mapped_column(ForeignKey("agents.id", ondelete="CASCADE"), nullable=False)
+    run_id: Mapped[str | None] = mapped_column(ForeignKey("runs.id", ondelete="SET NULL"), nullable=True)
+    model: Mapped[str] = mapped_column(String(240), nullable=False)
+    operation: Mapped[str] = mapped_column(String(40), default="completion", server_default="completion", nullable=False)
+    input_tokens: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
+    output_tokens: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
+    total_tokens: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)

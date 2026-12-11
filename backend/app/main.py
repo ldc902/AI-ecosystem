@@ -70,8 +70,9 @@ from app.schemas import (
     EcosystemBudgetUpdate,
     EcosystemBudgetOut,
     BudgetTransactionOut,
+    EcosystemUsageOut,
 )
-from app.agent_core import ecosystem_budget_snapshot, update_ecosystem_budget
+from app.agent_core import ecosystem_budget_snapshot, ecosystem_usage_snapshot, update_ecosystem_budget
 from app.security import constant_time_equal, decrypt_secret, encrypt_secret
 from app.tooling import execute_openapi_operation, fetch_openapi_document, validate_openapi_spec
 from app.products import (
@@ -1269,6 +1270,13 @@ async def configure_ecosystem_budget(
     except ValueError as exc:
         await session.rollback()
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+
+
+@app.get("/api/v1/usage", response_model=EcosystemUsageOut)
+async def get_ecosystem_usage(session: AsyncSession = Depends(get_session)):
+    return await ecosystem_usage_snapshot(session)
 
 
 @app.get("/api/v1/budget/transactions", response_model=list[BudgetTransactionOut])

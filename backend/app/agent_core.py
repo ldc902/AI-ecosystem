@@ -9,7 +9,7 @@ from sqlalchemy import delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import (
-    Agent, AgentBudgetAllocation, AgentMemoryEntry, BudgetTransaction,
+    Agent, AgentBudgetAllocation, AgentMemoryEntry, AgentUsageRecord, BudgetTransaction,
     EcosystemBudget, WorkflowDiagram,
 )
 
@@ -205,6 +205,22 @@ async def ecosystem_budget_snapshot(session: AsyncSession) -> dict:
     )).all())
     spent_by_agent = {agent_id: _decimal(amount or ZERO) for agent_id, amount in spent_rows}
     allocation_by_agent = {item.agent_id: item for item in allocations}
+    usage_rows = list((await session.execute(
+        select(
+            AgentUsageRecord.agent_id,
+            func.sum(AgentUsageRecord.input_tokens),
+            func.sum(AgentUsageRecord.output_tokens),
+            func.sum(AgentUsageRecord.total_tokens),
+        ).group_by(AgentUsageRecord.agent_id)
+    )).all())
+    usage_by_agent = {
+        agent_id: {
+            "input_tokens": int(input_tokens or 0),
+            "output_tokens": int(output_tokens or 0),
+            "total_tokens": int(total_tokens or 0),
+        }
+        for agent_id, input_tokens, output_tokens, total_tokens in usage_rows
+    }
     total_allocated = _decimal(sum((_decimal(item.allocated_amount) for item in allocations), ZERO))
     total_spent = _decimal(sum(spent_by_agent.values(), ZERO))
     limit = None if budget.total_limit is None else _decimal(budget.total_limit)
@@ -213,18 +229,37 @@ async def ecosystem_budget_snapshot(session: AsyncSession) -> dict:
         allocation = allocation_by_agent.get(agent.id)
         allocated_amount = _decimal(allocation.allocated_amount) if allocation else ZERO
         spent = spent_by_agent.get(agent.id, ZERO)
+        usage = usage_by_agent.get(agent.id, {})
         lines.append({
             "agent_id": agent.id, "agent_name": agent.name,
             "allocated_amount": allocated_amount, "spent_amount": spent,
             "remaining_amount": allocated_amount - spent if allocation is not None else None,
             "currency": budget.currency,
+            "input_tokens": usage.get("input_tokens", 0),
+            "output_tokens": usage.get("output_tokens", 0),
+            "total_tokens": usage.get("total_tokens", 0),
         })
+    total_usage = {
+        "input_tokens": sum(item["input_tokens"] for item in usage_by_agent.values()),
+        "output_tokens": sum(item["output_tokens"] for item in usage_by_agent.values()),
+        "total_tokens": sum(item["total_tokens"] for item in usage_by_agent.values()),
+        "agents": [
+            {
+                "agent_id": agent.id,
+                "agent_name": agent.name,
+                **usage_by_agent.get(agent.id, {
+                    "input_tokens": 0, "output_tokens": 0, "total_tokens": 0,
+                }),
+            }
+            for agent in agents
+        ],
+    }
     return {
         "currency": budget.currency, "total_limit": limit,
         "total_allocated": total_allocated, "total_spent": total_spent,
         "available": None if limit is None else limit - total_spent,
         "unallocated": None if limit is None else limit - total_allocated,
-        "allocations": lines, "updated_at": budget.updated_at,
+        "allocations": lines, "usage": total_usage, "updated_at": budget.updated_at,
     }
 
 
@@ -345,6 +380,19 @@ async def create_specialist_agent(
     ) or 0)
     if child_count >= MAX_CHILD_AGENTS_PER_PARENT:
         raise ValueError("This agent has reached its specialist creation limit.")
+    diagram = await session.get(WorkflowDiagram, "workspace")
+    if diagram is None:
+        diagram = WorkflowDiagram(
+            id="workspace", node_ids=[], positions={}, scales={}, connections=[]
+        )
+        session.add(diagram)
+    node_ids = list(dict.fromkeys(diagram.node_ids or []))
+    if parent.id not in node_ids:
+        if len(node_ids) >= MAX_WORKFLOW_AGENTS:
+            raise ValueError("The saved workflow is full; remove an agent before spawning a linked specialist.")
+        node_ids.append(parent.id)
+    if len(node_ids) >= MAX_WORKFLOW_AGENTS:
+        raise ValueError("The saved workflow is full; remove an agent before spawning a linked specialist.")
     child = Agent(
         id=str(uuid4()), parent_agent_id=parent.id, name=name,
         description=description, query=query, model=parent.model,
@@ -356,18 +404,8 @@ async def create_specialist_agent(
         enabled=True,
     )
     session.add(child)
-    diagram = await session.get(WorkflowDiagram, "workspace")
-    if diagram is None:
-        diagram = WorkflowDiagram(
-            id="workspace", node_ids=[], positions={}, scales={}, connections=[]
-        )
-        session.add(diagram)
-    node_ids = list(dict.fromkeys(diagram.node_ids or []))
-    if parent.id not in node_ids:
-        node_ids.append(parent.id)
-    linked = len(node_ids) < MAX_WORKFLOW_AGENTS
-    if linked:
-        node_ids.append(child.id)
+    linked = True
+    node_ids.append(child.id)
         diagram.node_ids = node_ids
         connections = list(diagram.connections or [])
         if not any(
@@ -390,3 +428,72 @@ async def create_specialist_agent(
         diagram.updated_at = datetime.now(timezone.utc)
     await session.flush()
     return child, linked
+
+
+async def record_agent_usage(
+    session: AsyncSession,
+    *,
+    agent_id: str,
+    run_id: str,
+    model: str,
+    operation: str,
+    input_tokens: int,
+    output_tokens: int,
+    total_tokens: int,
+) -> AgentUsageRecord | None:
+    """Persist token counts reported by the model provider; never estimate costs."""
+    counts = (input_tokens, output_tokens, total_tokens)
+    if any(isinstance(value, bool) or not isinstance(value, int) or value < 0 for value in counts):
+        raise ValueError("Token usage values must be non-negative integers.")
+    total_tokens = max(total_tokens, input_tokens + output_tokens)
+    if total_tokens == 0:
+        return None
+    agent = await session.get(Agent, agent_id)
+    if agent is None:
+        raise ValueError("The usage owner agent does not exist.")
+    row = AgentUsageRecord(
+        id=str(uuid4()),
+        agent_id=agent_id,
+        run_id=run_id,
+        model=" ".join(str(model or "").split())[:240] or "unknown",
+        operation=" ".join(str(operation or "completion").split())[:40],
+        input_tokens=input_tokens,
+        output_tokens=output_tokens,
+        total_tokens=total_tokens,
+        created_at=datetime.now(timezone.utc),
+    )
+    session.add(row)
+    await session.flush()
+    return row
+
+
+async def ecosystem_usage_snapshot(session: AsyncSession) -> dict:
+    """Aggregate measured provider usage without inventing monetary prices."""
+    rows = list((await session.execute(
+        select(
+            Agent.id,
+            Agent.name,
+            func.coalesce(func.sum(AgentUsageRecord.input_tokens), 0),
+            func.coalesce(func.sum(AgentUsageRecord.output_tokens), 0),
+            func.coalesce(func.sum(AgentUsageRecord.total_tokens), 0),
+        )
+        .outerjoin(AgentUsageRecord, AgentUsageRecord.agent_id == Agent.id)
+        .group_by(Agent.id, Agent.name)
+        .order_by(Agent.name.asc())
+    )).all())
+    agents = [
+        {
+            "agent_id": agent_id,
+            "agent_name": agent_name,
+            "input_tokens": int(input_tokens or 0),
+            "output_tokens": int(output_tokens or 0),
+            "total_tokens": int(total_tokens or 0),
+        }
+        for agent_id, agent_name, input_tokens, output_tokens, total_tokens in rows
+    ]
+    return {
+        "input_tokens": sum(item["input_tokens"] for item in agents),
+        "output_tokens": sum(item["output_tokens"] for item in agents),
+        "total_tokens": sum(item["total_tokens"] for item in agents),
+        "agents": agents,
+    }

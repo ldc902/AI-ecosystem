@@ -9,13 +9,15 @@ from app.agent_core import (
     allocate_agent_budget,
     create_specialist_agent,
     ecosystem_budget_snapshot,
+    ecosystem_usage_snapshot,
     load_agent_memory,
+    record_agent_usage,
     record_budget_expense,
     remember_agent_turn,
     update_ecosystem_budget,
 )
 from app.models import (
-    Agent, AgentBudgetAllocation, AgentMemoryEntry, Base,
+    Agent, AgentBudgetAllocation, AgentMemoryEntry, AgentUsageRecord, Base,
     BudgetTransaction, RunRecord, WorkflowDiagram,
 )
 
@@ -239,5 +241,78 @@ def test_specialist_creation_rejects_duplicate_names():
                     query="Prepare a technical review.",
                     system_prompt="You are a technical reviewer.",
                 )
+        await engine.dispose()
+    asyncio.run(scenario())
+
+
+def test_agent_usage_meter_aggregates_only_provider_reported_tokens():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+        async with sessions() as session:
+            session.add_all([_agent("agent-a", "Alpha"), _agent("agent-b", "Beta")])
+            session.add_all([_run("run-1"), _run("run-2")])
+            await session.commit()
+            await record_agent_usage(
+                session, agent_id="agent-a", run_id="run-1",
+                model="openai/gpt-4o-mini", operation="research_plan",
+                input_tokens=120, output_tokens=30, total_tokens=150,
+            )
+            await record_agent_usage(
+                session, agent_id="agent-a", run_id="run-1",
+                model="openai/gpt-4o-mini", operation="tool_completion",
+                input_tokens=250, output_tokens=50, total_tokens=300,
+            )
+            await record_agent_usage(
+                session, agent_id="agent-b", run_id="run-2",
+                model="ollama/qwen3", operation="completion",
+                input_tokens=40, output_tokens=10, total_tokens=50,
+            )
+            await session.commit()
+            snapshot = await ecosystem_usage_snapshot(session)
+            assert snapshot["input_tokens"] == 410
+            assert snapshot["output_tokens"] == 90
+            assert snapshot["total_tokens"] == 500
+            alpha = next(item for item in snapshot["agents"] if item["agent_id"] == "agent-a")
+            assert alpha["total_tokens"] == 450
+            assert len(list((await session.scalars(select(AgentUsageRecord))).all())) == 3
+            with pytest.raises(ValueError, match="non-negative integers"):
+                await record_agent_usage(
+                    session, agent_id="agent-a", run_id="run-1",
+                    model="openai/gpt-4o-mini", operation="completion",
+                    input_tokens=-1, output_tokens=0, total_tokens=-1,
+                )
+        await engine.dispose()
+    asyncio.run(scenario())
+
+
+def test_specialist_creation_rejects_full_workflow_without_orphaning_agent():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+        async with sessions() as session:
+            agents = [_agent(f"agent-{index}", f"Agent {index}") for index in range(12)]
+            session.add_all(agents)
+            session.add(WorkflowDiagram(
+                id="workspace",
+                node_ids=[agent.id for agent in agents],
+                positions={},
+                scales={},
+                connections=[],
+            ))
+            await session.commit()
+            with pytest.raises(ValueError, match="workflow is full"):
+                await create_specialist_agent(
+                    session,
+                    parent=agents[0],
+                    name="Overflow specialist",
+                    query="Review the generated project for correctness.",
+                    system_prompt="You are a focused project reviewer.",
+                )
+            await session.rollback()
+            stored_agents = list((await session.scalars(select(Agent))).all())
+            assert len(stored_agents) == 12
         await engine.dispose()
     asyncio.run(scenario())

@@ -610,6 +610,53 @@ def _system_content(agent: Agent, system_prompt_override: str | None = None) -> 
         ) if part
     )
 
+
+
+
+def _provider_usage_snapshot(response, model: str, operation: str) -> dict | None:
+    """Read actual token counts supplied by the model provider."""
+    usage = getattr(response, "usage", None)
+    if usage is None:
+        return None
+
+    def read_count(*names: str) -> int:
+        for name in names:
+            value = usage.get(name) if isinstance(usage, dict) else getattr(usage, name, None)
+            if value is None:
+                continue
+            try:
+                parsed = int(value)
+            except (TypeError, ValueError, OverflowError):
+                continue
+            if parsed >= 0:
+                return parsed
+        return 0
+
+    input_tokens = read_count("prompt_tokens", "input_tokens")
+    output_tokens = read_count("completion_tokens", "output_tokens")
+    total_tokens = read_count("total_tokens") or input_tokens + output_tokens
+    if total_tokens <= 0:
+        return None
+    return {
+        "model": str(model or "unknown")[:240],
+        "operation": str(operation or "completion")[:40],
+        "input_tokens": input_tokens,
+        "output_tokens": output_tokens,
+        "total_tokens": max(total_tokens, input_tokens + output_tokens),
+    }
+
+
+def _emit_provider_usage(response, model: str, operation: str, callback) -> None:
+    if callback is None:
+        return
+    try:
+        snapshot = _provider_usage_snapshot(response, model, operation)
+        if snapshot is not None:
+            callback(snapshot)
+    except Exception:
+        # Metering must never turn a successful model response into a failed task.
+        logger.warning("Could not report provider token usage for %s", model)
+
 DEFAULT_LLM_REQUEST_TIMEOUT_SECONDS = 120
 
 
@@ -636,6 +683,8 @@ class LLMService:
         max_tokens: int,
         system_prompt_override: str | None = None,
         user_content_builder: Callable[[int], str] | None = None,
+        usage_callback: Callable[[dict], None] | None = None,
+        usage_operation: str = "completion",
     ) -> str:
         provider_prefix = agent.model.split("/", 1)[0]
         if provider is None or not provider.enabled:
@@ -751,6 +800,7 @@ class LLMService:
                 "The model returned an empty response"
                 + (f" (finish reason: {finish_reason})." if finish_reason else ".")
             )
+        _emit_provider_usage(response, agent.model, usage_operation, usage_callback)
         return str(content).strip()
 
     async def complete_with_tools(
@@ -764,6 +814,7 @@ class LLMService:
         max_tokens: int = 1200,
         web_evidence: list[WebSource] | None = None,
         web_search_status: str | None = None,
+        usage_callback: Callable[[dict], None] | None = None,
     ) -> dict:
         """Request one tool-capable assistant turn; execution remains in the orchestrator."""
         provider_prefix = agent.model.split("/", 1)[0]
@@ -937,6 +988,7 @@ class LLMService:
         if not response.choices:
             raise RuntimeError("The model returned no response choices.")
 
+        _emit_provider_usage(response, agent.model, "tool_completion", usage_callback)
         message = response.choices[0].message
         content = getattr(message, "content", None)
         if isinstance(content, list):
@@ -993,6 +1045,7 @@ class LLMService:
         web_evidence: list[WebSource] | None = None,
         context: list[tuple[str, str]] | None = None,
         max_tokens: int = 512,
+        usage_callback: Callable[[dict], None] | None = None,
     ) -> ResearchDecision:
         """Ask this agent's own model whether and how it should search next."""
         used_queries = previous_queries or []
@@ -1033,6 +1086,8 @@ class LLMService:
             user_content,
             max_tokens=max_tokens,
             system_prompt_override=planner_instructions,
+            usage_callback=usage_callback,
+            usage_operation="research_plan",
             user_content_builder=lambda budget: _user_content(
                 planning_prompt,
                 context,
@@ -1103,6 +1158,7 @@ class LLMService:
         system_prompt_override: str | None = None,
         web_evidence: list[WebSource] | None = None,
         web_search_status: str | None = None,
+        usage_callback: Callable[[dict], None] | None = None,
     ) -> str:
         return await self._request_text(
             agent=agent,
@@ -1110,6 +1166,7 @@ class LLMService:
             user_content=_user_content(prompt, context, web_evidence, web_search_status),
             max_tokens=max_tokens,
             system_prompt_override=system_prompt_override,
+            usage_callback=usage_callback,
             user_content_builder=lambda budget: _user_content(
                 prompt,
                 context,

@@ -24,7 +24,7 @@ from app.models import (
 from app.schemas import RunCreate
 from app.agent_core import (
     allocate_agent_budget, create_specialist_agent, ecosystem_budget_snapshot,
-    load_agent_memory, record_budget_expense, remember_agent_turn,
+    load_agent_memory, record_agent_usage, record_budget_expense, remember_agent_turn,
 )
 from app.security import decrypt_secret
 from app.tooling import (
@@ -966,6 +966,23 @@ class AgentOrchestrator:
             resume_state: dict | None = None,
         ) -> tuple[AgentExecution, str | None, str | None]:
             started = time.perf_counter()
+            usage_events: list[dict] = []
+
+            async def persist_usage_events() -> None:
+                while usage_events:
+                    event = usage_events[0]
+                    await record_agent_usage(
+                        session,
+                        agent_id=agent.id,
+                        run_id=run.id,
+                        model=str(event.get("model") or agent.model),
+                        operation=str(event.get("operation") or "completion"),
+                        input_tokens=int(event.get("input_tokens") or 0),
+                        output_tokens=int(event.get("output_tokens") or 0),
+                        total_tokens=int(event.get("total_tokens") or 0),
+                    )
+                    usage_events.pop(0)
+
             actual_prompt = _agent_task_prompt(agent, prompt)
             context = list(context or [])
             model_context = list(context)
@@ -1058,6 +1075,7 @@ class AgentOrchestrator:
                                         web_evidence=list(web_evidence),
                                         context=model_context,
                                         max_tokens=min(512, agent.max_tokens),
+                                        usage_callback=usage_events.append,
                                     )
                                 decision_rationale = " ".join(
                                     str(getattr(decision, "rationale", "") or "").split()
@@ -2994,6 +3012,7 @@ class AgentOrchestrator:
                                         max_tokens=agent.max_tokens,
                                         web_evidence=web_evidence or None,
                                         web_search_status=web_search_status,
+                                        usage_callback=usage_events.append,
                                     )
                                 tool_turns_used += 1
                                 calls = turn.get("tool_calls") or []
@@ -5807,7 +5826,9 @@ class AgentOrchestrator:
                             max_tokens=agent.max_tokens,
                             web_evidence=web_evidence or None,
                             web_search_status=web_search_status,
+                            usage_callback=usage_events.append,
                         )
+                await persist_usage_events()
                 step = AgentExecution(
                     run_id=run.id,
                     agent_id=agent.id,
@@ -5854,8 +5875,13 @@ class AgentOrchestrator:
                     tool_execution_error,
                 )
             except ServiceAuthPause:
+                await persist_usage_events()
                 raise
             except Exception as exc:
+                try:
+                    await persist_usage_events()
+                except Exception:
+                    logger.exception("Could not persist partial token usage for agent %s", agent.id)
                 failure_output = (
                     f"Agent execution failed ({exc.__class__.__name__}): {str(exc)[:500]}. "
                     "No verified final answer was produced. This explicit failure handoff is "

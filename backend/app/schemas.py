@@ -829,6 +829,24 @@ class AgentBudgetLineOut(BaseModel):
     spent_amount: Decimal
     remaining_amount: Decimal | None
     currency: str
+    input_tokens: int = 0
+    output_tokens: int = 0
+    total_tokens: int = 0
+
+
+class AgentUsageLineOut(BaseModel):
+    agent_id: str
+    agent_name: str
+    input_tokens: int
+    output_tokens: int
+    total_tokens: int
+
+
+class EcosystemUsageOut(BaseModel):
+    input_tokens: int
+    output_tokens: int
+    total_tokens: int
+    agents: list[AgentUsageLineOut]
 
 
 class EcosystemBudgetOut(BaseModel):
@@ -839,6 +857,7 @@ class EcosystemBudgetOut(BaseModel):
     available: Decimal | None
     unallocated: Decimal | None
     allocations: list[AgentBudgetLineOut]
+    usage: EcosystemUsageOut
     updated_at: datetime
 
 

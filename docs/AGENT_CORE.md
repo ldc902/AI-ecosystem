@@ -4,15 +4,15 @@ The runtime extends the existing workflow orchestrator with three durable primit
 
 - **Private working memory:** each agent stores a bounded history of its task, upstream context, result, and outcome. Only that agent's runtime loads those entries into later turns. Memory is keyed by agent and run so resumed executions update rather than duplicate the same entry.
 - **Agent spawning:** an agent can create a downstream specialist using the current agent's model and bounded runtime defaults. The child is persisted, records its parent, and is automatically linked into the saved workflow when the diagram has room. The runtime limits both specialist fan-out and workflow node count.
-- **Budget ledger:** the workspace owner sets an optional global ceiling and currency. Agents can inspect the ledger, allocate the configured ceiling between agents, and record actual expenses. Budget mutations are serialized against the singleton ledger row; idempotency keys make expense retries safe. A configured ceiling requires an allocation before an agent can record spend.
+- **Budget ledger and usage metering:** the workspace owner sets an optional global ceiling and currency. Agents inspect the ledger, allocate funds among enabled agents, and record verified actual expenses. Model input/output tokens are recorded from provider-reported usage for research planning, tool turns, and final answers. Token counts are shown separately from currency; the system never invents a dollar price from token totals. Budget mutations are serialized against a seeded singleton ledger row, and expense idempotency keys make retries safe. A configured ceiling requires an allocation before an agent can record spend.
 
 Existing orchestration continues to provide graph execution, per-agent research and tool use, complete upstream hand-offs, checkpoints/resume, private agent project warehouses, workspace-wide repositories, and subset group repositories. The existing LiteLLM, MCP/OpenAPI, sandbox, media, email, and GitHub adapters remain the execution and integration layer.
 
 ## Budget operations
 
-GET /api/v1/budget returns the current ledger snapshot. PUT /api/v1/budget configures or changes the global ceiling (send total_limit: null for an unlimited ledger). GET /api/v1/budget/transactions lists recorded expenses. All endpoints use the existing application authentication middleware.
+GET /api/v1/budget returns the current ledger snapshot. PUT /api/v1/budget configures or changes the global ceiling (send total_limit: null for an unlimited ledger). GET /api/v1/budget/transactions lists recorded expenses. GET /api/v1/usage reports provider-reported input/output token totals by agent. All endpoints use the existing application authentication middleware.
 
-Agents receive get_ecosystem_budget, allocate_agent_budget, and record_budget_expense tools in their tool catalog. They must use verified actual charges rather than forecasts when recording expenses. A configured budget is a hard ledger limit; it does not create credentials or grant approval to spend money with an external service.
+Agents receive get_ecosystem_budget, allocate_agent_budget, and record_budget_expense tools in their tool catalog. The budget view includes per-agent and ecosystem token totals, allowing agents to compare workload and resource use. They must use verified actual charges rather than forecasts when recording expenses. A configured budget is a hard ledger limit; it does not create credentials or grant approval to spend money with an external service.
 
 ## Memory lifecycle
 

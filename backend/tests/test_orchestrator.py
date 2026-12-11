@@ -33,6 +33,7 @@ class StubLLM:
         system_prompt_override=None,
         web_evidence=None,
         web_search_status=None,
+        usage_callback=None,
     ):
         self.calls.append(
             {
