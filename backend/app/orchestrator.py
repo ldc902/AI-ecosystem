@@ -30,6 +30,7 @@ from app.models import (
 )
 from app.schemas import RunCreate
 from app.run_queue import RunLeaseLost
+from app.action_journal import reserve_external_action
 from app.security import decrypt_secret
 from app.tooling import (
     build_agent_tool_catalog, execute_openapi_operation,
@@ -4772,80 +4773,160 @@ class AgentOrchestrator:
                                                     else operation["method"].lower() not in {"get", "head", "options"}
                                                 )
                                                 await ensure_run_lease()
-                                                action = AgentToolAction(
-                                                    id=str(uuid4()),
+                                                operation_id = str(
+                                                    operation.get("name") or operation.get("operation_id") or ""
+                                                )
+                                                action_reservation = await reserve_external_action(
+                                                    session,
                                                     run_id=run.id,
                                                     agent_id=agent.id,
                                                     agent_name=agent.name,
                                                     integration_id=integration.id,
                                                     integration_name=integration.name,
-                                                    tool_name=tool_name[:160],
-                                                    operation_id=str(operation.get("name") or operation.get("operation_id") or "")[:160],
+                                                    tool_name=tool_name,
+                                                    operation_id=operation_id,
                                                     http_method="MCP" if is_mcp else operation["method"],
-                                                    path=str(integration.remote_url or integration.base_url)[:1000] if is_mcp else operation["path"],
+                                                    path=(
+                                                        str(integration.remote_url or integration.base_url)
+                                                        if is_mcp else operation["path"]
+                                                    ),
                                                     arguments=arguments,
-                                                    status="started",
                                                 )
-                                                session.add(action)
-                                                await session.flush()
-                                                # Commit the "started" audit record before
-                                                # dispatch so a process crash cannot erase
-                                                # evidence of a possibly completed side effect.
+                                                action = action_reservation.action
+                                                # Persist the unique journal reservation before any
+                                                # remote dispatch. A restarted worker can now tell
+                                                # an unattempted action from an uncertain outcome.
                                                 await ensure_run_lease(lock_row=True)
                                                 await session.commit()
 
-                                                if is_write and not access.allow_write:
-                                                    action.status = "blocked"
-                                                    action.error = (
-                                                        "This agent does not have a saved write grant for the connected service."
-                                                    )
-                                                    action.result = "Blocked by the per-agent integration permission."
-                                                    tool_result = {
-                                                        "blocked": True,
-                                                        "message": (
-                                                            "The agent's saved integration permissions do not grant this write operation. "
-                                                            "Do not attempt an equivalent side effect through another tool."
-                                                        ),
-                                                    }
-                                                    research_notes.append(
-                                                        f"Blocked write action {integration.name}.{operation.get('name') or operation.get('operation_id')} because the agent has no write grant."
-                                                    )
-                                                elif is_write and access.require_approval:
-                                                    action.status = "pending_approval"
-                                                    action.result = "Waiting for workspace administrator approval."
-                                                    tool_result = {
-                                                        "status": "pending_approval",
-                                                        "action_id": action.id,
-                                                        "message": (
-                                                            "This write action has been queued for human approval. "
-                                                            "Do not claim it has been executed."
-                                                        ),
-                                                    }
-                                                    research_notes.append(
-                                                        f"Tool action {integration.name}.{operation.get('operation_id') or operation.get('name')} is awaiting human approval."
-                                                    )
-                                                else:
-                                                    try:
-                                                        if is_mcp:
-                                                            result = await call_mcp_tool(
-                                                                str(integration.remote_url or integration.base_url),
-                                                                operation["name"],
-                                                                arguments,
-                                                                {
-                                                                    **((integration.remote_config or {}).get("headers") or {}),
-                                                                    **({
-                                                                        integration.credential_header:
-                                                                            str(integration.credential_prefix or "") + str(decrypt_secret(integration.credential_encrypted))
-                                                                    } if integration.credential_encrypted else {}),
-                                                                },
-                                                                protocol_version=str(
-                                                                    (integration.remote_config or {}).get("protocol_version")
-                                                                    or "2025-11-25"
-                                                                ),
-                                                                input_schema=operation.get("input_schema"),
-                                                            )
-                                                            if not result.get("isError"):
-                                                                result, media_payloads = extract_mcp_media_assets(result)
+                                                if action_reservation.should_dispatch:
+                                                    if is_write and not access.allow_write:
+                                                        action.status = "blocked"
+                                                        action.error = (
+                                                            "This agent does not have a saved write grant for the connected service."
+                                                        )
+                                                        action.result = "Blocked by the per-agent integration permission."
+                                                        tool_result = {
+                                                            "blocked": True,
+                                                            "message": (
+                                                                "The agent's saved integration permissions do not grant this write operation. "
+                                                                "Do not attempt an equivalent side effect through another tool."
+                                                            ),
+                                                        }
+                                                        research_notes.append(
+                                                            f"Blocked write action {integration.name}.{operation.get('name') or operation.get('operation_id')} because the agent has no write grant."
+                                                        )
+                                                    elif is_write and access.require_approval:
+                                                        action.status = "pending_approval"
+                                                        action.result = "Waiting for workspace administrator approval."
+                                                        tool_result = {
+                                                            "status": "pending_approval",
+                                                            "action_id": action.id,
+                                                            "message": (
+                                                                "This write action has been queued for human approval. "
+                                                                "Do not claim it has been executed."
+                                                            ),
+                                                        }
+                                                        research_notes.append(
+                                                            f"Tool action {integration.name}.{operation.get('operation_id') or operation.get('name')} is awaiting human approval."
+                                                        )
+                                                    else:
+                                                        try:
+                                                            if is_mcp:
+                                                                result = await call_mcp_tool(
+                                                                    str(integration.remote_url or integration.base_url),
+                                                                    operation["name"],
+                                                                    arguments,
+                                                                    {
+                                                                        **((integration.remote_config or {}).get("headers") or {}),
+                                                                        **({
+                                                                            integration.credential_header:
+                                                                                str(integration.credential_prefix or "") + str(decrypt_secret(integration.credential_encrypted))
+                                                                        } if integration.credential_encrypted else {}),
+                                                                    },
+                                                                    protocol_version=str(
+                                                                        (integration.remote_config or {}).get("protocol_version")
+                                                                        or "2025-11-25"
+                                                                    ),
+                                                                    input_schema=operation.get("input_schema"),
+                                                                )
+                                                                if not result.get("isError"):
+                                                                    result, media_payloads = extract_mcp_media_assets(result)
+                                                                    result, linked_media = await download_mcp_media_assets(result)
+                                                                    media_payloads.extend(linked_media)
+                                                                    saved_assets = []
+                                                                    for media in media_payloads:
+                                                                        asset = WorkspaceAsset(
+                                                                            id=str(uuid4()),
+                                                                            name=media["name"],
+                                                                            mime_type=media["mime_type"],
+                                                                            data=media["data"],
+                                                                            source_url=None,
+                                                                            size_bytes=media["size_bytes"],
+                                                                            run_id=run.id,
+                                                                            agent_id=agent.id,
+                                                                            agent_name=agent.name,
+                                                                            integration_name=integration.name,
+                                                                        )
+                                                                        session.add(asset)
+                                                                        saved_assets.append({
+                                                                            "id": asset.id,
+                                                                            "name": asset.name,
+                                                                            "mime_type": asset.mime_type,
+                                                                            "size_bytes": asset.size_bytes,
+                                                                            "endpoint": f"/api/v1/assets/{asset.id}/content",
+                                                                        })
+                                                                    if saved_assets:
+                                                                        await session.flush()
+                                                                        result["saved_assets"] = saved_assets
+                                                                is_error = bool(result.get("isError"))
+                                                                if is_error and any(
+                                                                    marker in json.dumps(result, ensure_ascii=False).lower()
+                                                                    for marker in ("401", "403", "unauthorized", "forbidden", "authentication required")
+                                                                ):
+                                                                    action.status = "waiting_for_auth"
+                                                                    action.error = "The connected MCP service requires authentication."
+                                                                    action.completed_at = None
+                                                                    integration.connection_status = "needs_auth"
+                                                                    integration.updated_at = datetime.now(timezone.utc)
+                                                                    await notify_service_auth_required("integration:" + integration.id,
+                                                                        "Reconnect " + integration.name,
+                                                                        integration.name + " needs updated credentials. Reconnect it from Autonomous tools; this workflow will continue automatically.",
+                                                                        "/?tab=integrations")
+                                                                    raise ServiceAuthPause(
+                                                                        "integration:" + integration.id,
+                                                                        "Reconnect " + integration.name,
+                                                                        integration.name + " needs updated credentials. Reconnect it from Autonomous tools; this workflow will continue automatically.",
+                                                                        "/?tab=integrations",
+                                                                        build_pause_state(calls[call_index:]),
+                                                                    )
+                                                                action.status = "failed" if is_error else "executed"
+                                                                action.result = json.dumps(
+                                                                    result, ensure_ascii=False, default=str
+                                                                )[:48_000]
+                                                                if is_error:
+                                                                    action.error = "MCP server reported that the tool call failed."
+                                                                tool_result = result
+                                                                research_notes.append(
+                                                                    f"Called MCP tool {integration.name}.{operation['name']} ({action.status}); saved {len(result.get('saved_assets', []))} media asset(s)."
+                                                                )
+                                                            else:
+                                                                credential = decrypt_secret(integration.credential_encrypted)
+                                                                result = await execute_openapi_operation(
+                                                                    integration,
+                                                                    operation,
+                                                                    arguments,
+                                                                    credential,
+                                                                )
+                                                                media_content = result.pop("media_content", None)
+                                                                media_payloads = []
+                                                                if isinstance(media_content, dict):
+                                                                    media_result, extracted_media = extract_mcp_media_assets({
+                                                                        "content": [media_content]
+                                                                    })
+                                                                    media_payloads.extend(extracted_media)
+                                                                    if extracted_media:
+                                                                        result["body"] = media_result["content"][0]["text"]
                                                                 result, linked_media = await download_mcp_media_assets(result)
                                                                 media_payloads.extend(linked_media)
                                                                 saved_assets = []
@@ -4873,87 +4954,41 @@ class AgentOrchestrator:
                                                                 if saved_assets:
                                                                     await session.flush()
                                                                     result["saved_assets"] = saved_assets
-                                                            is_error = bool(result.get("isError"))
-                                                            if is_error and any(
-                                                                marker in json.dumps(result, ensure_ascii=False).lower()
+                                                                status_code = int(result.get("status_code", 0) or 0)
+                                                                action.status = "executed" if 200 <= status_code < 300 else "failed"
+                                                                action.result = json.dumps(
+                                                                    result, ensure_ascii=False, default=str
+                                                                )[:48_000]
+                                                                if status_code in {401, 403}:
+                                                                    action.status = "waiting_for_auth"
+                                                                    action.error = "The connected service requires authentication."
+                                                                    action.completed_at = None
+                                                                    integration.connection_status = "needs_auth"
+                                                                    integration.updated_at = datetime.now(timezone.utc)
+                                                                    await notify_service_auth_required("integration:" + integration.id,
+                                                                        "Reconnect " + integration.name,
+                                                                        integration.name + " needs updated credentials. Reconnect it from Autonomous tools; this workflow will continue automatically.",
+                                                                        "/?tab=integrations")
+                                                                    raise ServiceAuthPause(
+                                                                        "integration:" + integration.id,
+                                                                        "Reconnect " + integration.name,
+                                                                        integration.name + " needs updated credentials. Reconnect it from Autonomous tools; this workflow will continue automatically.",
+                                                                        "/?tab=integrations",
+                                                                        build_pause_state(calls[call_index:]),
+                                                                    )
+                                                                if action.status == "failed":
+                                                                    action.error = f"External API returned HTTP {status_code}."
+                                                                tool_result = result
+                                                                research_notes.append(
+                                                                    f"Called {integration.name}.{operation['operation_id']} (HTTP {status_code}); saved {len(saved_assets)} media asset(s)."
+                                                                )
+                                                        except ServiceAuthPause:
+                                                            raise
+                                                        except Exception as tool_error:
+                                                            if any(
+                                                                marker in str(tool_error).lower()
                                                                 for marker in ("401", "403", "unauthorized", "forbidden", "authentication required")
                                                             ):
-                                                                action.status = "waiting_for_auth"
-                                                                action.error = "The connected MCP service requires authentication."
-                                                                action.completed_at = None
-                                                                integration.connection_status = "needs_auth"
-                                                                integration.updated_at = datetime.now(timezone.utc)
-                                                                await notify_service_auth_required("integration:" + integration.id,
-                                                                    "Reconnect " + integration.name,
-                                                                    integration.name + " needs updated credentials. Reconnect it from Autonomous tools; this workflow will continue automatically.",
-                                                                    "/?tab=integrations")
-                                                                raise ServiceAuthPause(
-                                                                    "integration:" + integration.id,
-                                                                    "Reconnect " + integration.name,
-                                                                    integration.name + " needs updated credentials. Reconnect it from Autonomous tools; this workflow will continue automatically.",
-                                                                    "/?tab=integrations",
-                                                                    build_pause_state(calls[call_index:]),
-                                                                )
-                                                            action.status = "failed" if is_error else "executed"
-                                                            action.result = json.dumps(
-                                                                result, ensure_ascii=False, default=str
-                                                            )[:48_000]
-                                                            if is_error:
-                                                                action.error = "MCP server reported that the tool call failed."
-                                                            tool_result = result
-                                                            research_notes.append(
-                                                                f"Called MCP tool {integration.name}.{operation['name']} ({action.status}); saved {len(result.get('saved_assets', []))} media asset(s)."
-                                                            )
-                                                        else:
-                                                            credential = decrypt_secret(integration.credential_encrypted)
-                                                            result = await execute_openapi_operation(
-                                                                integration,
-                                                                operation,
-                                                                arguments,
-                                                                credential,
-                                                            )
-                                                            media_content = result.pop("media_content", None)
-                                                            media_payloads = []
-                                                            if isinstance(media_content, dict):
-                                                                media_result, extracted_media = extract_mcp_media_assets({
-                                                                    "content": [media_content]
-                                                                })
-                                                                media_payloads.extend(extracted_media)
-                                                                if extracted_media:
-                                                                    result["body"] = media_result["content"][0]["text"]
-                                                            result, linked_media = await download_mcp_media_assets(result)
-                                                            media_payloads.extend(linked_media)
-                                                            saved_assets = []
-                                                            for media in media_payloads:
-                                                                asset = WorkspaceAsset(
-                                                                    id=str(uuid4()),
-                                                                    name=media["name"],
-                                                                    mime_type=media["mime_type"],
-                                                                    data=media["data"],
-                                                                    source_url=None,
-                                                                    size_bytes=media["size_bytes"],
-                                                                    run_id=run.id,
-                                                                    agent_id=agent.id,
-                                                                    agent_name=agent.name,
-                                                                    integration_name=integration.name,
-                                                                )
-                                                                session.add(asset)
-                                                                saved_assets.append({
-                                                                    "id": asset.id,
-                                                                    "name": asset.name,
-                                                                    "mime_type": asset.mime_type,
-                                                                    "size_bytes": asset.size_bytes,
-                                                                    "endpoint": f"/api/v1/assets/{asset.id}/content",
-                                                                })
-                                                            if saved_assets:
-                                                                await session.flush()
-                                                                result["saved_assets"] = saved_assets
-                                                            status_code = int(result.get("status_code", 0) or 0)
-                                                            action.status = "executed" if 200 <= status_code < 300 else "failed"
-                                                            action.result = json.dumps(
-                                                                result, ensure_ascii=False, default=str
-                                                            )[:48_000]
-                                                            if status_code in {401, 403}:
                                                                 action.status = "waiting_for_auth"
                                                                 action.error = "The connected service requires authentication."
                                                                 action.completed_at = None
@@ -4961,56 +4996,33 @@ class AgentOrchestrator:
                                                                 integration.updated_at = datetime.now(timezone.utc)
                                                                 await notify_service_auth_required("integration:" + integration.id,
                                                                     "Reconnect " + integration.name,
-                                                                    integration.name + " needs updated credentials. Reconnect it from Autonomous tools; this workflow will continue automatically.",
+                                                                    integration.name + " rejected its saved authentication. Reconnect it from Autonomous tools; this workflow will continue automatically.",
                                                                     "/?tab=integrations")
                                                                 raise ServiceAuthPause(
                                                                     "integration:" + integration.id,
                                                                     "Reconnect " + integration.name,
-                                                                    integration.name + " needs updated credentials. Reconnect it from Autonomous tools; this workflow will continue automatically.",
+                                                                    integration.name + " rejected its saved authentication. Reconnect it from Autonomous tools; this workflow will continue automatically.",
                                                                     "/?tab=integrations",
                                                                     build_pause_state(calls[call_index:]),
                                                                 )
-                                                            if action.status == "failed":
-                                                                action.error = f"External API returned HTTP {status_code}."
-                                                            tool_result = result
+                                                            action.status = "failed"
+                                                            action.error = str(tool_error)[:1000]
+                                                            tool_result = {"error": str(tool_error)[:1000]}
                                                             research_notes.append(
-                                                                f"Called {integration.name}.{operation['operation_id']} (HTTP {status_code}); saved {len(saved_assets)} media asset(s)."
+                                                                f"Tool {integration.name}.{operation.get('operation_id') or operation.get('name')} failed: {str(tool_error)[:250]}"
                                                             )
-                                                    except ServiceAuthPause:
-                                                        raise
-                                                    except Exception as tool_error:
-                                                        if any(
-                                                            marker in str(tool_error).lower()
-                                                            for marker in ("401", "403", "unauthorized", "forbidden", "authentication required")
-                                                        ):
-                                                            action.status = "waiting_for_auth"
-                                                            action.error = "The connected service requires authentication."
-                                                            action.completed_at = None
-                                                            integration.connection_status = "needs_auth"
-                                                            integration.updated_at = datetime.now(timezone.utc)
-                                                            await notify_service_auth_required("integration:" + integration.id,
-                                                                "Reconnect " + integration.name,
-                                                                integration.name + " rejected its saved authentication. Reconnect it from Autonomous tools; this workflow will continue automatically.",
-                                                                "/?tab=integrations")
-                                                            raise ServiceAuthPause(
-                                                                "integration:" + integration.id,
-                                                                "Reconnect " + integration.name,
-                                                                integration.name + " rejected its saved authentication. Reconnect it from Autonomous tools; this workflow will continue automatically.",
-                                                                "/?tab=integrations",
-                                                                build_pause_state(calls[call_index:]),
-                                                            )
-                                                        action.status = "failed"
-                                                        action.error = str(tool_error)[:1000]
-                                                        tool_result = {"error": str(tool_error)[:1000]}
-                                                        research_notes.append(
-                                                            f"Tool {integration.name}.{operation.get('operation_id') or operation.get('name')} failed: {str(tool_error)[:250]}"
-                                                        )
-                                                action.completed_at = (
-                                                    datetime.now(timezone.utc)
-                                                    if action.status != "pending_approval"
-                                                    else None
-                                                )
-                                                await session.flush()
+                                                    action.completed_at = (
+                                                        datetime.now(timezone.utc)
+                                                        if action.status != "pending_approval"
+                                                        else None
+                                                    )
+                                                    await session.flush()
+                                                else:
+                                                    tool_result = action_reservation.tool_result()
+                                                    research_notes.append(
+                                                        f"Did not redispatch {integration.name}.{operation_id}: "
+                                                        f"{action_reservation.disposition}."
+                                                    )
                                     except DuplicateToolCall as repeated_tool_call:
                                         duplicate_tool_call_detected = True
                                         duplicate_tool_call_summary = (
