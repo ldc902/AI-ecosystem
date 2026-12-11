@@ -5319,6 +5319,20 @@ class AgentOrchestrator:
                     await session.commit()
                     continue
 
+                # Persist the active-agent boundary before dispatch. If a worker
+                # dies during this agent, a replacement must not replay it blindly:
+                # the model-call budget or an external side effect may have advanced.
+                checkpoint_state = dict(run.execution_state or {})
+                checkpoint_state["current_agent_id"] = agent.id
+                checkpoint_state["current_agent_state"] = (
+                    current_agent_state if agent.id == current_agent_id else None
+                )
+                checkpoint_state["budget"] = budget.to_state()
+                checkpoint_state["agent_snapshot"] = execution_snapshot.to_state()
+                run.execution_state = checkpoint_state
+                await ensure_run_lease(lock_row=True)
+                await session.commit()
+
                 input_context = [
                     (by_id[parent_id].name, handoffs[parent_id])
                     for parent_id in parent_ids
