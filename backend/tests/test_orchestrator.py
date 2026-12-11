@@ -1076,6 +1076,8 @@ def test_agent_generates_image_with_workspace_openai_key_and_saves_shared_asset(
             assert len(actions) == 2
             assert all(item.status == "executed" for item in actions)
             assert all(item.integration_name == "OpenAI GPT Image" for item in actions)
+            assert all(item.idempotency_key and len(item.arguments_sha256) == 64 for item in actions)
+            assert all(item.dispatch_attempts == 1 for item in actions)
 
         await engine.dispose()
 
@@ -1545,6 +1547,9 @@ def test_agent_generates_mp4_video_with_saved_fal_key_and_persists_shared_asset(
             assert action is not None
             assert action.status == "executed"
             assert action.integration_name == "fal.ai Kling 4.0"
+            assert action.idempotency_key
+            assert len(action.arguments_sha256) == 64
+            assert action.dispatch_attempts == 1
             assert "decrypted-fal-key" not in (action.arguments or {})
 
         await engine.dispose()
@@ -1619,8 +1624,11 @@ def test_agent_sends_explicitly_requested_email_with_saved_resend_key(monkeypatc
                     },
                 }
 
+        sent_idempotency_keys = []
+
         async def fake_send(api_key, **kwargs):
             assert api_key == "decrypted-resend-key"
+            sent_idempotency_keys.append(kwargs["idempotency_key"])
             assert kwargs["to"] == ["recipient@example.net"]
             assert kwargs["subject"] == "Project handoff confirmed"
             assert "handoff is complete" in kwargs["text_body"]
@@ -1661,6 +1669,10 @@ def test_agent_sends_explicitly_requested_email_with_saved_resend_key(monkeypatc
             assert action is not None
             assert action.status == "executed"
             assert action.integration_name == "Resend email"
+            assert action.idempotency_key
+            assert len(action.arguments_sha256) == 64
+            assert action.dispatch_attempts == 1
+            assert action.idempotency_key in sent_idempotency_keys
             assert action.arguments["to"] == ["recipient@example.net"]
             assert action.arguments["subject"] == "Project handoff confirmed"
             assert "text_body" not in action.arguments
@@ -1912,6 +1924,9 @@ def test_agent_publishes_workspace_product_to_explicit_github_repo_branch(monkey
             assert action is not None
             assert action.status == "executed"
             assert action.integration_name == "GitHub repository publisher"
+            assert action.idempotency_key
+            assert len(action.arguments_sha256) == 64
+            assert action.dispatch_attempts == 1
             assert action.arguments["repository"] == "acme/widget"
             assert action.arguments["branch"] == "ai-ecosystem/widget-12345678"
             assert "decrypted-github-key" not in json.dumps(action.arguments)
@@ -2284,6 +2299,9 @@ def test_agent_can_clone_github_repository_into_tracked_workspace_product(monkey
             )
             assert action is not None
             assert action.status == "executed"
+            assert action.idempotency_key
+            assert len(action.arguments_sha256) == 64
+            assert action.dispatch_attempts == 1
             assert action.arguments["repository"] == "acme/widget"
             assert "decrypted-github-key" not in json.dumps(action.arguments)
 
@@ -3496,6 +3514,9 @@ def test_agent_can_commit_one_explicitly_named_github_file_without_product_grant
             )
             assert action is not None
             assert action.status == "executed"
+            assert action.idempotency_key
+            assert len(action.arguments_sha256) == 64
+            assert action.dispatch_attempts == 1
             assert action.arguments["repository"] == "ldc902/ai-business-ecosystem"
             assert action.arguments["file_path"] == "README.md"
 
