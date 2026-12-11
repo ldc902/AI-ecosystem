@@ -237,7 +237,7 @@ def test_reserved_action_can_be_dispatched_after_worker_stops_before_dispatch_bo
         async with sessions() as session:
             action = await _reserve(session)
             assert action.should_dispatch is False
-            assert action.disposition == "unsupported_state"
+            assert action.disposition == "not_dispatched"
             assert action.tool_result()["executed"] is False
 
         await engine.dispose()
