@@ -3006,6 +3006,92 @@ def test_explicit_github_test_commit_is_routed_before_model_tool_selection():
     asyncio.run(scenario())
 
 
+
+def test_explicit_github_test_commit_executes_without_model_tool_selection(monkeypatch):
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        agent = _create_agents()[0]
+        agent.query = (
+            'Please create a test commit in the README.md file of the repository '
+            '"https://github.com/ldc902/ai-business-ecosystem"'
+        )
+        provider = Provider(
+            id="github-direct-router-provider",
+            provider_type="github",
+            name="GitHub repository access",
+            api_base="https://api.github.com",
+            api_key_encrypted="encrypted-github-key",
+            enabled=True,
+        )
+
+        class NoToolSelectionLLM:
+            def __init__(self):
+                self.calls = 0
+
+            async def complete_with_tools(self, **kwargs):
+                self.calls += 1
+                raise AssertionError(
+                    "The backend should execute this unambiguous GitHub test commit directly."
+                )
+
+        commit_calls = []
+
+        async def fake_commit(token, **kwargs):
+            assert token == "decrypted-github-key"
+            commit_calls.append(kwargs)
+            return {
+                "repository": kwargs["repository"],
+                "path": kwargs["path"],
+                "branch": "ai-ecosystem/ai-business-ecosystem-test-12345678",
+                "commit_sha": "c" * 40,
+                "commit_url": "https://github.com/ldc902/ai-business-ecosystem/commit/" + "c" * 40,
+                "status": "committed",
+                "message": "The README test commit was created on a new review branch.",
+            }
+
+        monkeypatch.setattr("app.orchestrator.decrypt_secret", lambda value: "decrypted-github-key")
+        monkeypatch.setattr("app.orchestrator.commit_github_file", fake_commit)
+        llm = NoToolSelectionLLM()
+
+        async with sessions() as session:
+            session.add_all([agent, provider])
+            await session.commit()
+            run = await AgentOrchestrator(llm).execute(
+                session,
+                RunCreate(agent_ids=[agent.id]),
+            )
+
+            assert run.status == "completed"
+            assert llm.calls == 0
+            assert commit_calls == [{
+                "repository": "ldc902/ai-business-ecosystem",
+                "path": "README.md",
+                "append_text": "<!-- AI Ecosystem test commit -->",
+                "commit_message": "Test commit: update README.md",
+                "run_id": run.id,
+            }]
+            assert "Created the requested test commit" in run.result
+            assert "https://github.com/ldc902/ai-business-ecosystem/commit/" in run.result
+            assert "default branch was not changed" in run.result
+
+            action = await session.scalar(
+                select(AgentToolAction).where(
+                    AgentToolAction.run_id == run.id,
+                    AgentToolAction.operation_id == "commit_file",
+                )
+            )
+            assert action is not None
+            assert action.status == "executed"
+            assert action.arguments["repository"] == "ldc902/ai-business-ecosystem"
+            assert action.arguments["file_path"] == "README.md"
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
 def test_explicit_github_test_commit_router_does_not_route_ambiguous_or_non_write_requests():
     from app.orchestrator import _explicit_github_test_file_commit_call
 
