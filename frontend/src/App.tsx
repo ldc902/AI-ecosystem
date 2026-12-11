@@ -3489,7 +3489,12 @@ function IntegrationCreateForm ({
           <label className='field-label'>Authentication</label>
           <select
             value={authType}
-            onChange={event => setAuthType(event.target.value as 'none' | 'bearer' | 'api_key')}
+            onChange={event => {
+              const nextType = event.target.value as 'none' | 'bearer' | 'api_key'
+              setAuthType(nextType)
+              setCredentialPrefix(nextType === 'bearer' ? 'Bearer ' : '')
+              if (nextType === 'none') setCredential('')
+            }}
           >
             <option value='none'>No credential</option>
             <option value='bearer'>Bearer token</option>
