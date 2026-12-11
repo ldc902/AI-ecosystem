@@ -993,7 +993,9 @@ def build_semantic_review_input(
     selected_source_ids: set[str] = set()
     for index, (sentence, source_ids) in enumerate(selected, start=1):
         claim_id = f"C{index}"
-        if any(not source_by_id[source_id]["excerpt"].strip() for source_id in source_ids):
+        if len(source_ids) > 4 or any(
+            not source_by_id[source_id]["excerpt"].strip() for source_id in source_ids
+        ):
             unavailable_claim_ids.append(claim_id)
             continue
         claims.append({
