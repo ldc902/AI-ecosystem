@@ -2504,7 +2504,7 @@ def test_tool_execution_failure_is_marked_partial_and_handed_to_downstream_agent
             handoff = failed_handoffs[0]
             assert "tool-enabled model execution failed" in handoff
             assert "provider rate limit after tool execution began" in handoff
-            assert "No verified final answer was produced" in handoff
+            assert "Do not treat this step as a successful completion." in handoff
 
         await engine.dispose()
 
