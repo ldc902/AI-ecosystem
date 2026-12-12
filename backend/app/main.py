@@ -3248,7 +3248,7 @@ def integration_output(
             {
                 "operation_id": item["operation_id"],
                 "description": item["summary"],
-                "read_only": item["method"] == "GET",
+                "read_only": item["method"].lower() in {"get", "head", "options"},
                 "method": item["method"],
                 "path": item["path"],
             }
@@ -3280,7 +3280,7 @@ def integration_output(
                     "summary": item["summary"],
                 }
                 for item in validate_openapi_spec(integration.openapi_spec)
-                if item["method"] == "GET"
+                if item["method"].lower() in {"get", "head", "options"}
             ]
             if integration.connector_type == "openapi" and integration.openapi_spec
             else []
