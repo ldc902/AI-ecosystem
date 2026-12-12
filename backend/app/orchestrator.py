@@ -1937,6 +1937,28 @@ class AgentOrchestrator:
                         },
                     },
                 ])
+                product_tools.append({
+                    "type": "function",
+                    "function": {
+                        "name": "request_service_access",
+                        "description": (
+                            "Request permission from the workspace owner to use one user-connected service from the shared service inventory. "
+                            "Use only a service_id listed in the inventory context. Ask for the narrowest operation scope needed and explain the current task. "
+                            "Request writes only when the user's task specifically requires an external change. The current run pauses until the owner grants or denies access."
+                        ),
+                        "parameters": {
+                            "type": "object",
+                            "properties": {
+                                "service_id": {"type": "string", "minLength": 1, "maxLength": 36},
+                                "operations": {"type": "array", "items": {"type": "string", "minLength": 1, "maxLength": 150}, "maxItems": 200},
+                                "reason": {"type": "string", "minLength": 8, "maxLength": 2000},
+                                "request_write": {"type": "boolean", "default": False},
+                            },
+                            "required": ["service_id", "reason"],
+                            "additionalProperties": False,
+                        },
+                    },
+                })
                 if (
                     google_workspace_account is not None
                     and settings.google_oauth_client_id
@@ -2474,6 +2496,127 @@ class AgentOrchestrator:
                             },
                         },
                     })
+
+                oauth_operation_names = {
+                    "github": [
+                        "check_connection", "list_repositories", "inspect_repository", "list_branches",
+                        "list_commits", "inspect_commit", "clone_repository", "pull", "create_branch",
+                        "push", "commit_file", "list_pull_requests", "inspect_pull_request",
+                        "create_pull_request", "submit_review", "merge_pull_request", "check_ci",
+                    ],
+                    "google": [
+                        "search_gmail", "read_gmail_message", "search_drive", "read_drive_file",
+                    ],
+                }
+
+                def service_operation_names(integration: IntegrationConnection) -> list[str]:
+                    if integration.connector_type == "mcp":
+                        return [
+                            str(item.get("name") or "")
+                            for item in (integration.mcp_tools or [])
+                            if isinstance(item, dict) and item.get("name")
+                        ]
+                    if integration.connector_type == "oauth":
+                        return list(oauth_operation_names.get(integration.oauth_provider or "", []))
+                    return [
+                        item["operation_id"]
+                        for item in validate_openapi_spec(integration.openapi_spec or {})
+                    ]
+
+                async def ensure_service_access_request(
+                    integration_id: str,
+                    requested_operations: list[str],
+                    rationale: str,
+                    requested_write: bool = False,
+                ) -> tuple[str, AgentIntegrationAccessRequest | None]:
+                    integration = await session.get(IntegrationConnection, integration_id)
+                    if integration is None or not integration.enabled:
+                        raise ValueError("The requested service is no longer connected.")
+                    valid_operations = set(service_operation_names(integration))
+                    requested = list(dict.fromkeys(
+                        str(item).strip() for item in requested_operations if str(item).strip()
+                    ))
+                    if not requested:
+                        requested = ["*"]
+                    if "*" not in requested:
+                        unknown = set(requested) - valid_operations
+                        if unknown:
+                            raise ValueError("Unknown service operation(s): " + ", ".join(sorted(unknown)[:10]))
+                    grant = await session.scalar(
+                        select(AgentIntegrationAccess).where(
+                            AgentIntegrationAccess.integration_id == integration.id,
+                            AgentIntegrationAccess.agent_id == agent.id,
+                        )
+                    )
+                    if grant is not None and grant.enabled:
+                        granted = set(grant.allowed_operations or [])
+                        operations_ok = "*" in granted or set(requested).issubset(granted)
+                        write_ok = not requested_write or grant.allow_write
+                        if operations_ok and write_ok:
+                            return "granted", None
+                    existing_request = await session.scalar(
+                        select(AgentIntegrationAccessRequest)
+                        .where(
+                            AgentIntegrationAccessRequest.integration_id == integration.id,
+                            AgentIntegrationAccessRequest.agent_id == agent.id,
+                        )
+                        .order_by(AgentIntegrationAccessRequest.created_at.desc())
+                        .limit(1)
+                    )
+                    if existing_request is not None and existing_request.status == "pending":
+                        return "pending", existing_request
+                    if existing_request is not None and existing_request.status == "denied":
+                        return "denied", existing_request
+
+                    request_record = AgentIntegrationAccessRequest(
+                        id=str(uuid4()),
+                        integration_id=integration.id,
+                        agent_id=agent.id,
+                        requested_operations=requested,
+                        requested_write=bool(requested_write),
+                        rationale=str(rationale or "").strip()[:2000],
+                        status="pending",
+                        created_at=datetime.now(timezone.utc),
+                        updated_at=datetime.now(timezone.utc),
+                    )
+                    session.add(request_record)
+                    notification = ServiceNotification(
+                        id=str(uuid4()),
+                        service="integration-access:" + request_record.id,
+                        run_id=run.id,
+                        title=f"Allow {agent.name} to use {integration.name}",
+                        message=(
+                            f"{agent.name} requests access to {integration.name}. "
+                            f"Requested operations: {', '.join(requested)}. "
+                            f"Write access requested: {'yes' if requested_write else 'no'}. "
+                            f"Reason: {request_record.rationale}"
+                        )[:4000],
+                        status="active",
+                        login_path="/?tab=integrations",
+                        created_at=datetime.now(timezone.utc),
+                    )
+                    session.add(notification)
+                    await session.flush()
+                    return "pending", request_record
+
+                async def pause_for_service_access(
+                    request_record: AgentIntegrationAccessRequest,
+                    pending_calls: list[dict],
+                ) -> None:
+                    service = "integration-access:" + request_record.id
+                    title = "Approve agent service access"
+                    message = (
+                        f"{agent.name} is waiting for permission to use a connected service. "
+                        "Review the requested operations in Tools / service inventory. "
+                        "This workflow will resume automatically after you decide."
+                    )
+                    raise ServiceAuthPause(
+                        service,
+                        title,
+                        message,
+                        "/?tab=integrations",
+                        build_pause_state(pending_calls),
+                    )
 
                 async def connect_discovered_mcp(
                     server_name: str,
@@ -3709,6 +3852,25 @@ class AgentOrchestrator:
                                                 exclude_run_id=run.id,
                                                 limit=arguments.get("limit", 5),
                                             )
+                                        elif tool_name == "request_service_access":
+                                            status, access_request = await ensure_service_access_request(
+                                                str(arguments.get("service_id") or ""),
+                                                [str(item) for item in (arguments.get("operations") or [])],
+                                                str(arguments.get("reason") or ""),
+                                                bool(arguments.get("request_write", False)),
+                                            )
+                                            if status == "pending" and access_request is not None:
+                                                await pause_for_service_access(access_request, calls[call_index:])
+                                            elif status == "denied":
+                                                tool_result = {
+                                                    "permission_denied": True,
+                                                    "message": "The workspace owner denied this service access request. Do not retry or use an alternate credential path.",
+                                                }
+                                            else:
+                                                tool_result = {
+                                                    "authorized": True,
+                                                    "message": "The requested service operations are already covered by this agent's saved grant.",
+                                                }
                                         elif tool_name == "google_workspace_operation":
                                             account = await session.get(WorkspaceOAuthAccount, "google")
                                             if account is None:
