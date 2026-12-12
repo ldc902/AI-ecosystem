@@ -3493,3 +3493,237 @@ input::placeholder, textarea::placeholder { color: #586881; }
   .tool-architecture-switch { grid-template-columns: 1fr; }
   .tool-architecture-intro { align-items: flex-start; }
 }
+
+
+/* Compact, balanced Tools workspace. */
+.tool-architecture-switch {
+  gap: 10px;
+  margin: 12px 0 16px;
+}
+.tool-architecture-option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 66px;
+  padding: 11px 14px;
+  border-radius: 10px;
+}
+.tool-architecture-option-copy {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+.tool-architecture-option-title {
+  gap: 7px;
+  font-size: 13px;
+}
+.tool-architecture-option-copy small {
+  font-size: 10px;
+  line-height: 1.4;
+}
+.tool-architecture-option-count {
+  display: grid;
+  place-items: center;
+  flex: 0 0 auto;
+  min-width: 25px;
+  height: 25px;
+  padding: 0 7px;
+  border: 1px solid rgba(145,168,232,.22);
+  border-radius: 8px;
+  color: #c5d5f5;
+  background: rgba(49,79,132,.2);
+  font: 11px "DM Mono", monospace;
+}
+.tool-subsection-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 2px 0 10px;
+}
+.tool-subsection-heading h2 {
+  margin: 0;
+  color: #e2ebfa;
+  font-size: 13px;
+  font-weight: 650;
+}
+.tool-subsection-heading p {
+  margin: 3px 0 0;
+  color: #8fa2bf;
+  font-size: 10px;
+}
+.manual-quick-connect-grid {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 11px;
+  margin-bottom: 15px;
+}
+.manual-quick-connect-card {
+  padding: 14px;
+  border-radius: 11px;
+}
+.manual-quick-connect-card > p {
+  margin: 7px 0 10px;
+  font-size: 10px;
+  line-height: 1.45;
+}
+.manual-quick-connect-card .panel-heading {
+  margin-bottom: 0;
+}
+.manual-quick-connect-card .panel-heading h2 {
+  font-size: 13px;
+}
+.manual-quick-connect-card .field-help {
+  margin-top: 7px;
+  color: #8195b4;
+  font-size: 9px;
+  line-height: 1.4;
+}
+.manual-quick-connect-card .provider-actions {
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.google-workspace-quick-card .autonomous-service-agents {
+  gap: 5px;
+  margin: 8px 0;
+}
+.google-workspace-quick-card .integration-meta {
+  gap: 5px;
+  margin: 7px 0 0;
+}
+.google-workspace-quick-card .integration-meta span {
+  padding: 4px 6px;
+}
+.tool-provider-config {
+  margin-top: 9px;
+  color: #8195b4;
+  font-size: 9px;
+}
+.tool-provider-config summary {
+  width: fit-content;
+  color: #a8bad8;
+  cursor: pointer;
+}
+.tool-provider-config small {
+  display: block;
+  margin-top: 5px;
+  line-height: 1.45;
+}
+.tool-add-service-disclosure {
+  margin: 0 0 17px;
+  overflow: hidden;
+  border: 1px solid rgba(138,160,199,.17);
+  border-radius: 11px;
+  background: rgba(12,22,38,.28);
+}
+.tool-add-service-disclosure > summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 14px;
+  cursor: pointer;
+  list-style: none;
+}
+.tool-add-service-disclosure > summary::-webkit-details-marker { display: none; }
+.tool-add-service-summary-copy {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+}
+.tool-add-service-summary-copy strong {
+  color: #dce7f8;
+  font-size: 11px;
+}
+.tool-add-service-summary-copy small {
+  color: #879bb9;
+  font-size: 9px;
+}
+.tool-add-service-summary-action,
+.tool-policy-summary-action {
+  flex: 0 0 auto;
+  color: #a9bee8;
+  font-size: 9px;
+  font-weight: 650;
+}
+.tool-add-service-disclosure[open] > summary {
+  border-bottom: 1px solid rgba(138,160,199,.14);
+}
+.tool-add-service-form {
+  gap: 11px;
+  margin: 0;
+  padding: 14px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+.tool-add-service-form .panel-heading h2 { font-size: 13px; }
+.tool-add-service-form .integration-create-spec { padding: 10px; }
+.tool-add-service-form .integration-create-json textarea { min-height: 104px; }
+.tool-connections-section { margin: 17px 0; }
+.tool-connections-section > .panel-heading { margin-bottom: 8px; }
+.tool-connections-section > .panel-heading h2 { font-size: 13px; }
+.tool-service-grid {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr));
+  gap: 10px;
+  margin-top: 10px;
+}
+.tool-service-card {
+  padding: 14px;
+  border-radius: 11px;
+}
+.tool-service-card .integration-meta {
+  gap: 5px;
+  margin: 9px 0;
+}
+.tool-service-card .autonomous-service-agents {
+  gap: 5px;
+  margin: 9px 0;
+}
+.tool-service-card .integration-operations { padding: 8px 10px; }
+.autonomous-capabilities-policy {
+  margin-top: 16px;
+  padding: 0;
+  overflow: hidden;
+}
+.tool-policy-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 13px 15px;
+  cursor: pointer;
+  list-style: none;
+}
+.tool-policy-summary::-webkit-details-marker { display: none; }
+.tool-policy-summary > span:first-child {
+  display: grid;
+  gap: 3px;
+}
+.tool-policy-summary strong {
+  color: #dce7f8;
+  font-size: 11px;
+}
+.tool-policy-summary small {
+  color: #879bb9;
+  font-size: 9px;
+}
+.tool-policy-content {
+  padding: 0 15px 13px;
+}
+.tool-policy-content p {
+  margin: 8px 0 0;
+  font-size: 10px;
+  line-height: 1.55;
+}
+@media (max-width: 760px) {
+  .manual-quick-connect-grid { grid-template-columns: 1fr; }
+  .tool-architecture-switch { grid-template-columns: 1fr; }
+}
+@media (max-width: 480px) {
+  .tool-architecture-option { min-height: 60px; padding: 10px 12px; }
+  .manual-quick-connect-card { padding: 12px; }
+  .tool-policy-summary { align-items: flex-start; }
+}
