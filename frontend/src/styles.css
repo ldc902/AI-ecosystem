@@ -3662,6 +3662,108 @@ input::placeholder, textarea::placeholder { color: #586881; }
 .tool-add-service-form .panel-heading h2 { font-size: 13px; }
 .tool-add-service-form .integration-create-spec { padding: 10px; }
 .tool-add-service-form .integration-create-json textarea { min-height: 104px; }
+.tool-inventory-summary {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+  margin: 18px 0 22px;
+}
+.tool-inventory-stat {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+  padding: 14px 15px;
+}
+.tool-inventory-stat > span {
+  color: #a8b7d0;
+  font-size: 10px;
+}
+.tool-inventory-stat > strong {
+  color: #eff4ff;
+  font: 600 24px "Space Grotesk", sans-serif;
+}
+.tool-inventory-stat > small {
+  color: #788ba8;
+  font-size: 9px;
+  line-height: 1.45;
+}
+.tool-service-access-overview {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin: 10px 0;
+}
+.tool-service-access-overview > div {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+  padding: 9px 10px;
+  border: 1px solid rgba(138,160,199,.13);
+  border-radius: 8px;
+  background: rgba(6,13,24,.28);
+}
+.tool-service-access-overview span {
+  color: #8498b7;
+  font-size: 9px;
+}
+.tool-service-access-overview strong {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  color: #cfe2da;
+  font-size: 10px;
+}
+.tool-service-access-overview strong svg { color: #75d6b2; }
+.tool-service-access-overview > small {
+  grid-column: 1 / -1;
+  color: #8296b5;
+  font-size: 9px;
+}
+.integration-agent-access {
+  grid-template-columns: minmax(0, 1fr) auto auto;
+}
+.integration-agent-access > .inline-error { grid-column: 1 / -1; }
+.tool-inventory-error { margin: 12px 0; }
+.tool-service-access-request {
+  display: grid;
+  gap: 12px;
+  padding: 11px;
+  border: 1px solid rgba(219,171,92,.22);
+  border-radius: 8px;
+  background: rgba(130,89,33,.08);
+}
+.tool-service-access-request > div:first-child {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+}
+.tool-service-access-request b {
+  color: #e1e9f7;
+  font-size: 11px;
+}
+.tool-service-access-request small {
+  color: #97a9c5;
+  font-size: 9px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.tool-service-request-actions {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+.integration-pending-access { padding-top: 12px; border-top: 1px solid rgba(138,160,199,.13); }
+@media (max-width: 900px) {
+  .tool-inventory-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 560px) {
+  .tool-inventory-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px; }
+  .tool-service-access-overview { grid-template-columns: 1fr; }
+  .integration-agent-access { grid-template-columns: minmax(0, 1fr) auto; }
+  .integration-agent-access .integration-write-access { grid-column: 1; }
+  .integration-agent-access > .button { grid-column: 2; grid-row: 1 / span 2; }
+}
 .tool-connections-section { margin: 17px 0; }
 .tool-connections-section > .panel-heading { margin-bottom: 8px; }
 .tool-connections-section > .panel-heading h2 { font-size: 13px; }
