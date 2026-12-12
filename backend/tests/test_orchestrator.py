@@ -10,8 +10,8 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.llm import AUTONOMOUS_AGENT_POLICY, ResearchDecision
 from app.models import (
-    Agent, AgentExecution, AgentIntegrationAccess, AgentToolAction, Base,
-    IntegrationConnection, Provider, RunRecord, ServiceNotification,
+    Agent, AgentExecution, AgentIntegrationAccess, AgentIntegrationAccessRequest,
+    AgentToolAction, Base, IntegrationConnection, Provider, RunRecord, ServiceNotification,
     WorkspaceAgentConfiguration, WorkspaceAsset, WorkspaceProduct, WorkflowMemoryEntry,
     WorkspaceOAuthAccount,
 )
@@ -5076,6 +5076,110 @@ def test_linked_google_account_adds_read_only_agent_tool_and_audit(monkeypatch):
     asyncio.run(scenario())
 
 
+
+
+def test_connected_google_account_requires_an_explicit_agent_grant(monkeypatch):
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        agent = _create_agents()[0]
+        agent.query = "Search my Gmail for the latest project approval."
+        agent.web_research_enabled = False
+        account = WorkspaceOAuthAccount(
+            id="google",
+            provider="google",
+            account_subject="google-owner",
+            account_email="owner@example.com",
+            granted_scopes=[
+                "https://www.googleapis.com/auth/gmail.readonly",
+                "https://www.googleapis.com/auth/drive.readonly",
+            ],
+            credential_encrypted="encrypted-google-token-document",
+            token_expires_at=datetime(2030, 1, 1, tzinfo=timezone.utc),
+        )
+
+        class NoImplicitGoogleAccessLLM:
+            async def complete_with_tools(self, **kwargs):
+                call = {
+                    "id": "google-no-grant-call",
+                    "name": "google_workspace_operation",
+                    "arguments": json.dumps({
+                        "operation": "search_gmail",
+                        "query": "subject:project approval",
+                        "limit": 5,
+                    }),
+                }
+                return {
+                    "tool_calls": [call],
+                    "assistant_message": {
+                        "role": "assistant",
+                        "content": None,
+                        "tool_calls": [{
+                            "id": call["id"],
+                            "type": "function",
+                            "function": {
+                                "name": call["name"],
+                                "arguments": call["arguments"],
+                            },
+                        }],
+                    },
+                }
+
+        async def must_not_read_google(*args, **kwargs):
+            raise AssertionError("A user-connected Google account must not be used before an owner grant.")
+
+        monkeypatch.setattr(
+            "app.orchestrator.execute_google_workspace_operation",
+            must_not_read_google,
+        )
+        async with sessions() as session:
+            session.add_all([agent, account])
+            await session.commit()
+            run = await AgentOrchestrator(NoImplicitGoogleAccessLLM()).execute(
+                session,
+                RunCreate(agent_ids=[agent.id], connections=[]),
+            )
+
+            assert run.status == "waiting_for_connection"
+            integration = await session.scalar(
+                select(IntegrationConnection).where(
+                    IntegrationConnection.oauth_provider == "google"
+                )
+            )
+            assert integration is not None
+            assert integration.connection_source == "user"
+            assert integration.enabled is True
+            request = await session.scalar(
+                select(AgentIntegrationAccessRequest).where(
+                    AgentIntegrationAccessRequest.integration_id == integration.id,
+                    AgentIntegrationAccessRequest.agent_id == agent.id,
+                )
+            )
+            assert request is not None
+            assert request.status == "pending"
+            assert request.requested_operations == ["search_gmail"]
+            assert request.requested_write is False
+            notification = await session.scalar(
+                select(ServiceNotification).where(
+                    ServiceNotification.service == "integration-access:" + request.id,
+                    ServiceNotification.run_id == run.id,
+                )
+            )
+            assert notification is not None
+            assert notification.status == "active"
+            assert notification.login_path == "/?tab=integrations"
+            assert await session.scalar(
+                select(AgentIntegrationAccess).where(
+                    AgentIntegrationAccess.integration_id == integration.id,
+                    AgentIntegrationAccess.agent_id == agent.id,
+                )
+            ) is None
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
 
 
 def test_google_revoked_grant_pauses_workflow_and_requests_owner_reauthorization(monkeypatch):
