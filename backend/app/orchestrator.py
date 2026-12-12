@@ -5584,6 +5584,21 @@ class AgentOrchestrator:
                                             is_authorized = (
                                                 access.authorization_status == "approved" and access.enabled
                                             )
+                                            if not is_authorized:
+                                                service = f"integration-permission:{integration.id}:{agent.id}"
+                                                title = f"Authorize {integration.name} for {agent.name}"
+                                                message = (
+                                                    f"{agent.name} wants to use {integration.name}. "
+                                                    "Select the requested operations in the Tools permission dialog. "
+                                                    "Nothing will run until you approve the selection. Approval applies only to this agent."
+                                                )
+                                                await notify_service_auth_required(
+                                                    service, title, message, "/?tab=integrations"
+                                                )
+                                                raise ServiceAuthPause(
+                                                    service, title, message, "/?tab=integrations",
+                                                    build_pause_state(calls[call_index:]),
+                                                )
                                             tool_result = {
                                                 "connected": True,
                                                 "authorization_status": access.authorization_status,
@@ -6091,6 +6106,21 @@ class AgentOrchestrator:
                                             is_authorized = (
                                                 access.authorization_status == "approved" and access.enabled
                                             )
+                                            if not is_authorized:
+                                                service = f"integration-permission:{integration.id}:{agent.id}"
+                                                title = f"Authorize {integration.name} for {agent.name}"
+                                                message = (
+                                                    f"{agent.name} wants to use {integration.name}. "
+                                                    "Select the requested operations in the Tools permission dialog. "
+                                                    "Nothing will run until you approve the selection. Approval applies only to this agent."
+                                                )
+                                                await notify_service_auth_required(
+                                                    service, title, message, "/?tab=integrations"
+                                                )
+                                                raise ServiceAuthPause(
+                                                    service, title, message, "/?tab=integrations",
+                                                    build_pause_state(calls[call_index:]),
+                                                )
                                             tool_result = {
                                                 "connected": True,
                                                 "authorization_status": access.authorization_status,
@@ -6753,10 +6783,16 @@ class AgentOrchestrator:
                         "current_agent_state": pause.agent_state,
                     }
                     run.status = "waiting_for_connection"
-                    run.result = (
-                        f"Paused while waiting for {pause.service} authentication. "
-                        "The workflow will continue automatically after the service is connected."
-                    )
+                    if pause.service.startswith("integration-permission:"):
+                        run.result = (
+                            f"Paused while waiting for plugin authorization: {pause.title}. "
+                            "The same workflow will continue automatically after the requested operations are approved."
+                        )
+                    else:
+                        run.result = (
+                            f"Paused while waiting for {pause.service} authentication. "
+                            "The workflow will continue automatically after the service is connected."
+                        )
                     run.completed_at = None
                     await session.commit()
                     await session.refresh(run, attribute_names=["steps"])
