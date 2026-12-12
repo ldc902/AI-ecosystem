@@ -71,6 +71,7 @@ from app.schemas import (
     WorkspaceRepositoryFileOut,
     WorkspaceRepositoryFilesUpload,
     WorkspaceRepositoryImport,
+    WorkspaceGoogleDriveImport,
     WorkspaceRepositorySummaryOut,
     EcosystemBudgetUpdate,
     EcosystemBudgetOut,
@@ -80,8 +81,10 @@ from app.schemas import (
 from app.agent_core import ecosystem_budget_snapshot, ecosystem_usage_snapshot, update_ecosystem_budget
 from app.security import constant_time_equal, decrypt_secret, encrypt_secret
 from app.google_workspace import (
-    GOOGLE_OAUTH_SCOPES, GOOGLE_DATA_SCOPES, GOOGLE_PROVIDER,
+    GOOGLE_OAUTH_SCOPES, GOOGLE_DATA_SCOPES, GOOGLE_DRIVE_READ_SCOPE, GOOGLE_PROVIDER,
     GOOGLE_TOKEN_URL, GOOGLE_REVOKE_URL, GOOGLE_USERINFO_URL,
+    GoogleWorkspaceError, GoogleReauthorizationRequired,
+    execute_google_workspace_operation, download_google_drive_file, google_drive_import_format,
 )
 from app.tooling import execute_openapi_operation, fetch_openapi_document, validate_openapi_spec
 from app.products import (
@@ -2695,6 +2698,125 @@ async def share_workspace_asset_to_shared_repository(
     except IntegrityError as exc:
         await session.rollback()
         raise HTTPException(status_code=409, detail="The generated asset could not be shared to the repository.") from exc
+    await session.refresh(repository)
+    return workspace_repository_output(
+        repository,
+        await _shared_repository_files(session, repository.id),
+    )
+
+
+
+@app.get("/api/v1/workspace-repository/google-drive/files")
+async def search_google_drive_for_workspace_repository(
+    query: str = "",
+    limit: int = 10,
+    session: AsyncSession = Depends(get_session),
+):
+    """Search the linked owner's Drive for files that may be copied into shared storage."""
+    account = await session.get(WorkspaceOAuthAccount, GOOGLE_PROVIDER)
+    if account is None:
+        raise HTTPException(status_code=409, detail="Connect Google Workspace before importing Drive files.")
+    if GOOGLE_DRIVE_READ_SCOPE not in set(account.granted_scopes or []):
+        raise HTTPException(status_code=403, detail="The linked Google account has no Drive read-only permission. Reconnect Google.")
+
+    search_text = str(query or "").strip()
+    if len(search_text) > 200 or "\\x00" in search_text:
+        raise HTTPException(status_code=422, detail="Drive search text must contain at most 200 valid characters.")
+    if not 1 <= int(limit) <= 20:
+        raise HTTPException(status_code=422, detail="Drive search result limit must be between 1 and 20.")
+    # Treat the input as a literal filename fragment, not as raw Drive query syntax.
+    escaped = search_text.replace("\\\\", "\\\\\\\\").replace("'", "\\\\'")
+    drive_query = f"name contains '{escaped}'" if escaped else ""
+    try:
+        result = await execute_google_workspace_operation(
+            session,
+            account,
+            "search_drive",
+            {"query": drive_query, "limit": int(limit)},
+        )
+    except GoogleReauthorizationRequired as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except GoogleWorkspaceError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    files = []
+    for item in result.get("files") or []:
+        if not isinstance(item, dict) or not item.get("id"):
+            continue
+        mime_type = str(item.get("mimeType") or "")
+        files.append({
+            "id": str(item["id"]),
+            "name": str(item.get("name") or "Untitled Drive file")[:500],
+            "mime_type": mime_type,
+            "modified_time": item.get("modifiedTime"),
+            "web_view_link": item.get("webViewLink"),
+            "size_bytes": int(item.get("size") or 0),
+            "importable": google_drive_import_format(mime_type) is not None,
+        })
+    return {
+        "files": files,
+        "next_page_available": bool(result.get("next_page_available")),
+        "scope": "Drive read-only. Search does not modify Drive files.",
+    }
+
+
+@app.post(
+    "/api/v1/workspace-repository/import-google-drive",
+    response_model=WorkspaceRepositorySummaryOut,
+)
+async def import_google_drive_file_into_workspace_repository(
+    payload: WorkspaceGoogleDriveImport,
+    session: AsyncSession = Depends(get_session),
+):
+    """Copy one supported Drive document into the workspace repository; leave Drive unchanged."""
+    account = await session.get(WorkspaceOAuthAccount, GOOGLE_PROVIDER)
+    if account is None:
+        raise HTTPException(status_code=409, detail="Connect Google Workspace before importing Drive files.")
+    if GOOGLE_DRIVE_READ_SCOPE not in set(account.granted_scopes or []):
+        raise HTTPException(status_code=403, detail="The linked Google account has no Drive read-only permission. Reconnect Google.")
+
+    try:
+        downloaded = await download_google_drive_file(
+            session,
+            account,
+            payload.file_id,
+            max_bytes=MAX_PRODUCT_FILE_BYTES,
+        )
+    except GoogleReauthorizationRequired as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except GoogleWorkspaceError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    raw_content = downloaded.get("content")
+    if not isinstance(raw_content, bytes):
+        raise HTTPException(status_code=502, detail="Google Drive did not return a valid file payload.")
+    encoded_content = BINARY_PRODUCT_FILE_PREFIX + base64.b64encode(raw_content).decode("ascii")
+    source_url = str((downloaded.get("file") or {}).get("webViewLink") or "").strip()
+    if not source_url.startswith("https://"):
+        source_url = None
+
+    repository = await _get_or_create_workspace_shared_repository(session)
+    try:
+        await _upsert_workspace_repository_file(
+            session,
+            repository,
+            payload.path,
+            encoded_content,
+            source_type="google-drive",
+            source_url=source_url[:2000] if source_url else None,
+            uploader_name=f"Imported from Google Drive ({account.account_email})",
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    try:
+        await session.commit()
+    except IntegrityError as exc:
+        await session.rollback()
+        raise HTTPException(status_code=409, detail="The Drive document could not be saved to the shared repository.") from exc
     await session.refresh(repository)
     return workspace_repository_output(
         repository,
