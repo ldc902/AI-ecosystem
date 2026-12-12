@@ -1678,7 +1678,11 @@ class AgentOrchestrator:
                         },
                     },
                 ])
-                if google_workspace_account is not None:
+                if (
+                    google_workspace_account is not None
+                    and settings.google_oauth_client_id
+                    and settings.google_oauth_client_secret
+                ):
                     product_tools.append({
                         "type": "function",
                         "function": {

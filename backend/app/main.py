@@ -696,7 +696,7 @@ async def disconnect_google_oauth(session: AsyncSession = Depends(get_session)):
                     GOOGLE_REVOKE_URL,
                     data={"token": refresh_token},
                 )
-                provider_revoked = response.status_code in {200, 400}
+                provider_revoked = response.status_code == 200
     except (httpx.HTTPError, ValueError, TypeError, RuntimeError):
         provider_revoked = False
     await session.delete(account)

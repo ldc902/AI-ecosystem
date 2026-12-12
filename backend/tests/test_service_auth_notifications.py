@@ -734,3 +734,42 @@ def test_google_oauth_status_never_returns_stored_tokens():
     assert result["account_email"] == "owner@example.com"
     assert "credential_encrypted" not in result
     assert "refresh_token" not in result
+
+
+def test_google_disconnect_only_reports_provider_revocation_on_http_success(monkeypatch):
+    monkeypatch.setattr(
+        main,
+        "decrypt_secret",
+        lambda value: json.dumps({"refresh_token": "google-refresh-token"}),
+    )
+
+    class FakeResponse:
+        status_code = 400
+
+    class FakeClient:
+        def __init__(self, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def post(self, url, **kwargs):
+            assert url == main.GOOGLE_REVOKE_URL
+            assert kwargs["data"]["token"] == "google-refresh-token"
+            return FakeResponse()
+
+    monkeypatch.setattr(main.httpx, "AsyncClient", FakeClient)
+    account = SimpleNamespace(credential_encrypted="encrypted-token")
+    session = SimpleNamespace(
+        get=AsyncMock(return_value=account),
+        delete=AsyncMock(),
+        commit=AsyncMock(),
+    )
+
+    response = asyncio.run(main.disconnect_google_oauth(session))
+    assert response == {"disconnected": True, "provider_revoked": False}
+    session.delete.assert_awaited_once_with(account)
+    session.commit.assert_awaited_once()
