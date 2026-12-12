@@ -1400,31 +1400,27 @@ class AgentOrchestrator:
                         continue
                     if not operation_names:
                         continue
+                    # Workspace visibility is not an agent grant. Only a saved,
+                    # explicitly approved grant for this exact agent may be used.
                     access = access_by_integration.get(integration.id)
-                    if access is None:
-                        access = AgentIntegrationAccess(
-                            id=str(uuid4()),
-                            integration_id=integration.id,
-                            agent_id=agent.id,
-                            allowed_operations=operation_names,
-                            allow_write=False,
-                            require_approval=True,
-                            enabled=True,
-                        )
-                        session.add(access)
-                    else:
-                        # Preserve an administrator's per-agent grant and approval policy.
-                        # A runtime refresh must never silently elevate a connection.
-                        granted_operations = set(access.allowed_operations or [])
-                        access.allowed_operations = (
-                            operation_names
-                            if "*" in granted_operations
-                            else [
-                                name for name in operation_names
-                                if name in granted_operations
-                            ]
-                        )
-                        access.updated_at = datetime.now(timezone.utc)
+                    if (
+                        access is None
+                        or access.authorization_status != "approved"
+                        or not access.enabled
+                    ):
+                        continue
+                    granted_operations = set(access.allowed_operations or [])
+                    access.allowed_operations = (
+                        operation_names
+                        if "*" in granted_operations
+                        else [
+                            name for name in operation_names
+                            if name in granted_operations
+                        ]
+                    )
+                    access.updated_at = datetime.now(timezone.utc)
+                    if not access.allowed_operations and "*" not in granted_operations:
+                        continue
                     integration_accesses.append(access)
                     integrations_by_id[integration.id] = integration
                 if integration_accesses:
@@ -2620,15 +2616,23 @@ class AgentOrchestrator:
                             id=str(uuid4()),
                             integration_id=integration.id,
                             agent_id=agent.id,
-                            allowed_operations=operation_names,
+                            allowed_operations=[],
+                            requested_operations=operation_names,
+                            authorization_status="pending",
                             allow_write=False,
                             require_approval=True,
-                            enabled=True,
+                            enabled=False,
                         )
                         session.add(access)
+                    elif access.authorization_status != "approved":
+                        access.allowed_operations = []
+                        access.requested_operations = operation_names
+                        access.authorization_status = "pending"
+                        access.allow_write = False
+                        access.require_approval = True
+                        access.enabled = False
+                        access.updated_at = datetime.now(timezone.utc)
                     else:
-                        # Preserve an administrator's per-agent grant and approval policy.
-                        # A runtime refresh must never silently elevate a connection.
                         granted_operations = set(access.allowed_operations or [])
                         access.allowed_operations = (
                             operation_names
@@ -2701,15 +2705,23 @@ class AgentOrchestrator:
                             id=str(uuid4()),
                             integration_id=integration.id,
                             agent_id=agent.id,
-                            allowed_operations=operation_names,
+                            allowed_operations=[],
+                            requested_operations=operation_names,
+                            authorization_status="pending",
                             allow_write=False,
                             require_approval=True,
-                            enabled=True,
+                            enabled=False,
                         )
                         session.add(access)
+                    elif access.authorization_status != "approved":
+                        access.allowed_operations = []
+                        access.requested_operations = operation_names
+                        access.authorization_status = "pending"
+                        access.allow_write = False
+                        access.require_approval = True
+                        access.enabled = False
+                        access.updated_at = datetime.now(timezone.utc)
                     else:
-                        # Preserve an administrator's per-agent grant and approval policy.
-                        # A runtime refresh must never silently elevate a connection.
                         granted_operations = set(access.allowed_operations or [])
                         access.allowed_operations = (
                             operation_names

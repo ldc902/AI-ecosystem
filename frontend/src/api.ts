@@ -14,6 +14,8 @@ export type IntegrationAccess = {
   agent_id: string;
   agent_name: string;
   allowed_operations: string[];
+  requested_operations: string[];
+  authorization_status: "pending" | "approved" | "denied";
   allow_write: boolean;
   require_approval: boolean;
   enabled: boolean;
@@ -35,6 +37,13 @@ export type IntegrationConnection = {
   enabled: boolean;
   has_credential: boolean;
   operation_ids: string[];
+  operations: Array<{
+    operation_id: string;
+    description: string;
+    read_only: boolean;
+    method: string;
+    path: string;
+  }>;
   read_operations: Array<{
     operation_id: string;
     method: string;
@@ -372,6 +381,7 @@ export const api = {
     allow_write: boolean;
     require_approval: boolean;
     enabled: boolean;
+    authorization_status?: "approved" | "denied";
   }) => request<IntegrationAccess>("/integrations/" + integrationId + "/agents/" + agentId, { method: "PUT", body: JSON.stringify(body) }),
   pendingToolActions: () => request<ToolAction[]>("/tool-actions/pending"),
   serviceNotifications: () => request<ServiceNotification[]>("/service-notifications"),

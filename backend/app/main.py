@@ -86,7 +86,7 @@ from app.google_workspace import (
     GoogleWorkspaceError, GoogleReauthorizationRequired,
     execute_google_workspace_operation, download_google_drive_file, google_drive_import_format,
 )
-from app.tooling import execute_openapi_operation, fetch_openapi_document, validate_openapi_spec
+from app.tooling import execute_openapi_operation, fetch_openapi_document, mcp_tool_is_read_only, validate_openapi_spec
 from app.products import (
     BINARY_PRODUCT_FILE_PREFIX,
     MAX_PRODUCT_FILES,
@@ -3214,6 +3214,8 @@ def integration_output(
             "agent_id": access.agent_id,
             "agent_name": (agent_names or {}).get(access.agent_id, "Unknown agent"),
             "allowed_operations": access.allowed_operations or [],
+            "requested_operations": access.requested_operations or [],
+            "authorization_status": access.authorization_status,
             "allow_write": access.allow_write,
             "require_approval": access.require_approval,
             "enabled": access.enabled,
@@ -3229,6 +3231,29 @@ def integration_output(
             [item["operation_id"] for item in validate_openapi_spec(integration.openapi_spec)]
             if integration.openapi_spec else []
         )
+    if integration.connector_type == "mcp":
+        operation_views = [
+            {
+                "operation_id": str(item.get("name") or ""),
+                "description": str(item.get("description") or item.get("name") or ""),
+                "read_only": mcp_tool_is_read_only(item),
+                "method": "MCP",
+                "path": "",
+            }
+            for item in (integration.mcp_tools or [])
+            if isinstance(item, dict) and item.get("name")
+        ]
+    else:
+        operation_views = [
+            {
+                "operation_id": item["operation_id"],
+                "description": item["summary"],
+                "read_only": item["method"] == "GET",
+                "method": item["method"],
+                "path": item["path"],
+            }
+            for item in validate_openapi_spec(integration.openapi_spec)
+        ] if integration.openapi_spec else []
     return IntegrationOut(
         id=integration.id,
         name=integration.name,
@@ -3245,6 +3270,7 @@ def integration_output(
         enabled=integration.enabled,
         has_credential=bool(integration.credential_encrypted),
         operation_ids=operation_ids,
+        operations=operation_views,
         read_operations=(
             [
                 {
@@ -3428,16 +3454,26 @@ async def set_agent_integration_access(
     if agent is None:
         raise HTTPException(status_code=404, detail="Agent not found.")
 
-    valid_operations = {
-        item["operation_id"] for item in validate_openapi_spec(integration.openapi_spec)
-    }
-    if "*" not in payload.allowed_operations:
+    if integration.connector_type == "mcp":
+        valid_operations = {
+            str(item.get("name") or "")
+            for item in (integration.mcp_tools or [])
+            if isinstance(item, dict) and item.get("name")
+        }
+    else:
+        valid_operations = {
+            item["operation_id"]
+            for item in validate_openapi_spec(integration.openapi_spec or {})
+        }
+    if payload.authorization_status == "approved" and "*" not in payload.allowed_operations:
         unknown = set(payload.allowed_operations) - valid_operations
         if unknown:
             raise HTTPException(
                 status_code=422,
                 detail="Unknown integration operation(s): " + ", ".join(sorted(unknown)[:10]),
             )
+    if payload.authorization_status == "approved" and not payload.allowed_operations:
+        raise HTTPException(status_code=422, detail="Select at least one operation to authorize.")
 
     access = await session.scalar(
         select(AgentIntegrationAccess).where(
@@ -3450,20 +3486,31 @@ async def set_agent_integration_access(
             id=str(uuid4()),
             integration_id=integration_id,
             agent_id=agent_id,
-            allowed_operations=payload.allowed_operations,
-            allow_write=payload.allow_write,
-            require_approval=payload.require_approval,
-            enabled=payload.enabled,
+            allowed_operations=[],
+            requested_operations=[],
+            authorization_status="pending",
+            allow_write=False,
+            require_approval=True,
+            enabled=False,
         )
         session.add(access)
+
+    if payload.authorization_status == "denied":
+        access.allowed_operations = []
+        access.allow_write = False
+        access.require_approval = True
+        access.enabled = False
+        access.authorization_status = "denied"
     else:
         access.allowed_operations = payload.allowed_operations
+        access.requested_operations = []
         access.allow_write = payload.allow_write
-        access.require_approval = payload.require_approval
-        access.enabled = payload.enabled
-        access.updated_at = datetime.now(timezone.utc)
+        access.require_approval = True
+        access.enabled = bool(payload.enabled)
+        access.authorization_status = "approved" if payload.enabled else "pending"
+    access.updated_at = datetime.now(timezone.utc)
 
-    allowed_operations = set(payload.allowed_operations)
+    allowed_operations = set(access.allowed_operations or [])
     pending_actions = list((await session.scalars(
         select(AgentToolAction).where(
             AgentToolAction.integration_id == integration_id,
@@ -3473,9 +3520,9 @@ async def set_agent_integration_access(
     )).all())
     for action in pending_actions:
         still_allowed = (
-            payload.enabled
-            and payload.allow_write
-            and payload.require_approval
+            access.enabled
+            and access.allow_write
+            and access.require_approval
             and (
                 "*" in allowed_operations
                 or action.operation_id in allowed_operations

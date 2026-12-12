@@ -82,6 +82,21 @@ import {
 
 type Tab = 'overview' | 'providers' | 'integrations' | 'products' | 'assets' | 'workflow' | 'autonomy' | 'runs'
 type DiagramPosition = { x: number; y: number }
+
+function integrationIdentity (integration: IntegrationConnection): string {
+  if (integration.registry_name?.trim()) return 'registry:' + integration.registry_name.trim().toLowerCase()
+  try {
+    const url = new URL(integration.remote_url || integration.base_url)
+    const path = url.pathname.replace(/\\/+$/, '').toLowerCase()
+    return 'service:' + url.host.toLowerCase() + path
+  } catch {
+    return 'id:' + integration.id
+  }
+}
+
+function uniquePluginCount (integrations: IntegrationConnection[]): number {
+  return new Set(integrations.map(integrationIdentity)).size
+}
 const SERVICE_ONLY_PROVIDER_TYPES = new Set([
   'github',
   'fal',
@@ -777,7 +792,7 @@ function App () {
       id: 'integrations' as const,
       label: 'Tools',
       icon: Plug,
-      count: integrations.length
+      count: uniquePluginCount(integrations)
     },
     {
       id: 'workflow' as const,
@@ -796,6 +811,15 @@ function App () {
     repositoryNavigation.find(item => item.id === tab)?.label ??
     nav.find(item => item.id === tab)?.label ??
     'Workspace'
+  const pendingConnectionRequest = useMemo(() => {
+    for (const integration of integrations) {
+      const access = integration.accesses.find(item =>
+        item.authorization_status === 'pending' && item.requested_operations.length > 0
+      )
+      if (access) return { integration, access }
+    }
+    return null
+  }, [integrations])
 
   return (
     <div className='app-shell'>
@@ -1076,6 +1100,13 @@ function App () {
                   integrations={integrations}
                   providers={providers}
                   pendingActions={pendingToolActions}
+                  onDeleteIntegration={async integrationId => {
+                    const integration = integrations.find(item => item.id === integrationId)
+                    if (!integration || !window.confirm('Disconnect ' + integration.name + ' for this workspace and revoke agent access?')) return
+                    await api.deleteIntegration(integrationId)
+                    await load(true)
+                    flash('Plugin disconnected and agent grants revoked.')
+                  }}
                   onRefresh={async () => {
                     await load(true)
                     await refreshLiveState()
@@ -1137,6 +1168,43 @@ function App () {
           </span>
         </footer>
       </main>
+      {pendingConnectionRequest && (
+        <AgentConnectionPermissionDialog
+          key={pendingConnectionRequest.access.id}
+          integration={pendingConnectionRequest.integration}
+          access={pendingConnectionRequest.access}
+          onApprove={async (allowedOperations, allowWrite) => {
+            await api.setIntegrationAccess(
+              pendingConnectionRequest.integration.id,
+              pendingConnectionRequest.access.agent_id,
+              {
+                allowed_operations: allowedOperations,
+                allow_write: allowWrite,
+                require_approval: true,
+                enabled: true,
+                authorization_status: 'approved'
+              }
+            )
+            await load(true)
+            flash('Plugin permissions granted to ' + pendingConnectionRequest.access.agent_name + '.')
+          }}
+          onDeny={async () => {
+            await api.setIntegrationAccess(
+              pendingConnectionRequest.integration.id,
+              pendingConnectionRequest.access.agent_id,
+              {
+                allowed_operations: [],
+                allow_write: false,
+                require_approval: true,
+                enabled: false,
+                authorization_status: 'denied'
+              }
+            )
+            await load(true)
+            flash('Plugin access request denied.')
+          }}
+        />
+      )}
     </div>
   )
 }
@@ -3690,16 +3758,113 @@ function GitHubAccountCard ({ provider }: { provider?: Provider }) {
   )
 }
 
+function AgentConnectionPermissionDialog ({
+  integration,
+  access,
+  onApprove,
+  onDeny
+}: {
+  integration: IntegrationConnection
+  access: IntegrationConnection['accesses'][number]
+  onApprove: (allowedOperations: string[], allowWrite: boolean) => Promise<void>
+  onDeny: () => Promise<void>
+}) {
+  const [selectedOperations, setSelectedOperations] = useState<string[]>([])
+  const [allowWrite, setAllowWrite] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [formError, setFormError] = useState('')
+  const requestedOperations = access.requested_operations.map(id =>
+    integration.operations.find(operation => operation.operation_id === id) ?? {
+      operation_id: id, description: id, read_only: false,
+      method: integration.connector_type === 'mcp' ? 'MCP' : '', path: ''
+    }
+  )
+  const toggleOperation = (operationId: string, checked: boolean) => {
+    setSelectedOperations(current => checked ? [...current, operationId] : current.filter(item => item !== operationId))
+  }
+
+  return (
+    <div className='modal-backdrop' role='presentation'>
+      <section className='key-dialog plugin-permission-dialog' role='dialog' aria-modal='true' aria-labelledby='plugin-permission-title'>
+        <div className='panel-heading'>
+          <div>
+            <div className='eyebrow'>AGENT AUTHORIZATION REQUEST</div>
+            <h2 id='plugin-permission-title'>{access.agent_name} wants to connect {integration.name}</h2>
+          </div>
+          <span className='status status-warning'>Permission needed</span>
+        </div>
+        <p className='panel-description'>
+          No permissions have been granted. Select only the capabilities this agent may use.
+          This approval applies to <strong>{access.agent_name}</strong> only; other agents remain disconnected.
+        </p>
+        <div className='plugin-permission-list'>
+          {requestedOperations.map(operation => (
+            <label className='plugin-permission-option' key={operation.operation_id}>
+              <input type='checkbox' checked={selectedOperations.includes(operation.operation_id)}
+                disabled={!operation.read_only && !allowWrite}
+                onChange={event => toggleOperation(operation.operation_id, event.target.checked)} />
+              <span className='plugin-permission-option-copy'>
+                <strong>{operation.operation_id}</strong><small>{operation.description}</small>
+              </span>
+              <span className={'plugin-permission-kind ' + (operation.read_only ? 'is-read' : 'is-write')}>
+                {operation.read_only ? 'Read' : 'Write'}
+              </span>
+            </label>
+          ))}
+        </div>
+        {requestedOperations.some(operation => !operation.read_only) && (
+          <label className='plugin-permission-write-toggle'>
+            <input type='checkbox' checked={allowWrite} onChange={event => {
+              setAllowWrite(event.target.checked)
+              if (!event.target.checked) setSelectedOperations(current => current.filter(id =>
+                requestedOperations.some(operation => operation.operation_id === id && operation.read_only)
+              ))
+            }} />
+            <span>
+              <strong>Allow external write actions</strong>
+              <small>Enables selected send, create, update, publish, or delete operations. Each write still requires separate approval.</small>
+            </span>
+          </label>
+        )}
+        <div className='form-footer plugin-permission-footer'>
+          <span>{selectedOperations.length} of {requestedOperations.length} capabilities selected</span>
+          <div>
+            <button className='button button-quiet button-small' type='button' disabled={busy}
+              onClick={async () => {
+                setBusy(true); setFormError('')
+                try { await onDeny() } catch (issue) {
+                  setFormError(issue instanceof Error ? issue.message : 'Could not deny this request.')
+                } finally { setBusy(false) }
+              }}>Deny request</button>
+            <button className='button button-primary button-small' type='button'
+              disabled={busy || selectedOperations.length === 0}
+              onClick={async () => {
+                setBusy(true); setFormError('')
+                try { await onApprove(selectedOperations, allowWrite) } catch (issue) {
+                  setFormError(issue instanceof Error ? issue.message : 'Could not save plugin permissions.')
+                } finally { setBusy(false) }
+              }}>{busy ? 'Saving…' : 'Authorize selected'}</button>
+          </div>
+        </div>
+        {formError && <div className='inline-error'>{formError}</div>}
+      </section>
+    </div>
+  )
+}
+
+
 function IntegrationsPage ({
   integrations,
   providers,
   pendingActions,
-  onRefresh
+  onRefresh,
+  onDeleteIntegration
 }: {
   integrations: IntegrationConnection[]
   providers: Provider[]
   pendingActions: ToolAction[]
   onRefresh: () => Promise<void>
+  onDeleteIntegration: (integrationId: string) => Promise<void>
 }) {
   const [architecture, setArchitecture] = useState<'manual' | 'agent'>('manual')
   const manualIntegrations = integrations.filter(item => item.connector_type === 'openapi')
@@ -3731,7 +3896,7 @@ function IntegrationsPage ({
             <span className='tool-architecture-option-title'><Plug size={16} /> Manual connection</span>
             <small>GitHub, Google and custom APIs</small>
           </span>
-          <span className='tool-architecture-option-count'>{manualIntegrations.length}</span>
+          <span className='tool-architecture-option-count'>{uniquePluginCount(manualIntegrations)}</span>
         </button>
         <button
           type='button'
@@ -3744,7 +3909,7 @@ function IntegrationsPage ({
             <span className='tool-architecture-option-title'><Sparkles size={16} /> Agent-managed tools</span>
             <small>Discovered automatically when needed</small>
           </span>
-          <span className='tool-architecture-option-count'>{agentIntegrations.length}</span>
+          <span className='tool-architecture-option-count'>{uniquePluginCount(agentIntegrations)}</span>
         </button>
       </div>
 
@@ -3785,7 +3950,7 @@ function IntegrationsPage ({
                 <div className='eyebrow'>USER-CONFIGURED SERVICES</div>
                 <h2>Configured services</h2>
               </div>
-              <span className='count-bubble'>{manualIntegrations.length}</span>
+              <span className='count-bubble'>{uniquePluginCount(manualIntegrations)}</span>
             </div>
             {manualIntegrations.length ? (
               <div className='integration-grid tool-service-grid'>
@@ -3819,6 +3984,9 @@ function IntegrationsPage ({
                       <span>HTTP API</span>
                     </div>
                     <IntegrationReconnectForm integration={integration} onRefresh={onRefresh} />
+                    <button className='button button-quiet button-small' type='button' onClick={() => void onDeleteIntegration(integration.id)}>
+                      <Trash2 size={13} /> Disconnect plugin
+                    </button>
                   </article>
                 ))}
               </div>
@@ -3839,7 +4007,7 @@ function IntegrationsPage ({
                 <div className='eyebrow'>AUTOMATIC DISCOVERY</div>
                 <h2>Agent-discovered connections</h2>
               </div>
-              <span className='count-bubble'>{agentIntegrations.length}</span>
+              <span className='count-bubble'>{uniquePluginCount(agentIntegrations)}</span>
             </div>
 
             {agentIntegrations.length ? (
@@ -3863,11 +4031,12 @@ function IntegrationsPage ({
                     <div className='autonomous-service-agents'>
                       <small>Available to</small>
                       <div>
-                        {integration.accesses.length
-                          ? integration.accesses.map(access => (
-                            <span key={access.agent_id}>{access.agent_name}</span>
-                          ))
-                          : <span>Workspace agents</span>}
+                        {integration.accesses.some(access => access.authorization_status === 'approved' && access.enabled)
+                          ? integration.accesses.filter(access => access.authorization_status === 'approved' && access.enabled)
+                              .map(access => <span key={access.agent_id}>{access.agent_name}</span>)
+                          : <span>No agents authorized</span>}
+                        {integration.accesses.filter(access => access.authorization_status === 'pending')
+                          .map(access => <span key={access.agent_id}>Pending · {access.agent_name}</span>)}
                       </div>
                     </div>
                     <details className='integration-operations'>
@@ -3907,9 +4076,9 @@ function IntegrationsPage ({
             </summary>
             <div className='tool-policy-content'>
               <p>
-                Agents can discover public remote MCP services, connect without a manually created connector,
-                share the connection with the workspace, and call its tools in the same run. Existing workspace
-                connections are granted to agents automatically.
+                Agents can discover public remote MCP services and make them visible in this shared Tools inventory.
+                Visibility is not authorization: each agent starts with no permissions, and a user must select the
+                exact operations that agent may use. User-connected services are not granted to agents automatically.
               </p>
               <p>
                 External write actions are allowed only when the current task explicitly requests the corresponding

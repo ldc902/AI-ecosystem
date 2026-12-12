@@ -4207,3 +4207,41 @@ input:focus, textarea:focus, select:focus {
     transition-duration: .01ms !important;
   }
 }
+
+
+/* Explicit per-agent plugin authorization dialog. */
+.plugin-permission-dialog { width: min(650px, 100%); max-height: min(88vh, 820px); overflow-y: auto; }
+.plugin-permission-dialog .panel-description { margin: 8px 0 14px; }
+.plugin-permission-list { display: grid; gap: 7px; max-height: 42vh; overflow-y: auto; padding: 2px; }
+.plugin-permission-option {
+  display: flex; align-items: center; gap: 11px; padding: 10px 11px;
+  border: 1px solid rgba(142,164,204,.16); border-radius: 9px;
+  background: rgba(8,15,28,.42); cursor: pointer;
+}
+.plugin-permission-option input, .plugin-permission-write-toggle input {
+  width: 15px; height: 15px; min-height: 0; accent-color: #829cff; flex: 0 0 auto;
+}
+.plugin-permission-option-copy, .plugin-permission-write-toggle > span {
+  display: grid; gap: 3px; min-width: 0; flex: 1;
+}
+.plugin-permission-option-copy strong, .plugin-permission-write-toggle strong {
+  color: #e1eafa; font-size: 11px; overflow-wrap: anywhere;
+}
+.plugin-permission-option-copy small, .plugin-permission-write-toggle small {
+  color: #92a4c0; font-size: 10px; line-height: 1.45;
+}
+.plugin-permission-kind { flex: 0 0 auto; border-radius: 5px; padding: 4px 7px; font-size: 9px; font-weight: 700; }
+.plugin-permission-kind.is-read { color: #91d9bd; background: rgba(53,151,112,.12); }
+.plugin-permission-kind.is-write { color: #f0bd8a; background: rgba(191,124,54,.13); }
+.plugin-permission-write-toggle {
+  display: flex; gap: 10px; align-items: flex-start; margin-top: 12px; padding: 11px;
+  border: 1px solid rgba(208,155,93,.25); border-radius: 9px; background: rgba(127,77,34,.08); cursor: pointer;
+}
+.plugin-permission-footer { align-items: center; gap: 12px; }
+.plugin-permission-footer > div { display: flex; gap: 8px; flex-wrap: wrap; }
+@media (max-width: 540px) {
+  .plugin-permission-dialog .panel-heading { align-items: flex-start; }
+  .plugin-permission-footer { align-items: flex-start; flex-direction: column; }
+  .plugin-permission-footer > div { width: 100%; }
+  .plugin-permission-footer button { flex: 1; }
+}

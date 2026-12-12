@@ -85,6 +85,36 @@ def _access(**overrides):
     return SimpleNamespace(**values)
 
 
+def test_pending_agent_plugin_request_exposes_no_tools_until_user_approves():
+    integration = _integration(
+        connector_type="mcp",
+        openapi_spec=None,
+        mcp_tools=[{
+            "name": "search_mail",
+            "description": "Search messages",
+            "input_schema": {"type": "object", "properties": {}},
+            "annotations": {"readOnlyHint": True},
+        }],
+    )
+    pending = _access(
+        allowed_operations=[],
+        enabled=False,
+        authorization_status="pending",
+    )
+    definitions, lookup = build_agent_tool_catalog(integration, pending)
+    assert definitions == []
+    assert lookup == {}
+
+    approved = _access(
+        allowed_operations=["search_mail"],
+        enabled=True,
+        authorization_status="approved",
+    )
+    definitions, lookup = build_agent_tool_catalog(integration, approved)
+    assert len(definitions) == 1
+    assert "search_mail" in next(iter(lookup.values()))["operation"]["name"]
+
+
 def test_openapi_parser_discovers_read_and_write_operations():
     operations = validate_openapi_spec(OPENAPI)
 

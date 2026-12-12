@@ -602,6 +602,7 @@ class IntegrationOut(BaseModel):
     enabled: bool
     has_credential: bool
     operation_ids: list[str]
+    operations: list[dict[str, Any]] = Field(default_factory=list)
     read_operations: list[dict[str, str]] = Field(default_factory=list)
     accesses: list[dict[str, Any]] = Field(default_factory=list)
     created_at: datetime
@@ -612,7 +613,8 @@ class AgentIntegrationAccessUpsert(BaseModel):
     allowed_operations: list[str] = Field(default_factory=list, max_length=200)
     allow_write: bool = False
     require_approval: bool = True
-    enabled: bool = True
+    enabled: bool = False
+    authorization_status: str = Field(default="approved", pattern="^(approved|denied)$")
 
     @field_validator("allowed_operations")
     @classmethod
@@ -630,6 +632,8 @@ class AgentIntegrationAccessOut(BaseModel):
     agent_id: str
     integration_id: str
     allowed_operations: list[str]
+    requested_operations: list[str] = Field(default_factory=list)
+    authorization_status: str = "pending"
     allow_write: bool
     require_approval: bool
     enabled: bool

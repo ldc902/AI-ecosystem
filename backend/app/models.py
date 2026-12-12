@@ -163,10 +163,13 @@ class AgentIntegrationAccess(Base):
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
     agent_id: Mapped[str] = mapped_column(ForeignKey("agents.id", ondelete="CASCADE"), nullable=False)
     integration_id: Mapped[str] = mapped_column(ForeignKey("integration_connections.id", ondelete="CASCADE"), nullable=False)
+    # A connection is visible workspace inventory until this exact agent is approved.
     allowed_operations: Mapped[list] = mapped_column(JSON, default=list, nullable=False)
+    requested_operations: Mapped[list] = mapped_column(JSON, default=list, nullable=False)
+    authorization_status: Mapped[str] = mapped_column(String(20), default="pending", server_default="pending", nullable=False)
     allow_write: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     require_approval: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
-    enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false(), nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
 
