@@ -2515,6 +2515,10 @@ class AgentOrchestrator:
                         )
                     )
                     if integration is not None:
+                        integration.connection_source = "user"
+                        integration.enabled = True
+                        integration.connection_status = "connected"
+                        integration.updated_at = datetime.now(timezone.utc)
                         return integration
                     title = "GitHub" if provider == "github" else "Google Workspace"
                     base_url = "https://api.github.com" if provider == "github" else "https://www.googleapis.com"
@@ -2866,6 +2870,7 @@ class AgentOrchestrator:
 
                 async def connect_discovered_public_api(
                     api_id: str,
+                    pending_calls: list[dict],
                 ) -> tuple[IntegrationConnection, AgentIntegrationAccess, list[dict]]:
                     candidate = public_api_discovery_cache.get(api_id)
                     if candidate is None:
@@ -2895,7 +2900,7 @@ class AgentOrchestrator:
                                 False,
                             )
                             if status == "pending" and access_request is not None:
-                                await pause_for_service_access(access_request, [])
+                                await pause_for_service_access(access_request, pending_calls)
                             if status == "denied":
                                 raise ValueError("The workspace owner denied this agent access to the existing API service.")
                     if integration is None:
@@ -5854,7 +5859,7 @@ class AgentOrchestrator:
                                             )
                                         elif tool_name == "connect_public_api":
                                             api_id = str(arguments.get("api_id") or "")
-                                            integration, access, discovered_operations = await connect_discovered_public_api(api_id)
+                                            integration, access, discovered_operations = await connect_discovered_public_api(api_id, calls[call_index:])
                                             integrations_by_id[integration.id] = integration
                                             if access not in integration_accesses:
                                                 integration_accesses.append(access)
