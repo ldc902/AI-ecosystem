@@ -451,9 +451,11 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
-      - name: Build Chromium browser worker image
-        run: docker build -t ai-ecosystem-browser ./browser
-      - name: Verify public page rendering and worker boundaries
+      - name: Build public egress proxy and Chromium worker images
+        run: |
+          docker build -t ai-ecosystem-browser-proxy ./browser-proxy
+          docker build -t ai-ecosystem-browser ./browser
+      - name: Verify DNS-pinned public browsing with no direct browser egress
         run: |
           python - <<'PY'
           import json
@@ -461,29 +463,63 @@ jobs:
           import time
           import uuid
 
-          name = "ai-ecosystem-browser-ci"
+          proxy = "ai-ecosystem-browser-proxy-ci"
+          browser = "ai-ecosystem-browser-ci"
           volume = "ai-ecosystem-browser-ci"
+          private_network = "ai-ecosystem-browser-private-ci"
+          egress_network = "ai-ecosystem-browser-egress-ci"
+          subprocess.run(["docker", "network", "create", "--internal", private_network], check=True)
+          subprocess.run(["docker", "network", "create", egress_network], check=True)
           subprocess.run(["docker", "volume", "create", volume], check=True)
-          run = [
-              "docker", "run", "-d", "--name", name, "--network", "bridge",
-              "--read-only", "--user", "0:10001",
-              "--cap-drop", "ALL", "--cap-add", "SETGID", "--cap-add", "SETUID",
-              "--security-opt", "no-new-privileges:true",
-              "--memory", "1536m", "--cpus", "1.5", "--pids-limit", "128",
-              "--tmpfs", "/tmp:rw,nosuid,nodev,size=512m",
-              "-v", volume + ":/jobs", "ai-ecosystem-browser",
-          ]
           try:
-              subprocess.run(run, check=True, capture_output=True, text=True)
+              subprocess.run([
+                  "docker", "run", "-d", "--name", proxy,
+                  "--network", private_network, "--network-alias", "browser-proxy",
+                  "--read-only", "--user", "10001:10001",
+                  "--cap-drop", "ALL", "--security-opt", "no-new-privileges:true",
+                  "--memory", "384m", "--cpus", "0.5", "--pids-limit", "64",
+                  "--tmpfs", "/tmp:rw,noexec,nosuid,nodev,size=8m,mode=1777",
+                  "ai-ecosystem-browser-proxy",
+              ], check=True, capture_output=True, text=True)
+              subprocess.run(["docker", "network", "connect", egress_network, proxy], check=True)
+
+              proxy_heartbeat = (
+                  "from pathlib import Path; import time; "
+                  "p=Path('/tmp/proxy.heartbeat'); "
+                  "assert p.exists() and time.time()-p.stat().st_mtime < 12"
+              )
+              deadline = time.time() + 30
+              while time.time() < deadline:
+                  health = subprocess.run(
+                      ["docker", "exec", proxy, "python", "-c", proxy_heartbeat],
+                      capture_output=True,
+                  )
+                  if health.returncode == 0:
+                      break
+                  time.sleep(0.5)
+              else:
+                  raise RuntimeError("Public egress proxy did not become healthy.")
+
+              subprocess.run([
+                  "docker", "run", "-d", "--name", browser,
+                  "--network", private_network,
+                  "--read-only", "--user", "0:10001",
+                  "--cap-drop", "ALL", "--cap-add", "SETGID", "--cap-add", "SETUID",
+                  "--security-opt", "no-new-privileges:true",
+                  "--memory", "1536m", "--cpus", "1.5", "--pids-limit", "128",
+                  "--tmpfs", "/tmp:rw,nosuid,nodev,size=512m",
+                  "-v", volume + ":/jobs", "ai-ecosystem-browser",
+              ], check=True, capture_output=True, text=True)
+
               heartbeat = (
                   "from pathlib import Path; import time; "
                   "p=Path('/jobs/browser.heartbeat'); "
                   "assert p.exists() and time.time()-p.stat().st_mtime < 12"
               )
-              deadline = time.time() + 60
+              deadline = time.time() + 30
               while time.time() < deadline:
                   health = subprocess.run(
-                      ["docker", "exec", name, "python", "-c", heartbeat],
+                      ["docker", "exec", browser, "python", "-c", heartbeat],
                       capture_output=True,
                   )
                   if health.returncode == 0:
@@ -505,7 +541,7 @@ jobs:
                   "Path('/jobs/inbox', sys.argv[1]+'.json').write_text(sys.argv[2], encoding='utf-8')"
               )
               subprocess.run(
-                  ["docker", "exec", name, "python", "-c", writer, job_id, json.dumps(payload)],
+                  ["docker", "exec", browser, "python", "-c", writer, job_id, json.dumps(payload)],
                   check=True,
               )
               reader = (
@@ -516,7 +552,7 @@ jobs:
               deadline = time.time() + 45
               while time.time() < deadline:
                   raw = subprocess.run(
-                      ["docker", "exec", name, "python", "-c", reader, job_id],
+                      ["docker", "exec", browser, "python", "-c", reader, job_id],
                       capture_output=True, text=True, check=True,
                   ).stdout.strip()
                   if raw:
@@ -532,6 +568,7 @@ jobs:
               else:
                   raise RuntimeError("Browser worker did not return its page result.")
           finally:
-              subprocess.run(["docker", "rm", "-f", name], capture_output=True)
+              subprocess.run(["docker", "rm", "-f", browser, proxy], capture_output=True)
               subprocess.run(["docker", "volume", "rm", "-f", volume], capture_output=True)
+              subprocess.run(["docker", "network", "rm", private_network, egress_network], capture_output=True)
           PY
