@@ -3916,7 +3916,7 @@ function IntegrationsPage ({
                       <small>{inventoryLocation(integration)}</small>
                     </div>
                     <Status good={isConnected}>
-                      {integration.connection_status.replaceAll('_', ' ')}
+                      {integration.connection_status.replace(/_/g, ' ')}
                     </Status>
                   </div>
 
