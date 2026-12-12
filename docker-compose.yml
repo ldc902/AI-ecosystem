@@ -57,8 +57,8 @@ services:
     tmpfs:
       - /tmp:rw,noexec,nosuid,nodev,size=8m,mode=1777
     networks:
-      - browser_private
       - browser_egress
+      - browser_private
     healthcheck:
       test: ["CMD", "python", "-c", "from pathlib import Path; import time; p=Path('/tmp/proxy.heartbeat'); assert p.exists() and time.time()-p.stat().st_mtime < 12"]
       interval: 5s
