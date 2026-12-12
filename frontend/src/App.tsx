@@ -83,19 +83,39 @@ import {
 type Tab = 'overview' | 'providers' | 'integrations' | 'products' | 'assets' | 'workflow' | 'autonomy' | 'runs'
 type DiagramPosition = { x: number; y: number }
 
-function integrationIdentity (integration: IntegrationConnection): string {
-  if (integration.registry_name?.trim()) return 'registry:' + integration.registry_name.trim().toLowerCase()
+function integrationIdentityAliases (integration: IntegrationConnection): string[] {
+  const identities = new Set<string>()
+  const registryName = integration.registry_name?.trim().toLowerCase()
+  if (registryName) identities.add('registry:' + registryName)
   try {
     const url = new URL(integration.remote_url || integration.base_url)
     const path = url.pathname.replace(/\\/+$/, '').toLowerCase()
-    return 'service:' + url.host.toLowerCase() + path
+    identities.add('service:' + url.host.toLowerCase() + path)
   } catch {
-    return 'id:' + integration.id
+    // The registry identity may still be sufficient when no valid endpoint is available.
   }
+  if (!identities.size) identities.add('id:' + integration.id)
+  return [...identities]
 }
 
 function uniquePluginCount (integrations: IntegrationConnection[]): number {
-  return new Set(integrations.map(integrationIdentity)).size
+  const groups: Set<string>[] = []
+  for (const integration of integrations) {
+    const identities = integrationIdentityAliases(integration)
+    const matches = groups.filter(group => identities.some(identity => group.has(identity)))
+    if (!matches.length) {
+      groups.push(new Set(identities))
+      continue
+    }
+    const merged = new Set(identities)
+    matches.forEach(group => group.forEach(identity => merged.add(identity)))
+    matches.forEach(group => {
+      const index = groups.indexOf(group)
+      if (index >= 0) groups.splice(index, 1)
+    })
+    groups.push(merged)
+  }
+  return groups.length
 }
 const SERVICE_ONLY_PROVIDER_TYPES = new Set([
   'github',
