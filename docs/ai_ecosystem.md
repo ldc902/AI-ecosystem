@@ -35,3 +35,14 @@
 - The directives above are mandatory but are not limiting; they can be expanded, supplemented, or upgraded during the development of the AI ecosystem
 
 - Proposed technologies: langchain, langgraph, langsmith, OpenStack, n8n.io, cloud.dify.ai, railway.com, dify.ai, fal.ai, OpenHands, litellm.ai, claude, cloud...
+
+## Plugin connection and authorization
+
+Plugins connected by workspace users or agents are managed together in the **Tools** tab. A plugin connection is shared workspace inventory: users can inspect, configure, reconnect, and disconnect plugins, including plugins first discovered by an agent. When an agent discovers a plugin that matches a user-connected OpenAPI endpoint, the existing connection is reused rather than creating a second inventory record.
+
+A workspace connection does not authorize any agent to use the plugin. Authorization is stored separately for each agent and each plugin. A user connecting a plugin does not connect any agent; an agent connecting a plugin does not connect any other agent. New agent connection requests start pending, disabled, with an empty active operation allowlist and write access disabled.
+
+When an agent requests a plugin, the workflow pauses and the Tools interface opens a permission dialog. The user must explicitly select the operations the requesting agent may use. Write operations are not selectable until the user separately enables write access; individual write actions continue to require their own approval. Approval is scoped to the requesting agent and plugin only. Denial leaves the plugin in shared inventory but revokes the requester's access and ends any paused run without executing the plugin operation.
+
+The Tools navigation count uses canonical plugin identity (registry identity and/or normalized service endpoint) so a plugin connected by both a user and an agent is counted once.
+
