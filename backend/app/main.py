@@ -3472,6 +3472,7 @@ async def create_integration(
         credential_prefix=payload.credential_prefix,
         allow_private_network=payload.allow_private_network,
         enabled=payload.enabled,
+        connection_source="user",
     )
     session.add(integration)
     await session.commit()
@@ -3536,6 +3537,13 @@ async def delete_integration(
     )).all())
     for access in accesses:
         await session.delete(access)
+    access_requests = list((await session.scalars(
+        select(AgentIntegrationAccessRequest).where(
+            AgentIntegrationAccessRequest.integration_id == integration_id
+        )
+    )).all())
+    for access_request in access_requests:
+        await session.delete(access_request)
     pending_actions = list((await session.scalars(
         select(AgentToolAction).where(
             AgentToolAction.integration_id == integration_id,
@@ -3568,9 +3576,7 @@ async def set_agent_integration_access(
     if agent is None:
         raise HTTPException(status_code=404, detail="Agent not found.")
 
-    valid_operations = {
-        item["operation_id"] for item in validate_openapi_spec(integration.openapi_spec)
-    }
+    valid_operations = set(integration_output(integration).operation_ids)
     if "*" not in payload.allowed_operations:
         unknown = set(payload.allowed_operations) - valid_operations
         if unknown:
@@ -3629,6 +3635,114 @@ async def set_agent_integration_access(
     await session.commit()
     await session.refresh(access)
     return access
+
+
+@app.post(
+    "/api/v1/integrations/{integration_id}/access-requests/{request_id}/approve",
+    response_model=AgentIntegrationAccessOut,
+)
+async def approve_integration_access_request(
+    integration_id: str,
+    request_id: str,
+    payload: AgentIntegrationAccessApprove,
+    session: AsyncSession = Depends(get_session),
+):
+    integration = await session.get(IntegrationConnection, integration_id)
+    request = await session.get(AgentIntegrationAccessRequest, request_id)
+    if integration is None or request is None or request.integration_id != integration_id:
+        raise HTTPException(status_code=404, detail="Service access request not found.")
+    if request.status != "pending":
+        raise HTTPException(status_code=409, detail="This service access request has already been resolved.")
+    agent = await session.get(Agent, request.agent_id)
+    if agent is None:
+        request.status = "denied"
+        request.resolution_note = "The requesting agent no longer exists."
+        request.resolved_at = datetime.now(timezone.utc)
+        await session.commit()
+        raise HTTPException(status_code=409, detail="The requesting agent no longer exists.")
+
+    valid_operations = set(integration_output(integration).operation_ids)
+    requested = set(request.requested_operations or [])
+    allowed = set(payload.allowed_operations or request.requested_operations or [])
+    if "*" not in allowed:
+        unknown = allowed - valid_operations
+        if unknown:
+            raise HTTPException(
+                status_code=422,
+                detail="Unknown service operation(s): " + ", ".join(sorted(unknown)[:10]),
+            )
+        if requested and "*" not in requested and not allowed.issubset(requested):
+            raise HTTPException(
+                status_code=422,
+                detail="Granted operations must be within the agent's requested scope.",
+            )
+
+    access = await session.scalar(
+        select(AgentIntegrationAccess).where(
+            AgentIntegrationAccess.integration_id == integration_id,
+            AgentIntegrationAccess.agent_id == agent.id,
+        )
+    )
+    if access is None:
+        access = AgentIntegrationAccess(
+            id=str(uuid4()),
+            integration_id=integration_id,
+            agent_id=agent.id,
+            allowed_operations=sorted(allowed),
+            allow_write=payload.allow_write,
+            require_approval=payload.require_approval,
+            enabled=True,
+        )
+        session.add(access)
+    else:
+        access.allowed_operations = sorted(allowed)
+        access.allow_write = payload.allow_write
+        access.require_approval = payload.require_approval
+        access.enabled = True
+        access.updated_at = datetime.now(timezone.utc)
+
+    request.status = "granted"
+    request.resolved_at = datetime.now(timezone.utc)
+    request.resolution_note = "Granted by the workspace owner."
+    request.updated_at = datetime.now(timezone.utc)
+    await session.commit()
+    await session.refresh(access)
+    return access
+
+
+@app.post(
+    "/api/v1/integrations/{integration_id}/access-requests/{request_id}/deny",
+    response_model=AgentIntegrationAccessRequestOut,
+)
+async def deny_integration_access_request(
+    integration_id: str,
+    request_id: str,
+    session: AsyncSession = Depends(get_session),
+):
+    integration = await session.get(IntegrationConnection, integration_id)
+    request = await session.get(AgentIntegrationAccessRequest, request_id)
+    if integration is None or request is None or request.integration_id != integration_id:
+        raise HTTPException(status_code=404, detail="Service access request not found.")
+    if request.status != "pending":
+        raise HTTPException(status_code=409, detail="This service access request has already been resolved.")
+    request.status = "denied"
+    request.resolved_at = datetime.now(timezone.utc)
+    request.resolution_note = "Denied by the workspace owner."
+    request.updated_at = datetime.now(timezone.utc)
+    await session.commit()
+    agent = await session.get(Agent, request.agent_id)
+    return AgentIntegrationAccessRequestOut(
+        id=request.id,
+        agent_id=request.agent_id,
+        agent_name=agent.name if agent else "Unknown agent",
+        integration_id=request.integration_id,
+        requested_operations=request.requested_operations or [],
+        requested_write=request.requested_write,
+        rationale=request.rationale,
+        status=request.status,
+        created_at=request.created_at,
+        resolved_at=request.resolved_at,
+    )
 
 
 @app.get("/api/v1/tool-actions/pending", response_model=list[ToolActionOut])
