@@ -5241,6 +5241,17 @@ class AgentOrchestrator:
                                                     build_pause_state(calls[call_index:]),
                                                 )
                                             else:
+                                                github_integration = await get_or_create_oauth_integration("github")
+                                                access_status, access_request = await ensure_service_access_request(
+                                                    github_integration.id,
+                                                    ["publish_workspace_product_to_github"],
+                                                    "This task explicitly requests publishing a workspace product to the owner's GitHub account.",
+                                                    True,
+                                                )
+                                                if access_status == "pending" and access_request is not None:
+                                                    await pause_for_service_access(access_request, calls[call_index:])
+                                                if access_status == "denied":
+                                                    raise ValueError("The workspace owner denied this agent permission to publish using GitHub.")
                                                 product = await session.get(WorkspaceProduct, product_id)
                                                 if product is None:
                                                     raise ValueError("Workspace product was not found.")
