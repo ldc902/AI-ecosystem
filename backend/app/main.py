@@ -24,6 +24,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.config import settings
+from app.agent_repository import get_or_create_agent_private_repository
 from app.database import SessionLocal, engine, get_session
 from app.models import (
     Agent, AgentAutonomySchedule, AgentBudgetAllocation, AgentExecution, AgentIntegrationAccess, AgentToolAction,
@@ -2783,6 +2784,103 @@ async def import_workspace_repository_file_from_integration(
     return workspace_repository_output(
         repository,
         await _shared_repository_files(session, repository.id),
+    )
+
+
+@app.get(
+    "/api/v1/agents/{agent_id}/private-repository",
+    response_model=WorkspaceRepositorySummaryOut,
+)
+async def get_agent_private_repository(
+    agent_id: str,
+    session: AsyncSession = Depends(get_session),
+):
+    """Workspace-owner view of one agent's private file repository."""
+    try:
+        repository = await get_or_create_agent_private_repository(session, agent_id=agent_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    await session.commit()
+    await session.refresh(repository)
+    return workspace_repository_output(
+        repository,
+        await _shared_repository_files(session, repository.id),
+    )
+
+
+@app.post(
+    "/api/v1/agents/{agent_id}/private-repository/files",
+    response_model=WorkspaceRepositorySummaryOut,
+)
+async def upload_agent_private_repository_files(
+    agent_id: str,
+    payload: WorkspaceRepositoryFilesUpload,
+    session: AsyncSession = Depends(get_session),
+):
+    """Allow the workspace owner to upload source material for exactly one agent."""
+    try:
+        safe_files = validate_product_files(payload.files)
+        repository = await get_or_create_agent_private_repository(session, agent_id=agent_id)
+        for path, content in safe_files.items():
+            await _upsert_workspace_repository_file(
+                session,
+                repository,
+                path,
+                content,
+                source_type="upload",
+                source_url=None,
+                uploader_name="Workspace user",
+            )
+        await session.commit()
+    except ValueError as exc:
+        await session.rollback()
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except IntegrityError as exc:
+        await session.rollback()
+        raise HTTPException(status_code=409, detail="A private repository file could not be saved.") from exc
+    await session.refresh(repository)
+    return workspace_repository_output(
+        repository,
+        await _shared_repository_files(session, repository.id),
+    )
+
+
+@app.get("/api/v1/agents/{agent_id}/private-repository/files/{file_path:path}")
+async def download_agent_private_repository_file(
+    agent_id: str,
+    file_path: str,
+    session: AsyncSession = Depends(get_session),
+):
+    """Workspace-owner download endpoint; agent-to-agent reads remain tool-isolated."""
+    repository = await session.scalar(
+        select(WorkspaceRepository).where(
+            WorkspaceRepository.scope == "agent",
+            WorkspaceRepository.owner_agent_id == agent_id,
+        )
+    )
+    if repository is None:
+        raise HTTPException(status_code=404, detail="Agent private repository not found.")
+    file_row = await session.scalar(
+        select(WorkspaceRepositoryFile).where(
+            WorkspaceRepositoryFile.repository_id == repository.id,
+            WorkspaceRepositoryFile.path == file_path,
+        )
+    )
+    if file_row is None:
+        raise HTTPException(status_code=404, detail="Private repository file not found.")
+    filename = re.sub(
+        r"[^A-Za-z0-9._-]+",
+        "-",
+        file_path.rsplit("/", 1)[-1],
+    ).strip("-._") or "private-repository-file"
+    return StreamingResponse(
+        BytesIO(file_row.data),
+        media_type=file_row.mime_type or "application/octet-stream",
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename[:150]}"',
+            "X-Content-Type-Options": "nosniff",
+            "Cache-Control": "private, no-store",
+        },
     )
 
 
