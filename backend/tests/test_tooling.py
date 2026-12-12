@@ -9,6 +9,7 @@ from app.tooling import (
     _redact_payload,
     build_agent_tool_catalog,
     execute_openapi_operation,
+    integration_basic_operation_ids,
     fetch_openapi_document,
     mcp_write_matches_task,
     validate_openapi_spec,
@@ -156,32 +157,82 @@ def test_openapi_parser_rejects_duplicate_operation_ids():
         validate_openapi_spec(invalid)
 
 
-def test_agent_tool_catalog_exposes_only_granted_read_operations_by_default():
-    tools, lookup = build_agent_tool_catalog(_integration(), _access())
+def test_basic_openapi_permissions_are_read_only_and_important_ops_are_gated():
+    integration = _integration()
+    basic_operations = integration_basic_operation_ids(integration)
 
-    assert len(tools) == 2
-    assert {item["operation"]["method"] for item in lookup.values()} == {"GET"}
-    assert all("sendMessage" not in item["function"]["description"] for item in tools)
-
-
-def test_agent_tool_catalog_exposes_write_operations_only_when_granted():
+    assert basic_operations == ["listMessages", "getUser"]
     tools, lookup = build_agent_tool_catalog(
-        _integration(),
-        _access(allow_write=True),
+        integration,
+        _access(allowed_operations=basic_operations, allow_write=False),
     )
 
     assert len(tools) == 3
-    assert any(item["operation"]["method"] == "POST" for item in lookup.values())
+    by_operation = {
+        item["operation"]["operation_id"]: item
+        for item in lookup.values()
+    }
+    assert by_operation["listMessages"]["requires_authorization"] is False
+    assert by_operation["getUser"]["requires_authorization"] is False
+    assert by_operation["sendMessage"]["requires_authorization"] is True
 
 
-def test_agent_tool_catalog_returns_no_tools_without_an_operation_grant():
+def test_important_openapi_permission_becomes_available_after_explicit_grant():
+    integration = _integration()
     tools, lookup = build_agent_tool_catalog(
-        _integration(),
-        _access(allowed_operations=[]),
+        integration,
+        _access(allowed_operations=["sendMessage"], allow_write=True),
     )
 
-    assert tools == []
-    assert lookup == {}
+    by_operation = {
+        item["operation"]["operation_id"]: item
+        for item in lookup.values()
+    }
+    assert len(tools) == 3
+    assert by_operation["sendMessage"]["requires_authorization"] is False
+    assert by_operation["listMessages"]["requires_authorization"] is True
+
+
+def test_ungranted_operations_are_available_only_as_permission_gated_tools():
+    tools, lookup = build_agent_tool_catalog(
+        _integration(),
+        _access(allowed_operations=[], allow_write=False),
+    )
+
+    assert len(tools) == 3
+    assert all(item["requires_authorization"] is True for item in lookup.values())
+
+
+def test_basic_mcp_permissions_include_only_read_only_tools():
+    integration = _integration(
+        connector_type="mcp",
+        openapi_spec=None,
+        mcp_tools=[
+            {
+                "name": "search_mail",
+                "description": "Search mail",
+                "annotations": {"readOnlyHint": True},
+            },
+            {
+                "name": "send_mail",
+                "description": "Send mail",
+                "annotations": {"readOnlyHint": False},
+            },
+        ],
+    )
+
+    assert integration_basic_operation_ids(integration) == ["search_mail"]
+    tools, lookup = build_agent_tool_catalog(
+        integration,
+        _access(allowed_operations=["search_mail"], allow_write=False),
+    )
+    by_operation = {
+        item["operation"]["name"]: item
+        for item in lookup.values()
+    }
+    assert len(tools) == 2
+    assert by_operation["search_mail"]["requires_authorization"] is False
+    assert by_operation["send_mail"]["requires_authorization"] is True
 
 
 def test_private_network_destinations_are_blocked_by_default():
