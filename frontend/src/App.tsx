@@ -595,15 +595,19 @@ function App () {
     if (liveRefreshInFlight.current) return
     liveRefreshInFlight.current = true
     try {
-      const [runResult, notificationResult, autonomyResult] = await Promise.allSettled([
+      const [runResult, notificationResult, autonomyResult, integrationResult] = await Promise.allSettled([
         api.runs(),
         api.serviceNotifications(),
-        api.autonomySchedules()
+        api.autonomySchedules(),
+        api.integrations()
       ])
       if (runResult.status === 'fulfilled') setRuns(runResult.value)
       if (autonomyResult.status === 'fulfilled') setAutonomySchedules(autonomyResult.value)
       if (notificationResult.status === 'fulfilled')
         setServiceNotifications(notificationResult.value)
+      // Refresh the shared plugin inventory with active-run polling so an agent's
+      // pending authorization request immediately opens the permission dialog.
+      if (integrationResult.status === 'fulfilled') setIntegrations(integrationResult.value)
     } finally {
       liveRefreshInFlight.current = false
     }
