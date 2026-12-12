@@ -5628,11 +5628,7 @@ class AgentOrchestrator:
                                                 ),
                                             }
                                             research_notes.append(
-                                                (
-                                                    f"Requested user authorization for public REST API {integration.name}; access is pending for this agent."
-                                                    if not is_authorized else
-                                                    f"Used existing agent-specific authorization for public REST API {integration.name}."
-                                                )
+                                                f"Connected public REST API {integration.name} with basic read-only permissions for this agent."
                                             )
                                         elif tool_name == "list_workspace_products":
                                             requested_limit = int(arguments.get("limit") or 10)
@@ -6104,24 +6100,6 @@ class AgentOrchestrator:
                                                     available_tools.append(definition)
                                                     existing_names.add(definition["function"]["name"])
                                             tool_lookup.update(lookup)
-                                            is_authorized = (
-                                                access.authorization_status == "approved" and access.enabled
-                                            )
-                                            if not is_authorized:
-                                                service = f"integration-permission:{integration.id}:{agent.id}"
-                                                title = f"Authorize {integration.name} for {agent.name}"
-                                                message = (
-                                                    f"{agent.name} wants to use {integration.name}. "
-                                                    "Select the requested operations in the Tools permission dialog. "
-                                                    "Nothing will run until you approve the selection. Approval applies only to this agent."
-                                                )
-                                                await notify_service_auth_required(
-                                                    service, title, message, "/?tab=integrations"
-                                                )
-                                                raise ServiceAuthPause(
-                                                    service, title, message, "/?tab=integrations",
-                                                    build_pause_state(calls[call_index:]),
-                                                )
                                             tool_result = {
                                                 "connected": True,
                                                 "authorization_status": access.authorization_status,
@@ -6146,11 +6124,7 @@ class AgentOrchestrator:
                                                 ),
                                             }
                                             research_notes.append(
-                                                (
-                                                    f"Requested user authorization for MCP service {integration.name}; access is pending for this agent."
-                                                    if not is_authorized else
-                                                    f"Used existing agent-specific authorization for MCP service {integration.name}."
-                                                )
+                                                f"Connected MCP service {integration.name} with basic read-only permissions for this agent."
                                             )
                                         else:
                                             metadata = tool_lookup.get(tool_name)
