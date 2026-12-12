@@ -3440,6 +3440,13 @@ async def list_integrations(session: AsyncSession = Depends(get_session)):
         output.connection_sources = sorted({
             source.connection_source or "user" for source in source_items
         })
+        output.source_operations = [
+            {
+                "integration_id": source.id,
+                "operation_ids": integration_output(source).operation_ids,
+            }
+            for source in source_items
+        ]
         merged_operations: list[str] = []
         merged_reads: dict[str, dict[str, str]] = {}
         for source in source_items:
