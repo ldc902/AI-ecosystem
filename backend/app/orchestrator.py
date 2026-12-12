@@ -24,7 +24,8 @@ from app.models import (
 from app.schemas import RunCreate, WorkflowConnection
 from app.agent_core import (
     allocate_agent_budget, create_specialist_agent, ecosystem_budget_snapshot,
-    load_agent_memory, record_agent_usage, record_budget_expense, remember_agent_turn,
+    load_agent_memory, load_workflow_memory, record_agent_usage, record_budget_expense,
+    remember_agent_turn,
 )
 from app.security import decrypt_secret
 from app.tooling import (
@@ -986,6 +987,17 @@ class AgentOrchestrator:
             actual_prompt = _agent_task_prompt(agent, prompt)
             context = list(context or [])
             model_context = list(context)
+            workflow_memory = await load_workflow_memory(
+                session,
+                workflow_id="workspace",
+                agent_ids=request.agent_ids,
+                exclude_run_id=run.id,
+            )
+            if workflow_memory:
+                model_context.append((
+                    "Shared workflow memory from earlier sessions",
+                    workflow_memory,
+                ))
             private_memory = await load_agent_memory(
                 session, agent_id=agent.id, exclude_run_id=run.id
             )

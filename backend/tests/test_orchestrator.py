@@ -4720,3 +4720,48 @@ def test_specialists_spawned_by_agents_execute_recursively_in_the_same_run():
         await engine.dispose()
 
     asyncio.run(scenario())
+
+
+def test_agents_recall_prior_shared_workflow_sessions_without_sharing_private_memory():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        agents = _create_agents()[:2]
+        agents[0].query = "Prepare a project baseline."
+        agents[1].query = "Review the project baseline."
+        first_llm = StubLLM()
+        second_llm = StubLLM()
+        request = RunCreate(
+            agent_ids=["question-1", "agent-1"],
+            connections=[WorkflowConnection(source_id="question-1", target_id="agent-1")],
+        )
+
+        async with sessions() as session:
+            session.add_all(agents)
+            await session.commit()
+
+            first_run = await AgentOrchestrator(first_llm).execute(session, request)
+            assert first_run.status == "completed"
+
+            second_run = await AgentOrchestrator(second_llm).execute(session, request)
+            assert second_run.status == "completed"
+
+            reviewer_call = next(
+                item for item in second_llm.calls if item["agent"] == "Researcher"
+            )
+            shared_sections = [
+                contribution for name, contribution in reviewer_call["context"]
+                if name == "Shared workflow memory from earlier sessions"
+            ]
+            assert len(shared_sections) == 1
+            assert "Answer from Market brief" in shared_sections[0]
+            assert "Answer from Researcher" in shared_sections[0]
+            assert "Private working memory from your own previous sessions" not in shared_sections[0]
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+

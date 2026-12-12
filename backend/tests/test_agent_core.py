@@ -11,6 +11,7 @@ from app.agent_core import (
     ecosystem_budget_snapshot,
     ecosystem_usage_snapshot,
     load_agent_memory,
+    load_workflow_memory,
     record_agent_usage,
     record_budget_expense,
     remember_agent_turn,
@@ -18,7 +19,7 @@ from app.agent_core import (
 )
 from app.models import (
     Agent, AgentBudgetAllocation, AgentMemoryEntry, AgentUsageRecord, Base,
-    BudgetTransaction, RunRecord, WorkflowDiagram,
+    BudgetTransaction, RunRecord, WorkflowDiagram, WorkflowMemoryEntry,
 )
 
 
@@ -111,6 +112,70 @@ def test_private_agent_memory_is_persisted_bounded_and_isolated():
             )).all())
             assert len(duplicate_rows) == 1
             assert duplicate_rows[0].response == "Updated outcome"
+        await engine.dispose()
+    asyncio.run(scenario())
+
+
+
+
+def test_shared_workflow_memory_is_visible_only_to_current_participants():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+        async with sessions() as session:
+            session.add_all([
+                _agent("agent-a", "Alpha"),
+                _agent("agent-b", "Beta"),
+                _agent("agent-outsider", "Outside agent"),
+            ])
+            session.add_all([_run("run-a"), _run("run-b"), _run("run-outside"), _run("current-run")])
+            await session.commit()
+
+            await remember_agent_turn(
+                session, agent_id="agent-a", run_id="run-a",
+                task="Plan the workflow architecture.",
+                context=[("Input", "The first workflow session began with a project brief.")],
+                response="Alpha's shared architecture decision.",
+                status="completed",
+            )
+            await remember_agent_turn(
+                session, agent_id="agent-b", run_id="run-b",
+                task="Review the architecture.",
+                context=[("Alpha", "Alpha's shared architecture decision.")],
+                response="Beta's review decision.",
+                status="completed",
+            )
+            await remember_agent_turn(
+                session, agent_id="agent-outsider", run_id="run-outside",
+                task="An unrelated private workflow.",
+                context=[],
+                response="Outside agent's unrelated result.",
+                status="completed",
+            )
+            await remember_agent_turn(
+                session, agent_id="agent-b", run_id="current-run",
+                task="Current session result.",
+                context=[],
+                response="This run must not be recalled as prior history.",
+                status="completed",
+            )
+            await session.commit()
+
+            shared = await load_workflow_memory(
+                session,
+                workflow_id="workspace",
+                agent_ids=["agent-a", "agent-b"],
+                exclude_run_id="current-run",
+            )
+            assert "Alpha's shared architecture decision." in shared
+            assert "Beta's review decision." in shared
+            assert "Outside agent's unrelated result." not in shared
+            assert "This run must not be recalled as prior history." not in shared
+            assert "private working memory" in shared
+
+            rows = list((await session.scalars(select(WorkflowMemoryEntry))).all())
+            assert len(rows) == 4
         await engine.dispose()
     asyncio.run(scenario())
 

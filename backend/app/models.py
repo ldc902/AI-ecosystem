@@ -365,6 +365,31 @@ class AgentMemoryEntry(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
 
 
+
+
+class WorkflowMemoryEntry(Base):
+    """Shared, bounded run history available to agents participating in a workflow."""
+
+    __tablename__ = "workflow_memory_entries"
+    __table_args__ = (
+        UniqueConstraint(
+            "workflow_id", "agent_id", "run_id",
+            name="uq_workflow_memory_workflow_agent_run",
+        ),
+        Index("ix_workflow_memory_workflow_created", "workflow_id", "created_at"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
+    workflow_id: Mapped[str] = mapped_column(String(36), default="workspace", server_default="workspace", nullable=False)
+    agent_id: Mapped[str] = mapped_column(ForeignKey("agents.id", ondelete="CASCADE"), nullable=False)
+    run_id: Mapped[str | None] = mapped_column(ForeignKey("runs.id", ondelete="SET NULL"), nullable=True)
+    task: Mapped[str] = mapped_column(Text, nullable=False)
+    context_summary: Mapped[str] = mapped_column(Text, default="", server_default="", nullable=False)
+    response: Mapped[str] = mapped_column(Text, nullable=False)
+    status: Mapped[str] = mapped_column(String(24), default="completed", server_default="completed", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+
 class EcosystemBudget(Base):
     """Owner-configured global budget ceiling for the agent ecosystem."""
 
