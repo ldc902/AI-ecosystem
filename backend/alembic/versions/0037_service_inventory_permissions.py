@@ -34,6 +34,36 @@ def upgrade() -> None:
             ["created_by_agent_id"],
         )
 
+    bind = op.get_bind()
+    bind.execute(sa.text(
+        "UPDATE integration_connections SET connection_source = "
+        "CASE WHEN connector_type = 'mcp' THEN 'agent' ELSE 'user' END"
+    ))
+    # Older MCP rows were created by an agent and received automatic grants.
+    # Preserve only the first known discovering agent's grant; revoke implicit
+    # grants to other agents. Legacy user-configured APIs require a new opt-in.
+    mcp_rows = bind.execute(sa.text(
+        "SELECT id FROM integration_connections WHERE connector_type = 'mcp' ORDER BY created_at, id"
+    )).mappings().all()
+    for row in mcp_rows:
+        owner = bind.execute(sa.text(
+            "SELECT agent_id FROM agent_integration_access "
+            "WHERE integration_id = :integration_id ORDER BY created_at, id LIMIT 1"
+        ), {"integration_id": row["id"]}).first()
+        if owner:
+            bind.execute(sa.text(
+                "UPDATE integration_connections SET created_by_agent_id = :agent_id WHERE id = :integration_id"
+            ), {"agent_id": owner[0], "integration_id": row["id"]})
+            bind.execute(sa.text(
+                "UPDATE agent_integration_access SET enabled = "
+                "CASE WHEN agent_id = :agent_id THEN enabled ELSE false END "
+                "WHERE integration_id = :integration_id"
+            ), {"agent_id": owner[0], "integration_id": row["id"]})
+    bind.execute(sa.text(
+        "UPDATE agent_integration_access SET enabled = false "
+        "WHERE integration_id IN (SELECT id FROM integration_connections WHERE connector_type <> 'mcp')"
+    ))
+
     op.create_table(
         "agent_integration_access_requests",
         sa.Column("id", sa.String(length=36), primary_key=True),
