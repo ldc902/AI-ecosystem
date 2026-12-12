@@ -119,3 +119,25 @@ def test_merge_preflight_rejects_unknown_combined_ci_state():
     )
     assert reason is not None
     assert "unknown combined commit status" in reason
+
+
+def test_merge_preflight_rejects_unknown_status_context_state():
+    reason = _github_pull_request_merge_block_reason(
+        _pull_request(),
+        _checks(statuses=[{"context": "future-check", "state": "skipped"}]),
+    )
+    assert reason is not None
+    assert "unsafe or unknown state" in reason
+
+
+def test_merge_preflight_rejects_unknown_check_run_conclusion():
+    reason = _github_pull_request_merge_block_reason(
+        _pull_request(),
+        _checks(check_runs=[{
+            "name": "future-check",
+            "status": "completed",
+            "conclusion": "superseded",
+        }]),
+    )
+    assert reason is not None
+    assert "unsafe or unknown conclusion" in reason
