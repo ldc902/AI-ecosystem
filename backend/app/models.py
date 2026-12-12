@@ -456,6 +456,38 @@ class BudgetTransaction(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
+class AgentAutonomySchedule(Base):
+    """Durable recurring workflow objective configured by the workspace owner."""
+
+    __tablename__ = "agent_autonomy_schedules"
+    __table_args__ = (
+        Index("ix_agent_autonomy_schedules_due", "enabled", "next_run_at"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
+    name: Mapped[str] = mapped_column(String(120), nullable=False)
+    workflow_request: Mapped[dict] = mapped_column(JSON, nullable=False)
+    interval_seconds: Mapped[int] = mapped_column(Integer, nullable=False, default=3600)
+    max_runs: Mapped[int] = mapped_column(Integer, nullable=False, default=24)
+    runs_started: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    max_consecutive_failures: Mapped[int] = mapped_column(Integer, nullable=False, default=3)
+    consecutive_failures: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default=false())
+    next_run_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    last_run_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_run_id: Mapped[str | None] = mapped_column(
+        ForeignKey("runs.id", ondelete="SET NULL"), nullable=True
+    )
+    last_evaluated_run_id: Mapped[str | None] = mapped_column(
+        ForeignKey("runs.id", ondelete="SET NULL"), nullable=True
+    )
+    last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow
+    )
+
+
 class AgentUsageRecord(Base):
     """Provider-reported model token usage for one agent invocation."""
 
