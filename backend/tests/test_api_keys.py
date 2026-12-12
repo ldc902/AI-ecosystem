@@ -594,8 +594,14 @@ def test_user_connecting_agent_discovered_api_reuses_plugin_without_changing_age
             connector_type="openapi",
             openapi_spec=spec,
             registry_name="apis.guru:mail.example:mail-service",
+            connection_status="connected",
             auth_type="none",
             credential_encrypted=None,
+            credential_header="Authorization",
+            credential_prefix="Bearer ",
+            allow_private_network=False,
+            enabled=True,
+            created_at=datetime.now(timezone.utc),
         )
         access = AgentIntegrationAccess(
             id="agent-mail-access",
