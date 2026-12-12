@@ -15,6 +15,47 @@ from app.schemas import (
 )
 
 
+def test_integration_output_includes_only_read_only_mcp_capabilities():
+    integration = SimpleNamespace(
+        id="mcp-integration-1",
+        name="Workspace search",
+        base_url="https://mcp.example.com",
+        connector_type="mcp",
+        remote_url="https://mcp.example.com",
+        registry_name="workspace-search",
+        registry_version="1.0.0",
+        connection_status="connected",
+        auth_type="none",
+        credential_header="Authorization",
+        credential_prefix="Bearer ",
+        allow_private_network=False,
+        enabled=True,
+        credential_encrypted=None,
+        mcp_tools=[
+            {
+                "name": "search_projects",
+                "description": "Search workspace projects",
+                "annotations": {"readOnlyHint": True},
+            },
+            {
+                "name": "send_message",
+                "description": "Send a message to a workspace user",
+                "annotations": {},
+            },
+        ],
+        created_at=datetime.now(timezone.utc),
+        last_connected_at=None,
+    )
+
+    result = main.integration_output(integration)
+
+    assert result.operation_ids == ["search_projects", "send_message"]
+    assert [item["operation_id"] for item in result.read_operations] == [
+        "search_projects"
+    ]
+    assert result.read_operations[0]["method"] == "MCP"
+
+
 def test_reveal_provider_api_key_decrypts_saved_credential(monkeypatch):
     provider = SimpleNamespace(api_key_encrypted="encrypted-token")
     session = SimpleNamespace(get=AsyncMock(return_value=provider))
