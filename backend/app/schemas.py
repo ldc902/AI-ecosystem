@@ -611,6 +611,8 @@ class IntegrationOut(BaseModel):
     oauth_provider: str | None = None
     user_has_access: bool = True
     tool_count: int = 0
+    source_integration_ids: list[str] = Field(default_factory=list)
+    connection_sources: list[Literal["user", "agent"]] = Field(default_factory=list)
     created_at: datetime
     last_connected_at: datetime | None = None
 
