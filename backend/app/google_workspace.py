@@ -376,8 +376,8 @@ async def execute_google_workspace_operation(
                 "file": metadata,
                 "content": None,
                 "message": (
-                    "Only Google Docs and plain-text files are previewed; binary and other "
-                    "Google Workspace formats are not downloaded."
+                    "This file format is not previewed or downloaded; only Google Docs "
+                    "and plain-text files are previewed."
                 ),
                 "content_is_untrusted": True,
             }
