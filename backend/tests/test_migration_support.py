@@ -1,0 +1,81 @@
+from types import SimpleNamespace
+
+from sqlalchemy import String, create_engine, inspect
+
+import app.migration_support as migration_support
+
+
+def test_fresh_alembic_version_table_supports_long_revision_ids():
+    engine = create_engine("sqlite:///:memory:")
+    try:
+        with engine.begin() as connection:
+            migration_support.ensure_alembic_version_table_capacity(connection)
+            column = next(
+                item
+                for item in inspect(connection).get_columns("alembic_version")
+                if item["name"] == "version_num"
+            )
+            assert column["type"].length == 128
+
+            # This revision identifier exceeds Alembic's default VARCHAR(32).
+            revision = "0032_shared_workflow_memory_privacy"
+            connection.exec_driver_sql(
+                "INSERT INTO alembic_version (version_num) VALUES (?)",
+                (revision,),
+            )
+            assert connection.exec_driver_sql(
+                "SELECT version_num FROM alembic_version"
+            ).scalar_one() == revision
+    finally:
+        engine.dispose()
+
+
+def test_existing_postgres_alembic_version_column_is_widened_in_place(monkeypatch):
+    class FakeConnection:
+        dialect = SimpleNamespace(name="postgresql")
+
+        def __init__(self):
+            self.statements = []
+
+        def exec_driver_sql(self, statement):
+            self.statements.append(statement)
+
+    connection = FakeConnection()
+    fake_inspector = SimpleNamespace(
+        get_table_names=lambda: ["alembic_version"],
+        get_columns=lambda table_name: [
+            {"name": "version_num", "type": String(length=32)}
+        ],
+    )
+    monkeypatch.setattr(migration_support, "inspect", lambda _: fake_inspector)
+
+    migration_support.ensure_alembic_version_table_capacity(connection)
+
+    assert connection.statements == [
+        "ALTER TABLE alembic_version "
+        "ALTER COLUMN version_num TYPE VARCHAR(128)"
+    ]
+
+
+def test_postgres_alembic_version_column_is_not_rewritten_when_already_wide(monkeypatch):
+    class FakeConnection:
+        dialect = SimpleNamespace(name="postgresql")
+
+        def __init__(self):
+            self.statements = []
+
+        def exec_driver_sql(self, statement):
+            self.statements.append(statement)
+
+    connection = FakeConnection()
+    fake_inspector = SimpleNamespace(
+        get_table_names=lambda: ["alembic_version"],
+        get_columns=lambda table_name: [
+            {"name": "version_num", "type": String(length=128)}
+        ],
+    )
+    monkeypatch.setattr(migration_support, "inspect", lambda _: fake_inspector)
+
+    migration_support.ensure_alembic_version_table_capacity(connection)
+
+    assert connection.statements == []
