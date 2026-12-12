@@ -403,26 +403,26 @@ async def create_specialist_agent(
     session.add(child)
     linked = True
     node_ids.append(child.id)
-        diagram.node_ids = node_ids
-        connections = list(diagram.connections or [])
-        if not any(
-            edge.get("source_id") == parent.id and edge.get("target_id") == child.id
-            for edge in connections if isinstance(edge, dict)
-        ):
-            connections.append({"source_id": parent.id, "target_id": child.id})
-        diagram.connections = connections
-        positions = dict(diagram.positions or {})
-        parent_position = positions.get(parent.id) or {}
-        try:
-            x, y = float(parent_position.get("x", 120)), float(parent_position.get("y", 120))
-        except (TypeError, ValueError):
-            x, y = 120.0, 120.0
-        positions[child.id] = {"x": x + 280.0, "y": y + (child_count % 4) * 120.0}
-        diagram.positions = positions
-        scales = dict(diagram.scales or {})
-        scales[child.id] = float(scales.get(parent.id, 1.0) or 1.0)
-        diagram.scales = scales
-        diagram.updated_at = datetime.now(timezone.utc)
+    diagram.node_ids = node_ids
+    connections = list(diagram.connections or [])
+    if not any(
+        edge.get("source_id") == parent.id and edge.get("target_id") == child.id
+        for edge in connections if isinstance(edge, dict)
+    ):
+        connections.append({"source_id": parent.id, "target_id": child.id})
+    diagram.connections = connections
+    positions = dict(diagram.positions or {})
+    parent_position = positions.get(parent.id) or {}
+    try:
+        x, y = float(parent_position.get("x", 120)), float(parent_position.get("y", 120))
+    except (TypeError, ValueError):
+        x, y = 120.0, 120.0
+    positions[child.id] = {"x": x + 280.0, "y": y + (child_count % 4) * 120.0}
+    diagram.positions = positions
+    scales = dict(diagram.scales or {})
+    scales[child.id] = float(scales.get(parent.id, 1.0) or 1.0)
+    diagram.scales = scales
+    diagram.updated_at = datetime.now(timezone.utc)
     await session.flush()
     return child, linked
 
