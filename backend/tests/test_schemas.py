@@ -1,7 +1,7 @@
 import pytest
 from pydantic import ValidationError
 
-from app.schemas import AgentCreate, AgentUpdate, IntegrationCreate, ProviderCreate, ProviderUpdate, RunCreate, WorkflowConnection, WorkflowDiagramOut, WorkflowDiagramUpdate, WorkspaceProductGitAutomationUpdate
+from app.schemas import AgentCreate, AgentIntegrationAccessUpsert, AgentUpdate, IntegrationCreate, ProviderCreate, ProviderUpdate, RunCreate, WorkflowConnection, WorkflowDiagramOut, WorkflowDiagramUpdate, WorkspaceProductGitAutomationUpdate
 
 
 def test_agent_requires_provider_prefixed_model():
@@ -376,3 +376,23 @@ def test_workspace_product_git_automation_requires_push_for_draft_prs():
     )
     assert enabled.git_auto_push_enabled is True
     assert enabled.git_auto_draft_pr_enabled is True
+
+
+
+def test_agent_integration_access_is_pending_and_disabled_by_default():
+    access = AgentIntegrationAccessUpsert()
+    assert access.authorization_status == "pending"
+    assert access.allowed_operations == []
+    assert access.enabled is False
+    assert access.allow_write is False
+    assert access.require_approval is True
+
+
+def test_pending_agent_integration_access_cannot_carry_active_permissions():
+    access = AgentIntegrationAccessUpsert(
+        allowed_operations=["readMessages", "sendMessage"],
+        allow_write=True,
+        enabled=False,
+    )
+    assert access.authorization_status == "pending"
+    assert access.enabled is False
