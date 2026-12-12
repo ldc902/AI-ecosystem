@@ -75,7 +75,7 @@ Schedules are managed through the authenticated API:
 - `PATCH /api/v1/autonomy/schedules/{id}` updates the objective or pauses/resumes it.
 - `DELETE /api/v1/autonomy/schedules/{id}` removes the objective without deleting run history.
 
-Resource guardrails are deliberate: intervals are at least 15 minutes and at most 7 days; each schedule starts at most 1,000 runs; at most 10 consecutive failures may be configured; and at most 100 schedules may be enabled in one workspace. The default is 24 runs and three consecutive failures. Failures trigger backoff and automatic pause at the configured threshold. A run that is waiting for owner reauthorization or another explicit connection is not overlapped by another occurrence. Every scheduled run uses the normal workflow execution, permission checks, usage metering, and budget ledger; a schedule cannot create credentials or bypass spending limits.
+Resource guardrails are deliberate: intervals are at least 15 minutes and at most 365 days; each schedule starts at most 1,000 runs; at most 10 consecutive failures may be configured; and at most 100 schedules may be enabled in one workspace. The default is 24 runs and three consecutive failures. Failures trigger backoff and automatic pause at the configured threshold. A run that is waiting for owner reauthorization or another explicit connection is not overlapped by another occurrence. Every scheduled run uses the normal workflow execution, permission checks, usage metering, and budget ledger; a schedule cannot create credentials or bypass spending limits.
 
 ### Actions and safety
 
