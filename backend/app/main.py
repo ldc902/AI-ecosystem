@@ -3400,18 +3400,18 @@ async def list_integrations(session: AsyncSession = Depends(get_session)):
     for request in requests:
         requests_by_integration.setdefault(request.integration_id, []).append(request)
 
-    # One stable row per connected service: OAuth identity, MCP registry identity,
-    # or normalized API endpoint. Prefer the user-owned row and merge visible grants.
+    # One stable row per connected service: OAuth provider identity or normalized
+    # endpoint identity across manual OpenAPI and remote MCP connection types.
+    # Prefer the user-owned row and merge grants and requests from duplicate records.
     grouped: dict[str, IntegrationConnection] = {}
     grouped_accesses: dict[str, list[AgentIntegrationAccess]] = {}
     grouped_requests: dict[str, list[AgentIntegrationAccessRequest]] = {}
     for item in integrations:
         if item.oauth_provider:
-            identity = "oauth:" + item.oauth_provider
-        elif item.connector_type == "mcp" and item.registry_name:
-            identity = "mcp:" + item.registry_name.casefold()
+            identity = "oauth:" + item.oauth_provider.casefold()
         else:
-            identity = item.connector_type + ":" + item.base_url.rstrip("/").casefold()
+            endpoint = item.remote_url or item.base_url
+            identity = "endpoint:" + endpoint.rstrip("/").casefold()
         current = grouped.get(identity)
         if current is None:
             grouped[identity] = item
