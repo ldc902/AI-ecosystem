@@ -3510,6 +3510,53 @@ def test_first_time_mcp_plugin_auth_pauses_and_resumes_the_same_connect_call(mon
             await session.commit()
             run_id = paused.id
 
+        credential_resumed = await orchestrator.resume_waiting_run(run_id, sessions)
+        assert credential_resumed is not None
+        assert credential_resumed.id == run_id
+        assert credential_resumed.status == "waiting_for_connection"
+        assert "paused while waiting for plugin authorization" in credential_resumed.result.lower()
+        assert search_calls == ["calendar"]
+        expected_initialize = {
+            "endpoint": "https://mcp.example.com/calendar",
+            "headers": {"Authorization": "Bearer fresh-plugin-key"},
+        }
+        assert initialize_calls == [expected_initialize]
+
+        async with sessions() as session:
+            access = await session.scalar(
+                select(AgentIntegrationAccess).where(
+                    AgentIntegrationAccess.integration_id == integration.id,
+                    AgentIntegrationAccess.agent_id == agent.id,
+                )
+            )
+            assert access is not None
+            assert access.authorization_status == "pending"
+            assert access.allowed_operations == []
+            assert access.requested_operations == ["list_calendar_events"]
+            assert access.enabled is False
+            assert access.allow_write is False
+
+            permission_notification = await session.scalar(
+                select(ServiceNotification).where(
+                    ServiceNotification.service
+                    == f"integration-permission:{integration.id}:{agent.id}",
+                    ServiceNotification.run_id == run_id,
+                )
+            )
+            assert permission_notification is not None
+            assert permission_notification.status == "active"
+
+            # Simulate the user selecting only the read-only calendar operation.
+            access.authorization_status = "approved"
+            access.allowed_operations = ["list_calendar_events"]
+            access.requested_operations = []
+            access.allow_write = False
+            access.require_approval = True
+            access.enabled = True
+            permission_notification.status = "resolved"
+            permission_notification.resolved_at = datetime.now(timezone.utc)
+            await session.commit()
+
         resumed = await orchestrator.resume_waiting_run(run_id, sessions)
         assert resumed is not None
         assert resumed.id == run_id
@@ -3517,10 +3564,7 @@ def test_first_time_mcp_plugin_auth_pauses_and_resumes_the_same_connect_call(mon
         assert "plugin connected" in resumed.result.lower()
         assert len(resumed.steps) == 1
         assert search_calls == ["calendar"]
-        assert initialize_calls == [{
-            "endpoint": "https://mcp.example.com/calendar",
-            "headers": {"Authorization": "Bearer fresh-plugin-key"},
-        }]
+        assert initialize_calls == [expected_initialize, expected_initialize]
         assert len(llm.histories) == 3
         assert [item["role"] for item in llm.histories[-1]] == [
             "assistant", "tool", "assistant", "tool"
