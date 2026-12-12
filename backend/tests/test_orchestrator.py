@@ -1218,7 +1218,7 @@ def test_agent_can_use_a_saved_mcp_write_grant_without_repeating_action_verbs(mo
     asyncio.run(scenario())
 
 
-def test_agent_discovers_public_api_but_requests_user_approval_before_use(monkeypatch):
+def test_agent_gets_basic_permissions_and_requests_important_api_authorization(monkeypatch):
     async def scenario():
         engine, sessions = _database()
         async with engine.begin() as connection:
