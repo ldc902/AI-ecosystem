@@ -85,6 +85,22 @@ def test_resumed_memory_uses_last_updated_time_for_recall_and_retention():
             stale = next(row for row in rows if row.run_id == "resume-run-11")
             stale.created_at = datetime(2090, 1, 1)
             stale.updated_at = datetime(2000, 1, 1)
+
+            shared_rows = list((await session.scalars(
+                select(WorkflowMemoryEntry).where(
+                    WorkflowMemoryEntry.agent_id == "agent-resume"
+                )
+            )).all())
+            for row in shared_rows:
+                index = int(row.run_id.rsplit("-", 1)[-1])
+                row.created_at = datetime(2020, 1, 1) + timedelta(days=index)
+                row.updated_at = datetime(2021, 1, 1) + timedelta(days=index)
+                if index == 0:
+                    row.created_at = datetime(2000, 1, 1)
+                    row.updated_at = datetime(2099, 1, 1)
+                elif index == 11:
+                    row.created_at = datetime(2090, 1, 1)
+                    row.updated_at = datetime(2000, 1, 1)
             await session.commit()
 
             # Upserting a resumed session should refresh its recency. The
