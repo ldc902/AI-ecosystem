@@ -474,14 +474,14 @@ jobs:
           try:
               subprocess.run([
                   "docker", "run", "-d", "--name", proxy,
-                  "--network", private_network, "--network-alias", "browser-proxy",
+                  "--network", egress_network, "--network-alias", "browser-proxy",
                   "--read-only", "--user", "10001:10001",
                   "--cap-drop", "ALL", "--security-opt", "no-new-privileges:true",
                   "--memory", "384m", "--cpus", "0.5", "--pids-limit", "64",
                   "--tmpfs", "/tmp:rw,noexec,nosuid,nodev,size=8m,mode=1777",
                   "ai-ecosystem-browser-proxy",
               ], check=True, capture_output=True, text=True)
-              subprocess.run(["docker", "network", "connect", egress_network, proxy], check=True)
+              subprocess.run(["docker", "network", "connect", private_network, proxy], check=True)
 
               proxy_heartbeat = (
                   "from pathlib import Path; import time; "
@@ -527,6 +527,16 @@ jobs:
                   time.sleep(0.5)
               else:
                   raise RuntimeError("Browser worker did not become healthy.")
+
+              direct_egress = subprocess.run(
+                  [
+                      "docker", "exec", browser, "python", "-c",
+                      "import socket; s=socket.create_connection(('93.184.216.34', 443), timeout=3); s.close()",
+                  ],
+                  capture_output=True,
+                  text=True,
+              )
+              assert direct_egress.returncode != 0, "Browser container unexpectedly has direct public egress."
 
               job_id = str(uuid.uuid4())
               payload = {
