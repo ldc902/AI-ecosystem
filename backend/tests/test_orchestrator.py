@@ -1258,6 +1258,19 @@ def test_agent_discovers_public_api_but_requests_user_approval_before_use(monkey
                 }
             },
         }
+        user_openapi_spec = {
+            **filtered_spec,
+            "paths": {
+                **filtered_spec["paths"],
+                "/private": {
+                    "get": {
+                        "operationId": "get_private_weather",
+                        "summary": "Get private weather data",
+                        "responses": {"200": {"description": "OK"}},
+                    }
+                },
+            },
+        }
         operations = [{
             "operation_id": "get_current_weather",
             "method": "GET",
@@ -1350,7 +1363,7 @@ def test_agent_discovers_public_api_but_requests_user_approval_before_use(monkey
                 name="User-managed weather API",
                 base_url="https://api.weather.example/v1",
                 connector_type="openapi",
-                openapi_spec=filtered_spec,
+                openapi_spec=user_openapi_spec,
                 auth_type="api_key",
                 credential_encrypted="encrypted-user-credential",
             )
@@ -1372,7 +1385,9 @@ def test_agent_discovers_public_api_but_requests_user_approval_before_use(monkey
             assert integration.auth_type == "api_key"
             assert integration.credential_encrypted == "encrypted-user-credential"
             assert integration.enabled is True
-            assert set(integration.openapi_spec["paths"]) == {"/current"}
+            # The user's full specification remains intact; the agent's allowlist
+            # still contains only the operation discovered for this request.
+            assert set(integration.openapi_spec["paths"]) == {"/current", "/private"}
             integration_rows = list((await session.scalars(select(IntegrationConnection))).all())
             assert len(integration_rows) == 1
 
