@@ -4546,7 +4546,7 @@ class AgentOrchestrator:
                                                         )
                                                     elif operation == "merge_pull_request":
                                                         number = int(arguments.get("pull_request_number") or 0)
-                                                        number_match = re.search(r"\\b(?:pr|pull request)\\s*#?\\s*(\\d+)\\b", explicit_lower)
+                                                        number_match = re.search(r"\b(?:pr|pull request)\s*#?\s*(\d+)\b", explicit_lower)
                                                         if not number_match or int(number_match.group(1)) != number:
                                                             raise ValueError("The pull request number must be explicitly named in the original user task.")
                                                         pull_request_state = await inspect_github_pull_request(
