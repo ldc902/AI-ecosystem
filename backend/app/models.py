@@ -472,7 +472,7 @@ class AgentAutonomySchedule(Base):
     runs_started: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     max_consecutive_failures: Mapped[int] = mapped_column(Integer, nullable=False, default=3)
     consecutive_failures: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
-    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default=false())
+    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=false())
     next_run_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     last_run_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     last_run_id: Mapped[str | None] = mapped_column(
