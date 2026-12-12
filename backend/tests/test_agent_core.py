@@ -177,8 +177,8 @@ def test_shared_workflow_memory_excludes_private_tool_history():
             # Readers must suppress those legacy records as well as new writes.
             row = await session.scalar(select(WorkflowMemoryEntry))
             row.context_summary = (
-                "Upstream: Shared project brief for the workflow.\\n\\n"
-                "Prior tool conversation:\\n"
+                "Upstream: Shared project brief for the workflow.\n\n"
+                "Prior tool conversation:\n"
                 "tool: PRIVATE_MAIL_BODY_SENTINEL"
             )
             await session.commit()
