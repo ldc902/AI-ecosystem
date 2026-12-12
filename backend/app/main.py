@@ -45,6 +45,7 @@ from app.schemas import (
     AgentUpdate,
     AgentIntegrationAccessApprove,
     AgentIntegrationAccessOut,
+    AgentIntegrationAccessRequestOut,
     AgentIntegrationAccessUpsert,
     IntegrationCreate,
     IntegrationCredentialUpdate,
