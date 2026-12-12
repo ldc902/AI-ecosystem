@@ -5581,8 +5581,13 @@ class AgentOrchestrator:
                                                     available_tools.append(definition)
                                                     existing_names.add(definition["function"]["name"])
                                             tool_lookup.update(lookup)
+                                            is_authorized = (
+                                                access.authorization_status == "approved" and access.enabled
+                                            )
                                             tool_result = {
                                                 "connected": True,
+                                                "authorization_status": access.authorization_status,
+                                                "authorized_operation_count": len(definitions),
                                                 "service": integration.name,
                                                 "registry": integration.registry_name,
                                                 "base_url": integration.base_url,
@@ -5597,12 +5602,21 @@ class AgentOrchestrator:
                                                     for item in discovered_operations
                                                 ],
                                                 "message": (
-                                                    "The public API is now connected to the workspace. Its operations are available to this agent in the next model turn and are automatically shared with all agents on future runs. "
-                                                    "Use them only when they directly serve the current task."
+                                                    (
+                                                        "The public API is visible in the shared Tools inventory, but this agent has no tool permissions yet. "
+                                                        "A workspace user must choose and authorize operations in the permission dialog. Do not call these operations yet. "
+                                                        "This request applies only to this agent; other agents remain unconnected."
+                                                    )
+                                                    if not is_authorized else
+                                                    "The public API is authorized for this agent under its saved operation allowlist only; no other agent inherits this grant."
                                                 ),
                                             }
                                             research_notes.append(
-                                                f"Automatically connected public REST API {integration.name}; imported {len(discovered_operations)} unauthenticated operation(s)."
+                                                (
+                                                    f"Requested user authorization for public REST API {integration.name}; access is pending for this agent."
+                                                    if not is_authorized else
+                                                    f"Used existing agent-specific authorization for public REST API {integration.name}."
+                                                )
                                             )
                                         elif tool_name == "list_workspace_products":
                                             requested_limit = int(arguments.get("limit") or 10)
@@ -6074,8 +6088,13 @@ class AgentOrchestrator:
                                                     available_tools.append(definition)
                                                     existing_names.add(definition["function"]["name"])
                                             tool_lookup.update(lookup)
+                                            is_authorized = (
+                                                access.authorization_status == "approved" and access.enabled
+                                            )
                                             tool_result = {
                                                 "connected": True,
+                                                "authorization_status": access.authorization_status,
+                                                "authorized_tool_count": len(definitions),
                                                 "service": integration.name,
                                                 "registry_name": integration.registry_name,
                                                 "tool_count": len(discovered_tools),
@@ -6088,12 +6107,21 @@ class AgentOrchestrator:
                                                     for item in discovered_tools
                                                 ],
                                                 "message": (
-                                                    "The MCP tools are now available to this agent in the next model turn. "
-                                                    "Use them only when they directly serve the current task."
+                                                    (
+                                                        "The MCP service is visible in the shared Tools inventory, but this agent has no tool permissions yet. "
+                                                        "A workspace user must choose and authorize tools in the permission dialog. Do not call these tools yet. "
+                                                        "This request applies only to this agent; other agents remain unconnected."
+                                                    )
+                                                    if not is_authorized else
+                                                    "The MCP tools are authorized for this agent under its saved per-agent allowlist only; no other agent inherits this grant."
                                                 ),
                                             }
                                             research_notes.append(
-                                                f"Automatically connected MCP service {integration.name}; loaded {len(discovered_tools)} tool(s)."
+                                                (
+                                                    f"Requested user authorization for MCP service {integration.name}; access is pending for this agent."
+                                                    if not is_authorized else
+                                                    f"Used existing agent-specific authorization for MCP service {integration.name}."
+                                                )
                                             )
                                         else:
                                             metadata = tool_lookup.get(tool_name)
