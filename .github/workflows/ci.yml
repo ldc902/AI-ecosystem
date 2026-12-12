@@ -14,6 +14,20 @@ jobs:
   backend:
     name: Backend tests
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: ecosystem
+          POSTGRES_PASSWORD: ci-only-password
+          POSTGRES_DB: ai_ecosystem_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U ecosystem -d ai_ecosystem_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     defaults:
       run:
         working-directory: backend
@@ -31,10 +45,16 @@ jobs:
           cache-dependency-path: backend/requirements.txt
       - name: Install backend dependencies
         run: python -m pip install -r requirements.txt
-      - name: Apply database migrations
+      - name: Apply SQLite database migrations
         env:
           DATABASE_URL: sqlite+aiosqlite:///./migration-test.db
         run: python -m alembic upgrade head
+      - name: Apply PostgreSQL database migrations twice
+        env:
+          DATABASE_URL: postgresql+asyncpg://ecosystem:ci-only-password@localhost:5432/ai_ecosystem_ci
+        run: |
+          python -m alembic upgrade head
+          python -m alembic upgrade head
       - name: Run backend tests
         run: python -m pytest -q
 
