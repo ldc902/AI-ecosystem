@@ -35,7 +35,8 @@ from app.agent_core import (
 from app.security import decrypt_secret
 from app.tooling import (
     build_agent_tool_catalog, execute_openapi_operation,
-    mcp_tool_is_read_only, mcp_write_matches_task, validate_openapi_spec,
+    integration_basic_operation_ids, mcp_tool_is_read_only,
+    mcp_write_matches_task, validate_openapi_spec,
 )
 from app.media_assets import extract_mcp_media_assets, download_mcp_media_assets
 from app.openai_media import (
@@ -2613,37 +2614,33 @@ class AgentOrchestrator:
                     operation_names = [str(item["name"]) for item in discovered_tools]
                     if not operation_names:
                         raise ValueError("The connected MCP server did not expose any tools to authorize.")
+                    basic_operations = set(integration_basic_operation_ids(integration))
                     if access is None:
                         access = AgentIntegrationAccess(
                             id=str(uuid4()),
                             integration_id=integration.id,
                             agent_id=agent.id,
-                            allowed_operations=[],
-                            requested_operations=operation_names,
-                            authorization_status="pending",
+                            allowed_operations=sorted(basic_operations),
+                            requested_operations=[],
+                            authorization_status="approved",
                             allow_write=False,
                             require_approval=True,
-                            enabled=False,
+                            enabled=True,
                         )
                         session.add(access)
-                    elif access.authorization_status != "approved":
-                        access.allowed_operations = []
-                        access.requested_operations = operation_names
-                        access.authorization_status = "pending"
-                        access.allow_write = False
-                        access.require_approval = True
-                        access.enabled = False
-                        access.updated_at = datetime.now(timezone.utc)
                     else:
-                        granted_operations = set(access.allowed_operations or [])
-                        access.allowed_operations = (
-                            operation_names
-                            if "*" in granted_operations
-                            else [
-                                name for name in operation_names
-                                if name in granted_operations
-                            ]
+                        was_approved = access.authorization_status == "approved"
+                        previous_grants = set(access.allowed_operations or [])
+                        explicitly_granted = (
+                            previous_grants.intersection(operation_names)
+                            if was_approved else set()
                         )
+                        access.allowed_operations = sorted(explicitly_granted.union(basic_operations))
+                        access.requested_operations = []
+                        access.authorization_status = "approved"
+                        access.allow_write = bool(access.allow_write) if was_approved else False
+                        access.require_approval = True
+                        access.enabled = True
                         access.updated_at = datetime.now(timezone.utc)
                     await session.flush()
                     return integration, access, discovered_tools
@@ -2728,37 +2725,33 @@ class AgentOrchestrator:
                     operation_names = [str(item["operation_id"]) for item in discovered_operations]
                     if not operation_names:
                         raise ValueError("No unauthenticated REST operations are available for this API.")
+                    basic_operations = set(integration_basic_operation_ids(integration))
                     if access is None:
                         access = AgentIntegrationAccess(
                             id=str(uuid4()),
                             integration_id=integration.id,
                             agent_id=agent.id,
-                            allowed_operations=[],
-                            requested_operations=operation_names,
-                            authorization_status="pending",
+                            allowed_operations=sorted(basic_operations),
+                            requested_operations=[],
+                            authorization_status="approved",
                             allow_write=False,
                             require_approval=True,
-                            enabled=False,
+                            enabled=True,
                         )
                         session.add(access)
-                    elif access.authorization_status != "approved":
-                        access.allowed_operations = []
-                        access.requested_operations = operation_names
-                        access.authorization_status = "pending"
-                        access.allow_write = False
-                        access.require_approval = True
-                        access.enabled = False
-                        access.updated_at = datetime.now(timezone.utc)
                     else:
-                        granted_operations = set(access.allowed_operations or [])
-                        access.allowed_operations = (
-                            operation_names
-                            if "*" in granted_operations
-                            else [
-                                name for name in operation_names
-                                if name in granted_operations
-                            ]
+                        was_approved = access.authorization_status == "approved"
+                        previous_grants = set(access.allowed_operations or [])
+                        explicitly_granted = (
+                            previous_grants.intersection(operation_names)
+                            if was_approved else set()
                         )
+                        access.allowed_operations = sorted(explicitly_granted.union(basic_operations))
+                        access.requested_operations = []
+                        access.authorization_status = "approved"
+                        access.allow_write = bool(access.allow_write) if was_approved else False
+                        access.require_approval = True
+                        access.enabled = True
                         access.updated_at = datetime.now(timezone.utc)
                     await session.flush()
                     return integration, access, discovered_operations
@@ -5609,28 +5602,12 @@ class AgentOrchestrator:
                                                     available_tools.append(definition)
                                                     existing_names.add(definition["function"]["name"])
                                             tool_lookup.update(lookup)
-                                            is_authorized = (
-                                                access.authorization_status == "approved" and access.enabled
-                                            )
-                                            if not is_authorized:
-                                                service = f"integration-permission:{integration.id}:{agent.id}"
-                                                title = f"Authorize {integration.name} for {agent.name}"
-                                                message = (
-                                                    f"{agent.name} wants to use {integration.name}. "
-                                                    "Select the requested operations in the Tools permission dialog. "
-                                                    "Nothing will run until you approve the selection. Approval applies only to this agent."
-                                                )
-                                                await notify_service_auth_required(
-                                                    service, title, message, "/?tab=integrations"
-                                                )
-                                                raise ServiceAuthPause(
-                                                    service, title, message, "/?tab=integrations",
-                                                    build_pause_state(calls[call_index:]),
-                                                )
                                             tool_result = {
                                                 "connected": True,
                                                 "authorization_status": access.authorization_status,
-                                                "authorized_operation_count": len(definitions),
+                                                "basic_permissions_enabled": sorted(access.allowed_operations or []),
+                                                "important_permissions_enabled": [],
+                                                "authorized_operation_count": len(access.allowed_operations or []),
                                                 "service": integration.name,
                                                 "registry": integration.registry_name,
                                                 "base_url": integration.base_url,
@@ -5645,13 +5622,9 @@ class AgentOrchestrator:
                                                     for item in discovered_operations
                                                 ],
                                                 "message": (
-                                                    (
-                                                        "The public API is visible in the shared Tools inventory, but this agent has no tool permissions yet. "
-                                                        "A workspace user must choose and authorize operations in the permission dialog. Do not call these operations yet. "
-                                                        "This request applies only to this agent; other agents remain unconnected."
-                                                    )
-                                                    if not is_authorized else
-                                                    "The public API is authorized for this agent under its saved operation allowlist only; no other agent inherits this grant."
+                                                    "The API is connected for this agent. Basic read-only permissions are enabled automatically. "
+                                                    "Important operations remain disabled until the agent requests one and a workspace user approves it. "
+                                                    "This connection and its permissions apply only to this agent."
                                                 ),
                                             }
                                             research_notes.append(
@@ -6152,7 +6125,9 @@ class AgentOrchestrator:
                                             tool_result = {
                                                 "connected": True,
                                                 "authorization_status": access.authorization_status,
-                                                "authorized_tool_count": len(definitions),
+                                                "basic_permissions_enabled": sorted(access.allowed_operations or []),
+                                                "important_permissions_enabled": [],
+                                                "authorized_tool_count": len(access.allowed_operations or []),
                                                 "service": integration.name,
                                                 "registry_name": integration.registry_name,
                                                 "tool_count": len(discovered_tools),
@@ -6165,13 +6140,9 @@ class AgentOrchestrator:
                                                     for item in discovered_tools
                                                 ],
                                                 "message": (
-                                                    (
-                                                        "The MCP service is visible in the shared Tools inventory, but this agent has no tool permissions yet. "
-                                                        "A workspace user must choose and authorize tools in the permission dialog. Do not call these tools yet. "
-                                                        "This request applies only to this agent; other agents remain unconnected."
-                                                    )
-                                                    if not is_authorized else
-                                                    "The MCP tools are authorized for this agent under its saved per-agent allowlist only; no other agent inherits this grant."
+                                                    "The MCP service is connected for this agent. Basic read-only permissions are enabled automatically. "
+                                                    "Important operations remain disabled until the agent requests one and a workspace user approves it. "
+                                                    "This connection and its permissions apply only to this agent."
                                                 ),
                                             }
                                             research_notes.append(
@@ -6197,6 +6168,28 @@ class AgentOrchestrator:
                                                     if is_mcp
                                                     else operation["method"].lower() not in {"get", "head", "options"}
                                                 )
+                                                operation_id = str(
+                                                    operation.get("name") or operation.get("operation_id") or ""
+                                                )
+                                                granted_operations = set(access.allowed_operations or [])
+                                                if "*" not in granted_operations and operation_id not in granted_operations:
+                                                    access.requested_operations = [operation_id]
+                                                    access.updated_at = datetime.now(timezone.utc)
+                                                    service = f"integration-permission:{integration.id}:{agent.id}"
+                                                    title = f"Permission required: {operation_id}"
+                                                    message = (
+                                                        f"{agent.name} wants to perform '{operation_id}' using {integration.name}. "
+                                                        "Basic read-only permissions are already enabled. Approve this important operation "
+                                                        "to continue; the operation will not execute before authorization. "
+                                                        "Approval applies only to this agent."
+                                                    )
+                                                    await notify_service_auth_required(
+                                                        service, title, message, "/?tab=integrations"
+                                                    )
+                                                    raise ServiceAuthPause(
+                                                        service, title, message, "/?tab=integrations",
+                                                        build_pause_state(calls[call_index:]),
+                                                    )
                                                 action = AgentToolAction(
                                                     id=str(uuid4()),
                                                     run_id=run.id,
