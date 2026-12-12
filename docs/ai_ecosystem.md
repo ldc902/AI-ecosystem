@@ -38,7 +38,7 @@
 
 ## Plugin connection and authorization
 
-Plugins connected by workspace users or agents are managed together in the **Tools** tab. A plugin connection is shared workspace inventory: users can inspect, configure, reconnect, and disconnect plugins, including plugins first discovered by an agent. When an agent discovers a plugin that matches a user-connected OpenAPI endpoint, the existing connection is reused rather than creating a second inventory record.
+Plugins connected by workspace users or agents are managed together in the **Tools** tab. A plugin connection is shared workspace inventory: users can inspect, configure, reconnect, and disconnect plugins, including plugins first discovered by an agent. When a user or an agent connects an OpenAPI plugin whose canonical endpoint is already in the Tools inventory, the existing connection is reused rather than creating a second inventory record.
 
 A workspace connection does not authorize any agent to use the plugin. Authorization is stored separately for each agent and each plugin. A user connecting a plugin does not connect any agent; an agent connecting a plugin does not connect any other agent. New agent connection requests start pending, disabled, with an empty active operation allowlist and write access disabled.
 
