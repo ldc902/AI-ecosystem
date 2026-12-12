@@ -317,17 +317,22 @@ class WorkspaceAsset(Base):
 
 
 class WorkspaceRepository(Base):
-    """A persistent data repository shared by a selected workflow agent group."""
+    """Persistent workspace-wide, group-shared, or single-agent-private repository."""
 
     __tablename__ = "workspace_repositories"
     __table_args__ = (
         Index("ix_workspace_repositories_scope_updated", "scope", "updated_at"),
+        UniqueConstraint("owner_agent_id", name="uq_workspace_repositories_owner_agent"),
     )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
     name: Mapped[str] = mapped_column(String(180), nullable=False)
     description: Mapped[str] = mapped_column(Text, default="", nullable=False)
     scope: Mapped[str] = mapped_column(String(24), default="group", nullable=False)
+    # Non-null only for scope="agent"; a unique owner enforces one private repo per agent.
+    owner_agent_id: Mapped[str | None] = mapped_column(
+        ForeignKey("agents.id", ondelete="CASCADE"), nullable=True
+    )
     agent_ids: Mapped[list[str]] = mapped_column(JSON, default=list, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
