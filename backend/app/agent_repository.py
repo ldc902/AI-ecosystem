@@ -134,7 +134,7 @@ async def agent_private_repository_operation(
             raise ValueError("The requested file does not exist in this agent's private repository.")
         try:
             text_value = existing.data.decode("utf-8", errors="strict")
-            if "\\x00" in text_value:
+            if "\x00" in text_value:
                 raise UnicodeDecodeError("utf-8", existing.data, 0, 1, "binary content")
             return {
                 "status": "read",
