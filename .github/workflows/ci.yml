@@ -523,6 +523,15 @@ jobs:
               ).stdout
               assert set(json.loads(browser_networks)) == {private_network}, "Browser container must not join the egress network."
 
+              private_connect = subprocess.run(
+                  [
+                      "docker", "exec", browser, "python", "-c",
+                      "import socket; s=socket.create_connection(('browser-proxy',3128),timeout=3); s.sendall(b'CONNECT 127.0.0.1:443 HTTP/1.1'+bytes([13,10])+b'Host: 127.0.0.1:443'+bytes([13,10,13,10])); print(s.recv(512).decode()); s.close()",
+                  ],
+                  capture_output=True, text=True, check=True,
+              )
+              assert "403 Forbidden" in private_connect.stdout, private_connect.stdout
+
               heartbeat = (
                   "from pathlib import Path; import time; "
                   "p=Path('/jobs/browser.heartbeat'); "
