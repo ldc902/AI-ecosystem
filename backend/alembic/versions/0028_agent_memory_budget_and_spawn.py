@@ -10,13 +10,12 @@ depends_on = None
 
 
 def upgrade() -> None:
-    op.add_column(
-        "agents",
-        sa.Column(
+    # SQLite needs the batch recreate strategy to add a self-referencing FK.
+    with op.batch_alter_table("agents") as batch_op:
+        batch_op.add_column(sa.Column(
             "parent_agent_id", sa.String(length=36),
             sa.ForeignKey("agents.id", ondelete="SET NULL"), nullable=True,
-        ),
-    )
+        ))
     op.create_index("ix_agents_parent_agent_id", "agents", ["parent_agent_id"])
 
     op.create_table(
