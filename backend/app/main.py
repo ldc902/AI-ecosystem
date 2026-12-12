@@ -26,13 +26,16 @@ from sqlalchemy.orm import selectinload
 from app.config import settings
 from app.database import SessionLocal, engine, get_session
 from app.models import (
-    Agent, AgentBudgetAllocation, AgentExecution, AgentIntegrationAccess, AgentToolAction,
+    Agent, AgentAutonomySchedule, AgentBudgetAllocation, AgentExecution, AgentIntegrationAccess, AgentToolAction,
     Base, BudgetTransaction, EcosystemBudget, IntegrationConnection, Provider, RunRecord,
     ServiceNotification, WorkflowDiagram, WorkspaceAgentConfiguration, WorkspaceAsset,
     WorkspaceProduct, WorkspaceRepository, WorkspaceRepositoryFile, WorkspaceOAuthAccount,
 )
 from app.orchestrator import AgentOrchestrator
 from app.schemas import (
+    AgentAutonomyScheduleCreate,
+    AgentAutonomyScheduleOut,
+    AgentAutonomyScheduleUpdate,
     AgentCreate,
     AgentOut,
     AgentRunHistoryDeleteAllOut,
@@ -1367,9 +1370,10 @@ async def create_run(payload: RunCreate, session: AsyncSession = Depends(get_ses
         raise HTTPException(status_code=503, detail=str(exc)) from exc
 
 
-@app.post("/api/v1/runs/start", response_model=RunOut, status_code=202)
-async def start_run(payload: RunCreate, session: AsyncSession = Depends(get_session)):
-    """Create a durable queued run and return immediately; execution continues in a managed task."""
+async def _validate_workflow_request(
+    session: AsyncSession,
+    payload: RunCreate,
+) -> str:
     selected_agents = list((await session.scalars(
         select(Agent).where(
             Agent.enabled.is_(True),
@@ -1437,37 +1441,54 @@ async def start_run(payload: RunCreate, session: AsyncSession = Depends(get_sess
             status_code=400,
             detail="Every source box needs a query before the workflow can run.",
         )
-    prompt = (
+    return (
         prompt_parts[0][1]
         if len(prompt_parts) == 1
-        else "\n\n".join(
-            f"## {name}\n{query_text}"
-            for name, query_text in prompt_parts
-        )
+        else "\n\n".join(f"## {name}\n{query_text}" for name, query_text in prompt_parts)
     )
 
+
+async def _queue_workflow_run(
+    session: AsyncSession,
+    payload: RunCreate,
+    *,
+    commit: bool = True,
+) -> RunRecord:
+    """Persist one queued workflow run; callers dispatch it only after commit."""
+    prompt = await _validate_workflow_request(session, payload)
     run_id = str(uuid4())
-    execution_state = {
-        "version": 1,
-        "request": payload.model_dump(mode="json"),
-        "completed_agent_ids": [],
-        "outputs": {},
-        "handoffs": {},
-        "current_agent_id": None,
-        "current_agent_state": None,
-    }
     run = RunRecord(
         id=run_id,
         prompt=prompt,
         strategy="workflow",
         status="queued",
-        execution_state=execution_state,
+        execution_state={
+            "version": 1,
+            "request": payload.model_dump(mode="json"),
+            "completed_agent_ids": [],
+            "outputs": {},
+            "handoffs": {},
+            "current_agent_id": None,
+            "current_agent_state": None,
+        },
     )
     session.add(run)
-    await session.commit()
-    await session.refresh(run, attribute_names=["steps"])
-    schedule_queued_run(run.id, payload)
+    await session.flush()
+    if commit:
+        await session.commit()
+        await session.refresh(run, attribute_names=["steps"])
+        schedule_queued_run(run.id, payload)
     return run
+
+
+@app.post("/api/v1/runs/start", response_model=RunOut, status_code=202)
+async def start_run(payload: RunCreate, session: AsyncSession = Depends(get_session)):
+    """Create a durable queued run and return immediately; execution continues in a managed task."""
+    try:
+        return await _queue_workflow_run(session, payload)
+    except HTTPException:
+        await session.rollback()
+        raise
 
 
 @app.get("/api/v1/runs", response_model=list[RunOut])
