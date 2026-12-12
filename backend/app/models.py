@@ -147,6 +147,9 @@ class IntegrationConnection(Base):
     allow_private_network: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     last_connected_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    connection_source: Mapped[str] = mapped_column(String(20), default="user", server_default="user", nullable=False)
+    created_by_agent_id: Mapped[str | None] = mapped_column(ForeignKey("agents.id", ondelete="SET NULL"), nullable=True, index=True)
+    oauth_provider: Mapped[str | None] = mapped_column(String(40), nullable=True, unique=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
 
@@ -167,6 +170,28 @@ class AgentIntegrationAccess(Base):
     allow_write: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     require_approval: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+
+
+class AgentIntegrationAccessRequest(Base):
+    """A durable request from one agent for owner-controlled service access."""
+
+    __tablename__ = "agent_integration_access_requests"
+    __table_args__ = (
+        Index("ix_agent_integration_access_requests_status_created", "status", "created_at"),
+        Index("ix_agent_integration_access_requests_agent_id", "agent_id"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
+    agent_id: Mapped[str] = mapped_column(ForeignKey("agents.id", ondelete="CASCADE"), nullable=False)
+    integration_id: Mapped[str] = mapped_column(ForeignKey("integration_connections.id", ondelete="CASCADE"), nullable=False)
+    requested_operations: Mapped[list] = mapped_column(JSON, default=list, nullable=False)
+    requested_write: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    rationale: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    status: Mapped[str] = mapped_column(String(20), default="pending", nullable=False)
+    resolution_note: Mapped[str | None] = mapped_column(Text, nullable=True)
+    resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
 
