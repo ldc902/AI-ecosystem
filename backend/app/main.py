@@ -2746,6 +2746,7 @@ async def search_google_drive_for_workspace_repository(
         if not isinstance(item, dict) or not item.get("id"):
             continue
         mime_type = str(item.get("mimeType") or "")
+        import_format = google_drive_import_format(mime_type)
         files.append({
             "id": str(item["id"]),
             "name": str(item.get("name") or "Untitled Drive file")[:500],
@@ -2753,7 +2754,8 @@ async def search_google_drive_for_workspace_repository(
             "modified_time": item.get("modifiedTime"),
             "web_view_link": item.get("webViewLink"),
             "size_bytes": int(item.get("size") or 0),
-            "importable": google_drive_import_format(mime_type) is not None,
+            "importable": import_format is not None,
+            "import_extension": import_format[1] if import_format else "",
         })
     return {
         "files": files,
