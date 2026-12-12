@@ -4600,3 +4600,118 @@ def test_explicit_local_git_pdf_task_runs_without_model_or_web_research(monkeypa
         await engine.dispose()
 
     asyncio.run(scenario())
+
+
+def test_specialists_spawned_by_agents_execute_recursively_in_the_same_run():
+    async def scenario():
+        from app.models import AgentMemoryEntry, WorkflowDiagram
+
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        root = _create_agents()[0]
+        root.query = "Coordinate the work and delegate specialist subtasks."
+        root.web_research_enabled = False
+
+        class RecursiveSpawnLLM:
+            def __init__(self):
+                self.calls = []
+                self.spawned = set()
+
+            async def complete_with_tools(self, **kwargs):
+                agent = kwargs["agent"]
+                self.calls.append({
+                    "agent_id": agent.id,
+                    "agent_name": agent.name,
+                    "prompt": kwargs["prompt"],
+                    "context": kwargs["context"],
+                    "tools": kwargs["tools"],
+                })
+                child_spec = {
+                    "question-1": {
+                        "name": "First specialist",
+                        "query": "Research and synthesize the specialist subtask.",
+                        "system_prompt": "You are a specialist who performs the assigned research task.",
+                    },
+                    "first-specialist-id": {
+                        "name": "Second specialist",
+                        "query": "Review the first specialist's findings and add an independent critique.",
+                        "system_prompt": "You are an independent critical reviewer.",
+                    },
+                }.get(agent.id)
+                if child_spec and agent.id not in self.spawned:
+                    self.spawned.add(agent.id)
+                    call = {
+                        "id": f"spawn-{agent.id}",
+                        "name": "create_specialist_agent",
+                        "arguments": json.dumps(child_spec),
+                    }
+                    return {
+                        "tool_calls": [call],
+                        "assistant_message": {
+                            "role": "assistant",
+                            "content": None,
+                            "tool_calls": [{
+                                "id": call["id"],
+                                "type": "function",
+                                "function": {
+                                    "name": call["name"],
+                                    "arguments": call["arguments"],
+                                },
+                            }],
+                        },
+                    }
+                answer = f"Completed by {agent.name}"
+                return {
+                    "tool_calls": [],
+                    "content": answer,
+                    "assistant_message": {"role": "assistant", "content": answer},
+                }
+
+        llm = RecursiveSpawnLLM()
+        async with sessions() as session:
+            session.add(root)
+            await session.commit()
+            run = await AgentOrchestrator(llm).execute(
+                session,
+                RunCreate(agent_ids=[root.id], connections=[]),
+            )
+
+            assert run.status == "completed"
+            assert len(run.steps) == 3
+            assert [step.agent_name for step in run.steps] == [
+                "Market brief", "First specialist", "Second specialist",
+            ]
+            assert run.result == "Completed by Second specialist"
+
+            stored_agents = list((await session.scalars(select(Agent))).all())
+            children = [agent for agent in stored_agents if agent.parent_agent_id]
+            assert len(children) == 2
+            first = next(agent for agent in children if agent.name == "First specialist")
+            second = next(agent for agent in children if agent.name == "Second specialist")
+            assert first.parent_agent_id == root.id
+            assert second.parent_agent_id == first.id
+
+            diagram = await session.get(WorkflowDiagram, "workspace")
+            assert set(diagram.node_ids) == {root.id, first.id, second.id}
+            assert {
+                (edge["source_id"], edge["target_id"])
+                for edge in diagram.connections
+            } == {(root.id, first.id), (first.id, second.id)}
+
+            second_call = next(call for call in llm.calls if call["agent_id"] == second.id)
+            assert any(
+                name == "First specialist"
+                and "Completed by First specialist" in contribution
+                and "Completed by Market brief" in contribution
+                for name, contribution in second_call["context"]
+            )
+            memories = list((await session.scalars(select(AgentMemoryEntry))).all())
+            assert {memory.agent_id for memory in memories} == {
+                root.id, first.id, second.id,
+            }
+
+        await engine.dispose()
+
+    asyncio.run(scenario())

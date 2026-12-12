@@ -21,7 +21,7 @@ from app.models import (
     WorkspaceAgentConfiguration, WorkspaceAsset, WorkspaceProduct, WorkflowDiagram,
     WorkspaceRepository, WorkspaceRepositoryFile,
 )
-from app.schemas import RunCreate
+from app.schemas import RunCreate, WorkflowConnection
 from app.agent_core import (
     allocate_agent_budget, create_specialist_agent, ecosystem_budget_snapshot,
     load_agent_memory, record_agent_usage, record_budget_expense, remember_agent_turn,
@@ -1557,12 +1557,12 @@ class AgentOrchestrator:
                         "function": {
                             "name": "create_specialist_agent",
                             "description": (
-                                "Create a durable downstream specialist when the task requires parallel expertise, "
-                                "a distinct subtask, or a capability that should continue independently. Give it a "
-                                "specific task and operating instructions. The child inherits this agent's model and "
-                                "bounded runtime defaults, is recorded as its child, and is automatically connected "
-                                "after this agent in the saved workflow when the workflow has capacity. It is created "
-                                "for a subsequent workflow run; do not claim it has already executed."
+                                "Create a durable downstream specialist when the task needs a distinct subtask or "
+                                "specialist capability. Give it a specific task and operating instructions. The child "
+                                "inherits this agent's model and bounded runtime defaults, is recorded as its child, "
+                                "and is connected immediately after this agent in the saved workflow. The child is "
+                                "also queued in the active run and will execute after this agent completes, receiving "
+                                "this agent's answer and working context. It may create further specialists itself."
                             ),
                             "parameters": {
                                 "type": "object",
@@ -3122,6 +3122,25 @@ class AgentOrchestrator:
                                                 query=str(arguments.get("query") or ""),
                                                 system_prompt=str(arguments.get("system_prompt") or ""),
                                             )
+                                            # Dynamic specialists join the current run, not just the
+                                            # persistent diagram. Appending to this list makes the outer
+                                            # execution loop pick them up after all already-scheduled nodes.
+                                            child.common_agent_configuration = common_agent_configuration
+                                            by_id[child.id] = child
+                                            incoming[child.id] = [agent.id]
+                                            outgoing.setdefault(agent.id, []).append(child.id)
+                                            outgoing[child.id] = []
+                                            if request.connections is None:
+                                                request.connections = [
+                                                    WorkflowConnection(source_id=source_id, target_id=target_id)
+                                                    for source_id, target_id in edge_pairs
+                                                ]
+                                            request.agent_ids.append(child.id)
+                                            request.connections.append(
+                                                WorkflowConnection(source_id=agent.id, target_id=child.id)
+                                            )
+                                            edge_pairs.append((agent.id, child.id))
+                                            agents.append(child)
                                             tool_result = {
                                                 "status": "created",
                                                 "agent_id": child.id,
@@ -3129,7 +3148,11 @@ class AgentOrchestrator:
                                                 "name": child.name,
                                                 "model": child.model,
                                                 "linked_to_parent": linked,
-                                                "message": "The specialist was saved and linked downstream; it has not run yet.",
+                                                "scheduled_in_current_run": True,
+                                                "message": (
+                                                    "The specialist is saved and queued to execute after "
+                                                    "its parent in the active workflow run."
+                                                ),
                                             }
                                         elif tool_name == "get_ecosystem_budget":
                                             tool_result = await ecosystem_budget_snapshot(session)
