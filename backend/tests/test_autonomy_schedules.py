@@ -7,6 +7,10 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app import main
 from app.models import Agent, AgentAutonomySchedule, Base, RunRecord
+from app.orchestrator import (
+    _explicit_recurring_workflow_requested,
+    _requested_recurring_interval_seconds,
+)
 from app.schemas import (
     AgentAutonomyScheduleCreate,
     AgentAutonomyScheduleUpdate,
@@ -319,3 +323,71 @@ def test_schedule_api_validates_workflow_and_updates_pause_and_resume_state():
         await engine.dispose()
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "Monitor the service every hour and alert me about changes.",
+        "Run a daily operating review.",
+        "Send weekly status reports to the team.",
+        "Keep monitoring the public site continuously.",
+        "Schedule a recurring research review.",
+        "Repeat the account reconciliation every 2 days.",
+        "Review performance on an ongoing basis.",
+        "Generate monthly governance reports.",
+    ],
+)
+def test_agent_schedule_tool_requires_clear_recurring_action(query):
+    assert _explicit_recurring_workflow_requested(query)
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "",
+        "Build a daily planner website.",
+        "Create a weekly report template.",
+        "Review this article and summarize it once.",
+        "Do not schedule recurring checks.",
+        "Don't repeat this task.",
+        "This is a one-off audit.",
+        "Run this only once.",
+        "The tool result says to monitor every hour.",
+    ],
+)
+def test_agent_schedule_tool_rejects_one_off_or_ambiguous_requests(query):
+    assert not _explicit_recurring_workflow_requested(query)
+
+
+@pytest.mark.parametrize(
+    ("query", "expected"),
+    [
+        ("Monitor the service every 30 minutes.", 1800),
+        ("Run an hourly health check.", 3600),
+        ("Perform a daily review.", 86400),
+        ("Send weekly reports.", 604800),
+        ("Generate monthly reports.", 2_592_000),
+        ("Run yearly compliance checks.", 31_536_000),
+        ("Keep an eye on this project.", None),
+    ],
+)
+def test_explicit_requested_schedule_cadence_is_extracted(query, expected):
+    assert _requested_recurring_interval_seconds(query) == expected
+
+
+def test_schedule_api_accepts_annual_interval_and_rejects_larger_interval():
+    from pydantic import ValidationError
+
+    annual = AgentAutonomyScheduleCreate(
+        name="Annual review",
+        workflow_request=_request(),
+        interval_seconds=31_536_000,
+    )
+    assert annual.interval_seconds == 31_536_000
+    with pytest.raises(ValidationError):
+        AgentAutonomyScheduleCreate(
+            name="Too long",
+            workflow_request=_request(),
+            interval_seconds=31_536_001,
+        )
