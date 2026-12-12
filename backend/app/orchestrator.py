@@ -618,10 +618,13 @@ def _github_pull_request_merge_block_reason(
         if not isinstance(item, dict):
             continue
         state = str(item.get("state") or "").lower()
+        context = str(item.get("context") or "unnamed")[:120]
+        if state in {"failure", "error"}:
+            return f"GitHub status check '{context}' is {state}."
+        if state == "pending":
+            return f"GitHub status check '{context}' is still pending."
         if state != "success":
-            if state == "pending":
-                return f"GitHub status check '{str(item.get('context') or 'unnamed')[:120]}' is still pending."
-            return f"GitHub status check '{str(item.get('context') or 'unnamed')[:120]}' has an unsafe or unknown state: {state or 'missing'}."
+            return f"GitHub status check '{context}' has an unsafe or unknown state: {state or 'missing'}."
     failed_conclusions = {
         "failure", "timed_out", "cancelled", "action_required",
         "startup_failure", "stale",
