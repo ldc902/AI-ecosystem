@@ -62,6 +62,7 @@ import {
   getAppKey,
   saveAppKey,
   type Agent,
+  type AgentAutonomySchedule,
   type AgentRunHistoryDeleteResult,
   type IntegrationConnection,
   type ToolAction,
@@ -78,7 +79,7 @@ import {
   type WorkflowDiagramUpdate
 } from './api'
 
-type Tab = 'overview' | 'providers' | 'integrations' | 'products' | 'assets' | 'workflow' | 'runs'
+type Tab = 'overview' | 'providers' | 'integrations' | 'products' | 'assets' | 'workflow' | 'autonomy' | 'runs'
 type DiagramPosition = { x: number; y: number }
 const SERVICE_ONLY_PROVIDER_TYPES = new Set([
   'github',
@@ -433,6 +434,7 @@ function App () {
     }
   })
   const [runs, setRuns] = useState<Run[]>([])
+  const [autonomySchedules, setAutonomySchedules] = useState<AgentAutonomySchedule[]>([])
   const [metrics, setMetrics] = useState<Metrics>(emptyMetrics)
   const [loading, setLoading] = useState(true)
   const [refreshing, setRefreshing] = useState(false)
@@ -482,6 +484,7 @@ function App () {
         productResult,
         assetResult,
         runResult,
+        autonomyScheduleResult,
         metricResult,
         agentConfigurationResult
       ] = await Promise.allSettled([
@@ -493,6 +496,7 @@ function App () {
         api.products(),
         api.assets(),
         api.runs(),
+        api.autonomySchedules(),
         api.metrics(),
         api.agentConfiguration()
       ])
@@ -521,6 +525,7 @@ function App () {
       applyResult(productResult, setProducts)
       applyResult(assetResult, setAssets)
       applyResult(runResult, setRuns)
+      applyResult(autonomyScheduleResult, setAutonomySchedules)
       applyResult(metricResult, setMetrics)
       applyResult(agentConfigurationResult, value =>
         setCommonAgentConfiguration(value.common_context)
@@ -554,11 +559,13 @@ function App () {
     if (liveRefreshInFlight.current) return
     liveRefreshInFlight.current = true
     try {
-      const [runResult, notificationResult] = await Promise.allSettled([
+      const [runResult, notificationResult, autonomyResult] = await Promise.allSettled([
         api.runs(),
-        api.serviceNotifications()
+        api.serviceNotifications(),
+        api.autonomySchedules()
       ])
       if (runResult.status === 'fulfilled') setRuns(runResult.value)
+      if (autonomyResult.status === 'fulfilled') setAutonomySchedules(autonomyResult.value)
       if (notificationResult.status === 'fulfilled')
         setServiceNotifications(notificationResult.value)
     } finally {
@@ -681,6 +688,7 @@ function App () {
     setProducts([])
     setAssets([])
     setRuns([])
+    setAutonomySchedules([])
     setMetrics(emptyMetrics)
     setTab('overview')
     setNotice('Signed out. The application key and loaded workspace data were cleared from this browser tab.')
@@ -776,6 +784,7 @@ function App () {
       icon: Workflow,
       count: agents.length
     },
+    { id: 'autonomy' as const, label: 'Autonomy', icon: Zap, count: autonomySchedules.filter(item => item.enabled).length },
     { id: 'runs' as const, label: 'Run history', icon: Activity }
   ]
   const repositoryNavigation = [
@@ -1105,6 +1114,15 @@ function App () {
                     setTab('runs')
                     flash('Workflow ' + formatRunStatus(created.status) + '.')
                   }}
+                />
+              )}
+              {tab === 'autonomy' && (
+                <AutonomyPage
+                  schedules={autonomySchedules}
+                  agents={agents}
+                  workflowIds={workflowIds}
+                  onNavigate={setTab}
+                  onChanged={async () => { await load(true) }}
                 />
               )}
               {tab === 'runs' && <RunsPage runs={runs} agents={agents} onDeleteAgentHistory={clearAgentHistory} onDeleteAllHistory={clearAllAgentHistory} />}
