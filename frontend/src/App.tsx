@@ -3793,7 +3793,10 @@ function AgentConnectionPermissionDialog ({
   const [allowWrite, setAllowWrite] = useState(false)
   const [busy, setBusy] = useState(false)
   const [formError, setFormError] = useState('')
-  const requestedOperations = access.requested_operations.map(id =>
+  const requestedOperationIds = access.requested_operations.includes('*')
+    ? integration.operations.map(operation => operation.operation_id)
+    : access.requested_operations
+  const requestedOperations = requestedOperationIds.map(id =>
     integration.operations.find(operation => operation.operation_id === id) ?? {
       operation_id: id, description: id, read_only: false,
       method: integration.connector_type === 'mcp' ? 'MCP' : '', path: ''
