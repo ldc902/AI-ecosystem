@@ -258,7 +258,7 @@ async def execute_google_workspace_operation(
         validated["message_id"] = message_id
     elif operation == "search_drive":
         query = str(arguments.get("query") or "").strip()
-        if len(query) > 500 or "\\x00" in query:
+        if len(query) > 500 or "\x00" in query:
             raise ValueError("Drive search query must contain at most 500 valid characters.")
         validated["query"] = query
         validated["limit"] = _safe_limit(arguments.get("limit"), maximum=20)
