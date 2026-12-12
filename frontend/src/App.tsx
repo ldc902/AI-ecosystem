@@ -1075,6 +1075,7 @@ function App () {
                 <IntegrationsPage
                   integrations={integrations}
                   agents={agents}
+                  providers={providers}
                   pendingActions={pendingToolActions}
                   onRefresh={async () => {
                     await load(true)
@@ -3667,23 +3668,59 @@ function GoogleWorkspaceAccountCard ({ onRefresh }: { onRefresh: () => Promise<v
   )
 }
 
+function GitHubAccountCard ({ provider }: { provider?: Provider }) {
+  const connected = Boolean(provider?.enabled && provider.has_api_key)
+
+  return (
+    <section className='panel manual-quick-connect-card'>
+      <div className='panel-heading'>
+        <div>
+          <div className='eyebrow'>QUICK CONNECT</div>
+          <h2>GitHub</h2>
+        </div>
+        <Status good={connected}>{connected ? 'connected' : 'not connected'}</Status>
+      </div>
+      <p>
+        Authorize this workspace to use GitHub repository tools when a workflow needs them.
+        Access follows the permissions granted to the GitHub account.
+      </p>
+      <div className='provider-actions'>
+        <a className='button button-primary' href='/api/v1/auth/github/start'>
+          <LogIn size={14} /> {connected ? 'Reconnect GitHub' : 'Connect GitHub'}
+        </a>
+        {connected && <small className='field-help'>To remove the saved connection, remove the GitHub account provider under Providers.</small>}
+      </div>
+      <small className='field-help'>
+        Requires GITHUB_OAUTH_CLIENT_ID, GITHUB_OAUTH_CLIENT_SECRET, and GITHUB_OAUTH_REDIRECT_URI on the server.
+      </small>
+    </section>
+  )
+}
+
 function IntegrationsPage ({
   integrations,
   agents,
+  providers,
   pendingActions,
   onRefresh
 }: {
   integrations: IntegrationConnection[]
   agents: Agent[]
+  providers: Provider[]
   pendingActions: ToolAction[]
   onRefresh: () => Promise<void>
 }) {
+  const [architecture, setArchitecture] = useState<'manual' | 'agent'>('manual')
+  const manualIntegrations = integrations.filter(item => item.connector_type === 'openapi')
+  const agentIntegrations = integrations.filter(item => item.connector_type === 'mcp')
+  const githubProvider = providers.find(item => item.provider_type === 'github')
+
   return (
     <>
       <PageTitle
-        eyebrow='AGENT-MANAGED CAPABILITIES'
+        eyebrow='TOOL CONNECTION ARCHITECTURE'
         title='Tools'
-        description='Agents discover, connect, and reuse external tools themselves when a task needs them. Reconnect expired credentials here to let paused workflows continue automatically.'
+        description='Choose how services become available to your workspace: connect them yourself, or let agents discover compatible tools when a task calls for them.'
         action={
           <button type='button' className='button button-secondary' onClick={() => void onRefresh()}>
             <RefreshCw size={14} /> Refresh status
@@ -3691,133 +3728,219 @@ function IntegrationsPage ({
         }
       />
 
-      <GoogleWorkspaceAccountCard onRefresh={onRefresh} />
-      <IntegrationCreateForm
-        onCreated={async () => {
-          await onRefresh()
-        }}
-      />
+      <div className='tool-architecture-switch' role='tablist' aria-label='Tool connection architecture'>
+        <button
+          type='button'
+          role='tab'
+          aria-selected={architecture === 'manual'}
+          className={'tool-architecture-option ' + (architecture === 'manual' ? 'is-selected' : '')}
+          onClick={() => setArchitecture('manual')}
+        >
+          <span className='tool-architecture-option-title'><Plug size={17} /> Manual connection</span>
+          <small>Connect accounts with one click, or enter API and OpenAPI configuration yourself.</small>
+          <strong>YOU CONTROL THE CONNECTION</strong>
+        </button>
+        <button
+          type='button'
+          role='tab'
+          aria-selected={architecture === 'agent'}
+          className={'tool-architecture-option ' + (architecture === 'agent' ? 'is-selected' : '')}
+          onClick={() => setArchitecture('agent')}
+        >
+          <span className='tool-architecture-option-title'><Sparkles size={17} /> Agent-managed tools</span>
+          <small>Agents discover and connect compatible remote MCP services when a task needs them.</small>
+          <strong>{agentIntegrations.length} DISCOVERED CONNECTION{agentIntegrations.length === 1 ? '' : 'S'}</strong>
+        </button>
+      </div>
 
-      <section className='panel autonomous-capabilities-summary'>
-        <div className='autonomous-capabilities-stat'>
-          <strong>{integrations.length}</strong>
-          <span>connected services</span>
-        </div>
-        <div className='autonomous-capabilities-stat'>
-          <strong>{integrations.filter(item => item.connector_type === 'mcp').length}</strong>
-          <span>agent-discovered MCP servers</span>
-        </div>
-        <div className='autonomous-capabilities-stat'>
-          <strong>{agents.length}</strong>
-          <span>active agents</span>
-        </div>
-        <div className='autonomous-capabilities-stat'>
-          <strong>{integrations.reduce((total, item) => total + item.operation_ids.length, 0)}</strong>
-          <span>available tools / operations</span>
-        </div>
-      </section>
+      {architecture === 'manual' ? (
+        <>
+          <section className='tool-architecture-intro'>
+            <div>
+              <div className='eyebrow'>MANUAL CONNECTION</div>
+              <h2>You choose the service and authorize it</h2>
+              <p>Use a quick-connect button for a supported account, or provide the endpoint, authentication details, and OpenAPI definition for another service.</p>
+            </div>
+            <span className='tool-architecture-mark'><KeyRound size={20} /></span>
+          </section>
 
-      <section className='integration-section'>
-        <div className='panel-heading'>
-          <div>
-            <div className='eyebrow'>AUTOMATIC DISCOVERY</div>
-            <h2>Connected capabilities</h2>
+          <div className='manual-quick-connect-grid'>
+            <GitHubAccountCard provider={githubProvider} />
+            <GoogleWorkspaceAccountCard onRefresh={onRefresh} />
           </div>
-          <span className='count-bubble'>{integrations.length}</span>
-        </div>
 
-        {integrations.length ? (
-          <div className='integration-grid'>
-            {integrations.map(integration => (
-              <article className='panel autonomous-service-card' key={integration.id}>
-                <div className='autonomous-service-heading'>
-                  <div>
-                    <strong>{integration.name}</strong>
-                    <small>{integration.registry_name || integration.remote_url || integration.base_url}</small>
-                  </div>
-                  <Status good={integration.enabled && integration.connection_status === 'connected'}>
-                    {integration.connection_status.replace('_', ' ')}
-                  </Status>
-                </div>
-                <div className='integration-meta'>
-                  <span>{integration.connector_type === 'mcp' ? 'MCP · agent discovered' : 'OpenAPI connector'}</span>
-                  <span>{integration.operation_ids.length} tools / operations</span>
-                  {integration.registry_version && <span>v{integration.registry_version}</span>}
-                </div>
-                <div className='autonomous-service-agents'>
-                  <small>Available to</small>
-                  <div>
-                    {integration.accesses.length
-                      ? integration.accesses.map(access => (
-                        <span key={access.agent_id}>{access.agent_name}</span>
-                      ))
-                      : <span>Workspace agents</span>}
-                  </div>
-                </div>
-                <details className='integration-operations'>
-                  <summary>Available capabilities</summary>
-                  <div>
-                    {integration.operation_ids.map(operation => <code key={operation}>{operation}</code>)}
-                  </div>
-                </details>
-                <div className='autonomous-service-footer'>
-                  <span>
-                    {integration.last_connected_at
-                      ? 'Last connected ' + new Date(integration.last_connected_at).toLocaleString()
-                      : 'Connection is stored for reuse'}
-                  </span>
-                  <span>{integration.connector_type === 'mcp' ? 'Remote MCP' : 'HTTP API'}</span>
-                </div>
-                <IntegrationReconnectForm integration={integration} onRefresh={onRefresh} />
-              </article>
-            ))}
-          </div>
-        ) : (
-          <Empty
-            icon={<Sparkles size={23} />}
-            title='Agents have not needed an external connection yet'
-            detail='No setup is required here. When a query needs a capability, the agent searches the public MCP Registry, connects a compatible service automatically, and makes its tools available to the workflow.'
+          <IntegrationCreateForm
+            onCreated={async () => {
+              await onRefresh()
+            }}
           />
-        )}
-      </section>
 
-      <section className='panel autonomous-capabilities-policy'>
-        <div className='panel-heading'>
-          <div>
-            <div className='eyebrow'>QUERY-DRIVEN AUTONOMY</div>
-            <h2>No per-agent setup</h2>
-          </div>
-          <Sparkles size={18} />
-        </div>
-        <p>
-          Agents can discover public remote MCP services, connect without an administrator-created connector,
-          share the connection with the workspace, and call its tools in the same run. Existing workspace
-          connections are granted to agents automatically.
-        </p>
-        <p>
-          External write actions are permitted only when the current agent query explicitly requests the
-          corresponding action. A tool's availability by itself is not permission to send unrelated emails,
-          publish content, spend money, delete data, or modify external systems.
-        </p>
-        <p>
-          Services that require a secret key, account login, OAuth consent, tenant ID, paid subscription,
-          or other missing authority cannot be conjured by the agent. The agent will report that limitation
-          and continue with capabilities that are already available.
-        </p>
-      </section>
+          <section className='integration-section'>
+            <div className='panel-heading'>
+              <div>
+                <div className='eyebrow'>USER-CONFIGURED SERVICES</div>
+                <h2>Manual connections</h2>
+              </div>
+              <span className='count-bubble'>{manualIntegrations.length}</span>
+            </div>
+            {manualIntegrations.length ? (
+              <div className='integration-grid'>
+                {manualIntegrations.map(integration => (
+                  <article className='panel autonomous-service-card' key={integration.id}>
+                    <div className='autonomous-service-heading'>
+                      <div>
+                        <strong>{integration.name}</strong>
+                        <small>{integration.base_url}</small>
+                      </div>
+                      <Status good={integration.enabled && integration.connection_status === 'connected'}>
+                        {integration.connection_status.replace('_', ' ')}
+                      </Status>
+                    </div>
+                    <div className='integration-meta'>
+                      <span>OpenAPI · manual connection</span>
+                      <span>{integration.operation_ids.length} tools / operations</span>
+                    </div>
+                    <details className='integration-operations'>
+                      <summary>Available capabilities</summary>
+                      <div>
+                        {integration.operation_ids.map(operation => <code key={operation}>{operation}</code>)}
+                      </div>
+                    </details>
+                    <div className='autonomous-service-footer'>
+                      <span>
+                        {integration.last_connected_at
+                          ? 'Last connected ' + new Date(integration.last_connected_at).toLocaleString()
+                          : 'Connection is stored for reuse'}
+                      </span>
+                      <span>HTTP API</span>
+                    </div>
+                    <IntegrationReconnectForm integration={integration} onRefresh={onRefresh} />
+                  </article>
+                ))}
+              </div>
+            ) : (
+              <Empty
+                icon={<Plug size={23} />}
+                title='No custom services connected'
+                detail='Connect GitHub or Google above, or add an OpenAPI-compatible service using its URL, authentication, and API definition.'
+              />
+            )}
+          </section>
+        </>
+      ) : (
+        <>
+          <section className='tool-architecture-intro'>
+            <div>
+              <div className='eyebrow'>AGENT-MANAGED TOOLS</div>
+              <h2>Agents connect tools at the point of need</h2>
+              <p>When a workflow requires an external capability, an agent can search the public MCP Registry, connect a compatible remote server, and make its tools available to the workspace.</p>
+            </div>
+            <span className='tool-architecture-mark'><Sparkles size={20} /></span>
+          </section>
+
+          <section className='integration-section'>
+            <div className='panel-heading'>
+              <div>
+                <div className='eyebrow'>AUTOMATIC DISCOVERY</div>
+                <h2>Agent-discovered connections</h2>
+              </div>
+              <span className='count-bubble'>{agentIntegrations.length}</span>
+            </div>
+
+            {agentIntegrations.length ? (
+              <div className='integration-grid'>
+                {agentIntegrations.map(integration => (
+                  <article className='panel autonomous-service-card' key={integration.id}>
+                    <div className='autonomous-service-heading'>
+                      <div>
+                        <strong>{integration.name}</strong>
+                        <small>{integration.registry_name || integration.remote_url || integration.base_url}</small>
+                      </div>
+                      <Status good={integration.enabled && integration.connection_status === 'connected'}>
+                        {integration.connection_status.replace('_', ' ')}
+                      </Status>
+                    </div>
+                    <div className='integration-meta'>
+                      <span>MCP · agent discovered</span>
+                      <span>{integration.operation_ids.length} tools</span>
+                      {integration.registry_version && <span>v{integration.registry_version}</span>}
+                    </div>
+                    <div className='autonomous-service-agents'>
+                      <small>Available to</small>
+                      <div>
+                        {integration.accesses.length
+                          ? integration.accesses.map(access => (
+                            <span key={access.agent_id}>{access.agent_name}</span>
+                          ))
+                          : <span>Workspace agents</span>}
+                      </div>
+                    </div>
+                    <details className='integration-operations'>
+                      <summary>Available capabilities</summary>
+                      <div>
+                        {integration.operation_ids.map(operation => <code key={operation}>{operation}</code>)}
+                      </div>
+                    </details>
+                    <div className='autonomous-service-footer'>
+                      <span>
+                        {integration.last_connected_at
+                          ? 'Last connected ' + new Date(integration.last_connected_at).toLocaleString()
+                          : 'Connection is stored for reuse'}
+                      </span>
+                      <span>Remote MCP</span>
+                    </div>
+                    <IntegrationReconnectForm integration={integration} onRefresh={onRefresh} />
+                  </article>
+                ))}
+              </div>
+            ) : (
+              <Empty
+                icon={<Sparkles size={23} />}
+                title='No agent-discovered tools yet'
+                detail='No setup is required. When a task needs an external capability, an agent searches the public MCP Registry and connects a compatible service automatically.'
+              />
+            )}
+          </section>
+
+          <section className='panel autonomous-capabilities-policy'>
+            <div className='panel-heading'>
+              <div>
+                <div className='eyebrow'>QUERY-DRIVEN AUTONOMY</div>
+                <h2>Automatic does not mean unrestricted</h2>
+              </div>
+              <Sparkles size={18} />
+            </div>
+            <p>
+              Agents can discover public remote MCP services, connect without a manually created connector,
+              share the connection with the workspace, and call its tools in the same run. Existing workspace
+              connections are granted to agents automatically.
+            </p>
+            <p>
+              External write actions are allowed only when the current task explicitly requests the corresponding
+              action. Tool availability alone does not authorize unrelated emails, publishing, purchases, deletion,
+              or other changes to external systems.
+            </p>
+            <p>
+              Services requiring an account login, OAuth consent, secret key, tenant ID, or paid subscription still
+              need that authority from a user. An agent cannot bypass those requirements.
+            </p>
+          </section>
+        </>
+      )}
 
       {pendingActions.length > 0 && (
         <section className='panel autonomous-legacy-notice'>
           <strong>{pendingActions.length} legacy API action(s) are still awaiting approval</strong>
           <p>
-            These were created by the previous manually configured OpenAPI workflow. Newly discovered MCP
-            tools use the query-driven action policy instead of an approval inbox.
+            These actions were created by the previous manually configured OpenAPI workflow and remain available
+            for review regardless of which connection architecture is selected.
           </p>
         </section>
       )}
     </>
   )
 }
+
 
 function resolveProductAssetPath (htmlPath: string, reference: string) {
   const raw = reference.trim().split(/[?#]/, 1)[0]
