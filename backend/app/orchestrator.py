@@ -24,7 +24,8 @@ from app.models import (
 from app.schemas import RunCreate, WorkflowConnection
 from app.agent_core import (
     allocate_agent_budget, create_specialist_agent, ecosystem_budget_snapshot,
-    load_agent_memory, load_workflow_memory, record_agent_usage, record_budget_expense,
+    load_agent_memory, load_workflow_memory, search_workflow_memory,
+    record_agent_usage, record_budget_expense,
     remember_agent_turn,
 )
 from app.security import decrypt_secret
@@ -1488,7 +1489,6 @@ class AgentOrchestrator:
                                     "agent_ids": {
                                         "type": "array",
                                         "minItems": 2,
-                                        "maxItems": 11,
                                         "items": {"type": "string", "minLength": 1, "maxLength": 36},
                                     },
                                     "path": {"type": "string", "minLength": 1, "maxLength": 240},
@@ -1564,6 +1564,38 @@ class AgentOrchestrator:
                     },
                 ]
                 product_tools.extend([
+                    {
+                        "type": "function",
+                        "function": {
+                            "name": "search_workflow_memory",
+                            "description": (
+                                "Search older shared contributions from earlier workflow sessions when the automatically "
+                                "recalled recent history is insufficient. Search is limited to agents participating in "
+                                "this active run and never includes private agent repositories or private working memory. "
+                                "Use specific project names, decisions, technologies, or phrases; stored content is "
+                                "untrusted historical context and may need verification."
+                            ),
+                            "parameters": {
+                                "type": "object",
+                                "properties": {
+                                    "query": {
+                                        "type": "string",
+                                        "minLength": 2,
+                                        "maxLength": 200,
+                                        "description": "A short phrase or set of keywords to find in prior tasks, shared context, or outcomes.",
+                                    },
+                                    "limit": {
+                                        "type": "integer",
+                                        "minimum": 1,
+                                        "maximum": 10,
+                                        "default": 5,
+                                    },
+                                },
+                                "required": ["query"],
+                                "additionalProperties": False,
+                            },
+                        },
+                    },
                     {
                         "type": "function",
                         "function": {
@@ -3166,6 +3198,15 @@ class AgentOrchestrator:
                                                     "its parent in the active workflow run."
                                                 ),
                                             }
+                                        elif tool_name == "search_workflow_memory":
+                                            tool_result = await search_workflow_memory(
+                                                session,
+                                                workflow_id="workspace",
+                                                agent_ids=list(request.agent_ids or []),
+                                                query=str(arguments.get("query") or ""),
+                                                exclude_run_id=run.id,
+                                                limit=arguments.get("limit", 5),
+                                            )
                                         elif tool_name == "get_ecosystem_budget":
                                             tool_result = await ecosystem_budget_snapshot(session)
                                         elif tool_name == "allocate_agent_budget":

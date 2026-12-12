@@ -15,6 +15,7 @@ from app.agent_core import (
     record_agent_usage,
     record_budget_expense,
     remember_agent_turn,
+    search_workflow_memory,
     update_ecosystem_budget,
 )
 from app.models import (
@@ -176,6 +177,102 @@ def test_shared_workflow_memory_is_visible_only_to_current_participants():
 
             rows = list((await session.scalars(select(WorkflowMemoryEntry))).all())
             assert len(rows) == 4
+        await engine.dispose()
+    asyncio.run(scenario())
+
+
+def test_shared_workflow_memory_search_recovers_older_participant_history():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+        async with sessions() as session:
+            session.add_all([
+                _agent("agent-a", "Alpha"),
+                _agent("agent-b", "Beta"),
+                _agent("agent-outsider", "Outside agent"),
+            ])
+            run_ids = ["old-plan-run"] + [f"recent-run-{index}" for index in range(10)] + [
+                "outsider-run", "current-run",
+            ]
+            session.add_all([_run(run_id) for run_id in run_ids])
+            await session.commit()
+
+            await remember_agent_turn(
+                session,
+                agent_id="agent-a",
+                run_id="old-plan-run",
+                task="Design the OpenStack cloud failover architecture.",
+                context=[("Brief", "The deployment must survive a regional outage.")],
+                response="Use paired regions with automated failover and tested recovery.",
+                status="completed",
+            )
+            for index in range(10):
+                await remember_agent_turn(
+                    session,
+                    agent_id="agent-b",
+                    run_id=f"recent-run-{index}",
+                    task=f"Routine workflow note {index}.",
+                    context=[],
+                    response=f"Routine contribution {index}.",
+                    status="completed",
+                )
+            await remember_agent_turn(
+                session,
+                agent_id="agent-outsider",
+                run_id="outsider-run",
+                task="OpenStack cloud failover for an unrelated workflow.",
+                context=[],
+                response="Outside agent secret contribution.",
+                status="completed",
+            )
+            await remember_agent_turn(
+                session,
+                agent_id="agent-b",
+                run_id="current-run",
+                task="OpenStack cloud failover in the current run.",
+                context=[],
+                response="Current run result must not be searchable as history.",
+                status="completed",
+            )
+            await session.commit()
+
+            recent = await load_workflow_memory(
+                session,
+                workflow_id="workspace",
+                agent_ids=["agent-a", "agent-b"],
+            )
+            assert "paired regions with automated failover" not in recent
+
+            result = await search_workflow_memory(
+                session,
+                workflow_id="workspace",
+                agent_ids=["agent-a", "agent-b"],
+                query="OpenStack cloud failover",
+                exclude_run_id="current-run",
+                limit=5,
+            )
+            assert result["searched_entries"] == 11
+            assert result["match_count"] == 1
+            assert result["matches"][0]["agent_name"] == "Alpha"
+            assert "paired regions with automated failover" in result["matches"][0]["outcome"]
+            assert "Outside agent secret contribution" not in str(result)
+            assert "Current run result must not be searchable" not in str(result)
+            assert "private agent repositories" in result["scope"]
+
+            with pytest.raises(ValueError, match="limit"):
+                await search_workflow_memory(
+                    session,
+                    agent_ids=["agent-a"],
+                    query="OpenStack",
+                    limit=11,
+                )
+            with pytest.raises(ValueError, match="searchable word"):
+                await search_workflow_memory(
+                    session,
+                    agent_ids=["agent-a"],
+                    query="the and",
+                )
         await engine.dispose()
     asyncio.run(scenario())
 

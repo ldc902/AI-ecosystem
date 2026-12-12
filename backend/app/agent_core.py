@@ -1,6 +1,7 @@
 """Agent memory, agent spawning, and budget-ledger primitives."""
 from __future__ import annotations
 
+import re
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 from uuid import uuid4
@@ -344,6 +345,116 @@ async def load_workflow_memory(
         "private agent repositories and private working memory.\n\n"
         + "\n\n".join(sections)
     )[:12000]
+
+
+async def search_workflow_memory(
+    session: AsyncSession,
+    *,
+    workflow_id: str = "workspace",
+    agent_ids: list[str],
+    query: str,
+    exclude_run_id: str | None = None,
+    limit: int = 5,
+) -> dict:
+    """Search retained shared history without crossing the current workflow boundary."""
+    query_text = str(query or "").strip()
+    if len(query_text) < 2 or len(query_text) > 200:
+        raise ValueError("Memory search query must contain between 2 and 200 characters.")
+    try:
+        result_limit = int(limit)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError("Memory search limit must be an integer from 1 to 10.") from exc
+    if not 1 <= result_limit <= 10:
+        raise ValueError("Memory search limit must be an integer from 1 to 10.")
+
+    participant_ids = list(dict.fromkeys(
+        str(agent_id).strip() for agent_id in agent_ids if str(agent_id).strip()
+    ))
+    if not participant_ids:
+        return {
+            "query": query_text,
+            "searched_entries": 0,
+            "matches": [],
+            "scope": "No participating agents were supplied; no memory was searched.",
+        }
+
+    terms = list(dict.fromkeys(re.findall(r"[a-z0-9][a-z0-9_-]{1,}", query_text.casefold())))
+    stop_words = {
+        "a", "an", "and", "are", "as", "at", "be", "been", "by", "for",
+        "from", "how", "i", "in", "is", "it", "of", "on", "or", "our",
+        "the", "to", "was", "were", "what", "when", "where", "which",
+        "who", "with", "you", "your",
+    }
+    useful_terms = [term for term in terms if term not in stop_words] or terms
+    if not useful_terms:
+        raise ValueError("Memory search query must include at least one searchable word.")
+
+    statement = (
+        select(WorkflowMemoryEntry, Agent.name)
+        .join(Agent, Agent.id == WorkflowMemoryEntry.agent_id)
+        .where(
+            WorkflowMemoryEntry.workflow_id == workflow_id,
+            WorkflowMemoryEntry.agent_id.in_(participant_ids),
+        )
+    )
+    if exclude_run_id:
+        statement = statement.where(
+            or_(
+                WorkflowMemoryEntry.run_id.is_(None),
+                WorkflowMemoryEntry.run_id != exclude_run_id,
+            )
+        )
+    rows = list((await session.execute(
+        statement.order_by(
+            WorkflowMemoryEntry.created_at.desc(),
+            WorkflowMemoryEntry.id.desc(),
+        ).limit(WORKFLOW_MEMORY_ENTRY_LIMIT)
+    )).all())
+
+    ranked = []
+    for entry, agent_name in rows:
+        task_text = str(entry.task or "").casefold()
+        context_text = str(entry.context_summary or "").casefold()
+        response_text = str(entry.response or "").casefold()
+
+        def hits_in(text: str) -> int:
+            return sum(
+                1 for term in useful_terms
+                if re.search(rf"(?<![a-z0-9]){re.escape(term)}(?![a-z0-9])", text)
+            )
+
+        task_hits = hits_in(task_text)
+        context_hits = hits_in(context_text)
+        response_hits = hits_in(response_text)
+        score = task_hits * 4 + response_hits * 2 + context_hits
+        if query_text.casefold() in (task_text + " " + context_text + " " + response_text):
+            score += 2
+        if score:
+            ranked.append((score, entry.created_at, entry, agent_name))
+
+    ranked.sort(key=lambda item: (item[0], item[1]), reverse=True)
+    matches = [
+        {
+            "agent_name": agent_name,
+            "created_at": entry.created_at.isoformat(),
+            "status": entry.status,
+            "task": str(entry.task or "")[:1200],
+            "shared_context": str(entry.context_summary or "")[:1400],
+            "outcome": str(entry.response or "")[:3000],
+            "relevance_score": score,
+        }
+        for score, _, entry, agent_name in ranked[:result_limit]
+    ]
+    return {
+        "query": query_text,
+        "searched_entries": len(rows),
+        "match_count": len(matches),
+        "matches": matches,
+        "scope": (
+            f"Shared workflow memory for {len(participant_ids)} agents participating in this run. "
+            "Private agent repositories and private working memory are never searched."
+        ),
+    }
 
 
 async def remember_workflow_turn(

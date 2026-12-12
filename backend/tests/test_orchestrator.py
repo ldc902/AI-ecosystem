@@ -12,7 +12,7 @@ from app.llm import AUTONOMOUS_AGENT_POLICY, ResearchDecision
 from app.models import (
     Agent, AgentExecution, AgentIntegrationAccess, AgentToolAction, Base,
     IntegrationConnection, Provider, RunRecord, ServiceNotification,
-    WorkspaceAgentConfiguration, WorkspaceAsset, WorkspaceProduct,
+    WorkspaceAgentConfiguration, WorkspaceAsset, WorkspaceProduct, WorkflowMemoryEntry,
 )
 from app.orchestrator import AgentOrchestrator
 from app.schemas import RunCreate, WorkflowConnection
@@ -4596,6 +4596,139 @@ def test_explicit_local_git_pdf_task_runs_without_model_or_web_research(monkeypa
             assert "no LLM tool-selection or web-research turn was needed" in (
                 run.steps[0].input_summary
             )
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_agent_can_search_older_shared_history_without_crossing_participant_boundary():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        root, participant, outsider = _create_agents()
+        root.query = "Find the previous cloud failover decision and explain it."
+        for item in (root, participant, outsider):
+            item.web_research_enabled = False
+
+        async with sessions() as session:
+            session.add_all([root, participant, outsider])
+            history_runs = ["old-openstack-run"] + [
+                f"recent-history-{index}" for index in range(10)
+            ] + ["outsider-history"]
+            session.add_all([
+                RunRecord(
+                    id=run_id,
+                    prompt="Historical workflow task",
+                    strategy="workflow",
+                    status="completed",
+                )
+                for run_id in history_runs
+            ])
+            await session.flush()
+            session.add(WorkflowMemoryEntry(
+                id="old-openstack-memory",
+                workflow_id="workspace",
+                agent_id=participant.id,
+                run_id="old-openstack-run",
+                task="Design the OpenStack cloud failover topology.",
+                context_summary="The earlier brief required regional resilience.",
+                response="Use paired regions and automate failover drills.",
+                status="completed",
+                created_at=datetime(2025, 1, 1, tzinfo=timezone.utc),
+            ))
+            for index in range(10):
+                session.add(WorkflowMemoryEntry(
+                    id=f"recent-memory-{index}",
+                    workflow_id="workspace",
+                    agent_id=participant.id,
+                    run_id=f"recent-history-{index}",
+                    task=f"Unrelated routine note {index}.",
+                    context_summary="Routine planning context.",
+                    response=f"Routine outcome {index}.",
+                    status="completed",
+                    created_at=datetime(2025, 1, index + 2, tzinfo=timezone.utc),
+                ))
+            session.add(WorkflowMemoryEntry(
+                id="outsider-openstack-memory",
+                workflow_id="workspace",
+                agent_id=outsider.id,
+                run_id="outsider-history",
+                task="OpenStack cloud failover for another workflow.",
+                context_summary="This record belongs to a non-participant.",
+                response="Outsider-only result.",
+                status="completed",
+                created_at=datetime(2025, 1, 20, tzinfo=timezone.utc),
+            ))
+            await session.commit()
+
+            class MemorySearchLLM:
+                def __init__(self):
+                    self.tools_by_agent = {}
+                    self.root_context = []
+                    self.search_result = None
+
+                async def complete_with_tools(self, **kwargs):
+                    agent_id = kwargs["agent"].id
+                    self.tools_by_agent[agent_id] = [
+                        item["function"]["name"] for item in kwargs["tools"]
+                    ]
+                    if agent_id == root.id:
+                        self.root_context = list(kwargs["context"] or [])
+                        tool_messages = [
+                            item for item in kwargs["tool_history"]
+                            if item.get("role") == "tool"
+                        ]
+                        if not tool_messages:
+                            call = {
+                                "id": "historical-memory-search",
+                                "name": "search_workflow_memory",
+                                "arguments": json.dumps({
+                                    "query": "OpenStack cloud failover",
+                                    "limit": 5,
+                                }),
+                            }
+                            return {
+                                "tool_calls": [call],
+                                "assistant_message": {
+                                    "role": "assistant",
+                                    "content": None,
+                                    "tool_calls": [{
+                                        "id": call["id"],
+                                        "type": "function",
+                                        "function": {
+                                            "name": call["name"],
+                                            "arguments": call["arguments"],
+                                        },
+                                    }],
+                                },
+                            }
+                        self.search_result = json.loads(tool_messages[-1]["content"])
+                    answer = f"Completed by {kwargs['agent'].name}"
+                    return {
+                        "tool_calls": [],
+                        "content": answer,
+                        "assistant_message": {"role": "assistant", "content": answer},
+                    }
+
+            llm = MemorySearchLLM()
+            run = await AgentOrchestrator(llm).execute(
+                session,
+                RunCreate(agent_ids=[root.id, participant.id], connections=[]),
+            )
+
+            assert run.status == "completed"
+            assert "search_workflow_memory" in llm.tools_by_agent[root.id]
+            automatic_context = "\\n".join(
+                value for _, value in llm.root_context
+            )
+            assert "paired regions and automate failover drills" not in automatic_context
+            assert llm.search_result["match_count"] == 1
+            assert llm.search_result["matches"][0]["agent_name"] == participant.name
+            assert "paired regions and automate failover drills" in llm.search_result["matches"][0]["outcome"]
+            assert "Outsider-only result" not in str(llm.search_result)
 
         await engine.dispose()
 
