@@ -19,11 +19,23 @@ export type IntegrationAccess = {
   enabled: boolean;
 };
 
+export type IntegrationAccessRequest = {
+  id: string;
+  agent_id: string;
+  agent_name: string;
+  requested_operations: string[];
+  requested_write: boolean;
+  rationale: string;
+  status: "pending" | "granted" | "denied";
+  created_at: string;
+  resolved_at: string | null;
+};
+
 export type IntegrationConnection = {
   id: string;
   name: string;
   base_url: string;
-  connector_type: "openapi" | "mcp";
+  connector_type: "openapi" | "mcp" | "oauth";
   remote_url: string | null;
   registry_name: string | null;
   registry_version: string | null;
@@ -35,6 +47,12 @@ export type IntegrationConnection = {
   enabled: boolean;
   has_credential: boolean;
   operation_ids: string[];
+  tool_count: number;
+  connection_source: "user" | "agent";
+  created_by_agent_id: string | null;
+  created_by_agent_name: string | null;
+  oauth_provider: "github" | "google" | null;
+  user_has_access: boolean;
   read_operations: Array<{
     operation_id: string;
     method: string;
@@ -42,6 +60,7 @@ export type IntegrationConnection = {
     summary: string;
   }>;
   accesses: IntegrationAccess[];
+  access_requests: IntegrationAccessRequest[];
   created_at: string;
   last_connected_at: string | null;
 };
@@ -373,6 +392,18 @@ export const api = {
     require_approval: boolean;
     enabled: boolean;
   }) => request<IntegrationAccess>("/integrations/" + integrationId + "/agents/" + agentId, { method: "PUT", body: JSON.stringify(body) }),
+  approveIntegrationAccessRequest: (integrationId: string, requestId: string, body: {
+    allowed_operations: string[];
+    allow_write: boolean;
+    require_approval: boolean;
+  }) => request<IntegrationAccess>("/integrations/" + encodeURIComponent(integrationId) + "/access-requests/" + encodeURIComponent(requestId) + "/approve", {
+    method: "POST",
+    body: JSON.stringify(body)
+  }),
+  denyIntegrationAccessRequest: (integrationId: string, requestId: string) =>
+    request<IntegrationAccessRequest>("/integrations/" + encodeURIComponent(integrationId) + "/access-requests/" + encodeURIComponent(requestId) + "/deny", {
+      method: "POST"
+    }),
   pendingToolActions: () => request<ToolAction[]>("/tool-actions/pending"),
   serviceNotifications: () => request<ServiceNotification[]>("/service-notifications"),
   dismissServiceNotification: (id: string) =>
