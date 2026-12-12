@@ -1794,6 +1794,9 @@ def test_agent_publishes_workspace_product_to_explicit_github_repo_branch(monkey
             api_key_encrypted="encrypted-github-key",
             enabled=True,
         )
+        github_integration, github_access = _oauth_service_access(
+            agent.id, "github", ["publish_workspace_product_to_github"], allow_write=True
+        )
         product = WorkspaceProduct(
             id="workspace-product-123",
             name="Widget",
@@ -1889,7 +1892,7 @@ def test_agent_publishes_workspace_product_to_explicit_github_repo_branch(monkey
         llm = GitHubToolLLM()
 
         async with sessions() as session:
-            session.add_all([agent, github_provider, product])
+            session.add_all([agent, github_provider, github_integration, github_access, product])
             await session.commit()
             run = await AgentOrchestrator(llm).execute(
                 session,
@@ -2005,7 +2008,7 @@ def test_agent_cannot_publish_product_to_repository_not_named_by_user(monkeypatc
         monkeypatch.setattr("app.orchestrator.publish_workspace_product", should_not_publish)
 
         async with sessions() as session:
-            session.add_all([agent, github_provider, product])
+            session.add_all([agent, github_provider, github_integration, github_access, product])
             await session.commit()
             run = await AgentOrchestrator(RedirectAttemptLLM()).execute(
                 session,
@@ -2052,6 +2055,9 @@ def test_agent_opens_pull_request_only_when_user_explicitly_requests_it(monkeypa
             api_base="https://api.github.com",
             api_key_encrypted="encrypted-github-key",
             enabled=True,
+        )
+        github_integration, github_access = _oauth_service_access(
+            agent.id, "github", ["publish_workspace_product_to_github"], allow_write=True
         )
         product = WorkspaceProduct(
             id="workspace-product-pr",
@@ -2189,6 +2195,9 @@ def test_agent_can_clone_github_repository_into_tracked_workspace_product(monkey
             api_key_encrypted="encrypted-github-key",
             enabled=True,
         )
+        github_integration, github_access = _oauth_service_access(
+            agent.id, "github", ["*"], allow_write=True
+        )
 
         class CloneLLM:
             def __init__(self):
@@ -2257,7 +2266,7 @@ def test_agent_can_clone_github_repository_into_tracked_workspace_product(monkey
         llm = CloneLLM()
 
         async with sessions() as session:
-            session.add_all([agent, provider])
+            session.add_all([agent, provider, github_integration, github_access])
             await session.commit()
             run = await AgentOrchestrator(llm).execute(
                 session,
@@ -2718,9 +2727,12 @@ def test_repeated_completed_tool_call_is_suppressed_and_agent_finalizes_without_
 
         monkeypatch.setattr("app.orchestrator.check_github_connection", fake_check_connection)
         llm = RepeatingGitHubLLM()
+        github_integration, github_access = _oauth_service_access(
+            agent.id, "github", ["check_connection"], allow_write=False
+        )
 
         async with sessions() as session:
-            session.add_all([agent, provider])
+            session.add_all([agent, provider, github_integration, github_access])
             await session.commit()
             run = await AgentOrchestrator(llm).execute(
                 session,
@@ -2869,14 +2881,21 @@ def test_agent_proactively_reassesses_a_text_only_turn_and_requests_github_login
 
             notice.status = "resolved"
             notice.resolved_at = datetime.now(timezone.utc)
-            session.add(Provider(
-                id="github-provider-check-connection",
-                provider_type="github",
-                name="GitHub workspace connection",
-                api_base="https://api.github.com",
-                api_key_encrypted="encrypted-fresh-github-token",
-                enabled=True,
-            ))
+            github_integration, github_access = _oauth_service_access(
+                agent.id, "github", ["check_connection"], allow_write=False
+            )
+            session.add_all([
+                Provider(
+                    id="github-provider-check-connection",
+                    provider_type="github",
+                    name="GitHub workspace connection",
+                    api_base="https://api.github.com",
+                    api_key_encrypted="encrypted-fresh-github-token",
+                    enabled=True,
+                ),
+                github_integration,
+                github_access,
+            ])
             await session.commit()
             run_id = paused.id
 
@@ -3091,9 +3110,12 @@ def test_explicit_github_test_commit_executes_without_model_tool_selection(monke
         monkeypatch.setattr("app.orchestrator.decrypt_secret", lambda value: "decrypted-github-key")
         monkeypatch.setattr("app.orchestrator.commit_github_file", fake_commit)
         llm = NoToolSelectionLLM()
+        github_integration, github_access = _oauth_service_access(
+            agent.id, "github", ["commit_file"], allow_write=True
+        )
 
         async with sessions() as session:
-            session.add_all([agent, provider])
+            session.add_all([agent, provider, github_integration, github_access])
             await session.commit()
             run = await AgentOrchestrator(llm).execute(
                 session,
@@ -3644,9 +3666,12 @@ def test_agent_can_commit_one_explicitly_named_github_file_without_product_grant
         monkeypatch.setattr("app.orchestrator.inspect_github_repository", fake_inspect)
         monkeypatch.setattr("app.orchestrator.commit_github_file", fake_commit)
         llm = CommitFileLLM()
+        github_integration, github_access = _oauth_service_access(
+            agent.id, "github", ["commit_file"], allow_write=True
+        )
 
         async with sessions() as session:
-            session.add_all([agent, provider])
+            session.add_all([agent, provider, github_integration, github_access])
             await session.commit()
             run = await AgentOrchestrator(llm).execute(
                 session,
