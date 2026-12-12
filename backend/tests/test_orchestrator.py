@@ -1384,7 +1384,7 @@ def test_agent_discovers_public_api_but_requests_user_approval_before_use(monkey
                 select(ServiceNotification).where(ServiceNotification.run_id == run.id)
             )
             assert notification is not None
-            assert notification.service == "integration-permission:weather-integration:api-agent"
+            assert notification.service == f"integration-permission:{integration.id}:api-agent"
             assert notification.status == "active"
 
         await engine.dispose()
