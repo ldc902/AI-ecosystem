@@ -22,11 +22,11 @@
      + One agent operating independently 
      + Agents linked together automatically (by agents) or manually (by humans)
 
-- Each agent owns a private storage repository, which only that agent itself is permitted to access and use. The data in the repository can be created by agents or uploaded by users
+- Each agent owns 1 private repository, which can only be accessed and used by that agent itself. The data in the repository may be contributed by agents or users
 
-- Shared storage repository for all agents: allows all agents in the workflow to share and use data from the repository. The data in the repository can be created by agents or uploaded by users
+- A shared repository for all agents: allows all agents in the workflow to share and use data from the repository. The data in the repository may be contributed by agents or users
 
-- Shared repository for a group of agents within a workflow: allows a group of agents within the workflow to share and use data from the repository. The repository can be created automatically (by an agent) or manually (by a user). The data in each repository can be created by agents or uploaded by users
+- A shared repository for a group of agents in the workflow: allows a group of agents in the workflow to share and use data from the repository. The repository can be created automatically (by an agent) or manually (by a user). The data in each repository may be contributed by agents or users
 
 - The AI ecosystem's budget will be maintained by the agents
 
