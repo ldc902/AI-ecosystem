@@ -209,6 +209,7 @@ class PrivateRepositoryToolLLM:
     async def complete_with_tools(self, **kwargs):
         self.calls.append({
             "agent_id": kwargs["agent"].id,
+            "context": list(kwargs.get("context") or []),
             "tool_history": json.loads(json.dumps(kwargs.get("tool_history") or [])),
         })
         self.exposed_tools = [
@@ -272,6 +273,11 @@ def test_orchestrator_exposes_private_repository_tool_scoped_to_running_agent():
             )
             assert run.status == "completed"
             assert "agent_private_repository_operation" in llm.exposed_tools
+            own_context = "\\n".join(
+                value for _, value in llm.calls[0]["context"]
+            )
+            assert "Your private file repository" in own_context
+            assert "Existing files: 0" in own_context
 
             repository = await session.scalar(
                 select(WorkspaceRepository).where(
