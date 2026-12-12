@@ -126,6 +126,7 @@ _queued_run_tasks: dict[str, asyncio.Task] = {}
 _autonomy_scheduler_task: asyncio.Task | None = None
 _AUTONOMY_SCHEDULER_INTERVAL_SECONDS = 15
 _AUTONOMY_SCHEDULER_BATCH_SIZE = 20
+_AUTONOMY_MAX_ENABLED_SCHEDULES = 100
 _AUTONOMY_TERMINAL_RUN_STATES = {"completed", "failed", "cancelled"}
 
 
@@ -1675,6 +1676,17 @@ async def create_autonomy_schedule(
     payload: AgentAutonomyScheduleCreate,
     session: AsyncSession = Depends(get_session),
 ):
+    if payload.enabled:
+        active_count = await session.scalar(
+            select(func.count())
+            .select_from(AgentAutonomySchedule)
+            .where(AgentAutonomySchedule.enabled.is_(True))
+        )
+        if int(active_count or 0) >= _AUTONOMY_MAX_ENABLED_SCHEDULES:
+            raise HTTPException(
+                status_code=409,
+                detail=f"At most {_AUTONOMY_MAX_ENABLED_SCHEDULES} autonomy schedules may be enabled.",
+            )
     try:
         await _validate_workflow_request(session, payload.workflow_request)
     except HTTPException:
@@ -1717,6 +1729,20 @@ async def update_autonomy_schedule(
         raise HTTPException(status_code=404, detail="Autonomy schedule not found.")
 
     changes = payload.model_dump(exclude_unset=True)
+    if changes.get("enabled") is True and not schedule.enabled:
+        active_count = await session.scalar(
+            select(func.count())
+            .select_from(AgentAutonomySchedule)
+            .where(
+                AgentAutonomySchedule.enabled.is_(True),
+                AgentAutonomySchedule.id != schedule_id,
+            )
+        )
+        if int(active_count or 0) >= _AUTONOMY_MAX_ENABLED_SCHEDULES:
+            raise HTTPException(
+                status_code=409,
+                detail=f"At most {_AUTONOMY_MAX_ENABLED_SCHEDULES} autonomy schedules may be enabled.",
+            )
     new_request = payload.workflow_request
     if new_request is not None:
         try:
