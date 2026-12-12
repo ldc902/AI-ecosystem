@@ -19,7 +19,8 @@ RUN groupadd --gid 20000 browser \
     && useradd --uid 20000 --gid 20000 --no-create-home --shell /usr/sbin/nologin browser
 
 RUN mkdir -p /jobs /tmp \
-    && chmod 700 /jobs \
+    && chown root:10001 /jobs \
+    && chmod 770 /jobs \
     && chmod 1777 /tmp
 
 CMD ["python", "/app/worker.py"]
