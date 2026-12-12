@@ -3726,8 +3726,7 @@ async def approve_integration_access_request(
             ServiceNotification.status.in_(["active", "dismissed"]),
         )
     )).all())
-    resume_run_ids = {request.run_id} if request.run_id else set()
-    resume_run_ids.update(item.run_id for item in notifications if item.run_id)
+    resume_run_ids = {item.run_id for item in notifications if item.run_id}
     resolved_at = datetime.now(timezone.utc)
     for notification in notifications:
         notification.status = "resolved"
@@ -3765,8 +3764,7 @@ async def deny_integration_access_request(
             ServiceNotification.status.in_(["active", "dismissed"]),
         )
     )).all())
-    resume_run_ids = {request.run_id} if request.run_id else set()
-    resume_run_ids.update(item.run_id for item in notifications if item.run_id)
+    resume_run_ids = {item.run_id for item in notifications if item.run_id}
     resolved_at = datetime.now(timezone.utc)
     for notification in notifications:
         notification.status = "resolved"
