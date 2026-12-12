@@ -164,11 +164,11 @@ async def _handle_job(job_path: Path) -> None:
 async def main() -> None:
     # Backend runs as UID/GID 10001. Keep the queue writable by that
     # service group while protecting it from the unprivileged Chromium child.
-    JOBS.chown(0, 10001)
+    os.chown(JOBS, 0, 10001)
     JOBS.chmod(0o770)
     for directory in (INBOX, PROCESSING, OUTBOX):
         directory.mkdir(parents=True, exist_ok=True, mode=0o770)
-        directory.chown(0, 10001)
+        os.chown(directory, 0, 10001)
         directory.chmod(0o770)
     (JOBS / "browser.heartbeat").touch()
     # Recover jobs claimed by a worker that stopped unexpectedly.
