@@ -1,0 +1,315 @@
+import asyncio
+from datetime import datetime, timedelta, timezone
+
+import pytest
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+from app import main
+from app.models import Agent, AgentAutonomySchedule, Base, RunRecord
+from app.schemas import (
+    AgentAutonomyScheduleCreate,
+    AgentAutonomyScheduleUpdate,
+    RunCreate,
+)
+
+
+def _database():
+    engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+    return engine, async_sessionmaker(engine, expire_on_commit=False)
+
+
+def _agent(agent_id: str = "agent-a") -> Agent:
+    return Agent(
+        id=agent_id,
+        name="Autonomy specialist",
+        role="",
+        description="",
+        query="Review the current operating status and report important changes.",
+        model="openai/gpt-test",
+        system_prompt="You are a careful autonomous workflow agent.",
+        max_tokens=512,
+        node_type="specialist",
+        enabled=True,
+    )
+
+
+def _request() -> RunCreate:
+    return RunCreate(agent_ids=["agent-a"], connections=[])
+
+
+def _schedule(
+    *,
+    now: datetime,
+    schedule_id: str = "schedule-a",
+    max_runs: int = 10,
+    max_failures: int = 3,
+    interval: int = 900,
+) -> AgentAutonomySchedule:
+    return AgentAutonomySchedule(
+        id=schedule_id,
+        name="Daily operating review",
+        workflow_request=_request().model_dump(mode="json"),
+        interval_seconds=interval,
+        max_runs=max_runs,
+        runs_started=0,
+        max_consecutive_failures=max_failures,
+        consecutive_failures=0,
+        enabled=True,
+        next_run_at=now,
+    )
+
+
+async def _create_database(sessions):
+    engine = sessions.kw["bind"]
+    async with engine.begin() as connection:
+        await connection.run_sync(Base.metadata.create_all)
+
+
+def test_due_schedule_creates_one_durable_run_and_survives_scheduler_reentry():
+    async def scenario():
+        engine, sessions = _database()
+        await _create_database(sessions)
+        now = datetime(2026, 12, 12, 10, 0, tzinfo=timezone.utc)
+        async with sessions() as session:
+            session.add(_agent())
+            session.add(_schedule(now=now))
+            await session.commit()
+
+        first = await main.process_due_autonomy_schedules(
+            sessions, now=now, dispatch=False
+        )
+        assert len(first) == 1
+
+        second = await main.process_due_autonomy_schedules(
+            sessions, now=now + timedelta(seconds=1), dispatch=False
+        )
+        assert second == []
+
+        async with sessions() as session:
+            schedule = await session.get(AgentAutonomySchedule, "schedule-a")
+            run = await session.get(RunRecord, first[0])
+            all_runs = list((await session.scalars(select(RunRecord))).all())
+            assert schedule is not None
+            assert schedule.runs_started == 1
+            assert schedule.last_run_id == first[0]
+            assert schedule.next_run_at == now + timedelta(seconds=900)
+            assert run is not None and run.status == "queued"
+            assert run.execution_state["request"]["agent_ids"] == ["agent-a"]
+            assert len(all_runs) == 1
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_completed_scheduled_run_is_evaluated_and_max_run_limit_disables_schedule():
+    async def scenario():
+        engine, sessions = _database()
+        await _create_database(sessions)
+        now = datetime(2026, 12, 12, 10, 0, tzinfo=timezone.utc)
+        async with sessions() as session:
+            session.add(_agent())
+            session.add(_schedule(now=now, max_runs=1))
+            await session.commit()
+
+        run_ids = await main.process_due_autonomy_schedules(
+            sessions, now=now, dispatch=False
+        )
+        assert len(run_ids) == 1
+        async with sessions() as session:
+            run = await session.get(RunRecord, run_ids[0])
+            run.status = "completed"
+            run.result = "Operating review complete."
+            await session.commit()
+
+        next_ids = await main.process_due_autonomy_schedules(
+            sessions, now=now + timedelta(seconds=30), dispatch=False
+        )
+        assert next_ids == []
+        async with sessions() as session:
+            schedule = await session.get(AgentAutonomySchedule, "schedule-a")
+            assert schedule is not None
+            assert schedule.enabled is False
+            assert schedule.runs_started == 1
+            assert schedule.last_evaluated_run_id == run_ids[0]
+            assert schedule.consecutive_failures == 0
+            assert schedule.last_error is None
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_consecutive_failures_are_counted_and_automatically_pause_schedule():
+    async def scenario():
+        engine, sessions = _database()
+        await _create_database(sessions)
+        now = datetime(2026, 12, 12, 10, 0, tzinfo=timezone.utc)
+        async with sessions() as session:
+            session.add(_agent())
+            session.add(_schedule(now=now, max_failures=2))
+            await session.commit()
+
+        first = await main.process_due_autonomy_schedules(
+            sessions, now=now, dispatch=False
+        )
+        async with sessions() as session:
+            run = await session.get(RunRecord, first[0])
+            run.status = "failed"
+            run.result = "Provider request failed."
+            await session.commit()
+            schedule = await session.get(AgentAutonomySchedule, "schedule-a")
+            schedule.next_run_at = now + timedelta(seconds=900)
+            await session.commit()
+
+        second_due = now + timedelta(seconds=901)
+        second = await main.process_due_autonomy_schedules(
+            sessions, now=second_due, dispatch=False
+        )
+        assert len(second) == 1
+        async with sessions() as session:
+            schedule = await session.get(AgentAutonomySchedule, "schedule-a")
+            assert schedule.consecutive_failures == 1
+            assert schedule.enabled is True
+            run = await session.get(RunRecord, second[0])
+            run.status = "failed"
+            run.result = "Provider request failed again."
+            await session.commit()
+
+        final = await main.process_due_autonomy_schedules(
+            sessions, now=second_due + timedelta(seconds=10), dispatch=False
+        )
+        assert final == []
+        async with sessions() as session:
+            schedule = await session.get(AgentAutonomySchedule, "schedule-a")
+            assert schedule.enabled is False
+            assert schedule.consecutive_failures == 2
+            assert "failed again" in schedule.last_error
+            assert schedule.last_evaluated_run_id == second[0]
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_waiting_scheduled_run_is_never_overlapped():
+    async def scenario():
+        engine, sessions = _database()
+        await _create_database(sessions)
+        now = datetime(2026, 12, 12, 10, 0, tzinfo=timezone.utc)
+        async with sessions() as session:
+            session.add(_agent())
+            session.add(_schedule(now=now, interval=900))
+            await session.commit()
+
+        first = await main.process_due_autonomy_schedules(
+            sessions, now=now, dispatch=False
+        )
+        async with sessions() as session:
+            run = await session.get(RunRecord, first[0])
+            run.status = "waiting_for_auth"
+            await session.commit()
+
+        later = now + timedelta(seconds=1800)
+        second = await main.process_due_autonomy_schedules(
+            sessions, now=later, dispatch=False
+        )
+        assert second == []
+        async with sessions() as session:
+            schedule = await session.get(AgentAutonomySchedule, "schedule-a")
+            all_runs = list((await session.scalars(select(RunRecord))).all())
+            assert schedule.runs_started == 1
+            assert schedule.last_run_id == first[0]
+            assert schedule.next_run_at == later + timedelta(seconds=900)
+            assert len(all_runs) == 1
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_invalid_objective_backs_off_and_pauses_after_failure_limit():
+    async def scenario():
+        engine, sessions = _database()
+        await _create_database(sessions)
+        now = datetime(2026, 12, 12, 10, 0, tzinfo=timezone.utc)
+        schedule = _schedule(now=now, max_failures=1)
+        schedule.workflow_request = {"agent_ids": ["missing-agent"], "connections": []}
+        async with sessions() as session:
+            session.add(schedule)
+            await session.commit()
+
+        run_ids = await main.process_due_autonomy_schedules(
+            sessions, now=now, dispatch=False
+        )
+        assert run_ids == []
+        async with sessions() as session:
+            persisted = await session.get(AgentAutonomySchedule, "schedule-a")
+            assert persisted.enabled is False
+            assert persisted.runs_started == 0
+            assert persisted.consecutive_failures == 1
+            assert "disabled" in persisted.last_error.lower() or "exist" in persisted.last_error.lower()
+            assert persisted.next_run_at > now
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_schedule_api_validates_workflow_and_updates_pause_and_resume_state():
+    async def scenario():
+        engine, sessions = _database()
+        await _create_database(sessions)
+        now = datetime.now(timezone.utc)
+        async with sessions() as session:
+            session.add(_agent())
+            await session.commit()
+
+            created = await main.create_autonomy_schedule(
+                AgentAutonomyScheduleCreate(
+                    name="  Status review  ",
+                    workflow_request=_request(),
+                    interval_seconds=900,
+                    max_runs=5,
+                    max_consecutive_failures=2,
+                    enabled=True,
+                ),
+                session=session,
+            )
+            assert created["name"] == "Status review"
+            assert created["enabled"] is True
+            assert created["runs_started"] == 0
+            assert created["interval_seconds"] == 900
+
+            paused = await main.update_autonomy_schedule(
+                created["id"],
+                AgentAutonomyScheduleUpdate(enabled=False),
+                session=session,
+            )
+            assert paused["enabled"] is False
+
+            resumed = await main.update_autonomy_schedule(
+                created["id"],
+                AgentAutonomyScheduleUpdate(enabled=True, interval_seconds=1800),
+                session=session,
+            )
+            assert resumed["enabled"] is True
+            assert resumed["interval_seconds"] == 1800
+            assert resumed["next_run_at"] > now
+
+            with pytest.raises(Exception):
+                await main.create_autonomy_schedule(
+                    AgentAutonomyScheduleCreate(
+                        name="Invalid objective",
+                        workflow_request=RunCreate(
+                            agent_ids=["missing-agent"],
+                            connections=[],
+                        ),
+                    ),
+                    session=session,
+                )
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
