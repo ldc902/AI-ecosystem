@@ -172,7 +172,7 @@ def test_shared_workflow_memory_is_visible_only_to_current_participants():
             assert "Beta's review decision." in shared
             assert "Outside agent's unrelated result." not in shared
             assert "This run must not be recalled as prior history." not in shared
-            assert "private agent repositories and private working-memory entries" in shared
+            assert "private agent repositories and private working memory" in shared
 
             rows = list((await session.scalars(select(WorkflowMemoryEntry))).all())
             assert len(rows) == 4
