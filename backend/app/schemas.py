@@ -403,6 +403,52 @@ class RunCreate(BaseModel):
         return self
 
 
+class AgentAutonomyScheduleCreate(BaseModel):
+    name: str = Field(min_length=2, max_length=120)
+    workflow_request: RunCreate
+    interval_seconds: int = Field(default=3600, ge=900, le=604800)
+    max_runs: int = Field(default=24, ge=1, le=1000)
+    max_consecutive_failures: int = Field(default=3, ge=1, le=10)
+    enabled: bool = True
+
+    @field_validator("name")
+    @classmethod
+    def name_is_not_blank(cls, value: str) -> str:
+        return _clean_text(value, "Schedule name", 2)
+
+
+class AgentAutonomyScheduleUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=2, max_length=120)
+    workflow_request: RunCreate | None = None
+    interval_seconds: int | None = Field(default=None, ge=900, le=604800)
+    max_runs: int | None = Field(default=None, ge=1, le=1000)
+    max_consecutive_failures: int | None = Field(default=None, ge=1, le=10)
+    enabled: bool | None = None
+
+    @field_validator("name")
+    @classmethod
+    def name_is_not_blank(cls, value: str | None) -> str | None:
+        return _clean_text(value, "Schedule name", 2) if value is not None else None
+
+
+class AgentAutonomyScheduleOut(BaseModel):
+    id: str
+    name: str
+    workflow_request: RunCreate
+    interval_seconds: int
+    max_runs: int
+    runs_started: int
+    max_consecutive_failures: int
+    consecutive_failures: int
+    enabled: bool
+    next_run_at: datetime
+    last_run_at: datetime | None
+    last_run_id: str | None
+    last_error: str | None
+    created_at: datetime
+    updated_at: datetime
+
+
 class AgentExecutionOut(BaseModel):
     id: str
     agent_id: str | None
