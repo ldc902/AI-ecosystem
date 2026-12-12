@@ -604,6 +604,13 @@ class IntegrationOut(BaseModel):
     operation_ids: list[str]
     read_operations: list[dict[str, str]] = Field(default_factory=list)
     accesses: list[dict[str, Any]] = Field(default_factory=list)
+    access_requests: list[dict[str, Any]] = Field(default_factory=list)
+    connection_source: Literal["user", "agent"] = "user"
+    created_by_agent_id: str | None = None
+    created_by_agent_name: str | None = None
+    oauth_provider: str | None = None
+    user_has_access: bool = True
+    tool_count: int = 0
     created_at: datetime
     last_connected_at: datetime | None = None
 
@@ -634,6 +641,35 @@ class AgentIntegrationAccessOut(BaseModel):
     require_approval: bool
     enabled: bool
     model_config = ConfigDict(from_attributes=True)
+
+
+class AgentIntegrationAccessRequestOut(BaseModel):
+    id: str
+    agent_id: str
+    agent_name: str
+    integration_id: str
+    requested_operations: list[str]
+    requested_write: bool
+    rationale: str
+    status: str
+    created_at: datetime
+    resolved_at: datetime | None = None
+
+
+class AgentIntegrationAccessApprove(BaseModel):
+    allowed_operations: list[str] = Field(default_factory=list, max_length=200)
+    allow_write: bool = False
+    require_approval: bool = True
+
+    @field_validator("allowed_operations")
+    @classmethod
+    def unique_operations(cls, value: list[str]) -> list[str]:
+        cleaned = [_clean_text(item, "Operation ID", 1) for item in value]
+        if len(set(cleaned)) != len(cleaned):
+            raise ValueError("Operation IDs must be unique.")
+        if any(len(item) > 150 for item in cleaned):
+            raise ValueError("Operation IDs cannot exceed 150 characters.")
+        return cleaned
 
 
 class ToolActionOut(BaseModel):
