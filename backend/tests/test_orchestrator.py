@@ -4673,10 +4673,8 @@ def test_specialists_spawned_by_agents_execute_recursively_in_the_same_run():
         async with sessions() as session:
             session.add(root)
             await session.commit()
-            run = await AgentOrchestrator(llm).execute(
-                session,
-                RunCreate(agent_ids=[root.id], connections=[]),
-            )
+            request = RunCreate(agent_ids=[root.id])
+            run = await AgentOrchestrator(llm).execute(session, request)
 
             assert run.status == "completed"
             assert len(run.steps) == 3
@@ -4686,6 +4684,13 @@ def test_specialists_spawned_by_agents_execute_recursively_in_the_same_run():
             assert run.result == "Completed by Second specialist"
 
             stored_agents = list((await session.scalars(select(Agent))).all())
+            first_id = next(agent.id for agent in stored_agents if agent.name == "First specialist")
+            second_id = next(agent.id for agent in stored_agents if agent.name == "Second specialist")
+            assert request.agent_ids == [root.id, first_id, second_id]
+            assert [
+                (edge.source_id, edge.target_id)
+                for edge in request.connections
+            ] == [(root.id, first_id), (first_id, second_id)]
             children = [agent for agent in stored_agents if agent.parent_agent_id]
             assert len(children) == 2
             first = next(agent for agent in children if agent.name == "First specialist")
