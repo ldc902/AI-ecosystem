@@ -3668,6 +3668,11 @@ async def approve_integration_access_request(
     valid_operations = set(integration_output(integration).operation_ids)
     requested = set(request.requested_operations or [])
     allowed = set(payload.allowed_operations or request.requested_operations or [])
+    if "*" in allowed and "*" not in requested:
+        raise HTTPException(
+            status_code=422,
+            detail="A wildcard grant requires the agent to have explicitly requested wildcard access.",
+        )
     if "*" not in allowed:
         unknown = allowed - valid_operations
         if unknown:
@@ -3680,6 +3685,11 @@ async def approve_integration_access_request(
                 status_code=422,
                 detail="Granted operations must be within the agent's requested scope.",
             )
+    if payload.allow_write and not request.requested_write:
+        raise HTTPException(
+            status_code=422,
+            detail="Write access can only be granted when the agent explicitly requested it.",
+        )
 
     access = await session.scalar(
         select(AgentIntegrationAccess).where(
