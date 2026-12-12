@@ -602,7 +602,9 @@ def _github_pull_request_merge_block_reason(
     if pull_request.get("mergeable") is not True:
         return "GitHub has not confirmed that the pull request is mergeable. Refresh the pull request state and retry."
     mergeable_state = str(pull_request.get("mergeable_state") or "").lower()
-    if mergeable_state in {"dirty", "blocked", "behind", "diverged", "unstable"}:
+    if mergeable_state in {
+        "dirty", "blocked", "behind", "diverged", "unstable", "unknown", "has_hooks",
+    }:
         return f"GitHub reports the pull request merge state as '{mergeable_state}'. Resolve the repository requirements before merging."
 
     if not isinstance(checks, dict):
@@ -610,8 +612,8 @@ def _github_pull_request_merge_block_reason(
     statuses = checks.get("statuses") if isinstance(checks.get("statuses"), list) else []
     check_runs = checks.get("check_runs") if isinstance(checks.get("check_runs"), list) else []
     combined_status = str(checks.get("combined_status") or "").lower()
-    if combined_status in {"failure", "error"}:
-        return f"GitHub reports combined commit status '{combined_status}'."
+    if combined_status not in {"", "success", "pending"}:
+        return f"GitHub reports an unsafe or unknown combined commit status '{combined_status}'."
     for item in statuses:
         if not isinstance(item, dict):
             continue
