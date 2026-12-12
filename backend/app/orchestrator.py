@@ -20,8 +20,9 @@ from app.browser import (
 )
 from app.llm import LLMService, ProviderRuntime
 from app.models import (
-    Agent, AgentAutonomySchedule, AgentExecution, AgentIntegrationAccess, AgentToolAction,
-    IntegrationConnection, Provider, RunRecord, ServiceNotification,
+    Agent, AgentAutonomySchedule, AgentExecution, AgentIntegrationAccess,
+    AgentIntegrationAccessRequest, AgentToolAction, IntegrationConnection, Provider,
+    RunRecord, ServiceNotification,
     WorkspaceAgentConfiguration, WorkspaceAsset, WorkspaceProduct, WorkflowDiagram,
     WorkspaceRepository, WorkspaceRepositoryFile, WorkspaceOAuthAccount,
 )
@@ -1377,10 +1378,50 @@ class AgentOrchestrator:
                 integration_accesses: list[AgentIntegrationAccess] = []
                 integrations_by_id: dict[str, IntegrationConnection] = {}
 
-                # Connections are workspace-shared, but operation grants and write
-                # approval are per agent. Refresh current operation metadata without
-                # expanding an administrator's saved scope or elevating write access.
+                requestable_services = []
                 for integration in enabled_integrations:
+                    if integration.connection_source == "user" and integration.enabled:
+                        if integration.connector_type == "mcp":
+                            names = [
+                                str(item.get("name") or "")
+                                for item in (integration.mcp_tools or [])
+                                if isinstance(item, dict) and item.get("name")
+                            ]
+                        elif integration.connector_type == "oauth":
+                            names = (
+                                ["search_gmail", "read_gmail_message", "search_drive", "read_drive_file"]
+                                if integration.oauth_provider == "google"
+                                else ["check_connection", "list_repositories", "inspect_repository", "list_branches",
+                                      "list_commits", "inspect_commit", "clone_repository", "pull", "create_branch",
+                                      "push", "commit_file", "list_pull_requests", "inspect_pull_request",
+                                      "create_pull_request", "submit_review", "merge_pull_request", "check_ci"]
+                            )
+                        else:
+                            try:
+                                names = [item["operation_id"] for item in validate_openapi_spec(integration.openapi_spec or {})]
+                            except ValueError:
+                                names = []
+                        requestable_services.append({
+                            "service_id": integration.id,
+                            "name": integration.name,
+                            "connection_type": integration.connector_type,
+                            "operations": names[:100],
+                        })
+                if requestable_services:
+                    model_context.append((
+                        "Owner-connected services in the shared inventory",
+                        "The workspace owner has connected these services. You do not have permission to use them unless your own access grant is enabled. "
+                        "When a listed service is relevant, proactively call request_service_access with its service_id, the narrowest required operations, "
+                        "a clear task-specific reason, and request_write=true only for required write operations. The current run pauses until the owner decides. "
+                        "Inventory: " + json.dumps(requestable_services, ensure_ascii=False)[:18000],
+                    ))
+
+                # Connection discovery is shared, but access is explicitly granted per agent.
+                # User-connected services never become agent-readable merely because they exist.
+                for integration in enabled_integrations:
+                    if integration.connector_type == "oauth":
+                        # OAuth-backed wrappers are added separately and checked at invocation time.
+                        continue
                     try:
                         if integration.connector_type == "mcp":
                             operation_names = [
@@ -1402,6 +1443,13 @@ class AgentOrchestrator:
                         continue
                     access = access_by_integration.get(integration.id)
                     if access is None:
+                        # Only the agent that discovered a service may use its own
+                        # connection immediately. Every other agent needs an explicit grant.
+                        if not (
+                            integration.connection_source == "agent"
+                            and integration.created_by_agent_id == agent.id
+                        ):
+                            continue
                         access = AgentIntegrationAccess(
                             id=str(uuid4()),
                             integration_id=integration.id,
@@ -1412,17 +1460,14 @@ class AgentOrchestrator:
                             enabled=True,
                         )
                         session.add(access)
+                    elif not access.enabled:
+                        continue
                     else:
-                        # Preserve an administrator's per-agent grant and approval policy.
-                        # A runtime refresh must never silently elevate a connection.
                         granted_operations = set(access.allowed_operations or [])
                         access.allowed_operations = (
                             operation_names
                             if "*" in granted_operations
-                            else [
-                                name for name in operation_names
-                                if name in granted_operations
-                            ]
+                            else [name for name in operation_names if name in granted_operations]
                         )
                         access.updated_at = datetime.now(timezone.utc)
                     integration_accesses.append(access)
