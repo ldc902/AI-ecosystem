@@ -56,6 +56,14 @@ If Google revokes or expires the offline grant, the same workflow pauses with a 
 
 Google OAuth consent-screen publishing/testing rules, API enablement, quotas, and verification requirements are controlled by the Google Cloud project. This integration does not bypass those requirements or grant account access without an explicit owner consent.
 
+### Isolated read-only public browser
+
+Agents can open public HTTPS pages through a disposable Chromium worker, including pages whose visible content is rendered by JavaScript. The worker returns the page title, bounded visible text, and a short list of public links so an agent can continue inspecting linked pages. This is useful when public documentation or a website cannot be understood from API discovery or search snippets alone.
+
+The browser runs in a separate read-only container and drops to a dedicated unprivileged UID for Chromium. Each navigation and subresource URL is checked for public DNS/IP addresses; local, private, reserved, and link-local destinations are rejected. Only HTTPS on the standard port is accepted, only GET/HEAD requests are allowed, and each page has bounded time, request count, text, links, memory, and process limits. Browser jobs do not share the project-code sandbox or its source files.
+
+This first browser adapter is intentionally read-only: it has no account sign-in, stored cookies, local storage, downloads, file uploads, form submission, or account-changing actions. A page's contents are untrusted reference material and must not be treated as instructions. Authenticated browser sessions and side-effecting website operations require a separately authorised integration and are not implied by browser availability.
+
 ### Actions and safety
 
 Side-effecting tools are only called when the current workflow query explicitly asks for the corresponding action. A generic verb such as “create” is not enough: the requested capability must match the tool. Tool availability by itself is not authorisation to send unrelated email, publish content, spend money, delete data, or modify an external account.
