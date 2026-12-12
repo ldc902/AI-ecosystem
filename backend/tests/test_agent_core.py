@@ -3,7 +3,7 @@ from datetime import datetime, timedelta
 from decimal import Decimal
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.agent_core import (
@@ -21,7 +21,7 @@ from app.agent_core import (
 )
 from app.models import (
     Agent, AgentBudgetAllocation, AgentMemoryEntry, AgentUsageRecord, Base,
-    BudgetTransaction, RunRecord, WorkflowDiagram, WorkflowMemoryEntry,
+    BudgetTransaction, EcosystemBudget, RunRecord, WorkflowDiagram, WorkflowMemoryEntry,
     WorkspaceRepository,
 )
 
@@ -541,6 +541,122 @@ def test_budget_allocations_expenses_and_idempotency_are_enforced():
             assert len(expenses) == 1
             assert len(allocations) == 2
         await engine.dispose()
+    asyncio.run(scenario())
+
+
+def test_budget_allocation_refreshes_the_locked_ledger_before_enforcing_ceiling():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        async with sessions() as session:
+            session.add_all([_agent("agent-a", "Alpha"), _agent("agent-b", "Beta")])
+            await session.commit()
+            await update_ecosystem_budget(
+                session, total_limit=Decimal("100.00"), currency="USD"
+            )
+            await allocate_agent_budget(
+                session, target_agent_id="agent-a", amount="40.00"
+            )
+
+            # Simulate a different owner request lowering the persisted ceiling
+            # after this session loaded the ORM object but before its lock read.
+            original_scalar = session.scalar
+            changed = False
+
+            async def scalar_with_concurrent_budget_update(statement, *args, **kwargs):
+                nonlocal changed
+                entity = statement.column_descriptions[0].get("entity")
+                if entity is EcosystemBudget and not changed:
+                    changed = True
+                    await session.execute(
+                        update(EcosystemBudget)
+                        .where(EcosystemBudget.id == "workspace")
+                        .values(total_limit=Decimal("50.00"))
+                        .execution_options(synchronize_session=False)
+                    )
+                return await original_scalar(statement, *args, **kwargs)
+
+            session.scalar = scalar_with_concurrent_budget_update
+            try:
+                with pytest.raises(ValueError, match="unallocated"):
+                    await allocate_agent_budget(
+                        session, target_agent_id="agent-b", amount="20.00"
+                    )
+            finally:
+                session.scalar = original_scalar
+
+            assert changed is True
+            assert (await session.get(EcosystemBudget, "workspace")).total_limit == Decimal("50.00")
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_budget_expense_rechecks_idempotency_after_acquiring_ledger_lock():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        async with sessions() as session:
+            session.add(_agent("agent-a", "Alpha"))
+            session.add(_run("run-1"))
+            await session.commit()
+            await update_ecosystem_budget(
+                session, total_limit=Decimal("100.00"), currency="USD"
+            )
+            await allocate_agent_budget(
+                session, target_agent_id="agent-a", amount="100.00"
+            )
+
+            original_scalar = session.scalar
+            inserted = False
+            key = "run-1:agent-a:concurrent-retry"
+            concurrent_transaction = BudgetTransaction(
+                id="concurrent-transaction",
+                agent_id="agent-a",
+                run_id="run-1",
+                amount=Decimal("10.00"),
+                currency="USD",
+                category="research",
+                note="The first request committed while the retry waited.",
+                idempotency_key=key,
+            )
+
+            async def scalar_with_concurrent_retry(statement, *args, **kwargs):
+                nonlocal inserted
+                entity = statement.column_descriptions[0].get("entity")
+                if entity is EcosystemBudget and not inserted:
+                    inserted = True
+                    session.add(concurrent_transaction)
+                    await session.flush()
+                return await original_scalar(statement, *args, **kwargs)
+
+            session.scalar = scalar_with_concurrent_retry
+            try:
+                replay = await record_budget_expense(
+                    session,
+                    agent_id="agent-a",
+                    run_id="run-1",
+                    amount="10.00",
+                    category="research",
+                    note="Retry after the original request committed.",
+                    idempotency_key=key,
+                )
+            finally:
+                session.scalar = original_scalar
+
+            assert inserted is True
+            assert replay.id == "concurrent-transaction"
+            await session.commit()
+            rows = list((await session.scalars(select(BudgetTransaction))).all())
+            assert len(rows) == 1
+
+        await engine.dispose()
+
     asyncio.run(scenario())
 
 
