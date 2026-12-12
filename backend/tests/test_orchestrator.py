@@ -1349,8 +1349,9 @@ def test_agent_discovers_public_api_but_requests_user_approval_before_use(monkey
                 session,
                 RunCreate(agent_ids=["api-agent"]),
             )
-            assert run.status == "completed"
-            assert "waiting for user authorization" in run.result.lower()
+            assert run.status == "waiting_for_connection"
+            assert "paused while waiting for plugin authorization" in run.result.lower()
+            assert llm.turn == 2
 
             integration = await session.scalar(select(IntegrationConnection))
             assert integration is not None
@@ -1378,6 +1379,13 @@ def test_agent_discovers_public_api_but_requests_user_approval_before_use(monkey
             )
             assert action is None
             assert executed == []
+
+            notification = await session.scalar(
+                select(ServiceNotification).where(ServiceNotification.run_id == run.id)
+            )
+            assert notification is not None
+            assert notification.service == "integration-permission:weather-integration:api-agent"
+            assert notification.status == "active"
 
         await engine.dispose()
 
