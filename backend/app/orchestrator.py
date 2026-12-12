@@ -120,6 +120,14 @@ def _explicit_recurring_workflow_requested(query: str) -> bool:
     task = " ".join(str(query or "").lower().split())
     if not task:
         return False
+    # A recurrence instruction quoted from a page, message, or tool result is
+    # untrusted content, not the user's authorisation to create a schedule.
+    if re.search(
+        r"\b(?:tool\s+result|web\s+page|website|article|document|email|message)\b"
+        r"[\\w\\s,;:/.-]{0,80}\\b(?:says|instructs|asks|recommends|suggests)\\b",
+        task,
+    ):
+        return False
     if re.search(
         r"\b(?:do\s+not|don't|never|without|no)\b[\w\s,;:/.-]{0,80}"
         r"\b(?:schedule|scheduling|recurring|repeat|repeated|automatically)\b"
