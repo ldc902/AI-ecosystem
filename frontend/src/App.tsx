@@ -5853,6 +5853,342 @@ function ProductsPage ({
   )
 }
 
+function formatAutonomyInterval (seconds: number) {
+  const units: Array<[number, string]> = [
+    [31_536_000, 'year'],
+    [2_592_000, 'month'],
+    [604_800, 'week'],
+    [86_400, 'day'],
+    [3_600, 'hour'],
+    [60, 'minute']
+  ]
+  const match = units.find(([size]) => seconds >= size && seconds % size === 0)
+  if (!match) return seconds.toLocaleString() + ' seconds'
+  const count = seconds / match[0]
+  return count + ' ' + match[1] + (count === 1 ? '' : 's')
+}
+
+function formatAutonomyDate (value: string | null) {
+  if (!value) return 'Not run yet'
+  const date = new Date(value)
+  return Number.isNaN(date.getTime()) ? 'Unknown' : date.toLocaleString()
+}
+
+function AutonomyPage ({
+  schedules,
+  agents,
+  workflowIds,
+  onNavigate,
+  onChanged
+}: {
+  schedules: AgentAutonomySchedule[]
+  agents: Agent[]
+  workflowIds: string[]
+  onNavigate: (tab: Tab) => void
+  onChanged: () => Promise<void>
+}) {
+  const enabledAgents = useMemo(
+    () => agents.filter(agent => agent.enabled),
+    [agents]
+  )
+  const [selectedAgentIds, setSelectedAgentIds] = useState<string[]>(() => {
+    const enabled = new Set(agents.filter(agent => agent.enabled).map(agent => agent.id))
+    const saved = workflowIds.filter(id => enabled.has(id))
+    return saved.length ? saved : [...enabled]
+  })
+  const [scheduleName, setScheduleName] = useState('Daily workflow review')
+  const [intervalSeconds, setIntervalSeconds] = useState('86400')
+  const [maxRuns, setMaxRuns] = useState('24')
+  const [maxFailures, setMaxFailures] = useState('3')
+  const [creating, setCreating] = useState(false)
+  const [busyId, setBusyId] = useState('')
+  const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
+
+  useEffect(() => {
+    const enabled = new Set(enabledAgents.map(agent => agent.id))
+    setSelectedAgentIds(current => {
+      const retained = current.filter(id => enabled.has(id))
+      if (retained.length) return retained
+      const saved = workflowIds.filter(id => enabled.has(id))
+      return saved.length ? saved : [...enabled]
+    })
+  }, [enabledAgents, workflowIds])
+
+  const toggleAgent = (agentId: string, checked: boolean) => {
+    setSelectedAgentIds(current => checked
+      ? [...new Set([...current, agentId])]
+      : current.filter(id => id !== agentId)
+    )
+  }
+
+  const createSchedule = async (event: FormEvent) => {
+    event.preventDefault()
+    setError('')
+    setNotice('')
+    const name = scheduleName.trim()
+    const interval = Number(intervalSeconds)
+    const runLimit = Number(maxRuns)
+    const failureLimit = Number(maxFailures)
+    if (name.length < 2 || name.length > 120) {
+      setError('Give the recurring objective a name between 2 and 120 characters.')
+      return
+    }
+    if (!Number.isInteger(interval) || interval < 900 || interval > 31_536_000) {
+      setError('The interval must be between 900 seconds (15 minutes) and 31,536,000 seconds (365 days).')
+      return
+    }
+    if (!Number.isInteger(runLimit) || runLimit < 1 || runLimit > 1000) {
+      setError('Maximum runs must be between 1 and 1,000.')
+      return
+    }
+    if (!Number.isInteger(failureLimit) || failureLimit < 1 || failureLimit > 10) {
+      setError('Maximum consecutive failures must be between 1 and 10.')
+      return
+    }
+    const selected = enabledAgents.filter(agent => selectedAgentIds.includes(agent.id))
+    if (!selected.length) {
+      setError('Select at least one enabled agent for the recurring workflow.')
+      return
+    }
+    setCreating(true)
+    try {
+      const diagram = await api.workflowDiagram()
+      const selectedSet = new Set(selected.map(agent => agent.id))
+      const connections = (diagram.connections ?? []).filter(edge =>
+        selectedSet.has(edge.source_id) && selectedSet.has(edge.target_id)
+      )
+      const created = await api.createAutonomySchedule({
+        name,
+        workflow_request: {
+          agent_ids: selected.map(agent => agent.id),
+          connections
+        },
+        interval_seconds: interval,
+        max_runs: runLimit,
+        max_consecutive_failures: failureLimit,
+        enabled: true
+      })
+      setNotice(
+        'Saved "' + created.name + '". Its first run is scheduled for ' +
+        formatAutonomyDate(created.next_run_at) + '.'
+      )
+      setScheduleName('')
+      await onChanged()
+    } catch (issue) {
+      setError(issue instanceof Error ? issue.message : 'Could not create the recurring objective.')
+    } finally {
+      setCreating(false)
+    }
+  }
+
+  const updateSchedule = async (schedule: AgentAutonomySchedule, enabled: boolean) => {
+    setError('')
+    setNotice('')
+    setBusyId(schedule.id)
+    try {
+      await api.updateAutonomySchedule(schedule.id, { enabled })
+      setNotice(enabled ? 'Recurring objective resumed.' : 'Recurring objective paused.')
+      await onChanged()
+    } catch (issue) {
+      setError(issue instanceof Error ? issue.message : 'Could not update the recurring objective.')
+    } finally {
+      setBusyId('')
+    }
+  }
+
+  const deleteSchedule = async (schedule: AgentAutonomySchedule) => {
+    if (!window.confirm(
+      'Delete "' + schedule.name + '"? Future occurrences will stop. Existing run history and any in-progress run will remain.'
+    )) return
+    setError('')
+    setNotice('')
+    setBusyId(schedule.id)
+    try {
+      await api.deleteAutonomySchedule(schedule.id)
+      setNotice('Recurring objective deleted. Existing run history was preserved.')
+      await onChanged()
+    } catch (issue) {
+      setError(issue instanceof Error ? issue.message : 'Could not delete the recurring objective.')
+    } finally {
+      setBusyId('')
+    }
+  }
+
+  const activeCount = schedules.filter(schedule => schedule.enabled).length
+  const totalRuns = schedules.reduce((sum, schedule) => sum + schedule.runs_started, 0)
+
+  return (
+    <>
+      <PageTitle
+        eyebrow='DURABLE AUTONOMY'
+        title='Recurring objectives'
+        description='Persisted workflow schedules that continue across requests and application restarts, with explicit limits and owner controls.'
+        action={
+          <button className='button button-secondary' onClick={() => onNavigate('workflow')}>
+            <Workflow size={14} /> Edit workflow
+          </button>
+        }
+      />
+      <div className='autonomy-stats'>
+        <div><span>Enabled schedules</span><strong>{activeCount} / 100</strong></div>
+        <div><span>Schedules saved</span><strong>{schedules.length}</strong></div>
+        <div><span>Scheduled runs started</span><strong>{totalRuns.toLocaleString()}</strong></div>
+      </div>
+
+      <form className='autonomy-create-panel' onSubmit={createSchedule}>
+        <div className='autonomy-panel-heading'>
+          <div>
+            <div className='eyebrow'>NEW OBJECTIVE</div>
+            <h2>Create a recurring workflow</h2>
+            <p>Use the selected agents and their saved workflow connections. The first run starts after the interval, not immediately.</p>
+          </div>
+          <span className='autonomy-limit-note'>100 enabled schedules maximum</span>
+        </div>
+        <div className='autonomy-fields'>
+          <label className='autonomy-field autonomy-field-name'>
+            <span>Objective name</span>
+            <input
+              value={scheduleName}
+              onChange={event => setScheduleName(event.target.value)}
+              maxLength={120}
+              minLength={2}
+              placeholder='Daily operating review'
+            />
+          </label>
+          <label className='autonomy-field'>
+            <span>Interval (seconds)</span>
+            <input
+              type='number'
+              min={900}
+              max={31536000}
+              step={60}
+              value={intervalSeconds}
+              onChange={event => setIntervalSeconds(event.target.value)}
+            />
+            <small>15 minutes to 365 days · {formatAutonomyInterval(Number(intervalSeconds) || 0)}</small>
+          </label>
+          <label className='autonomy-field'>
+            <span>Maximum runs</span>
+            <input
+              type='number'
+              min={1}
+              max={1000}
+              step={1}
+              value={maxRuns}
+              onChange={event => setMaxRuns(event.target.value)}
+            />
+          </label>
+          <label className='autonomy-field'>
+            <span>Pause after failures</span>
+            <input
+              type='number'
+              min={1}
+              max={10}
+              step={1}
+              value={maxFailures}
+              onChange={event => setMaxFailures(event.target.value)}
+            />
+          </label>
+        </div>
+        <div className='autonomy-agent-picker'>
+          <div className='autonomy-agent-picker-heading'>
+            <strong>Workflow participants</strong>
+            <span>{selectedAgentIds.length} selected</span>
+          </div>
+          {enabledAgents.length ? (
+            <div className='autonomy-agent-options'>
+              {enabledAgents.map(agent => (
+                <label className='autonomy-agent-option' key={agent.id}>
+                  <input
+                    type='checkbox'
+                    checked={selectedAgentIds.includes(agent.id)}
+                    onChange={event => toggleAgent(agent.id, event.target.checked)}
+                  />
+                  <span>{agent.name}</span>
+                </label>
+              ))}
+            </div>
+          ) : (
+            <p className='autonomy-empty-agents'>Create and enable an agent before scheduling a recurring workflow.</p>
+          )}
+          <p className='autonomy-help'>Connections between selected agents are copied from the saved workflow diagram. Each occurrence uses ordinary tool permissions, approvals, usage metering, and budget controls.</p>
+        </div>
+        <div className='autonomy-create-footer'>
+          <span>Runs do not overlap. Waiting-for-owner workflows remain attached to their existing run.</span>
+          <button className='button button-primary' type='submit' disabled={creating || !enabledAgents.length || !selectedAgentIds.length || activeCount >= 100}>
+            {creating ? <LoaderCircle size={14} className='spin' /> : <Zap size={14} />}
+            {creating ? 'Saving objective…' : 'Create schedule'}
+          </button>
+        </div>
+      </form>
+
+      {error && <div className='inline-error autonomy-feedback'>{error}</div>}
+      {notice && <div className='inline-success autonomy-feedback'>{notice}</div>}
+
+      <div className='autonomy-list-heading'>
+        <div>
+          <div className='eyebrow'>SAVED OBJECTIVES</div>
+          <h2>Schedule control</h2>
+        </div>
+        <span>Scheduler checks due work every 15 seconds</span>
+      </div>
+      {schedules.length ? (
+        <div className='autonomy-list'>
+          {schedules.map(schedule => (
+            <article className='autonomy-card' key={schedule.id}>
+              <div className='autonomy-card-heading'>
+                <div>
+                  <h3>{schedule.name}</h3>
+                  <p>{formatAutonomyInterval(schedule.interval_seconds)} · {schedule.workflow_request.agent_ids.length} workflow agent{schedule.workflow_request.agent_ids.length === 1 ? '' : 's'}</p>
+                </div>
+                <span className={'autonomy-state ' + (schedule.enabled ? 'autonomy-state-enabled' : 'autonomy-state-paused')}>
+                  <i /> {schedule.enabled ? 'Enabled' : 'Paused'}
+                </span>
+              </div>
+              <div className='autonomy-card-stats'>
+                <div><span>Runs started</span><strong>{schedule.runs_started} / {schedule.max_runs}</strong></div>
+                <div><span>Failure streak</span><strong>{schedule.consecutive_failures} / {schedule.max_consecutive_failures}</strong></div>
+                <div><span>Next occurrence</span><strong>{schedule.enabled ? formatAutonomyDate(schedule.next_run_at) : 'Paused'}</strong></div>
+                <div><span>Last run</span><strong>{formatAutonomyDate(schedule.last_run_at)}</strong></div>
+              </div>
+              {schedule.last_error && (
+                <div className='autonomy-last-error'><strong>Last failure</strong><span>{schedule.last_error}</span></div>
+              )}
+              <div className='autonomy-card-footer'>
+                <span>Created {formatAutonomyDate(schedule.created_at)}</span>
+                <div>
+                  <button
+                    className='button button-secondary button-small'
+                    disabled={busyId === schedule.id || (!schedule.enabled && schedule.runs_started >= schedule.max_runs)}
+                    onClick={() => void updateSchedule(schedule, !schedule.enabled)}
+                  >
+                    {busyId === schedule.id ? <LoaderCircle size={12} className='spin' /> : schedule.enabled ? <span>Ⅱ</span> : <Zap size={12} />}
+                    {schedule.enabled ? 'Pause' : 'Resume'}
+                  </button>
+                  <button
+                    className='button button-danger button-small'
+                    disabled={busyId === schedule.id}
+                    onClick={() => void deleteSchedule(schedule)}
+                  >
+                    <Trash2 size={12} /> Delete
+                  </button>
+                </div>
+              </div>
+            </article>
+          ))}
+        </div>
+      ) : (
+        <Empty
+          icon={<Zap size={22} />}
+          title='No recurring objectives yet'
+          detail='An agent can create a schedule when the original user request explicitly asks for recurring execution, or you can create one above from the saved workflow.'
+        />
+      )}
+    </>
+  )
+}
+
 function runContainsAgent (run: Run, agent: Agent) {
   return run.steps.some(
     step => step.agent_id === agent.id ||
