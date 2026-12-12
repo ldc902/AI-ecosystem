@@ -119,6 +119,91 @@ def test_private_agent_memory_is_persisted_bounded_and_isolated():
 
 
 
+def test_shared_workflow_memory_excludes_private_tool_history():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+        async with sessions() as session:
+            session.add(_agent("agent-private", "Private Agent"))
+            session.add(_run("private-run"))
+            await session.commit()
+
+            await remember_agent_turn(
+                session,
+                agent_id="agent-private",
+                run_id="private-run",
+                task="Summarize the approved project brief.",
+                context=[("Upstream", "Shared project brief for the workflow.")],
+                tool_history=[
+                    {
+                        "role": "assistant",
+                        "content": "Reading the specifically requested mailbox item.",
+                        "tool_calls": [{
+                            "function": {
+                                "name": "google_workspace_operation",
+                                "arguments": (
+                                    '{"operation":"read_gmail_message",'
+                                    '"message_id":"private-message-123"}'
+                                ),
+                            }
+                        }],
+                    },
+                    {
+                        "role": "tool",
+                        "content": "PRIVATE_MAIL_BODY_SENTINEL",
+                    },
+                ],
+                response="The requested message confirms the project deadline.",
+                status="completed",
+            )
+            await session.commit()
+
+            private_memory = await load_agent_memory(
+                session, agent_id="agent-private"
+            )
+            shared_memory = await load_workflow_memory(
+                session,
+                workflow_id="workspace",
+                agent_ids=["agent-private"],
+            )
+            assert "PRIVATE_MAIL_BODY_SENTINEL" in private_memory
+            assert "read_gmail_message" in private_memory
+            assert "Shared project brief" in shared_memory
+            assert "PRIVATE_MAIL_BODY_SENTINEL" not in shared_memory
+            assert "read_gmail_message" not in shared_memory
+
+            # Older releases copied private transcripts into shared context_summary.
+            # Readers must suppress those legacy records as well as new writes.
+            row = await session.scalar(select(WorkflowMemoryEntry))
+            row.context_summary = (
+                "Upstream: Shared project brief for the workflow.\\n\\n"
+                "Prior tool conversation:\\n"
+                "tool: PRIVATE_MAIL_BODY_SENTINEL"
+            )
+            await session.commit()
+
+            legacy_shared = await load_workflow_memory(
+                session,
+                workflow_id="workspace",
+                agent_ids=["agent-private"],
+            )
+            assert "Shared project brief" in legacy_shared
+            assert "PRIVATE_MAIL_BODY_SENTINEL" not in legacy_shared
+
+            search_result = await search_workflow_memory(
+                session,
+                workflow_id="workspace",
+                agent_ids=["agent-private"],
+                query="PRIVATE_MAIL_BODY_SENTINEL",
+            )
+            assert search_result["match_count"] == 0
+            assert "PRIVATE_MAIL_BODY_SENTINEL" not in str(search_result)
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
 def test_shared_workflow_memory_is_visible_only_to_current_participants():
     async def scenario():
         engine, sessions = _database()
