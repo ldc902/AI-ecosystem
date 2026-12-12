@@ -4,6 +4,7 @@ from datetime import datetime, timedelta, timezone
 from io import BytesIO
 import base64
 import hmac
+import hashlib
 import json
 import logging
 import mimetypes
@@ -28,7 +29,7 @@ from app.models import (
     Agent, AgentBudgetAllocation, AgentExecution, AgentIntegrationAccess, AgentToolAction,
     Base, BudgetTransaction, EcosystemBudget, IntegrationConnection, Provider, RunRecord,
     ServiceNotification, WorkflowDiagram, WorkspaceAgentConfiguration, WorkspaceAsset,
-    WorkspaceProduct, WorkspaceRepository, WorkspaceRepositoryFile,
+    WorkspaceProduct, WorkspaceRepository, WorkspaceRepositoryFile, WorkspaceOAuthAccount,
 )
 from app.orchestrator import AgentOrchestrator
 from app.schemas import (
@@ -74,6 +75,10 @@ from app.schemas import (
 )
 from app.agent_core import ecosystem_budget_snapshot, ecosystem_usage_snapshot, update_ecosystem_budget
 from app.security import constant_time_equal, decrypt_secret, encrypt_secret
+from app.google_workspace import (
+    GOOGLE_OAUTH_SCOPES, GOOGLE_DATA_SCOPES, GOOGLE_PROVIDER,
+    GOOGLE_TOKEN_URL, GOOGLE_REVOKE_URL, GOOGLE_USERINFO_URL,
+)
 from app.tooling import execute_openapi_operation, fetch_openapi_document, validate_openapi_spec
 from app.products import (
     BINARY_PRODUCT_FILE_PREFIX,
@@ -305,6 +310,8 @@ async def require_application_key(request: Request, call_next):
     oauth_public_paths = {
         "/api/v1/auth/github/start",
         "/api/v1/auth/github/callback",
+        "/api/v1/auth/google/start",
+        "/api/v1/auth/google/callback",
         "/api/v1/auth/status",
     }
     protected = (
@@ -449,6 +456,253 @@ async def github_oauth_callback(request: Request, code: str | None = None, state
     except (httpx.HTTPError, ValueError, RuntimeError, TypeError, AttributeError):
         await session.rollback()
         return _github_oauth_return("failed")
+
+
+GOOGLE_OAUTH_STATE_COOKIE = "ai_ecosystem_google_oauth_state"
+GOOGLE_OAUTH_VERIFIER_COOKIE = "ai_ecosystem_google_oauth_verifier"
+GOOGLE_OAUTH_STATE_MAX_AGE = 600
+GOOGLE_OAUTH_AUTHORIZE_URL = "https://accounts.google.com/o/oauth2/v2/auth"
+
+
+def _google_oauth_is_configured() -> bool:
+    return bool(
+        settings.google_oauth_client_id
+        and settings.google_oauth_client_secret
+        and settings.google_oauth_redirect_uri
+    )
+
+
+def _google_oauth_return(status: str) -> RedirectResponse:
+    response = RedirectResponse(
+        settings.public_app_url.rstrip("/") + "/?service_auth=google&status=" + status,
+        status_code=303,
+    )
+    for cookie_name in (GOOGLE_OAUTH_STATE_COOKIE, GOOGLE_OAUTH_VERIFIER_COOKIE):
+        response.delete_cookie(
+            cookie_name,
+            path="/api/v1/auth/google",
+            secure=settings.app_env == "production",
+            httponly=True,
+            samesite="lax",
+        )
+    return response
+
+
+@app.get("/api/v1/auth/google/start")
+async def start_google_oauth():
+    """Start owner-initiated Google Workspace OAuth with state and PKCE."""
+    if not _google_oauth_is_configured():
+        raise HTTPException(
+            status_code=503,
+            detail=(
+                "Google account linking is not configured. Set GOOGLE_OAUTH_CLIENT_ID, "
+                "GOOGLE_OAUTH_CLIENT_SECRET, and GOOGLE_OAUTH_REDIRECT_URI."
+            ),
+        )
+    redirect_uri = str(settings.google_oauth_redirect_uri or "").strip()
+    if settings.app_env == "production" and not redirect_uri.startswith("https://"):
+        raise HTTPException(status_code=503, detail="Google OAuth requires an HTTPS callback URL in production.")
+
+    state = secrets.token_urlsafe(32)
+    verifier = secrets.token_urlsafe(48)
+    challenge = base64.urlsafe_b64encode(
+        hashlib.sha256(verifier.encode("ascii")).digest()
+    ).decode("ascii").rstrip("=")
+    authorization_url = GOOGLE_OAUTH_AUTHORIZE_URL + "?" + urlencode({
+        "client_id": settings.google_oauth_client_id,
+        "redirect_uri": redirect_uri,
+        "response_type": "code",
+        "scope": " ".join(GOOGLE_OAUTH_SCOPES),
+        "state": state,
+        "code_challenge": challenge,
+        "code_challenge_method": "S256",
+        "access_type": "offline",
+        "prompt": "consent",
+        "include_granted_scopes": "true",
+    })
+    response = RedirectResponse(authorization_url, status_code=302)
+    cookie_options = {
+        "max_age": GOOGLE_OAUTH_STATE_MAX_AGE,
+        "httponly": True,
+        "secure": settings.app_env == "production",
+        "samesite": "lax",
+        "path": "/api/v1/auth/google",
+    }
+    response.set_cookie(GOOGLE_OAUTH_STATE_COOKIE, state, **cookie_options)
+    response.set_cookie(GOOGLE_OAUTH_VERIFIER_COOKIE, verifier, **cookie_options)
+    return response
+
+
+@app.get("/api/v1/auth/google/callback")
+async def google_oauth_callback(
+    request: Request,
+    code: str | None = None,
+    state: str | None = None,
+    error: str | None = None,
+    session: AsyncSession = Depends(get_session),
+):
+    cookie_state = request.cookies.get(GOOGLE_OAUTH_STATE_COOKIE, "")
+    verifier = request.cookies.get(GOOGLE_OAUTH_VERIFIER_COOKIE, "")
+    if (
+        not state
+        or not cookie_state
+        or not verifier
+        or not hmac.compare_digest(state, cookie_state)
+    ):
+        return _google_oauth_return("state_error")
+    if error or not code:
+        return _google_oauth_return("denied")
+    if not _google_oauth_is_configured():
+        return _google_oauth_return("not_configured")
+
+    try:
+        async with httpx.AsyncClient(
+            timeout=httpx.Timeout(20.0, connect=8.0),
+            follow_redirects=False,
+        ) as client:
+            token_response = await client.post(
+                GOOGLE_TOKEN_URL,
+                data={
+                    "client_id": settings.google_oauth_client_id,
+                    "client_secret": settings.google_oauth_client_secret,
+                    "code": code,
+                    "code_verifier": verifier,
+                    "redirect_uri": settings.google_oauth_redirect_uri,
+                    "grant_type": "authorization_code",
+                },
+                headers={"Accept": "application/json"},
+            )
+            token_response.raise_for_status()
+            token_document = token_response.json()
+            if not isinstance(token_document, dict) or token_document.get("error"):
+                return _google_oauth_return("failed")
+            access_token = str(token_document.get("access_token") or "").strip()
+            if not access_token:
+                return _google_oauth_return("failed")
+
+            granted_scopes = set(str(token_document.get("scope") or "").split())
+            if not GOOGLE_DATA_SCOPES.issubset(granted_scopes):
+                return _google_oauth_return("scope_error")
+
+            account_response = await client.get(
+                GOOGLE_USERINFO_URL,
+                headers={
+                    "Authorization": "Bearer " + access_token,
+                    "Accept": "application/json",
+                },
+            )
+            account_response.raise_for_status()
+            account_document = account_response.json()
+            if (
+                not isinstance(account_document, dict)
+                or not account_document.get("sub")
+                or not account_document.get("email")
+                or account_document.get("email_verified") is not True
+            ):
+                return _google_oauth_return("failed")
+
+        existing = await session.get(WorkspaceOAuthAccount, GOOGLE_PROVIDER)
+        refresh_token = str(token_document.get("refresh_token") or "").strip()
+        if not refresh_token and existing is not None:
+            try:
+                old_credentials = json.loads(
+                    decrypt_secret(existing.credential_encrypted) or "{}"
+                )
+                refresh_token = str(old_credentials.get("refresh_token") or "").strip()
+            except (ValueError, TypeError, RuntimeError):
+                refresh_token = ""
+        if not refresh_token:
+            return _google_oauth_return("missing_refresh_token")
+
+        expires_in = max(60, min(int(token_document.get("expires_in") or 3600), 86400))
+        credential_document = {
+            "access_token": access_token,
+            "refresh_token": refresh_token,
+            "token_type": str(token_document.get("token_type") or "Bearer"),
+        }
+        encrypted = encrypt_secret(
+            json.dumps(credential_document, separators=(",", ":"))
+        )
+        now = datetime.now(timezone.utc)
+        if existing is None:
+            existing = WorkspaceOAuthAccount(
+                id=GOOGLE_PROVIDER,
+                provider=GOOGLE_PROVIDER,
+                account_subject=str(account_document["sub"])[:255],
+                account_email=str(account_document["email"])[:320],
+                granted_scopes=sorted(granted_scopes),
+                credential_encrypted=encrypted,
+                token_expires_at=now + timedelta(seconds=expires_in),
+                connected_at=now,
+                updated_at=now,
+            )
+            session.add(existing)
+        else:
+            existing.account_subject = str(account_document["sub"])[:255]
+            existing.account_email = str(account_document["email"])[:320]
+            existing.granted_scopes = sorted(granted_scopes)
+            existing.credential_encrypted = encrypted
+            existing.token_expires_at = now + timedelta(seconds=expires_in)
+            existing.connected_at = now
+            existing.updated_at = now
+
+        notifications = list((await session.scalars(select(ServiceNotification).where(
+            ServiceNotification.service == "google",
+            ServiceNotification.status.in_(["active", "dismissed"]),
+        ))).all())
+        resume_run_ids = {
+            notification.run_id for notification in notifications if notification.run_id
+        }
+        resolved_at = datetime.now(timezone.utc)
+        for notification in notifications:
+            notification.status = "resolved"
+            notification.resolved_at = resolved_at
+        await session.commit()
+        for run_id in resume_run_ids:
+            schedule_paused_run_resume(run_id)
+        return _google_oauth_return("connected")
+    except (httpx.HTTPError, ValueError, RuntimeError, TypeError, AttributeError):
+        await session.rollback()
+        return _google_oauth_return("failed")
+
+
+@app.get("/api/v1/oauth/google/status")
+async def google_oauth_status(session: AsyncSession = Depends(get_session)):
+    account = await session.get(WorkspaceOAuthAccount, GOOGLE_PROVIDER)
+    return {
+        "configured": _google_oauth_is_configured(),
+        "connected": account is not None,
+        "account_email": account.account_email if account else None,
+        "scopes": list(account.granted_scopes or []) if account else [],
+        "connected_at": account.connected_at if account else None,
+    }
+
+
+@app.delete("/api/v1/oauth/google")
+async def disconnect_google_oauth(session: AsyncSession = Depends(get_session)):
+    account = await session.get(WorkspaceOAuthAccount, GOOGLE_PROVIDER)
+    if account is None:
+        return {"disconnected": True, "provider_revoked": False}
+    provider_revoked = False
+    try:
+        credentials = json.loads(decrypt_secret(account.credential_encrypted) or "{}")
+        refresh_token = str(credentials.get("refresh_token") or "")
+        if refresh_token:
+            async with httpx.AsyncClient(
+                timeout=httpx.Timeout(10.0, connect=5.0),
+                follow_redirects=False,
+            ) as client:
+                response = await client.post(
+                    GOOGLE_REVOKE_URL,
+                    data={"token": refresh_token},
+                )
+                provider_revoked = response.status_code in {200, 400}
+    except (httpx.HTTPError, ValueError, TypeError, RuntimeError):
+        provider_revoked = False
+    await session.delete(account)
+    await session.commit()
+    return {"disconnected": True, "provider_revoked": provider_revoked}
+
 
 def provider_output(provider: Provider) -> ProviderOut:
     return ProviderOut(
