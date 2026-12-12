@@ -54,6 +54,17 @@ export type GoogleOAuthStatus = {
   connected_at: string | null;
 };
 
+export type GoogleDriveFile = {
+  id: string;
+  name: string;
+  mime_type: string;
+  modified_time: string | null;
+  web_view_link: string | null;
+  size_bytes: number;
+  importable: boolean;
+  import_extension: string;
+};
+
 export type ServiceNotification = {
   id: string;
   service: string;
@@ -430,6 +441,15 @@ export const api = {
   },
   workspaceRepository: () =>
     request<WorkspaceRepositorySummary>("/workspace-repository"),
+  googleDriveFiles: (query = "", limit = 10) =>
+    request<{ files: GoogleDriveFile[]; next_page_available: boolean; scope: string }>(
+      "/workspace-repository/google-drive/files?query=" + encodeURIComponent(query) + "&limit=" + encodeURIComponent(String(limit))
+    ),
+  importGoogleDriveFile: (body: { file_id: string; path: string }) =>
+    request<WorkspaceRepositorySummary>("/workspace-repository/import-google-drive", {
+      method: "POST",
+      body: JSON.stringify(body)
+    }),
   uploadWorkspaceRepositoryFiles: (files: Record<string, string>) =>
     request<WorkspaceRepositorySummary>("/workspace-repository/files", {
       method: "POST",
