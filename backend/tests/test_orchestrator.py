@@ -3935,6 +3935,7 @@ def test_explicit_local_only_powershell_task_receives_only_workspace_tools(monke
 
             assert run.status == "completed"
             assert set(llm.tool_names) == {
+                "agent_private_repository_operation",
                 "create_or_update_workspace_product",
                 "list_workspace_products",
                 "read_workspace_product_file",
