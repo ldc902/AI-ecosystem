@@ -86,7 +86,7 @@ from app.google_workspace import (
     GoogleWorkspaceError, GoogleReauthorizationRequired,
     execute_google_workspace_operation, download_google_drive_file, google_drive_import_format,
 )
-from app.tooling import execute_openapi_operation, fetch_openapi_document, validate_openapi_spec
+from app.tooling import execute_openapi_operation, fetch_openapi_document, mcp_tool_is_read_only, validate_openapi_spec
 from app.products import (
     BINARY_PRODUCT_FILE_PREFIX,
     MAX_PRODUCT_FILES,
@@ -3248,16 +3248,33 @@ def integration_output(
         read_operations=(
             [
                 {
-                    "operation_id": item["operation_id"],
-                    "method": item["method"],
-                    "path": item["path"],
-                    "summary": item["summary"],
+                    "operation_id": str(item.get("name") or ""),
+                    "method": "MCP",
+                    "path": "",
+                    "summary": str(item.get("description") or item.get("name") or "")[:600],
                 }
-                for item in validate_openapi_spec(integration.openapi_spec)
-                if item["method"] == "GET"
+                for item in (integration.mcp_tools or [])
+                if (
+                    isinstance(item, dict)
+                    and item.get("name")
+                    and mcp_tool_is_read_only(item)
+                )
             ]
-            if integration.connector_type == "openapi" and integration.openapi_spec
-            else []
+            if integration.connector_type == "mcp"
+            else (
+                [
+                    {
+                        "operation_id": item["operation_id"],
+                        "method": item["method"],
+                        "path": item["path"],
+                        "summary": item["summary"],
+                    }
+                    for item in validate_openapi_spec(integration.openapi_spec)
+                    if item["method"] == "GET"
+                ]
+                if integration.openapi_spec
+                else []
+            )
         ),
         accesses=access_views,
         created_at=integration.created_at,
