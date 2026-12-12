@@ -123,6 +123,10 @@ orchestrator = AgentOrchestrator()
 # loop holds only weak references, so bare create_task() calls are not sufficient.
 _paused_run_resume_tasks: dict[str, asyncio.Task] = {}
 _queued_run_tasks: dict[str, asyncio.Task] = {}
+_autonomy_scheduler_task: asyncio.Task | None = None
+_AUTONOMY_SCHEDULER_INTERVAL_SECONDS = 15
+_AUTONOMY_SCHEDULER_BATCH_SIZE = 20
+_AUTONOMY_TERMINAL_RUN_STATES = {"completed", "failed", "cancelled"}
 
 
 def _finish_queued_run(run_id: str, task: asyncio.Task) -> None:
@@ -234,6 +238,146 @@ async def resume_ready_waiting_runs() -> None:
         schedule_paused_run_resume(run_id)
 
 
+def _as_utc(value: datetime) -> datetime:
+    if value.tzinfo is None:
+        return value.replace(tzinfo=timezone.utc)
+    return value.astimezone(timezone.utc)
+
+
+def _autonomy_schedule_payload(schedule: AgentAutonomySchedule) -> dict:
+    return {
+        "id": schedule.id,
+        "name": schedule.name,
+        "workflow_request": schedule.workflow_request,
+        "interval_seconds": schedule.interval_seconds,
+        "max_runs": schedule.max_runs,
+        "runs_started": schedule.runs_started,
+        "max_consecutive_failures": schedule.max_consecutive_failures,
+        "consecutive_failures": schedule.consecutive_failures,
+        "enabled": schedule.enabled,
+        "next_run_at": schedule.next_run_at,
+        "last_run_at": schedule.last_run_at,
+        "last_run_id": schedule.last_run_id,
+        "last_error": schedule.last_error,
+        "created_at": schedule.created_at,
+        "updated_at": schedule.updated_at,
+    }
+
+
+async def process_due_autonomy_schedules(
+    session_factory=None,
+    *,
+    now: datetime | None = None,
+    dispatch: bool = True,
+) -> list[str]:
+    """Atomically claim due objectives, persist runs, and recover terminal outcomes.
+
+    Row-level skip-locked claims prevent two PostgreSQL API replicas from starting
+    the same scheduled occurrence. The run record and schedule cursor are committed
+    together, then execution is dispatched from the durable queued-run table.
+    """
+    factory = session_factory or SessionLocal
+    current = _as_utc(now or datetime.now(timezone.utc))
+    created_runs: list[tuple[str, RunCreate]] = []
+
+    async with factory() as session:
+        pending_outcome = and_(
+            AgentAutonomySchedule.last_run_id.is_not(None),
+            or_(
+                AgentAutonomySchedule.last_evaluated_run_id.is_(None),
+                AgentAutonomySchedule.last_evaluated_run_id
+                != AgentAutonomySchedule.last_run_id,
+            ),
+        )
+        schedules = list((await session.scalars(
+            select(AgentAutonomySchedule)
+            .where(
+                AgentAutonomySchedule.enabled.is_(True),
+                or_(AgentAutonomySchedule.next_run_at <= current, pending_outcome),
+            )
+            .order_by(AgentAutonomySchedule.next_run_at.asc())
+            .limit(_AUTONOMY_SCHEDULER_BATCH_SIZE)
+            .with_for_update(skip_locked=True)
+        )).all())
+
+        for schedule in schedules:
+            previous_run = (
+                await session.get(RunRecord, schedule.last_run_id)
+                if schedule.last_run_id else None
+            )
+            if previous_run and previous_run.status in _AUTONOMY_TERMINAL_RUN_STATES:
+                if previous_run.status == "completed":
+                    schedule.consecutive_failures = 0
+                    schedule.last_error = None
+                else:
+                    schedule.consecutive_failures += 1
+                    schedule.last_error = (previous_run.result or previous_run.status)[:4000]
+                schedule.last_evaluated_run_id = previous_run.id
+
+            if (
+                schedule.last_run_id
+                and previous_run
+                and previous_run.status not in _AUTONOMY_TERMINAL_RUN_STATES
+            ):
+                # Do not overlap runs for one objective. A paused workflow remains
+                # attached to its existing run until the user resolves its pause.
+                if _as_utc(schedule.next_run_at) <= current:
+                    schedule.next_run_at = current + timedelta(seconds=schedule.interval_seconds)
+                continue
+
+            if (
+                schedule.consecutive_failures >= schedule.max_consecutive_failures
+                or schedule.runs_started >= schedule.max_runs
+            ):
+                schedule.enabled = False
+                continue
+
+            if _as_utc(schedule.next_run_at) > current:
+                continue
+
+            try:
+                payload = RunCreate.model_validate(schedule.workflow_request)
+                run = await _queue_workflow_run(session, payload, commit=False)
+            except Exception as exc:
+                # Invalid or no-longer-authorized objectives back off and eventually
+                # pause themselves rather than retrying in a tight loop.
+                schedule.consecutive_failures += 1
+                schedule.last_error = str(getattr(exc, "detail", exc))[:4000]
+                backoff = min(
+                    schedule.interval_seconds * (2 ** min(schedule.consecutive_failures, 4)),
+                    86_400,
+                )
+                schedule.next_run_at = current + timedelta(seconds=backoff)
+                if schedule.consecutive_failures >= schedule.max_consecutive_failures:
+                    schedule.enabled = False
+                continue
+
+            schedule.runs_started += 1
+            schedule.last_run_at = current
+            schedule.last_run_id = run.id
+            schedule.next_run_at = current + timedelta(seconds=schedule.interval_seconds)
+            created_runs.append((run.id, payload))
+
+        await session.commit()
+
+    if dispatch:
+        for run_id, payload in created_runs:
+            schedule_queued_run(run_id, payload)
+    return [run_id for run_id, _ in created_runs]
+
+
+async def _autonomy_scheduler_loop() -> None:
+    """Poll durable schedules; database state, not this task, is the source of truth."""
+    while True:
+        try:
+            await process_due_autonomy_schedules()
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("Recurring autonomy scheduler iteration failed")
+        await asyncio.sleep(_AUTONOMY_SCHEDULER_INTERVAL_SECONDS)
+
+
 async def seed_providers() -> None:
     async with SessionLocal() as session:
         existing = {
@@ -278,6 +422,7 @@ async def seed_providers() -> None:
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
+    global _autonomy_scheduler_task
     settings.validate_production()
     if settings.app_env != "production":
         async with engine.begin() as connection:
@@ -285,8 +430,18 @@ async def lifespan(_: FastAPI):
     await seed_providers()
     asyncio.create_task(resume_ready_waiting_runs())
     await resume_queued_runs()
-    yield
-    await engine.dispose()
+    _autonomy_scheduler_task = asyncio.create_task(
+        _autonomy_scheduler_loop(),
+        name="durable-autonomy-scheduler",
+    )
+    try:
+        yield
+    finally:
+        if _autonomy_scheduler_task is not None:
+            _autonomy_scheduler_task.cancel()
+            await asyncio.gather(_autonomy_scheduler_task, return_exceptions=True)
+            _autonomy_scheduler_task = None
+        await engine.dispose()
 
 
 app = FastAPI(
@@ -1489,6 +1644,121 @@ async def start_run(payload: RunCreate, session: AsyncSession = Depends(get_sess
     except HTTPException:
         await session.rollback()
         raise
+
+
+@app.get(
+    "/api/v1/autonomy/schedules",
+    response_model=list[AgentAutonomyScheduleOut],
+)
+async def list_autonomy_schedules(session: AsyncSession = Depends(get_session)):
+    schedules = list((await session.scalars(
+        select(AgentAutonomySchedule).order_by(AgentAutonomySchedule.created_at.desc())
+    )).all())
+    return [_autonomy_schedule_payload(item) for item in schedules]
+
+
+@app.post(
+    "/api/v1/autonomy/schedules",
+    response_model=AgentAutonomyScheduleOut,
+    status_code=201,
+)
+async def create_autonomy_schedule(
+    payload: AgentAutonomyScheduleCreate,
+    session: AsyncSession = Depends(get_session),
+):
+    try:
+        await _validate_workflow_request(session, payload.workflow_request)
+    except HTTPException:
+        await session.rollback()
+        raise
+    now = datetime.now(timezone.utc)
+    schedule = AgentAutonomySchedule(
+        id=str(uuid4()),
+        name=payload.name,
+        workflow_request=payload.workflow_request.model_dump(mode="json"),
+        interval_seconds=payload.interval_seconds,
+        max_runs=payload.max_runs,
+        max_consecutive_failures=payload.max_consecutive_failures,
+        consecutive_failures=0,
+        runs_started=0,
+        enabled=payload.enabled,
+        next_run_at=now + timedelta(seconds=payload.interval_seconds),
+    )
+    session.add(schedule)
+    await session.commit()
+    await session.refresh(schedule)
+    return _autonomy_schedule_payload(schedule)
+
+
+@app.patch(
+    "/api/v1/autonomy/schedules/{schedule_id}",
+    response_model=AgentAutonomyScheduleOut,
+)
+async def update_autonomy_schedule(
+    schedule_id: str,
+    payload: AgentAutonomyScheduleUpdate,
+    session: AsyncSession = Depends(get_session),
+):
+    schedule = await session.get(
+        AgentAutonomySchedule,
+        schedule_id,
+        with_for_update=True,
+    )
+    if schedule is None:
+        raise HTTPException(status_code=404, detail="Autonomy schedule not found.")
+
+    changes = payload.model_dump(exclude_unset=True)
+    new_request = changes.get("workflow_request")
+    if new_request is not None:
+        try:
+            await _validate_workflow_request(session, new_request)
+        except HTTPException:
+            await session.rollback()
+            raise
+        schedule.workflow_request = new_request.model_dump(mode="json")
+    if "name" in changes and changes["name"] is not None:
+        schedule.name = changes["name"]
+    interval_changed = (
+        "interval_seconds" in changes
+        and changes["interval_seconds"] is not None
+        and changes["interval_seconds"] != schedule.interval_seconds
+    )
+    if interval_changed:
+        schedule.interval_seconds = changes["interval_seconds"]
+    if "max_runs" in changes and changes["max_runs"] is not None:
+        schedule.max_runs = changes["max_runs"]
+    if (
+        "max_consecutive_failures" in changes
+        and changes["max_consecutive_failures"] is not None
+    ):
+        schedule.max_consecutive_failures = changes["max_consecutive_failures"]
+    was_enabled = schedule.enabled
+    if "enabled" in changes and changes["enabled"] is not None:
+        schedule.enabled = changes["enabled"]
+    if interval_changed or (schedule.enabled and not was_enabled):
+        schedule.next_run_at = datetime.now(timezone.utc) + timedelta(
+            seconds=schedule.interval_seconds
+        )
+    await session.commit()
+    await session.refresh(schedule)
+    return _autonomy_schedule_payload(schedule)
+
+
+@app.delete("/api/v1/autonomy/schedules/{schedule_id}", status_code=204)
+async def delete_autonomy_schedule(
+    schedule_id: str,
+    session: AsyncSession = Depends(get_session),
+):
+    schedule = await session.get(
+        AgentAutonomySchedule,
+        schedule_id,
+        with_for_update=True,
+    )
+    if schedule is None:
+        raise HTTPException(status_code=404, detail="Autonomy schedule not found.")
+    await session.delete(schedule)
+    await session.commit()
+    return Response(status_code=204)
 
 
 @app.get("/api/v1/runs", response_model=list[RunOut])
