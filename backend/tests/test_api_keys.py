@@ -429,7 +429,10 @@ def test_approving_agent_plugin_access_resolves_request_and_resumes_paused_run(m
             name="Mail service",
             base_url="https://mail.example.com",
             connector_type="mcp",
-            mcp_tools=[{"name": "search_mail"}],
+            mcp_tools=[{
+                "name": "search_mail",
+                "annotations": {"readOnlyHint": True},
+            }],
         )
         agent = Agent(
             id="agent-1",
@@ -501,7 +504,10 @@ def test_denied_agent_plugin_access_fails_paused_run_without_execution():
             name="Mail service",
             base_url="https://mail.example.com",
             connector_type="mcp",
-            mcp_tools=[{"name": "search_mail"}],
+            mcp_tools=[{
+                "name": "search_mail",
+                "annotations": {"readOnlyHint": True},
+            }],
         )
         agent = Agent(
             id="agent-2",
