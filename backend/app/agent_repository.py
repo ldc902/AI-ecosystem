@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import mimetypes
+from datetime import datetime, timezone
 from uuid import uuid4
 
 from sqlalchemy import select
@@ -155,7 +156,7 @@ async def agent_private_repository_operation(
         if existing is None:
             return {"status": "not_found", "path": safe_path}
         await session.delete(existing)
-        repository.updated_at = existing.updated_at
+        repository.updated_at = datetime.now(timezone.utc)
         await session.flush()
         return {"status": "deleted", "path": safe_path}
 
@@ -187,7 +188,6 @@ async def agent_private_repository_operation(
     if resulting_total > MAX_PRODUCT_TOTAL_BYTES:
         raise ValueError(f"An agent private repository cannot exceed {MAX_PRODUCT_TOTAL_BYTES} bytes.")
 
-    from datetime import datetime, timezone
     now = datetime.now(timezone.utc)
     row = existing or WorkspaceRepositoryFile(
         id=str(uuid4()),
