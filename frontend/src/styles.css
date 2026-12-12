@@ -2879,6 +2879,26 @@ input::placeholder, textarea::placeholder { color: #586881; }
   outline: 1px solid rgba(125,151,246,.55);
   border-color: rgba(125,151,246,.55);
 }
+.workspace-google-drive-search {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  gap: 10px;
+}
+.workspace-google-drive-search .repository-upload-field { margin: 0; }
+.workspace-google-drive-results {
+  max-height: 260px;
+  overflow: auto;
+}
+.workspace-google-drive-selected {
+  display: grid;
+  gap: 10px;
+  padding: 12px;
+  border: 1px solid rgba(138,160,199,.16);
+  border-radius: 8px;
+  background: rgba(5,12,22,.22);
+}
+
 .workspace-repository-no-integrations {
   display: flex;
   align-items: flex-start;
@@ -2995,6 +3015,7 @@ input::placeholder, textarea::placeholder { color: #586881; }
   .workspace-repository-actions { grid-template-columns: 1fr; }
 }
 @media (max-width: 640px) {
+  .workspace-google-drive-search { grid-template-columns: 1fr; }
   .workspace-shared-repository-panel { padding: 13px; }
   .workspace-repository-file { align-items: flex-start; flex-wrap: wrap; }
   .workspace-repository-file-copy { flex-basis: calc(100% - 46px); }
