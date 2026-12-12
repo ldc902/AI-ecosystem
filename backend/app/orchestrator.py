@@ -588,6 +588,35 @@ def _github_reconnect_notice(error: Exception | str) -> tuple[str, str]:
     )
 
 
+def _tool_results_for_handoff(tool_history: list[dict] | None) -> list[str]:
+    """Return shareable tool results, excluding all private-repository results."""
+    private_call_ids: set[str] = set()
+    for message in tool_history or []:
+        if not isinstance(message, dict):
+            continue
+        if str(message.get("role") or "") == "assistant":
+            for call in message.get("tool_calls") or []:
+                if not isinstance(call, dict):
+                    continue
+                function = call.get("function") or {}
+                name = str(function.get("name") or call.get("name") or "")
+                if name == "agent_private_repository_operation":
+                    call_id = str(call.get("id") or "").strip()
+                    if call_id:
+                        private_call_ids.add(call_id)
+
+    results: list[str] = []
+    for message in tool_history or []:
+        if not isinstance(message, dict) or str(message.get("role") or "") != "tool":
+            continue
+        call_id = str(message.get("tool_call_id") or "").strip()
+        tool_name = str(message.get("name") or "")
+        if call_id in private_call_ids or tool_name == "agent_private_repository_operation":
+            continue
+        results.append(str(message.get("content") or ""))
+    return results
+
+
 def _github_pull_request_merge_block_reason(
     pull_request: dict[str, Any],
     checks: dict[str, Any],
@@ -1071,13 +1100,13 @@ class AgentOrchestrator:
                     "### Retrieved research evidence\n"
                     + "\n\n".join(evidence_sections)
                 )
+            # Private repository reads are available only to the owning agent.
+            # Do not copy their tool responses into an adjacent agent's handoff.
             tool_results = [
-                (
-                    f"Tool result {index}:\n"
-                    + str(message.get("content") or "")
+                f"Tool result {index}:\n{content}"
+                for index, content in enumerate(
+                    _tool_results_for_handoff(tool_history), start=1
                 )
-                for index, message in enumerate(tool_history or [], start=1)
-                if isinstance(message, dict) and message.get("role") == "tool"
             ]
             if tool_results:
                 sections.append(
