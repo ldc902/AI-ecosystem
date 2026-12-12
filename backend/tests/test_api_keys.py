@@ -510,10 +510,16 @@ def test_denied_important_plugin_permission_preserves_basic_access_and_fails_pau
             name="Mail service",
             base_url="https://mail.example.com",
             connector_type="mcp",
-            mcp_tools=[{
-                "name": "search_mail",
-                "annotations": {"readOnlyHint": True},
-            }],
+            mcp_tools=[
+                {
+                    "name": "search_mail",
+                    "annotations": {"readOnlyHint": True},
+                },
+                {
+                    "name": "send_mail",
+                    "annotations": {"readOnlyHint": False},
+                },
+            ],
         )
         agent = Agent(
             id="agent-2",
@@ -525,12 +531,12 @@ def test_denied_important_plugin_permission_preserves_basic_access_and_fails_pau
             id="access-2",
             integration_id=integration.id,
             agent_id=agent.id,
-            allowed_operations=[],
-            requested_operations=["search_mail"],
-            authorization_status="pending",
+            allowed_operations=["search_mail"],
+            requested_operations=["send_mail"],
+            authorization_status="approved",
             allow_write=False,
             require_approval=True,
-            enabled=False,
+            enabled=True,
         )
         notification = ServiceNotification(
             id="notification-2",
