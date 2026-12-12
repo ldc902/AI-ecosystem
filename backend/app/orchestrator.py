@@ -2487,6 +2487,7 @@ class AgentOrchestrator:
                         "list_commits", "inspect_commit", "clone_repository", "pull", "create_branch",
                         "push", "commit_file", "list_pull_requests", "inspect_pull_request",
                         "create_pull_request", "submit_review", "merge_pull_request", "check_ci",
+                        "publish_workspace_product_to_github",
                     ],
                     "google": [
                         "search_gmail", "read_gmail_message", "search_drive", "read_drive_file",
