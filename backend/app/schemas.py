@@ -818,6 +818,19 @@ class WorkspaceRepositoryFilesUpload(BaseModel):
     files: dict[str, str] = Field(min_length=1)
 
 
+class WorkspaceGoogleDriveImport(BaseModel):
+    file_id: str = Field(min_length=5, max_length=200)
+    path: str = Field(min_length=1, max_length=240)
+
+    @field_validator("file_id", "path")
+    @classmethod
+    def trim_google_drive_import_fields(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("A Drive file and destination path are required.")
+        return cleaned
+
+
 class WorkspaceRepositoryImport(BaseModel):
     integration_id: str = Field(min_length=1, max_length=36)
     operation_id: str = Field(min_length=1, max_length=150)
