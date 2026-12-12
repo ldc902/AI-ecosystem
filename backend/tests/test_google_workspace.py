@@ -323,3 +323,127 @@ def test_google_gmail_message_preview_skips_mime_attachments():
     })
     assert result == "Visible message text"
     assert "Private attachment payload" not in result
+
+
+def test_google_drive_import_formats_are_allowlisted_and_export_native_documents():
+    assert google.google_drive_import_format("application/vnd.google-apps.document") == (
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        ".docx",
+    )
+    assert google.google_drive_import_format("application/vnd.google-apps.spreadsheet") == (
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        ".xlsx",
+    )
+    assert google.google_drive_import_format("application/vnd.google-apps.presentation") == (
+        "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        ".pptx",
+    )
+    assert google.google_drive_import_format("application/vnd.google-apps.drawing") == (
+        "application/pdf",
+        ".pdf",
+    )
+    assert google.google_drive_import_format("application/zip") is None
+
+
+def test_google_drive_repository_download_exports_a_google_doc_as_docx(monkeypatch):
+    account = _account()
+    monkeypatch.setattr(
+        google, "decrypt_secret",
+        lambda _: json.dumps({"access_token": "cached-token", "refresh_token": "refresh"}),
+    )
+    docx_bytes = b"PK\\x03\\x04test-docx-payload"
+    client = FakeSessionClient([
+        FakeResponse({
+            "id": "FILE_12345",
+            "name": "Project plan",
+            "mimeType": "application/vnd.google-apps.document",
+            "webViewLink": "https://drive.google.com/document/d/FILE_12345/edit",
+        }),
+        FakeResponse({}, content_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document", content=docx_bytes),
+    ])
+
+    class ClientFactory:
+        def __init__(self, **kwargs):
+            assert kwargs["follow_redirects"] is False
+
+        async def __aenter__(self):
+            return client
+
+        async def __aexit__(self, *args):
+            return False
+
+    monkeypatch.setattr(google.httpx, "AsyncClient", ClientFactory)
+    result = asyncio.run(google.download_google_drive_file(
+        None, account, "FILE_12345", max_bytes=300_000
+    ))
+
+    assert result["filename"] == "Project-plan.docx"
+    assert result["mime_type"] == "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+    assert result["content"] == docx_bytes
+    assert client.requests[0][0] == google.GOOGLE_DRIVE_API + "/files/FILE_12345"
+    assert client.requests[1][0] == google.GOOGLE_DRIVE_API + "/files/FILE_12345/export"
+    assert client.requests[1][1]["params"]["mimeType"] == result["mime_type"]
+    assert all(item[1]["headers"]["Authorization"] == "Bearer cached-token" for item in client.requests)
+
+
+def test_google_drive_repository_download_enforces_repository_size_limit(monkeypatch):
+    account = _account()
+    monkeypatch.setattr(
+        google, "decrypt_secret",
+        lambda _: json.dumps({"access_token": "cached-token", "refresh_token": "refresh"}),
+    )
+    client = FakeSessionClient([
+        FakeResponse({
+            "id": "FILE_12345",
+            "name": "Report.pdf",
+            "mimeType": "application/pdf",
+            "size": "301",
+        }),
+    ])
+
+    class ClientFactory:
+        def __init__(self, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return client
+
+        async def __aexit__(self, *args):
+            return False
+
+    monkeypatch.setattr(google.httpx, "AsyncClient", ClientFactory)
+    with pytest.raises(google.GoogleWorkspaceError, match="per-file limit"):
+        asyncio.run(google.download_google_drive_file(
+            None, account, "FILE_12345", max_bytes=300
+        ))
+    assert len(client.requests) == 1
+
+
+def test_google_drive_repository_download_rejects_unsupported_files_before_downloading(monkeypatch):
+    account = _account()
+    monkeypatch.setattr(
+        google, "decrypt_secret",
+        lambda _: json.dumps({"access_token": "cached-token", "refresh_token": "refresh"}),
+    )
+    client = FakeSessionClient([FakeResponse({
+        "id": "FILE_12345",
+        "name": "Archive.zip",
+        "mimeType": "application/zip",
+    })])
+
+    class ClientFactory:
+        def __init__(self, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return client
+
+        async def __aexit__(self, *args):
+            return False
+
+    monkeypatch.setattr(google.httpx, "AsyncClient", ClientFactory)
+    with pytest.raises(ValueError, match="cannot be imported"):
+        asyncio.run(google.download_google_drive_file(
+            None, account, "FILE_12345", max_bytes=300_000
+        ))
+    assert len(client.requests) == 1
