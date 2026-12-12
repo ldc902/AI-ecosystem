@@ -583,7 +583,9 @@ def test_each_agent_runs_its_own_bounded_research_loop():
             web_evidence=None,
             context=None,
             max_tokens=512,
+            usage_callback=None,
         ):
+            self.usage_callback = usage_callback
             history = list(previous_queries or [])
             self.plans.append(
                 {
