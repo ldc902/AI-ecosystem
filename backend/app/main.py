@@ -3706,8 +3706,23 @@ async def approve_integration_access_request(
     request.resolved_at = datetime.now(timezone.utc)
     request.resolution_note = "Granted by the workspace owner."
     request.updated_at = datetime.now(timezone.utc)
+    service_key = "integration-access:" + request.id
+    notifications = list((await session.scalars(
+        select(ServiceNotification).where(
+            ServiceNotification.service == service_key,
+            ServiceNotification.status.in_(["active", "dismissed"]),
+        )
+    )).all())
+    resume_run_ids = {request.run_id} if request.run_id else set()
+    resume_run_ids.update(item.run_id for item in notifications if item.run_id)
+    resolved_at = datetime.now(timezone.utc)
+    for notification in notifications:
+        notification.status = "resolved"
+        notification.resolved_at = resolved_at
     await session.commit()
     await session.refresh(access)
+    for run_id in resume_run_ids:
+        schedule_paused_run_resume(run_id)
     return access
 
 
@@ -3730,7 +3745,22 @@ async def deny_integration_access_request(
     request.resolved_at = datetime.now(timezone.utc)
     request.resolution_note = "Denied by the workspace owner."
     request.updated_at = datetime.now(timezone.utc)
+    service_key = "integration-access:" + request.id
+    notifications = list((await session.scalars(
+        select(ServiceNotification).where(
+            ServiceNotification.service == service_key,
+            ServiceNotification.status.in_(["active", "dismissed"]),
+        )
+    )).all())
+    resume_run_ids = {request.run_id} if request.run_id else set()
+    resume_run_ids.update(item.run_id for item in notifications if item.run_id)
+    resolved_at = datetime.now(timezone.utc)
+    for notification in notifications:
+        notification.status = "resolved"
+        notification.resolved_at = resolved_at
     await session.commit()
+    for run_id in resume_run_ids:
+        schedule_paused_run_resume(run_id)
     agent = await session.get(Agent, request.agent_id)
     return AgentIntegrationAccessRequestOut(
         id=request.id,
