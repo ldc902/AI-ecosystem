@@ -3459,30 +3459,33 @@ def test_first_time_mcp_plugin_auth_pauses_and_resumes_the_same_connect_call(mon
                     "arguments": json.dumps(arguments),
                 }
 
+            @staticmethod
+            def result(call):
+                return {
+                    "tool_calls": [call],
+                    "assistant_message": {
+                        "role": "assistant",
+                        "content": None,
+                        "tool_calls": [{
+                            "id": call["id"],
+                            "type": "function",
+                            "function": {
+                                "name": call["name"],
+                                "arguments": call["arguments"],
+                            },
+                        }],
+                    },
+                }
+
             async def complete_with_tools(self, **kwargs):
                 history = list(kwargs["tool_history"])
                 self.histories.append(history)
                 if not history:
-                    call = self.tool_call(
+                    return self.result(self.tool_call(
                         "discover-calendar",
                         "discover_mcp_servers",
                         {"query": "calendar", "limit": 6},
-                    )
-                    return {
-                        "tool_calls": [call],
-                        "assistant_message": {
-                            "role": "assistant",
-                            "content": None,
-                            "tool_calls": [{
-                                "id": call["id"],
-                                "type": "function",
-                                "function": {
-                                    "name": call["name"],
-                                    "arguments": call["arguments"],
-                                },
-                            }],
-                        },
-                    }
+                    ))
                 if not any(
                     item.get("role") == "assistant"
                     and any(
@@ -3491,38 +3494,49 @@ def test_first_time_mcp_plugin_auth_pauses_and_resumes_the_same_connect_call(mon
                     )
                     for item in history
                 ):
-                    call = self.tool_call(
+                    return self.result(self.tool_call(
                         "connect-calendar",
                         "connect_mcp_server",
                         {"server_name": server_name},
+                    ))
+                if not any(
+                    item.get("role") == "assistant"
+                    and any(
+                        str((call.get("function") or {}).get("name") or "").startswith("mcp_")
+                        for call in item.get("tool_calls") or []
                     )
-                    return {
-                        "tool_calls": [call],
-                        "assistant_message": {
-                            "role": "assistant",
-                            "content": None,
-                            "tool_calls": [{
-                                "id": call["id"],
-                                "type": "function",
-                                "function": {
-                                    "name": call["name"],
-                                    "arguments": call["arguments"],
-                                },
-                            }],
-                        },
-                    }
+                    for item in history
+                ):
+                    list_tool = next(
+                        item["function"]["name"]
+                        for item in kwargs["tools"]
+                        if item["function"]["name"].endswith("_list_calendar_events")
+                    )
+                    return self.result(self.tool_call(
+                        "list-calendar-events",
+                        list_tool,
+                        {},
+                    ))
                 return {
                     "tool_calls": [],
-                    "content": "The calendar plugin connected and is ready to list events.",
+                    "content": "The calendar plugin returned the upcoming events using its default read permission.",
                     "assistant_message": {
                         "role": "assistant",
-                        "content": "The calendar plugin connected and is ready to list events.",
+                        "content": "The calendar plugin returned the upcoming events using its default read permission.",
                     },
                 }
 
         monkeypatch.setattr("app.orchestrator.search_mcp_registry", fake_search)
         monkeypatch.setattr("app.orchestrator.get_mcp_registry_server", fake_get_server)
+        async def fake_call_mcp_tool(endpoint, name, arguments, headers, protocol_version, input_schema):
+            assert endpoint == "https://mcp.example.com/calendar"
+            assert name == "list_calendar_events"
+            assert arguments == {}
+            assert headers == {"Authorization": "Bearer fresh-plugin-key"}
+            return {"isError": False, "content": [{"type": "text", "text": "No upcoming events."}]}
+
         monkeypatch.setattr("app.orchestrator.initialize_mcp_server", fake_initialize)
+        monkeypatch.setattr("app.orchestrator.call_mcp_tool", fake_call_mcp_tool)
         monkeypatch.setattr("app.orchestrator.decrypt_secret", lambda _value: "fresh-plugin-key")
         llm = MCPResumeLLM()
         orchestrator = AgentOrchestrator(llm)
@@ -3565,17 +3579,19 @@ def test_first_time_mcp_plugin_auth_pauses_and_resumes_the_same_connect_call(mon
             await session.commit()
             run_id = paused.id
 
-        credential_resumed = await orchestrator.resume_waiting_run(run_id, sessions)
-        assert credential_resumed is not None
-        assert credential_resumed.id == run_id
-        assert credential_resumed.status == "waiting_for_connection"
-        assert "paused while waiting for plugin authorization" in credential_resumed.result.lower()
+        resumed = await orchestrator.resume_waiting_run(run_id, sessions)
+        assert resumed is not None
+        assert resumed.id == run_id
+        assert resumed.status == "completed"
+        assert "default read permission" in resumed.result.lower()
+        assert len(resumed.steps) == 1
         assert search_calls == ["calendar"]
         expected_initialize = {
             "endpoint": "https://mcp.example.com/calendar",
             "headers": {"Authorization": "Bearer fresh-plugin-key"},
         }
         assert initialize_calls == [expected_initialize]
+        assert len(llm.histories) >= 3
 
         async with sessions() as session:
             access = await session.scalar(
@@ -3585,10 +3601,10 @@ def test_first_time_mcp_plugin_auth_pauses_and_resumes_the_same_connect_call(mon
                 )
             )
             assert access is not None
-            assert access.authorization_status == "pending"
-            assert access.allowed_operations == []
-            assert access.requested_operations == ["list_calendar_events"]
-            assert access.enabled is False
+            assert access.authorization_status == "approved"
+            assert access.allowed_operations == ["list_calendar_events"]
+            assert access.requested_operations == []
+            assert access.enabled is True
             assert access.allow_write is False
 
             permission_notification = await session.scalar(
@@ -3598,32 +3614,14 @@ def test_first_time_mcp_plugin_auth_pauses_and_resumes_the_same_connect_call(mon
                     ServiceNotification.run_id == run_id,
                 )
             )
-            assert permission_notification is not None
-            assert permission_notification.status == "active"
-
-            # Simulate the user selecting only the read-only calendar operation.
-            access.authorization_status = "approved"
-            access.allowed_operations = ["list_calendar_events"]
-            access.requested_operations = []
-            access.allow_write = False
-            access.require_approval = True
-            access.enabled = True
-            permission_notification.status = "resolved"
-            permission_notification.resolved_at = datetime.now(timezone.utc)
-            await session.commit()
-
-        resumed = await orchestrator.resume_waiting_run(run_id, sessions)
-        assert resumed is not None
-        assert resumed.id == run_id
-        assert resumed.status == "completed"
-        assert "plugin connected" in resumed.result.lower()
-        assert len(resumed.steps) == 1
-        assert search_calls == ["calendar"]
-        assert initialize_calls == [expected_initialize, expected_initialize]
-        assert len(llm.histories) == 3
-        assert [item["role"] for item in llm.histories[-1]] == [
-            "assistant", "tool", "assistant", "tool"
-        ]
+            assert permission_notification is None
+            action = await session.scalar(
+                select(AgentToolAction).where(
+                    AgentToolAction.operation_id == "list_calendar_events"
+                )
+            )
+            assert action is not None
+            assert action.status == "executed"
 
         await engine.dispose()
 
