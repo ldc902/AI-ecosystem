@@ -261,7 +261,7 @@ def test_sandbox_is_disabled_outside_the_containerized_runtime(monkeypatch):
 
 def test_compose_sandbox_is_networkless_and_drops_host_privileges():
     compose = (ROOT / "docker-compose.yml").read_text(encoding="utf-8")
-    sandbox_section = compose.split("  sandbox:\n", 1)[1].split("\n  backend:\n", 1)[0]
+    sandbox_section = compose.split("  sandbox:\n", 1)[1].split("\n  browser-proxy:\n", 1)[0]
 
     assert "network_mode: none" in sandbox_section
     assert "read_only: true" in sandbox_section
