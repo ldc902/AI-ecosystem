@@ -3406,6 +3406,8 @@ async def list_integrations(session: AsyncSession = Depends(get_session)):
     grouped: dict[str, IntegrationConnection] = {}
     grouped_accesses: dict[str, list[AgentIntegrationAccess]] = {}
     grouped_requests: dict[str, list[AgentIntegrationAccessRequest]] = {}
+    grouped_sources: dict[str, list[IntegrationConnection]] = {}
+    grouped_source_ids: dict[str, list[str]] = {}
     for item in integrations:
         if item.oauth_provider:
             identity = "oauth:" + item.oauth_provider.casefold()
@@ -3417,19 +3419,51 @@ async def list_integrations(session: AsyncSession = Depends(get_session)):
             grouped[identity] = item
             grouped_accesses[identity] = list(by_integration.get(item.id, []))
             grouped_requests[identity] = list(requests_by_integration.get(item.id, []))
+            grouped_sources[identity] = [item]
+            grouped_source_ids[identity] = [item.id]
         else:
             if item.connection_source == "user" and current.connection_source != "user":
                 grouped[identity] = item
             grouped_accesses[identity].extend(by_integration.get(item.id, []))
             grouped_requests[identity].extend(requests_by_integration.get(item.id, []))
+            grouped_sources[identity].append(item)
+            grouped_source_ids[identity].append(item.id)
     await session.commit()
     result = []
     agent_by_id = {agent.id: agent.name for agent in agents}
     for identity, item in grouped.items():
         access_views = grouped_accesses.get(identity, [])
         request_views = grouped_requests.get(identity, [])
+        source_items = grouped_sources.get(identity, [item])
         output = integration_output(item, access_views, agent_by_id, request_views)
-        if item.created_by_agent_id:
+        output.source_integration_ids = grouped_source_ids.get(identity, [item.id])
+        output.connection_sources = sorted({
+            source.connection_source or "user" for source in source_items
+        })
+        merged_operations: list[str] = []
+        merged_reads: dict[str, dict[str, str]] = {}
+        for source in source_items:
+            source_output = integration_output(source)
+            for operation_id in source_output.operation_ids:
+                if operation_id not in merged_operations:
+                    merged_operations.append(operation_id)
+            for read_operation in source_output.read_operations:
+                merged_reads.setdefault(read_operation["operation_id"], read_operation)
+        output.operation_ids = merged_operations
+        output.read_operations = list(merged_reads.values())
+        if item.connector_type != "oauth":
+            output.tool_count = len(merged_operations)
+        creator = next(
+            (
+                source for source in source_items
+                if source.connection_source == "agent" and source.created_by_agent_id
+            ),
+            None,
+        )
+        if creator is not None:
+            output.created_by_agent_id = creator.created_by_agent_id
+            output.created_by_agent_name = agent_by_id.get(creator.created_by_agent_id)
+        elif item.created_by_agent_id:
             output.created_by_agent_name = agent_by_id.get(item.created_by_agent_id)
         result.append(output)
     return sorted(result, key=lambda item: item.name.casefold())
