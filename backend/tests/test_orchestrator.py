@@ -1228,7 +1228,7 @@ def test_agent_discovers_public_api_but_requests_user_approval_before_use(monkey
             id="api-agent",
             name="Weather analyst",
             role="Weather analyst",
-            query="Use a public weather REST API to retrieve current conditions.",
+            query="Use a public weather REST API to retrieve current conditions and send a weather alert.",
             model="stub/test-model",
             system_prompt="You are a weather analyst.",
             web_research_enabled=False,
@@ -1266,6 +1266,13 @@ def test_agent_discovers_public_api_but_requests_user_approval_before_use(monkey
                     "get": {
                         "operationId": "get_private_weather",
                         "summary": "Get private weather data",
+                        "responses": {"200": {"description": "OK"}},
+                    }
+                },
+                "/alerts": {
+                    "post": {
+                        "operationId": "send_weather_alert",
+                        "summary": "Send a weather alert",
                         "responses": {"200": {"description": "OK"}},
                     }
                 },
@@ -1340,19 +1347,26 @@ def test_agent_discovers_public_api_but_requests_user_approval_before_use(monkey
                         "arguments": json.dumps({"api_id": candidate["id"]}),
                     })
                 if self.turn == 3:
-                    assert not any(
-                        item["function"]["name"].startswith("api_")
+                    send_alert_tool = next(
+                        item["function"]["name"]
                         for item in kwargs["tools"]
+                        if "HTTP POST /alerts" in item["function"]["description"]
                     )
+                    return self._result({
+                        "id": "send-weather-alert",
+                        "name": send_alert_tool,
+                        "arguments": "{}",
+                    })
+                if self.turn == 4:
                     return {
                         "tool_calls": [],
-                        "content": "The public API connection is waiting for user authorization.",
+                        "content": "The weather alert is waiting for separate action approval.",
                         "assistant_message": {
                             "role": "assistant",
-                            "content": "The public API connection is waiting for user authorization.",
+                            "content": "The weather alert is waiting for separate action approval.",
                         },
                     }
-                raise AssertionError("The model should finish after requesting plugin authorization.")
+                raise AssertionError("The model should finish after the protected action is queued.")
 
         llm = PublicApiLLM()
         async with sessions() as session:
@@ -1375,7 +1389,7 @@ def test_agent_discovers_public_api_but_requests_user_approval_before_use(monkey
             )
             assert run.status == "waiting_for_connection"
             assert "paused while waiting for plugin authorization" in run.result.lower()
-            assert llm.turn == 2
+            assert llm.turn == 3
 
             integration = await session.scalar(select(IntegrationConnection))
             assert integration is not None
@@ -1385,25 +1399,25 @@ def test_agent_discovers_public_api_but_requests_user_approval_before_use(monkey
             assert integration.auth_type == "api_key"
             assert integration.credential_encrypted == "encrypted-user-credential"
             assert integration.enabled is True
-            # The user's full specification remains intact; the agent's allowlist
-            # still contains only the operation discovered for this request.
-            assert set(integration.openapi_spec["paths"]) == {"/current", "/private"}
+            # The user's full specification remains intact, including the important
+            # POST operation, but that operation is not part of the default grant.
+            assert set(integration.openapi_spec["paths"]) == {"/current", "/private", "/alerts"}
             integration_rows = list((await session.scalars(select(IntegrationConnection))).all())
             assert len(integration_rows) == 1
 
             access = await session.scalar(select(AgentIntegrationAccess))
             assert access is not None
             assert access.agent_id == "api-agent"
-            assert access.authorization_status == "pending"
-            assert access.enabled is False
+            assert access.authorization_status == "approved"
+            assert access.enabled is True
             assert access.allow_write is False
             assert access.require_approval is True
-            assert access.allowed_operations == []
-            assert access.requested_operations == ["get_current_weather"]
+            assert set(access.allowed_operations) == {"get_current_weather", "get_private_weather"}
+            assert access.requested_operations == ["send_weather_alert"]
 
             action = await session.scalar(
                 select(AgentToolAction).where(
-                    AgentToolAction.operation_id == "get_current_weather"
+                    AgentToolAction.operation_id == "send_weather_alert"
                 )
             )
             assert action is None
@@ -1415,6 +1429,32 @@ def test_agent_discovers_public_api_but_requests_user_approval_before_use(monkey
             assert notification is not None
             assert notification.service == f"integration-permission:{integration.id}:api-agent"
             assert notification.status == "active"
+            # The user approves only this important action. Existing basic access is retained.
+            access.allowed_operations = sorted(set(access.allowed_operations) | {"send_weather_alert"})
+            access.allow_write = True
+            access.requested_operations = []
+            notification.status = "resolved"
+            notification.resolved_at = datetime.now(timezone.utc)
+            await session.commit()
+            run_id = run.id
+
+        resumed = await AgentOrchestrator(llm).resume_waiting_run(run_id, sessions)
+        assert resumed is not None
+        assert resumed.status == "completed"
+        assert "waiting for separate action approval" in resumed.result.lower()
+        assert executed == []
+        async with sessions() as session:
+            approved_access = await session.scalar(select(AgentIntegrationAccess))
+            assert set(approved_access.allowed_operations) == {
+                "get_current_weather", "get_private_weather", "send_weather_alert"
+            }
+            action = await session.scalar(
+                select(AgentToolAction).where(
+                    AgentToolAction.operation_id == "send_weather_alert"
+                )
+            )
+            assert action is not None
+            assert action.status == "pending_approval"
 
         await engine.dispose()
 
