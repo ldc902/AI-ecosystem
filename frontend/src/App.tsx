@@ -5213,7 +5213,7 @@ function ProductsPage ({
       <PageTitle
         eyebrow='PRIVATE + SHARED WORKSPACES'
         title='Repositories'
-        description='Explore each agent’s private repository and shared repositories for selected workflow groups. Agents can create and exchange project data within their designated groups.'
+        description='Explore each agent’s private product warehouse and isolated file repository, plus shared repositories for selected workflow groups. Agents can create and exchange project data within their designated groups.'
         action={
           <button type='button' className='button button-secondary' onClick={() => void refreshRepositories()}>
             <RefreshCw size={14} /> Refresh repositories
@@ -5246,6 +5246,7 @@ function ProductsPage ({
               value={privateRepositoryAgentId}
               onChange={event => {
                 setPrivateRepositoryAgentId(event.target.value)
+                setAgentPrivateRepository(null)
                 setAgentPrivateRepositoryFiles([])
                 if (agentPrivateRepositoryFileInputRef.current) agentPrivateRepositoryFileInputRef.current.value = ''
               }}
