@@ -10,7 +10,7 @@ import logging
 import mimetypes
 import re
 import secrets
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit, urlunsplit
 from uuid import uuid4
 
 import httpx
@@ -3412,8 +3412,19 @@ async def list_integrations(session: AsyncSession = Depends(get_session)):
         if item.oauth_provider:
             identity = "oauth:" + item.oauth_provider.casefold()
         else:
-            endpoint = item.remote_url or item.base_url
-            identity = "endpoint:" + endpoint.rstrip("/").casefold()
+            endpoint = (item.remote_url or item.base_url).strip()
+            parsed_endpoint = urlsplit(endpoint)
+            if parsed_endpoint.scheme and parsed_endpoint.netloc:
+                normalized_endpoint = urlunsplit((
+                    parsed_endpoint.scheme.casefold(),
+                    parsed_endpoint.netloc.casefold(),
+                    parsed_endpoint.path.rstrip("/"),
+                    parsed_endpoint.query,
+                    "",
+                ))
+            else:
+                normalized_endpoint = endpoint.rstrip("/")
+            identity = "endpoint:" + normalized_endpoint
         current = grouped.get(identity)
         if current is None:
             grouped[identity] = item
