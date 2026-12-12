@@ -1074,7 +1074,6 @@ function App () {
               {tab === 'integrations' && (
                 <IntegrationsPage
                   integrations={integrations}
-                  agents={agents}
                   providers={providers}
                   pendingActions={pendingToolActions}
                   onRefresh={async () => {
@@ -3699,13 +3698,11 @@ function GitHubAccountCard ({ provider }: { provider?: Provider }) {
 
 function IntegrationsPage ({
   integrations,
-  agents,
   providers,
   pendingActions,
   onRefresh
 }: {
   integrations: IntegrationConnection[]
-  agents: Agent[]
   providers: Provider[]
   pendingActions: ToolAction[]
   onRefresh: () => Promise<void>
