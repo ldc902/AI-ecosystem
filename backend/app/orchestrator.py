@@ -2507,6 +2507,32 @@ class AgentOrchestrator:
                         for item in validate_openapi_spec(integration.openapi_spec or {})
                     ]
 
+                async def get_or_create_oauth_integration(provider: str) -> IntegrationConnection:
+                    integration = await session.scalar(
+                        select(IntegrationConnection).where(
+                            IntegrationConnection.oauth_provider == provider
+                        )
+                    )
+                    if integration is not None:
+                        return integration
+                    title = "GitHub" if provider == "github" else "Google Workspace"
+                    base_url = "https://api.github.com" if provider == "github" else "https://www.googleapis.com"
+                    integration = IntegrationConnection(
+                        id=str(uuid4()),
+                        name=title,
+                        base_url=base_url,
+                        connector_type="oauth",
+                        oauth_provider=provider,
+                        connection_source="user",
+                        auth_type="none",
+                        connection_status="connected",
+                        enabled=True,
+                        allow_private_network=False,
+                    )
+                    session.add(integration)
+                    await session.flush()
+                    return integration
+
                 async def ensure_service_access_request(
                     integration_id: str,
                     requested_operations: list[str],
@@ -3904,6 +3930,17 @@ class AgentOrchestrator:
                                             if account is None:
                                                 raise ValueError("No Google Workspace account is connected.")
                                             operation = str(arguments.get("operation") or "").strip()
+                                            oauth_integration = await get_or_create_oauth_integration("google")
+                                            access_status, access_request = await ensure_service_access_request(
+                                                oauth_integration.id,
+                                                [operation],
+                                                "This task requires reading the workspace owner's linked Gmail or Google Drive account.",
+                                                False,
+                                            )
+                                            if access_status == "pending" and access_request is not None:
+                                                await pause_for_service_access(access_request, calls[call_index:])
+                                            if access_status == "denied":
+                                                raise ValueError("The workspace owner denied this agent access to Google Workspace.")
                                             api_paths = {
                                                 "search_gmail": "/gmail/v1/users/me/messages",
                                                 "read_gmail_message": "/gmail/v1/users/me/messages/{message_id}",
@@ -4504,7 +4541,19 @@ class AgentOrchestrator:
                                             )
 
                                             blocked_reason = None
-                                            if read_repository_operation and not (
+                                            if github_remote_write_enabled:
+                                                github_integration = await get_or_create_oauth_integration("github")
+                                                access_status, access_request = await ensure_service_access_request(
+                                                    github_integration.id,
+                                                    [operation],
+                                                    f"This task requires authenticated GitHub access for {operation}.",
+                                                    mutating_operation,
+                                                )
+                                                if access_status == "pending" and access_request is not None:
+                                                    await pause_for_service_access(access_request, calls[call_index:])
+                                                if access_status == "denied":
+                                                    blocked_reason = "The workspace owner denied this agent's requested GitHub service access."
+                                            if blocked_reason is None and read_repository_operation and not (
                                                 github_read_matches_task(explicit_text, operation, repository)
                                                 or auto_read_authorized
                                             ):
@@ -4512,7 +4561,7 @@ class AgentOrchestrator:
                                                     "Remote repository/account data was not accessed because the original user task "
                                                     "did not explicitly request this read and no product-scoped GitHub automation grant applies."
                                                 )
-                                            elif mutating_operation and not (
+                                            elif blocked_reason is None and mutating_operation and not (
                                                 github_write_matches_task(explicit_text, operation)
                                                 or auto_write_authorized
                                                 or (operation == "pull" and auto_read_authorized)
