@@ -31,6 +31,13 @@ def _shared_workflow_context(value: str | None) -> str:
     return text.strip()
 
 
+def _utc_datetime(value: datetime) -> datetime:
+    """Normalize database and in-memory timestamps before Python-side ranking."""
+    if value.tzinfo is None:
+        return value.replace(tzinfo=timezone.utc)
+    return value.astimezone(timezone.utc)
+
+
 def _decimal(value, field: str = "amount") -> Decimal:
     try:
         amount = Decimal(str(value))
@@ -442,7 +449,7 @@ async def search_workflow_memory(
         if query_text.casefold() in (task_text + " " + context_text + " " + response_text):
             score += 2
         if score:
-            ranked.append((score, entry.updated_at, entry, agent_name))
+            ranked.append((score, _utc_datetime(entry.updated_at), entry, agent_name))
 
     ranked.sort(key=lambda item: (item[0], item[1]), reverse=True)
     matches = [
