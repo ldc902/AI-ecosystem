@@ -1442,25 +1442,9 @@ class AgentOrchestrator:
                     if not operation_names:
                         continue
                     access = access_by_integration.get(integration.id)
-                    if access is None:
-                        # Only the agent that discovered a service may use its own
-                        # connection immediately. Every other agent needs an explicit grant.
-                        if not (
-                            integration.connection_source == "agent"
-                            and integration.created_by_agent_id == agent.id
-                        ):
-                            continue
-                        access = AgentIntegrationAccess(
-                            id=str(uuid4()),
-                            integration_id=integration.id,
-                            agent_id=agent.id,
-                            allowed_operations=operation_names,
-                            allow_write=False,
-                            require_approval=True,
-                            enabled=True,
-                        )
-                        session.add(access)
-                    elif not access.enabled:
+                    if access is None or not access.enabled:
+                        # A missing or revoked grant never turns into access as a
+                        # side effect of an agent run, including for the discoverer.
                         continue
                     else:
                         granted_operations = set(access.allowed_operations or [])
@@ -2633,6 +2617,25 @@ class AgentOrchestrator:
                             IntegrationConnection.registry_name == server_name,
                         )
                     )
+                    if integration is not None:
+                        existing_access = await session.scalar(
+                            select(AgentIntegrationAccess).where(
+                                AgentIntegrationAccess.integration_id == integration.id,
+                                AgentIntegrationAccess.agent_id == agent.id,
+                            )
+                        )
+                        if existing_access is None or not existing_access.enabled:
+                            requested_ops = service_operation_names(integration) or ["*"]
+                            status, access_request = await ensure_service_access_request(
+                                integration.id,
+                                requested_ops,
+                                "This task requires the agent to connect to and use the existing shared MCP service.",
+                                False,
+                            )
+                            if status == "pending" and access_request is not None:
+                                await pause_for_service_access(access_request, pending_calls)
+                            if status == "denied":
+                                raise ValueError("The workspace owner denied this agent access to the existing MCP service.")
 
                     credential_headers: dict[str, str] = {}
                     if integration is not None and integration.credential_encrypted:
@@ -2685,6 +2688,8 @@ class AgentOrchestrator:
                                 credential_prefix=prefix,
                                 allow_private_network=False,
                                 enabled=True,
+                                connection_source="agent",
+                                created_by_agent_id=agent.id,
                             )
                             session.add(integration)
                             await session.flush()
@@ -2782,6 +2787,8 @@ class AgentOrchestrator:
                             allow_private_network=False,
                             enabled=True,
                             last_connected_at=datetime.now(timezone.utc),
+                            connection_source="agent",
+                            created_by_agent_id=agent.id,
                         )
                         session.add(integration)
                         await session.flush()
@@ -2845,6 +2852,25 @@ class AgentOrchestrator:
                             IntegrationConnection.registry_name == registry_name,
                         )
                     )
+                    if integration is not None:
+                        existing_access = await session.scalar(
+                            select(AgentIntegrationAccess).where(
+                                AgentIntegrationAccess.integration_id == integration.id,
+                                AgentIntegrationAccess.agent_id == agent.id,
+                            )
+                        )
+                        if existing_access is None or not existing_access.enabled:
+                            requested_ops = service_operation_names(integration) or ["*"]
+                            status, access_request = await ensure_service_access_request(
+                                integration.id,
+                                requested_ops,
+                                "This task requires the agent to connect to and use the existing public API service.",
+                                False,
+                            )
+                            if status == "pending" and access_request is not None:
+                                await pause_for_service_access(access_request, [])
+                            if status == "denied":
+                                raise ValueError("The workspace owner denied this agent access to the existing API service.")
                     if integration is None:
                         integration = IntegrationConnection(
                             id=str(uuid4()),
@@ -2863,6 +2889,8 @@ class AgentOrchestrator:
                             allow_private_network=False,
                             enabled=True,
                             last_connected_at=datetime.now(timezone.utc),
+                            connection_source="agent",
+                            created_by_agent_id=agent.id,
                         )
                         session.add(integration)
                         await session.flush()
