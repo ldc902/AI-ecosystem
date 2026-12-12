@@ -1,4 +1,5 @@
 import asyncio
+from datetime import datetime, timedelta
 from decimal import Decimal
 
 import pytest
@@ -44,6 +45,96 @@ def _database():
     engine = create_async_engine("sqlite+aiosqlite:///:memory:")
     sessions = async_sessionmaker(engine, expire_on_commit=False)
     return engine, sessions
+
+
+def test_resumed_memory_uses_last_updated_time_for_recall_and_retention():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        async with sessions() as session:
+            session.add(_agent("agent-resume", "Resumable Agent"))
+            session.add_all([_run(f"resume-run-{index}") for index in range(13)])
+            await session.commit()
+
+            for index in range(12):
+                await remember_agent_turn(
+                    session,
+                    agent_id="agent-resume",
+                    run_id=f"resume-run-{index}",
+                    task=f"Task {index} shared memory topic",
+                    context=[("Brief", "Shared memory topic for recency testing.")],
+                    response=f"Outcome {index}",
+                    status="completed",
+                )
+            await session.commit()
+
+            rows = list((await session.scalars(
+                select(AgentMemoryEntry).where(
+                    AgentMemoryEntry.agent_id == "agent-resume"
+                )
+            )).all())
+            for index, row in enumerate(rows):
+                row.created_at = datetime(2020, 1, 1) + timedelta(days=index)
+                row.updated_at = datetime(2021, 1, 1) + timedelta(days=index)
+
+            resumed = next(row for row in rows if row.run_id == "resume-run-0")
+            resumed.created_at = datetime(2000, 1, 1)
+            resumed.updated_at = datetime(2099, 1, 1)
+            stale = next(row for row in rows if row.run_id == "resume-run-11")
+            stale.created_at = datetime(2090, 1, 1)
+            stale.updated_at = datetime(2000, 1, 1)
+            await session.commit()
+
+            # Upserting a resumed session should refresh its recency. The
+            # oldest-created row is retained; the newest-created stale row is pruned.
+            await remember_agent_turn(
+                session,
+                agent_id="agent-resume",
+                run_id="resume-run-12",
+                task="Task 12 shared memory topic",
+                context=[],
+                response="Outcome 12",
+                status="completed",
+            )
+            await session.commit()
+
+            private_rows = list((await session.scalars(
+                select(AgentMemoryEntry).where(
+                    AgentMemoryEntry.agent_id == "agent-resume"
+                )
+            )).all())
+            private_run_ids = {row.run_id for row in private_rows}
+            assert len(private_rows) == 12
+            assert "resume-run-0" in private_run_ids
+            assert "resume-run-11" not in private_run_ids
+
+            private_memory = await load_agent_memory(
+                session, agent_id="agent-resume"
+            )
+            assert "Outcome 0" in private_memory
+            assert "Outcome 11" not in private_memory
+
+            shared_memory = await load_workflow_memory(
+                session,
+                workflow_id="workspace",
+                agent_ids=["agent-resume"],
+            )
+            assert "Outcome 0" in shared_memory
+            assert "Outcome 11" not in shared_memory
+
+            search = await search_workflow_memory(
+                session,
+                workflow_id="workspace",
+                agent_ids=["agent-resume"],
+                query="shared memory",
+                limit=1,
+            )
+            assert search["matches"][0]["task"] == "Task 0 shared memory topic"
+        await engine.dispose()
+
+    asyncio.run(scenario())
 
 
 def test_private_agent_memory_is_persisted_bounded_and_isolated():
