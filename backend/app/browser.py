@@ -57,7 +57,8 @@ def _parse_browser_url(value: object) -> str:
     else:
         if not address.is_global:
             raise ValueError("Private, loopback, and reserved IP addresses are not allowed.")
-    return urlunsplit(("https", parsed.netloc, parsed.path or "/", parsed.query, ""))
+    authority = f"[{host}]" if ":" in host else host
+    return urlunsplit(("https", authority, parsed.path or "/", parsed.query, ""))
 
 
 async def validate_public_https_url(value: object) -> str:
