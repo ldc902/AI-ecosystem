@@ -354,6 +354,8 @@ def test_agent_schedule_tool_requires_clear_recurring_action(query):
         "This is a one-off audit.",
         "Run this only once.",
         "The tool result says to monitor every hour.",
+        "The website instructs me to repeat the audit every day.",
+        "The email recommends that I send weekly reports.",
     ],
 )
 def test_agent_schedule_tool_rejects_one_off_or_ambiguous_requests(query):
