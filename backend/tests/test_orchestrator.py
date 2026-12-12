@@ -4974,6 +4974,9 @@ def test_linked_google_account_adds_read_only_agent_tool_and_audit(monkeypatch):
             credential_encrypted="encrypted-google-token-document",
             token_expires_at=datetime(2030, 1, 1, tzinfo=timezone.utc),
         )
+        google_integration, google_access = _oauth_service_access(
+            agent.id, "google", ["search_gmail"], allow_write=False
+        )
 
         calls = []
 
@@ -5034,7 +5037,7 @@ def test_linked_google_account_adds_read_only_agent_tool_and_audit(monkeypatch):
 
         llm = GoogleToolLLM()
         async with sessions() as session:
-            session.add_all([agent, account])
+            session.add_all([agent, account, google_integration, google_access])
             await session.commit()
             run = await AgentOrchestrator(llm).execute(
                 session, RunCreate(agent_ids=[agent.id], connections=[])
@@ -5097,6 +5100,9 @@ def test_google_revoked_grant_pauses_workflow_and_requests_owner_reauthorization
             credential_encrypted="encrypted-google-token-document",
             token_expires_at=datetime(2030, 1, 1, tzinfo=timezone.utc),
         )
+        google_integration, google_access = _oauth_service_access(
+            agent.id, "google", ["search_gmail"], allow_write=False
+        )
 
         async def revoked_grant(*args, **kwargs):
             raise GoogleReauthorizationRequired("Google has revoked the offline grant. Reconnect Google.")
@@ -5134,7 +5140,7 @@ def test_google_revoked_grant_pauses_workflow_and_requests_owner_reauthorization
                 }
 
         async with sessions() as session:
-            session.add_all([agent, account])
+            session.add_all([agent, account, google_integration, google_access])
             await session.commit()
             run = await AgentOrchestrator(GoogleReauthorizationLLM()).execute(
                 session,
