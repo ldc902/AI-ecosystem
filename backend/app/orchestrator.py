@@ -1545,9 +1545,9 @@ class AgentOrchestrator:
                     "function": {
                         "name": "connect_public_api",
                         "description": (
-                            "Automatically connect this agent to an APIs.guru candidate returned by discover_public_apis. "
-                            "No API key or manual setup is needed. Only public HTTPS servers and explicitly unauthenticated GET/POST/PUT/PATCH/DELETE operations are imported. "
-                            "Any operation that declares credentials or a secret parameter is excluded. The connection is shared with every agent in the workspace."
+                            "Connect an APIs.guru candidate returned by discover_public_apis to the shared workspace inventory. "
+                            "Only public HTTPS servers and explicitly unauthenticated GET/POST/PUT/PATCH/DELETE operations are imported. "
+                            "The workspace owner retains full access and the discovering agent receives its own grant; other agents need an explicit owner grant."
                         ),
                         "parameters": {
                             "type": "object",
@@ -1929,8 +1929,8 @@ class AgentOrchestrator:
                     "function": {
                         "name": "request_service_access",
                         "description": (
-                            "Request permission from the workspace owner to use one user-connected service from the shared service inventory. "
-                            "Use only a service_id listed in the inventory context. Ask for the narrowest operation scope needed and explain the current task. "
+                            "Request permission from the workspace owner to use one service from the shared service inventory. "
+                            "Use only a service_id listed in the inventory context. The operations array is required: ask for the narrowest operation scope needed and explain the current task. "
                             "Request writes only when the user's task specifically requires an external change. The current run pauses until the owner grants or denies access."
                         ),
                         "parameters": {
@@ -1941,7 +1941,7 @@ class AgentOrchestrator:
                                 "reason": {"type": "string", "minLength": 8, "maxLength": 2000},
                                 "request_write": {"type": "boolean", "default": False},
                             },
-                            "required": ["service_id", "reason"],
+                            "required": ["service_id", "operations", "reason"],
                             "additionalProperties": False,
                         },
                     },
@@ -2555,7 +2555,7 @@ class AgentOrchestrator:
                         str(item).strip() for item in requested_operations if str(item).strip()
                     ))
                     if not requested:
-                        requested = ["*"]
+                        raise ValueError("Request at least one specific service operation. Use '*' only when the service does not expose a narrower operation list and broad access is necessary.")
                     if "*" not in requested:
                         unknown = set(requested) - valid_operations
                         if unknown:
@@ -2659,17 +2659,10 @@ class AgentOrchestrator:
                             )
                         )
                         if existing_access is None or not existing_access.enabled:
-                            requested_ops = service_operation_names(integration) or ["*"]
-                            status, access_request = await ensure_service_access_request(
-                                integration.id,
-                                requested_ops,
-                                "This task requires the agent to connect to and use the existing shared MCP service.",
-                                False,
+                            raise ValueError(
+                                "This MCP service is already in the shared inventory but this agent has no grant. "
+                                f"Call request_service_access for service_id '{integration.id}' with only the tool names needed for this task."
                             )
-                            if status == "pending" and access_request is not None:
-                                await pause_for_service_access(access_request, pending_calls)
-                            if status == "denied":
-                                raise ValueError("The workspace owner denied this agent access to the existing MCP service.")
 
                     credential_headers: dict[str, str] = {}
                     if integration is not None and integration.credential_encrypted:
@@ -2917,17 +2910,10 @@ class AgentOrchestrator:
                             )
                         )
                         if existing_access is None or not existing_access.enabled:
-                            requested_ops = service_operation_names(integration) or ["*"]
-                            status, access_request = await ensure_service_access_request(
-                                integration.id,
-                                requested_ops,
-                                "This task requires the agent to connect to and use the existing public API service.",
-                                False,
+                            raise ValueError(
+                                "This public API is already in the shared inventory but this agent has no grant. "
+                                f"Call request_service_access for service_id '{integration.id}' with only the operation IDs needed for this task."
                             )
-                            if status == "pending" and access_request is not None:
-                                await pause_for_service_access(access_request, pending_calls)
-                            if status == "denied":
-                                raise ValueError("The workspace owner denied this agent access to the existing API service.")
                     if integration is None:
                         integration = IntegrationConnection(
                             id=str(uuid4()),
@@ -5911,8 +5897,8 @@ class AgentOrchestrator:
                                                     for item in discovered_operations
                                                 ],
                                                 "message": (
-                                                    "The public API is now connected to the workspace. Its operations are available to this agent in the next model turn and are automatically shared with all agents on future runs. "
-                                                    "Use them only when they directly serve the current task."
+                                                    "The public API is now in the shared workspace inventory. The owner retains full access and this discovering agent has its own grant; "
+                                                    "other agents must request their own scoped grants. Use these operations only when they directly serve the current task."
                                                 ),
                                             }
                                             research_notes.append(
