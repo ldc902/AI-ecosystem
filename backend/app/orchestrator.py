@@ -2742,7 +2742,7 @@ class AgentOrchestrator:
                 )
                 tool_context.append((
                     "Your private agent repository",
-                    "\\n".join(private_repository_context)[:7000],
+                    "\n".join(private_repository_context)[:7000],
                 ))
                 if not local_only_powershell_task:
                     saved_workflow = await session.get(WorkflowDiagram, "workspace")
