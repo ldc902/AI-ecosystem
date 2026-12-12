@@ -37,13 +37,16 @@ def upgrade() -> None:
     bind = op.get_bind()
     bind.execute(sa.text(
         "UPDATE integration_connections SET connection_source = "
-        "CASE WHEN connector_type = 'mcp' THEN 'agent' ELSE 'user' END"
+        "CASE WHEN connector_type = 'mcp' OR registry_name LIKE 'apis.guru:%' "
+        "THEN 'agent' ELSE 'user' END"
     ))
     # Older MCP rows were created by an agent and received automatic grants.
     # Preserve only the first known discovering agent's grant; revoke implicit
     # grants to other agents. Legacy user-configured APIs require a new opt-in.
     mcp_rows = bind.execute(sa.text(
-        "SELECT id FROM integration_connections WHERE connector_type = 'mcp' ORDER BY created_at, id"
+        "SELECT id FROM integration_connections "
+        "WHERE connector_type = 'mcp' OR registry_name LIKE 'apis.guru:%' "
+        "ORDER BY created_at, id"
     )).mappings().all()
     for row in mcp_rows:
         owner = bind.execute(sa.text(
@@ -61,7 +64,8 @@ def upgrade() -> None:
             ), {"agent_id": owner[0], "integration_id": row["id"]})
     bind.execute(sa.text(
         "UPDATE agent_integration_access SET enabled = false "
-        "WHERE integration_id IN (SELECT id FROM integration_connections WHERE connector_type <> 'mcp')"
+        "WHERE integration_id IN (SELECT id FROM integration_connections "
+        "WHERE connector_type <> 'mcp' AND (registry_name IS NULL OR registry_name NOT LIKE 'apis.guru:%'))"
     ))
 
     op.create_table(
