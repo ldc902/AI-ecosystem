@@ -2720,12 +2720,12 @@ async def search_google_drive_for_workspace_repository(
         raise HTTPException(status_code=403, detail="The linked Google account has no Drive read-only permission. Reconnect Google.")
 
     search_text = str(query or "").strip()
-    if len(search_text) > 200 or "\\x00" in search_text:
+    if len(search_text) > 200 or "\x00" in search_text:
         raise HTTPException(status_code=422, detail="Drive search text must contain at most 200 valid characters.")
     if not 1 <= int(limit) <= 20:
         raise HTTPException(status_code=422, detail="Drive search result limit must be between 1 and 20.")
     # Treat the input as a literal filename fragment, not as raw Drive query syntax.
-    escaped = search_text.replace("\\\\", "\\\\\\\\").replace("'", "\\\\'")
+    escaped = search_text.replace("\\", "\\\\").replace("'", "\\'")
     drive_query = f"name contains '{escaped}'" if escaped else ""
     try:
         result = await execute_google_workspace_operation(
