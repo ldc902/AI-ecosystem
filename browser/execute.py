@@ -45,31 +45,14 @@ def _parse_public_url(value: object) -> str:
     else:
         if not address.is_global:
             raise ValueError("Private and reserved IP addresses are not allowed.")
-    return urlunsplit(("https", parsed.netloc, parsed.path or "/", parsed.query, ""))
+    authority = f"[{host}]" if ":" in host else host
+    return urlunsplit(("https", authority, parsed.path or "/", parsed.query, ""))
 
 
 async def validate_public_url(value: object) -> str:
-    url = _parse_public_url(value)
-    host = urlsplit(url).hostname
-    try:
-        address = ipaddress.ip_address(host or "")
-    except ValueError:
-        try:
-            records = await asyncio.wait_for(
-                asyncio.to_thread(socket.getaddrinfo, host, 443, 0, socket.SOCK_STREAM),
-                timeout=3,
-            )
-        except (OSError, asyncio.TimeoutError) as exc:
-            raise ValueError("The hostname could not be resolved safely.") from exc
-        resolved = {
-            ipaddress.ip_address(record[4][0].split("%", 1)[0])
-            for record in records if record and len(record) > 4 and record[4]
-        }
-        if not resolved or any(not item.is_global for item in resolved):
-            raise ValueError("The hostname resolves to a private or non-public address.")
-    elif not address.is_global:
-        raise ValueError("Private and reserved IP addresses are not allowed.")
-    return url
+    # The browser container has no direct egress. The dedicated CONNECT proxy
+    # performs DNS validation and pins the TCP connection to a public IP.
+    return _parse_public_url(value)
 
 
 async def _render(job: dict) -> dict:
@@ -86,6 +69,7 @@ async def _render(job: dict) -> dict:
     async with async_playwright() as playwright:
         browser = await playwright.chromium.launch(
             headless=True,
+            proxy={"server": "http://browser-proxy:3128"},
             args=[
                 "--no-sandbox",
                 "--disable-dev-shm-usage",
@@ -127,6 +111,9 @@ async def _render(job: dict) -> dict:
                 await route.continue_()
 
             await context.route("**/*", guard_request)
+            async def block_websocket(route):
+                await route.close(code=1008, reason="WebSocket access is disabled.")
+            await context.route_web_socket("**/*", block_websocket)
             page = await context.new_page()
             response = await page.goto(
                 url,
