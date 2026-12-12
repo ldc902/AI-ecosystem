@@ -125,6 +125,21 @@ def test_shared_inventory_deduplicates_user_and_agent_service_rows_and_counts_to
             connection_source="agent",
             created_by_agent_id=agent.id,
         )
+        user_mcp_connection = IntegrationConnection(
+            id="user-mcp",
+            name="Owner calendar",
+            base_url="https://mcp.example.com/calendar",
+            remote_url="https://mcp.example.com/calendar",
+            connector_type="mcp",
+            mcp_tools=[
+                {"name": "search_events", "description": "Search calendar events"},
+                {"name": "list_calendars", "description": "List calendars"},
+            ],
+            auth_type="none",
+            enabled=True,
+            connection_status="connected",
+            connection_source="user",
+        )
         discovered_mcp_grant = AgentIntegrationAccess(
             id="agent-mcp-grant",
             agent_id=agent.id,
@@ -157,7 +172,7 @@ def test_shared_inventory_deduplicates_user_and_agent_service_rows_and_counts_to
         async with sessions() as session:
             session.add_all([
                 agent, user_connection, agent_connection, grant, request,
-                discovered_mcp, discovered_mcp_grant, github, google,
+                discovered_mcp, user_mcp_connection, discovered_mcp_grant, github, google,
             ])
             await session.commit()
             inventory = await main.list_integrations(session)
@@ -168,12 +183,20 @@ def test_shared_inventory_deduplicates_user_and_agent_service_rows_and_counts_to
             google_row = next(item for item in inventory if item.oauth_provider == "google")
             mcp_row = next(item for item in inventory if item.connector_type == "mcp")
 
-            assert mcp_row.connection_source == "agent"
+            assert mcp_row.id == "user-mcp"
+            assert mcp_row.connection_source == "user"
+            assert mcp_row.connection_sources == ["agent", "user"]
+            assert set(mcp_row.source_integration_ids) == {"agent-mcp", "user-mcp"}
             assert mcp_row.created_by_agent_id == agent.id
-            assert mcp_row.tool_count == 2
-            assert len(mcp_row.operation_ids) == 2
+            assert mcp_row.tool_count == 3
+            assert set(mcp_row.operation_ids) == {"search_events", "create_event", "list_calendars"}
+            assert {item["integration_id"] for item in mcp_row.accesses} == {"agent-mcp"}
+            assert {item["integration_id"] for item in mcp_row.source_operations} == {"agent-mcp", "user-mcp"}
             assert api.id == "user-api"
             assert api.connection_source == "user"
+            assert api.connection_sources == ["agent", "user"]
+            assert set(api.source_integration_ids) == {"agent-api", "user-api"}
+            assert {item["integration_id"] for item in api.source_operations} == {"agent-api", "user-api"}
             assert api.user_has_access is True
             assert api.operation_ids == ["listItems", "createItem"]
             assert api.tool_count == 2
