@@ -68,7 +68,7 @@ This first browser adapter is intentionally read-only: it has no account sign-in
 
 The workspace supports persisted autonomy schedules for workflows that should repeat without a user having to submit each run. The scheduler checks due work every 15 seconds, claims schedule rows with database row locks, and atomically commits the next-run cursor together with a durable queued run before dispatch. A process restart therefore recovers queued work instead of silently losing a scheduled occurrence. One schedule never overlaps its own unfinished or owner-paused run.
 
-Schedules are managed through the authenticated API:
+Schedules can be created automatically by an agent only when the original user request explicitly asks for repeated or ongoing execution; the agent reuses the current saved workflow and its graph connections. Tool-call replays are idempotent, keyed to the originating run, agent, and tool invocation. Owners can manage schedules in **Autonomy** in the workspace or through the authenticated API:
 
 - `GET /api/v1/autonomy/schedules` lists saved objectives.
 - `POST /api/v1/autonomy/schedules` creates one. The body contains `name`, `workflow_request` (the same `agent_ids` and optional `connections` as a workflow run), and optional `interval_seconds`, `max_runs`, `max_consecutive_failures`, and `enabled`.
