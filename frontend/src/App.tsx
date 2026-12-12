@@ -1075,6 +1075,7 @@ function App () {
                 <IntegrationsPage
                   integrations={integrations}
                   providers={providers}
+                  agents={agents}
                   pendingActions={pendingToolActions}
                   onRefresh={async () => {
                     await load(true)
@@ -3690,28 +3691,152 @@ function GitHubAccountCard ({ provider }: { provider?: Provider }) {
   )
 }
 
+function IntegrationAgentGrantRow ({
+  integration,
+  agent,
+  access,
+  onRefresh
+}: {
+  integration: IntegrationConnection
+  agent: Agent
+  access?: IntegrationConnection['accesses'][number]
+  onRefresh: () => Promise<void>
+}) {
+  const [enabled, setEnabled] = useState(Boolean(access?.enabled))
+  const [allowWrite, setAllowWrite] = useState(Boolean(access?.allow_write))
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState('')
+
+  useEffect(() => {
+    setEnabled(Boolean(access?.enabled))
+    setAllowWrite(Boolean(access?.allow_write))
+  }, [access?.enabled, access?.allow_write])
+
+  const changed = enabled !== Boolean(access?.enabled) || allowWrite !== Boolean(access?.allow_write)
+  const save = async () => {
+    setSaving(true)
+    setError('')
+    try {
+      await api.setIntegrationAccess(access?.integration_id || integration.id, agent.id, {
+        allowed_operations: integration.operation_ids,
+        allow_write: enabled && allowWrite,
+        require_approval: true,
+        enabled
+      })
+      await onRefresh()
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Could not update this agent permission.')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return (
+    <div className='integration-agent-access'>
+      <div className='integration-agent-main'>
+        <label className='switch-label'>
+          <input
+            type='checkbox'
+            checked={enabled}
+            onChange={event => setEnabled(event.target.checked)}
+          />
+          <span>{agent.name}</span>
+        </label>
+        <small>
+          {enabled
+            ? (allowWrite ? 'Service access · read and write, with approval' : 'Service access · read-only')
+            : 'Not authorized to use this service'}
+        </small>
+      </div>
+      <label className='integration-write-access'>
+        <input
+          type='checkbox'
+          checked={allowWrite}
+          disabled={!enabled}
+          onChange={event => setAllowWrite(event.target.checked)}
+        />
+        Allow writes
+      </label>
+      <button
+        type='button'
+        className='button button-secondary button-small'
+        disabled={!changed || saving}
+        onClick={() => void save()}
+      >
+        {saving ? <LoaderCircle size={12} className='spin' /> : 'Save'}
+      </button>
+      {error && <small className='inline-error'>{error}</small>}
+    </div>
+  )
+}
+
+
 function IntegrationsPage ({
   integrations,
   providers,
+  agents,
   pendingActions,
   onRefresh
 }: {
   integrations: IntegrationConnection[]
   providers: Provider[]
+  agents: Agent[]
   pendingActions: ToolAction[]
   onRefresh: () => Promise<void>
 }) {
-  const [architecture, setArchitecture] = useState<'manual' | 'agent'>('manual')
-  const manualIntegrations = integrations.filter(item => item.connector_type === 'openapi')
-  const agentIntegrations = integrations.filter(item => item.connector_type === 'mcp')
+  const [requestBusy, setRequestBusy] = useState('')
+  const [requestError, setRequestError] = useState('')
+  const connectedServices = integrations.filter(
+    item => item.enabled && item.connection_status === 'connected'
+  )
+  const connectedToolCount = connectedServices.reduce(
+    (total, item) => total + (item.tool_count || 0),
+    0
+  )
   const githubProvider = providers.find(item => item.provider_type === 'github')
+  const activeAgents = agents.filter(agent => agent.enabled)
+
+  const decideAccessRequest = async (
+    integration: IntegrationConnection,
+    request: IntegrationConnection['access_requests'][number],
+    decision: 'grant-read' | 'grant-requested' | 'deny'
+  ) => {
+    setRequestBusy(request.id)
+    setRequestError('')
+    try {
+      if (decision === 'deny') {
+        await api.denyIntegrationAccessRequest(request.integration_id || integration.id, request.id)
+      } else {
+        await api.approveIntegrationAccessRequest(request.integration_id || integration.id, request.id, {
+          allowed_operations: request.requested_operations,
+          allow_write: decision === 'grant-requested' && request.requested_write,
+          require_approval: true
+        })
+      }
+      await onRefresh()
+    } catch (reason) {
+      setRequestError(reason instanceof Error ? reason.message : 'Could not update the access request.')
+    } finally {
+      setRequestBusy('')
+    }
+  }
+
+  const serviceKind = (integration: IntegrationConnection) => {
+    if (integration.connector_type === 'oauth') return 'OAuth'
+    if (integration.connector_type === 'mcp') return 'Remote MCP'
+    return integration.connection_source === 'agent' ? 'Discovered API' : 'Custom OpenAPI'
+  }
+
+  const inventoryLocation = (integration: IntegrationConnection) => (
+    integration.registry_name || integration.remote_url || integration.base_url
+  )
 
   return (
     <>
       <PageTitle
-        eyebrow='TOOL CONNECTION ARCHITECTURE'
+        eyebrow='SHARED SERVICE INVENTORY'
         title='Tools'
-        description='Connect services yourself or let agents discover tools when a task needs them.'
+        description='One inventory for user-connected accounts, custom APIs, and services discovered by agents. Each service shows user access separately from agent permissions.'
         action={
           <button type='button' className='button button-secondary' onClick={() => void onRefresh()}>
             <RefreshCw size={14} /> Refresh status
@@ -3719,218 +3844,234 @@ function IntegrationsPage ({
         }
       />
 
-      <div className='tool-architecture-switch' role='tablist' aria-label='Tool connection architecture'>
-        <button
-          type='button'
-          role='tab'
-          aria-selected={architecture === 'manual'}
-          className={'tool-architecture-option ' + (architecture === 'manual' ? 'is-selected' : '')}
-          onClick={() => setArchitecture('manual')}
-        >
-          <span className='tool-architecture-option-copy'>
-            <span className='tool-architecture-option-title'><Plug size={16} /> Manual connection</span>
-            <small>GitHub, Google and custom APIs</small>
-          </span>
-          <span className='tool-architecture-option-count'>{manualIntegrations.length}</span>
-        </button>
-        <button
-          type='button'
-          role='tab'
-          aria-selected={architecture === 'agent'}
-          className={'tool-architecture-option ' + (architecture === 'agent' ? 'is-selected' : '')}
-          onClick={() => setArchitecture('agent')}
-        >
-          <span className='tool-architecture-option-copy'>
-            <span className='tool-architecture-option-title'><Sparkles size={16} /> Agent-managed tools</span>
-            <small>Discovered automatically when needed</small>
-          </span>
-          <span className='tool-architecture-option-count'>{agentIntegrations.length}</span>
-        </button>
+      <div className='tool-inventory-summary'>
+        <article className='panel tool-inventory-stat'>
+          <span>Connected services</span>
+          <strong>{connectedServices.length}</strong>
+          <small>Unique services / plugins</small>
+        </article>
+        <article className='panel tool-inventory-stat'>
+          <span>Available tools</span>
+          <strong>{connectedToolCount}</strong>
+          <small>Tool interfaces exposed by connected services</small>
+        </article>
+        <article className='panel tool-inventory-stat'>
+          <span>Agent permissions</span>
+          <strong>{integrations.reduce((total, item) => total + item.accesses.filter(access => access.enabled).length, 0)}</strong>
+          <small>Per-agent grants across the inventory</small>
+        </article>
+        <article className='panel tool-inventory-stat'>
+          <span>Pending requests</span>
+          <strong>{integrations.reduce((total, item) => total + item.access_requests.filter(request => request.status === 'pending').length, 0)}</strong>
+          <small>Awaiting your decision</small>
+        </article>
       </div>
 
-      {architecture === 'manual' ? (
-        <>
-          <div className='tool-subsection-heading'>
-            <div>
-              <h2>Quick connect</h2>
-              <p>Authorize a supported account.</p>
-            </div>
+      <div className='tool-subsection-heading'>
+        <div>
+          <h2>Connect a service</h2>
+          <p>OAuth, manual APIs, and agent discovery all feed the same inventory.</p>
+        </div>
+      </div>
+      <div className='manual-quick-connect-grid'>
+        <GitHubAccountCard provider={githubProvider} />
+        <GoogleWorkspaceAccountCard onRefresh={onRefresh} />
+      </div>
+
+      <details className='tool-add-service-disclosure'>
+        <summary>
+          <span className='tool-add-service-summary-copy'>
+            <strong>Add a custom service</strong>
+            <small>Connect any OpenAPI-compatible API</small>
+          </span>
+          <span className='tool-add-service-summary-action'>Configure</span>
+        </summary>
+        <div className='tool-add-service-body'>
+          <IntegrationCreateForm onCreated={onRefresh} />
+        </div>
+      </details>
+
+      {requestError && <div className='inline-error tool-inventory-error'>{requestError}</div>}
+
+      <section className='integration-section tool-connections-section'>
+        <div className='panel-heading'>
+          <div>
+            <div className='eyebrow'>ALL CONNECTION TYPES · DEDUPLICATED</div>
+            <h2>Shared service inventory</h2>
           </div>
+          <span className='count-bubble'>{integrations.length}</span>
+        </div>
 
-          <div className='manual-quick-connect-grid'>
-            <GitHubAccountCard provider={githubProvider} />
-            <GoogleWorkspaceAccountCard onRefresh={onRefresh} />
+        {integrations.length ? (
+          <div className='integration-grid tool-service-grid'>
+            {integrations.map(integration => {
+              const pendingRequests = integration.access_requests.filter(request => request.status === 'pending')
+              const activeAccesses = integration.accesses.filter(access => access.enabled)
+              const isConnected = integration.enabled && integration.connection_status === 'connected'
+              return (
+                <article className='panel autonomous-service-card tool-service-card' key={integration.id}>
+                  <div className='autonomous-service-heading'>
+                    <div>
+                      <strong>{integration.name}</strong>
+                      <small>{inventoryLocation(integration)}</small>
+                    </div>
+                    <Status good={isConnected}>
+                      {integration.connection_status.replaceAll('_', ' ')}
+                    </Status>
+                  </div>
+
+                  <div className='integration-meta'>
+                    <span>{serviceKind(integration)}</span>
+                    <span>{integration.connection_source === 'agent' ? 'Agent connected' : 'User connected'}</span>
+                    <span>{integration.tool_count} {integration.tool_count === 1 ? 'tool' : 'tools'}</span>
+                    {integration.registry_version && <span>v{integration.registry_version}</span>}
+                  </div>
+
+                  <div className='tool-service-access-overview'>
+                    <div>
+                      <span>User access</span>
+                      <strong><CheckCircle2 size={13} /> Full access</strong>
+                    </div>
+                    <div>
+                      <span>Agent access</span>
+                      <strong>{activeAccesses.length} {activeAccesses.length === 1 ? 'agent' : 'agents'} authorized</strong>
+                    </div>
+                    {integration.created_by_agent_name && (
+                      <small>Discovered by {integration.created_by_agent_name}</small>
+                    )}
+                  </div>
+
+                  <details className='integration-operations'>
+                    <summary>Capabilities · {integration.operation_ids.length}</summary>
+                    <div>
+                      {integration.operation_ids.map(operation => <code key={operation}>{operation}</code>)}
+                    </div>
+                  </details>
+
+                  {integration.connector_type !== 'oauth' && (
+                    <IntegrationReconnectForm integration={integration} onRefresh={onRefresh} />
+                  )}
+
+                  <div className='integration-access-list'>
+                    <strong>Agent permissions</strong>
+                    {activeAgents.length ? (
+                      activeAgents.map(agent => (
+                        <IntegrationAgentGrantRow
+                          key={agent.id}
+                          integration={integration}
+                          agent={agent}
+                          access={integration.accesses.find(access => access.agent_id === agent.id)}
+                          onRefresh={onRefresh}
+                        />
+                      ))
+                    ) : (
+                      <small>No enabled agents are available to grant access.</small>
+                    )}
+                    <p className='integration-policy-note'>
+                      Agents have no access by default to user-connected services. A grant applies only to this agent.
+                      Write access stays separately controlled and external write actions still require approval.
+                    </p>
+                  </div>
+
+                  {pendingRequests.length > 0 && (
+                    <div className='integration-access-list integration-pending-access'>
+                      <strong>Access requests</strong>
+                      {pendingRequests.map(request => (
+                        <div className='tool-service-access-request' key={request.id}>
+                          <div>
+                            <b>{request.agent_name}</b>
+                            <small>{request.requested_operations.join(', ') || 'All listed capabilities'}</small>
+                            <small>{request.rationale}</small>
+                            <Status good={false}>
+                              {request.requested_write ? 'Read and write requested' : 'Read-only requested'}
+                            </Status>
+                          </div>
+                          <div className='tool-service-request-actions'>
+                            <button
+                              type='button'
+                              className='button button-primary button-small'
+                              disabled={Boolean(requestBusy)}
+                              onClick={() => void decideAccessRequest(integration, request, 'grant-requested')}
+                            >
+                              {requestBusy === request.id ? <LoaderCircle size={12} className='spin' /> : 'Grant requested'}
+                            </button>
+                            {request.requested_write && (
+                              <button
+                                type='button'
+                                className='button button-secondary button-small'
+                                disabled={Boolean(requestBusy)}
+                                onClick={() => void decideAccessRequest(integration, request, 'grant-read')}
+                              >
+                                Read-only
+                              </button>
+                            )}
+                            <button
+                              type='button'
+                              className='button button-secondary button-small'
+                              disabled={Boolean(requestBusy)}
+                              onClick={() => void decideAccessRequest(integration, request, 'deny')}
+                            >
+                              Deny
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  <div className='autonomous-service-footer'>
+                    <span>
+                      {integration.last_connected_at
+                        ? 'Last connected ' + new Date(integration.last_connected_at).toLocaleString()
+                        : 'Connection is stored for reuse'}
+                    </span>
+                    <span>{integration.user_has_access ? 'Owner can manage and use' : 'Owner access unavailable'}</span>
+                  </div>
+                </article>
+              )
+            })}
           </div>
+        ) : (
+          <Empty
+            icon={<Plug size={23} />}
+            title='No services connected yet'
+            detail='Connect GitHub or Google Workspace, add an OpenAPI service, or ask an agent to discover a compatible MCP service. Each connection will appear here.'
+          />
+        )}
+      </section>
 
-          <details className='tool-add-service-disclosure'>
-            <summary>
-              <span className='tool-add-service-summary-copy'>
-                <strong>Add a custom service</strong>
-                <small>Connect any OpenAPI-compatible API</small>
-              </span>
-              <span className='tool-add-service-summary-action'>Configure</span>
-            </summary>
-            <div className='tool-add-service-body'>
-              <IntegrationCreateForm
-                onCreated={async () => {
-                  await onRefresh()
-                }}
-              />
-            </div>
-          </details>
-
-          <section className='integration-section tool-connections-section'>
-            <div className='panel-heading'>
-              <div>
-                <div className='eyebrow'>USER-CONFIGURED SERVICES</div>
-                <h2>Configured services</h2>
-              </div>
-              <span className='count-bubble'>{manualIntegrations.length}</span>
-            </div>
-            {manualIntegrations.length ? (
-              <div className='integration-grid tool-service-grid'>
-                {manualIntegrations.map(integration => (
-                  <article className='panel autonomous-service-card tool-service-card' key={integration.id}>
-                    <div className='autonomous-service-heading'>
-                      <div>
-                        <strong>{integration.name}</strong>
-                        <small>{integration.base_url}</small>
-                      </div>
-                      <Status good={integration.enabled && integration.connection_status === 'connected'}>
-                        {integration.connection_status.replace('_', ' ')}
-                      </Status>
-                    </div>
-                    <div className='integration-meta'>
-                      <span>OpenAPI · manual connection</span>
-                      <span>{integration.operation_ids.length} tools / operations</span>
-                    </div>
-                    <details className='integration-operations'>
-                      <summary>Available capabilities</summary>
-                      <div>
-                        {integration.operation_ids.map(operation => <code key={operation}>{operation}</code>)}
-                      </div>
-                    </details>
-                    <div className='autonomous-service-footer'>
-                      <span>
-                        {integration.last_connected_at
-                          ? 'Last connected ' + new Date(integration.last_connected_at).toLocaleString()
-                          : 'Connection is stored for reuse'}
-                      </span>
-                      <span>HTTP API</span>
-                    </div>
-                    <IntegrationReconnectForm integration={integration} onRefresh={onRefresh} />
-                  </article>
-                ))}
-              </div>
-            ) : (
-              <Empty
-                icon={<Plug size={23} />}
-                title='No custom services connected'
-                detail='Connect GitHub or Google above, or add an OpenAPI-compatible service using its URL, authentication, and API definition.'
-              />
-            )}
-          </section>
-        </>
-      ) : (
-        <>
-          <section className='integration-section tool-connections-section'>
-            <div className='panel-heading'>
-              <div>
-                <div className='eyebrow'>AUTOMATIC DISCOVERY</div>
-                <h2>Agent-discovered connections</h2>
-              </div>
-              <span className='count-bubble'>{agentIntegrations.length}</span>
-            </div>
-
-            {agentIntegrations.length ? (
-              <div className='integration-grid tool-service-grid'>
-                {agentIntegrations.map(integration => (
-                  <article className='panel autonomous-service-card tool-service-card' key={integration.id}>
-                    <div className='autonomous-service-heading'>
-                      <div>
-                        <strong>{integration.name}</strong>
-                        <small>{integration.registry_name || integration.remote_url || integration.base_url}</small>
-                      </div>
-                      <Status good={integration.enabled && integration.connection_status === 'connected'}>
-                        {integration.connection_status.replace('_', ' ')}
-                      </Status>
-                    </div>
-                    <div className='integration-meta'>
-                      <span>MCP · agent discovered</span>
-                      <span>{integration.operation_ids.length} tools</span>
-                      {integration.registry_version && <span>v{integration.registry_version}</span>}
-                    </div>
-                    <div className='autonomous-service-agents'>
-                      <small>Available to</small>
-                      <div>
-                        {integration.accesses.length
-                          ? integration.accesses.map(access => (
-                            <span key={access.agent_id}>{access.agent_name}</span>
-                          ))
-                          : <span>Workspace agents</span>}
-                      </div>
-                    </div>
-                    <details className='integration-operations'>
-                      <summary>Available capabilities</summary>
-                      <div>
-                        {integration.operation_ids.map(operation => <code key={operation}>{operation}</code>)}
-                      </div>
-                    </details>
-                    <div className='autonomous-service-footer'>
-                      <span>
-                        {integration.last_connected_at
-                          ? 'Last connected ' + new Date(integration.last_connected_at).toLocaleString()
-                          : 'Connection is stored for reuse'}
-                      </span>
-                      <span>Remote MCP</span>
-                    </div>
-                    <IntegrationReconnectForm integration={integration} onRefresh={onRefresh} />
-                  </article>
-                ))}
-              </div>
-            ) : (
-              <Empty
-                icon={<Sparkles size={23} />}
-                title='No agent-discovered tools yet'
-                detail='No setup is required. When a task needs an external capability, an agent searches the public MCP Registry and connects a compatible service automatically.'
-              />
-            )}
-          </section>
-
-          <details className='panel autonomous-capabilities-policy'>
-            <summary className='tool-policy-summary'>
-              <span>
-                <strong>Security and permissions</strong>
-                <small>How agent access and external actions are controlled</small>
-              </span>
-              <span className='tool-policy-summary-action'>View policy</span>
-            </summary>
-            <div className='tool-policy-content'>
-              <p>
-                Agents can discover public remote MCP services, connect without a manually created connector,
-                share the connection with the workspace, and call its tools in the same run. Existing workspace
-                connections are granted to agents automatically.
-              </p>
-              <p>
-                External write actions are allowed only when the current task explicitly requests the corresponding
-                action. Tool availability alone does not authorize unrelated emails, publishing, purchases, deletion,
-                or other changes to external systems.
-              </p>
-              <p>
-                Services requiring an account login, OAuth consent, secret key, tenant ID, or paid subscription still
-                need that authority from a user. An agent cannot bypass those requirements.
-              </p>
-            </div>
-          </details>
-        </>
-      )}
+      <details className='panel autonomous-capabilities-policy'>
+        <summary className='tool-policy-summary'>
+          <span>
+            <strong>How service access works</strong>
+            <small>User connections, agent discoveries, and per-agent authorization</small>
+          </span>
+          <span className='tool-policy-summary-action'>View policy</span>
+        </summary>
+        <div className='tool-policy-content'>
+          <p>
+            Every connection appears once in this shared inventory. A service is counted once even when it is reused by
+            multiple agents or is visible through both user and agent activity. Tool totals count the tools exposed by
+            each service, not the number of connections.
+          </p>
+          <p>
+            The workspace owner retains full visibility and access to every service, including services first connected
+            by an agent. Agents receive no implicit access to a user-connected account or API: they must request a
+            scoped grant for themselves. Grants and write permissions are managed separately for each agent.
+          </p>
+          <p>
+            A grant does not override task authorization. External write actions remain subject to the requested task
+            and the approval policy shown for that agent.
+          </p>
+        </div>
+      </details>
 
       {pendingActions.length > 0 && (
         <section className='panel autonomous-legacy-notice'>
-          <strong>{pendingActions.length} legacy API action(s) are still awaiting approval</strong>
+          <strong>{pendingActions.length} external tool action(s) are awaiting approval</strong>
           <p>
-            These actions were created by the previous manually configured OpenAPI workflow and remain available
-            for review regardless of which connection architecture is selected.
+            These are individual external actions that need review. They are separate from service access requests and
+            do not change the number of connected services or tools.
           </p>
         </section>
       )}
