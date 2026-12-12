@@ -1,5 +1,6 @@
 import re
 from datetime import datetime
+from decimal import Decimal
 from typing import Any, Literal
 from urllib.parse import urlsplit
 
@@ -267,6 +268,7 @@ class AgentUpdate(BaseModel):
 
 class AgentOut(BaseModel):
     id: str
+    parent_agent_id: str | None = None
     name: str
     description: str
     query: str
@@ -316,10 +318,10 @@ class WorkflowDiagramPosition(BaseModel):
 
 
 class WorkflowDiagramUpdate(BaseModel):
-    node_ids: list[str] = Field(default_factory=list, max_length=12)
+    node_ids: list[str] = Field(default_factory=list)
     positions: dict[str, WorkflowDiagramPosition] = Field(default_factory=dict)
     scales: dict[str, float] = Field(default_factory=dict)
-    connections: list[WorkflowConnection] = Field(default_factory=list, max_length=66)
+    connections: list[WorkflowConnection] = Field(default_factory=list)
 
     @field_validator("node_ids")
     @classmethod
@@ -367,10 +369,10 @@ class WorkflowDiagramOut(BaseModel):
 
 
 class RunCreate(BaseModel):
-    agent_ids: list[str] = Field(min_length=1, max_length=12)
+    agent_ids: list[str] = Field(min_length=1)
     # None preserves compatibility with older clients that sent an ordered chain.
     # New diagram clients always send the explicit list, including an empty list.
-    connections: list[WorkflowConnection] | None = Field(default=None, max_length=66)
+    connections: list[WorkflowConnection] | None = Field(default=None)
     # Accepted for older clients; current workflow execution uses each Agent.max_tokens.
     max_tokens: int = Field(default=1200, ge=64, le=4096)
 
@@ -399,6 +401,52 @@ class RunCreate(BaseModel):
                 raise ValueError("Duplicate arrows are not allowed.")
             seen.add(pair)
         return self
+
+
+class AgentAutonomyScheduleCreate(BaseModel):
+    name: str = Field(min_length=2, max_length=120)
+    workflow_request: RunCreate
+    interval_seconds: int = Field(default=3600, ge=900, le=31536000)
+    max_runs: int = Field(default=24, ge=1, le=1000)
+    max_consecutive_failures: int = Field(default=3, ge=1, le=10)
+    enabled: bool = True
+
+    @field_validator("name")
+    @classmethod
+    def name_is_not_blank(cls, value: str) -> str:
+        return _clean_text(value, "Schedule name", 2)
+
+
+class AgentAutonomyScheduleUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=2, max_length=120)
+    workflow_request: RunCreate | None = None
+    interval_seconds: int | None = Field(default=None, ge=900, le=31536000)
+    max_runs: int | None = Field(default=None, ge=1, le=1000)
+    max_consecutive_failures: int | None = Field(default=None, ge=1, le=10)
+    enabled: bool | None = None
+
+    @field_validator("name")
+    @classmethod
+    def name_is_not_blank(cls, value: str | None) -> str | None:
+        return _clean_text(value, "Schedule name", 2) if value is not None else None
+
+
+class AgentAutonomyScheduleOut(BaseModel):
+    id: str
+    name: str
+    workflow_request: RunCreate
+    interval_seconds: int
+    max_runs: int
+    runs_started: int
+    max_consecutive_failures: int
+    consecutive_failures: int
+    enabled: bool
+    next_run_at: datetime
+    last_run_at: datetime | None
+    last_run_id: str | None
+    last_error: str | None
+    created_at: datetime
+    updated_at: datetime
 
 
 class AgentExecutionOut(BaseModel):
@@ -770,6 +818,19 @@ class WorkspaceRepositoryFilesUpload(BaseModel):
     files: dict[str, str] = Field(min_length=1)
 
 
+class WorkspaceGoogleDriveImport(BaseModel):
+    file_id: str = Field(min_length=5, max_length=200)
+    path: str = Field(min_length=1, max_length=240)
+
+    @field_validator("file_id", "path")
+    @classmethod
+    def trim_google_drive_import_fields(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("A Drive file and destination path are required.")
+        return cleaned
+
+
 class WorkspaceRepositoryImport(BaseModel):
     integration_id: str = Field(min_length=1, max_length=36)
     operation_id: str = Field(min_length=1, max_length=150)
@@ -797,3 +858,76 @@ class WorkspaceAssetSummaryOut(BaseModel):
     created_at: datetime
     has_binary: bool
     source_url: str | None
+
+
+
+class EcosystemBudgetUpdate(BaseModel):
+    total_limit: Decimal | None
+    currency: str = "USD"
+
+    @field_validator("total_limit")
+    @classmethod
+    def validate_budget_limit(cls, value: Decimal | None) -> Decimal | None:
+        if value is not None and (not value.is_finite() or value < 0):
+            raise ValueError("The total budget must be a finite non-negative amount or null.")
+        return value
+
+    @field_validator("currency")
+    @classmethod
+    def validate_budget_currency(cls, value: str) -> str:
+        normalized = value.strip().upper()
+        if len(normalized) != 3 or not normalized.isalpha():
+            raise ValueError("Currency must be a three-letter ISO currency code.")
+        return normalized
+
+
+class AgentBudgetLineOut(BaseModel):
+    agent_id: str
+    agent_name: str
+    allocated_amount: Decimal
+    spent_amount: Decimal
+    remaining_amount: Decimal | None
+    currency: str
+    input_tokens: int = 0
+    output_tokens: int = 0
+    total_tokens: int = 0
+
+
+class AgentUsageLineOut(BaseModel):
+    agent_id: str
+    agent_name: str
+    input_tokens: int
+    output_tokens: int
+    total_tokens: int
+
+
+class EcosystemUsageOut(BaseModel):
+    input_tokens: int
+    output_tokens: int
+    total_tokens: int
+    agents: list[AgentUsageLineOut]
+
+
+class EcosystemBudgetOut(BaseModel):
+    currency: str
+    total_limit: Decimal | None
+    total_allocated: Decimal
+    total_spent: Decimal
+    available: Decimal | None
+    unallocated: Decimal | None
+    allocations: list[AgentBudgetLineOut]
+    usage: EcosystemUsageOut
+    updated_at: datetime
+
+
+class BudgetTransactionOut(BaseModel):
+    id: str
+    agent_id: str
+    run_id: str | None
+    amount: Decimal
+    currency: str
+    category: str
+    note: str
+    idempotency_key: str | None
+    created_at: datetime
+    model_config = ConfigDict(from_attributes=True)

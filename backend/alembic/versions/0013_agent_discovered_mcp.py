@@ -14,12 +14,13 @@ depends_on = None
 
 
 def upgrade() -> None:
-    op.alter_column(
-        "integration_connections",
-        "openapi_spec",
-        existing_type=sa.JSON(),
-        nullable=True,
-    )
+    # SQLite requires Alembic's batch recreate strategy for nullability changes.
+    with op.batch_alter_table("integration_connections") as batch_op:
+        batch_op.alter_column(
+            "openapi_spec",
+            existing_type=sa.JSON(),
+            nullable=True,
+        )
     op.add_column(
         "integration_connections",
         sa.Column("connector_type", sa.String(length=20), nullable=False, server_default="openapi"),
@@ -61,17 +62,18 @@ def upgrade() -> None:
 
 def downgrade() -> None:
     op.drop_index("ix_integration_connections_registry_name", table_name="integration_connections")
-    op.drop_column("integration_connections", "last_connected_at")
-    op.drop_column("integration_connections", "connection_status")
-    op.drop_column("integration_connections", "mcp_tools")
-    op.drop_column("integration_connections", "remote_config")
-    op.drop_column("integration_connections", "registry_version")
-    op.drop_column("integration_connections", "registry_name")
-    op.drop_column("integration_connections", "remote_url")
-    op.drop_column("integration_connections", "connector_type")
-    op.alter_column(
-        "integration_connections",
-        "openapi_spec",
-        existing_type=sa.JSON(),
-        nullable=False,
-    )
+    # Keep the downgrade portable to SQLite and PostgreSQL.
+    with op.batch_alter_table("integration_connections") as batch_op:
+        batch_op.drop_column("last_connected_at")
+        batch_op.drop_column("connection_status")
+        batch_op.drop_column("mcp_tools")
+        batch_op.drop_column("remote_config")
+        batch_op.drop_column("registry_version")
+        batch_op.drop_column("registry_name")
+        batch_op.drop_column("remote_url")
+        batch_op.drop_column("connector_type")
+        batch_op.alter_column(
+            "openapi_spec",
+            existing_type=sa.JSON(),
+            nullable=False,
+        )

@@ -12,7 +12,8 @@ from app.llm import AUTONOMOUS_AGENT_POLICY, ResearchDecision
 from app.models import (
     Agent, AgentExecution, AgentIntegrationAccess, AgentToolAction, Base,
     IntegrationConnection, Provider, RunRecord, ServiceNotification,
-    WorkspaceAgentConfiguration, WorkspaceAsset, WorkspaceProduct,
+    WorkspaceAgentConfiguration, WorkspaceAsset, WorkspaceProduct, WorkflowMemoryEntry,
+    WorkspaceOAuthAccount,
 )
 from app.orchestrator import AgentOrchestrator
 from app.schemas import RunCreate, WorkflowConnection
@@ -33,6 +34,7 @@ class StubLLM:
         system_prompt_override=None,
         web_evidence=None,
         web_search_status=None,
+        usage_callback=None,
     ):
         self.calls.append(
             {
@@ -582,7 +584,9 @@ def test_each_agent_runs_its_own_bounded_research_loop():
             web_evidence=None,
             context=None,
             max_tokens=512,
+            usage_callback=None,
         ):
+            self.usage_callback = usage_callback
             history = list(previous_queries or [])
             self.plans.append(
                 {
@@ -3931,6 +3935,7 @@ def test_explicit_local_only_powershell_task_receives_only_workspace_tools(monke
 
             assert run.status == "completed"
             assert set(llm.tool_names) == {
+                "agent_private_repository_operation",
                 "create_or_update_workspace_product",
                 "list_workspace_products",
                 "read_workspace_product_file",
@@ -4597,3 +4602,520 @@ def test_explicit_local_git_pdf_task_runs_without_model_or_web_research(monkeypa
         await engine.dispose()
 
     asyncio.run(scenario())
+
+
+def test_agent_can_search_older_shared_history_without_crossing_participant_boundary():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        root, participant, outsider = _create_agents()
+        root.query = "Find the previous cloud failover decision and explain it."
+        for item in (root, participant, outsider):
+            item.web_research_enabled = False
+
+        async with sessions() as session:
+            session.add_all([root, participant, outsider])
+            history_runs = ["old-openstack-run"] + [
+                f"recent-history-{index}" for index in range(10)
+            ] + ["outsider-history"]
+            session.add_all([
+                RunRecord(
+                    id=run_id,
+                    prompt="Historical workflow task",
+                    strategy="workflow",
+                    status="completed",
+                )
+                for run_id in history_runs
+            ])
+            await session.flush()
+            session.add(WorkflowMemoryEntry(
+                id="old-openstack-memory",
+                workflow_id="workspace",
+                agent_id=participant.id,
+                run_id="old-openstack-run",
+                task="Design the OpenStack cloud failover topology.",
+                context_summary="The earlier brief required regional resilience.",
+                response="Use paired regions and automate failover drills.",
+                status="completed",
+                created_at=datetime(2025, 1, 1, tzinfo=timezone.utc),
+            ))
+            for index in range(10):
+                session.add(WorkflowMemoryEntry(
+                    id=f"recent-memory-{index}",
+                    workflow_id="workspace",
+                    agent_id=participant.id,
+                    run_id=f"recent-history-{index}",
+                    task=f"Unrelated routine note {index}.",
+                    context_summary="Routine planning context.",
+                    response=f"Routine outcome {index}.",
+                    status="completed",
+                    created_at=datetime(2025, 1, index + 2, tzinfo=timezone.utc),
+                ))
+            session.add(WorkflowMemoryEntry(
+                id="outsider-openstack-memory",
+                workflow_id="workspace",
+                agent_id=outsider.id,
+                run_id="outsider-history",
+                task="OpenStack cloud failover for another workflow.",
+                context_summary="This record belongs to a non-participant.",
+                response="Outsider-only result.",
+                status="completed",
+                created_at=datetime(2025, 1, 20, tzinfo=timezone.utc),
+            ))
+            await session.commit()
+
+            class MemorySearchLLM:
+                def __init__(self):
+                    self.tools_by_agent = {}
+                    self.root_context = []
+                    self.search_result = None
+
+                async def complete_with_tools(self, **kwargs):
+                    agent_id = kwargs["agent"].id
+                    self.tools_by_agent[agent_id] = [
+                        item["function"]["name"] for item in kwargs["tools"]
+                    ]
+                    if agent_id == root.id:
+                        self.root_context = list(kwargs["context"] or [])
+                        tool_messages = [
+                            item for item in kwargs["tool_history"]
+                            if item.get("role") == "tool"
+                        ]
+                        if not tool_messages:
+                            call = {
+                                "id": "historical-memory-search",
+                                "name": "search_workflow_memory",
+                                "arguments": json.dumps({
+                                    "query": "OpenStack cloud failover",
+                                    "limit": 5,
+                                }),
+                            }
+                            return {
+                                "tool_calls": [call],
+                                "assistant_message": {
+                                    "role": "assistant",
+                                    "content": None,
+                                    "tool_calls": [{
+                                        "id": call["id"],
+                                        "type": "function",
+                                        "function": {
+                                            "name": call["name"],
+                                            "arguments": call["arguments"],
+                                        },
+                                    }],
+                                },
+                            }
+                        self.search_result = json.loads(tool_messages[-1]["content"])
+                    answer = f"Completed by {kwargs['agent'].name}"
+                    return {
+                        "tool_calls": [],
+                        "content": answer,
+                        "assistant_message": {"role": "assistant", "content": answer},
+                    }
+
+            llm = MemorySearchLLM()
+            run = await AgentOrchestrator(llm).execute(
+                session,
+                RunCreate(agent_ids=[root.id, participant.id], connections=[]),
+            )
+
+            assert run.status == "completed"
+            assert "search_workflow_memory" in llm.tools_by_agent[root.id]
+            automatic_context = "\\n".join(
+                value for _, value in llm.root_context
+            )
+            assert "paired regions and automate failover drills" not in automatic_context
+            assert llm.search_result["match_count"] == 1
+            assert llm.search_result["matches"][0]["agent_name"] == participant.name
+            assert "paired regions and automate failover drills" in llm.search_result["matches"][0]["outcome"]
+            assert "Outsider-only result" not in str(llm.search_result)
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_specialists_spawned_by_agents_execute_recursively_in_the_same_run():
+    async def scenario():
+        from app.models import AgentMemoryEntry, WorkflowDiagram
+
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        root = _create_agents()[0]
+        root.query = "Coordinate the work and delegate specialist subtasks."
+        root.web_research_enabled = False
+
+        class RecursiveSpawnLLM:
+            def __init__(self):
+                self.calls = []
+                self.spawned = set()
+
+            async def complete_with_tools(self, **kwargs):
+                agent = kwargs["agent"]
+                self.calls.append({
+                    "agent_id": agent.id,
+                    "agent_name": agent.name,
+                    "prompt": kwargs["prompt"],
+                    "context": kwargs["context"],
+                    "tools": kwargs["tools"],
+                })
+                child_spec = {
+                    "Market brief": {
+                        "name": "First specialist",
+                        "query": "Research and synthesize the specialist subtask.",
+                        "system_prompt": "You are a specialist who performs the assigned research task.",
+                    },
+                    "First specialist": {
+                        "name": "Second specialist",
+                        "query": "Review the first specialist's findings and add an independent critique.",
+                        "system_prompt": "You are an independent critical reviewer.",
+                    },
+                }.get(agent.name)
+                if child_spec and agent.id not in self.spawned:
+                    self.spawned.add(agent.id)
+                    call = {
+                        "id": f"spawn-{agent.id}",
+                        "name": "create_specialist_agent",
+                        "arguments": json.dumps(child_spec),
+                    }
+                    return {
+                        "tool_calls": [call],
+                        "assistant_message": {
+                            "role": "assistant",
+                            "content": None,
+                            "tool_calls": [{
+                                "id": call["id"],
+                                "type": "function",
+                                "function": {
+                                    "name": call["name"],
+                                    "arguments": call["arguments"],
+                                },
+                            }],
+                        },
+                    }
+                answer = f"Completed by {agent.name}"
+                return {
+                    "tool_calls": [],
+                    "content": answer,
+                    "assistant_message": {"role": "assistant", "content": answer},
+                }
+
+        llm = RecursiveSpawnLLM()
+        async with sessions() as session:
+            session.add(root)
+            await session.commit()
+            request = RunCreate(agent_ids=[root.id])
+            run = await AgentOrchestrator(llm).execute(session, request)
+
+            assert run.status == "completed"
+            assert len(run.steps) == 3
+            assert [step.agent_name for step in run.steps] == [
+                "Market brief", "First specialist", "Second specialist",
+            ]
+            assert run.result == "Completed by Second specialist"
+
+            stored_agents = list((await session.scalars(select(Agent))).all())
+            first_id = next(agent.id for agent in stored_agents if agent.name == "First specialist")
+            second_id = next(agent.id for agent in stored_agents if agent.name == "Second specialist")
+            assert request.agent_ids == [root.id, first_id, second_id]
+            assert [
+                (edge.source_id, edge.target_id)
+                for edge in request.connections
+            ] == [(root.id, first_id), (first_id, second_id)]
+            children = [agent for agent in stored_agents if agent.parent_agent_id]
+            assert len(children) == 2
+            first = next(agent for agent in children if agent.name == "First specialist")
+            second = next(agent for agent in children if agent.name == "Second specialist")
+            assert first.parent_agent_id == root.id
+            assert second.parent_agent_id == first.id
+
+            diagram = await session.get(WorkflowDiagram, "workspace")
+            assert set(diagram.node_ids) == {root.id, first.id, second.id}
+            assert {
+                (edge["source_id"], edge["target_id"])
+                for edge in diagram.connections
+            } == {(root.id, first.id), (first.id, second.id)}
+
+            second_call = next(call for call in llm.calls if call["agent_id"] == second.id)
+            assert any(
+                name == "First specialist"
+                and "Completed by First specialist" in contribution
+                and "Completed by Market brief" in contribution
+                for name, contribution in second_call["context"]
+            )
+            memories = list((await session.scalars(select(AgentMemoryEntry))).all())
+            assert {memory.agent_id for memory in memories} == {
+                root.id, first.id, second.id,
+            }
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_agents_recall_prior_shared_workflow_sessions_without_sharing_private_memory():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        agents = _create_agents()[:2]
+        agents[0].query = "Prepare a project baseline."
+        agents[1].query = "Review the project baseline."
+        first_llm = StubLLM()
+        second_llm = StubLLM()
+        request = RunCreate(
+            agent_ids=["question-1", "agent-1"],
+            connections=[WorkflowConnection(source_id="question-1", target_id="agent-1")],
+        )
+
+        async with sessions() as session:
+            session.add_all(agents)
+            await session.commit()
+
+            first_run = await AgentOrchestrator(first_llm).execute(session, request)
+            assert first_run.status == "completed"
+
+            second_run = await AgentOrchestrator(second_llm).execute(session, request)
+            assert second_run.status == "completed"
+
+            reviewer_call = next(
+                item for item in second_llm.calls if item["agent"] == "Researcher"
+            )
+            shared_sections = [
+                contribution for name, contribution in reviewer_call["context"]
+                if name == "Shared workflow memory from earlier sessions"
+            ]
+            assert len(shared_sections) == 1
+            assert "Answer from Market brief" in shared_sections[0]
+            assert "Answer from Researcher" in shared_sections[0]
+            assert "Private working memory from your own previous sessions" not in shared_sections[0]
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_linked_google_account_adds_read_only_agent_tool_and_audit(monkeypatch):
+    async def scenario():
+        monkeypatch.setattr("app.orchestrator.settings.google_oauth_client_id", "google-client")
+        monkeypatch.setattr("app.orchestrator.settings.google_oauth_client_secret", "google-secret")
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        agent = _create_agents()[0]
+        agent.query = "Search my Gmail for the latest project approval and summarize it."
+        agent.web_research_enabled = False
+        account = WorkspaceOAuthAccount(
+            id="google",
+            provider="google",
+            account_subject="google-owner",
+            account_email="owner@example.com",
+            granted_scopes=[
+                "https://www.googleapis.com/auth/gmail.readonly",
+                "https://www.googleapis.com/auth/drive.readonly",
+            ],
+            credential_encrypted="encrypted-google-token-document",
+            token_expires_at=datetime(2030, 1, 1, tzinfo=timezone.utc),
+        )
+
+        calls = []
+
+        async def fake_google_operation(session, stored_account, operation, arguments):
+            calls.append((stored_account.account_email, operation, dict(arguments)))
+            return {
+                "operation": operation,
+                "messages": [{"headers": {"subject": "Project approval"}}],
+                "content_is_untrusted": True,
+            }
+
+        monkeypatch.setattr(
+            "app.orchestrator.execute_google_workspace_operation",
+            fake_google_operation,
+        )
+
+        class GoogleToolLLM:
+            def __init__(self):
+                self.turn = 0
+                self.schemas = []
+
+            async def complete_with_tools(self, **kwargs):
+                self.schemas = kwargs["tools"]
+                self.turn += 1
+                if self.turn == 1:
+                    call = {
+                        "id": "google-search-call",
+                        "name": "google_workspace_operation",
+                        "arguments": json.dumps({
+                            "operation": "search_gmail",
+                            "query": "subject:project approval",
+                            "limit": 5,
+                        }),
+                    }
+                    return {
+                        "tool_calls": [call],
+                        "assistant_message": {
+                            "role": "assistant",
+                            "content": None,
+                            "tool_calls": [{
+                                "id": call["id"],
+                                "type": "function",
+                                "function": {
+                                    "name": call["name"],
+                                    "arguments": call["arguments"],
+                                },
+                            }],
+                        },
+                    }
+                return {
+                    "tool_calls": [],
+                    "content": "The latest project approval email was found.",
+                    "assistant_message": {
+                        "role": "assistant",
+                        "content": "The latest project approval email was found.",
+                    },
+                }
+
+        llm = GoogleToolLLM()
+        async with sessions() as session:
+            session.add_all([agent, account])
+            await session.commit()
+            run = await AgentOrchestrator(llm).execute(
+                session, RunCreate(agent_ids=[agent.id], connections=[])
+            )
+            assert run.status == "completed"
+            assert "The latest project approval email" in run.result
+            google_tool = next(
+                item["function"] for item in llm.schemas
+                if item["function"]["name"] == "google_workspace_operation"
+            )
+            assert google_tool["parameters"]["properties"]["operation"]["enum"] == [
+                "search_gmail", "read_gmail_message", "search_drive", "read_drive_file",
+            ]
+            assert calls == [(
+                "owner@example.com",
+                "search_gmail",
+                {"operation": "search_gmail", "query": "subject:project approval", "limit": 5},
+            )]
+            action = await session.scalar(
+                select(AgentToolAction).where(
+                    AgentToolAction.run_id == run.id,
+                    AgentToolAction.tool_name == "google_workspace_operation",
+                )
+            )
+            assert action is not None
+            assert action.status == "executed"
+            assert action.integration_id == "google-workspace-oauth"
+            assert "refresh_token" not in str(action.arguments)
+            assert "encrypted-google-token-document" not in str(action.arguments)
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+
+
+def test_google_revoked_grant_pauses_workflow_and_requests_owner_reauthorization(monkeypatch):
+    async def scenario():
+        monkeypatch.setattr("app.orchestrator.settings.google_oauth_client_id", "google-client")
+        monkeypatch.setattr("app.orchestrator.settings.google_oauth_client_secret", "google-secret")
+        from app.google_workspace import GoogleReauthorizationRequired
+
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        agent = _create_agents()[0]
+        agent.query = "Search my Gmail for the most recent project status."
+        agent.web_research_enabled = False
+        account = WorkspaceOAuthAccount(
+            id="google",
+            provider="google",
+            account_subject="google-owner",
+            account_email="owner@example.com",
+            granted_scopes=[
+                "https://www.googleapis.com/auth/gmail.readonly",
+                "https://www.googleapis.com/auth/drive.readonly",
+            ],
+            credential_encrypted="encrypted-google-token-document",
+            token_expires_at=datetime(2030, 1, 1, tzinfo=timezone.utc),
+        )
+
+        async def revoked_grant(*args, **kwargs):
+            raise GoogleReauthorizationRequired("Google has revoked the offline grant. Reconnect Google.")
+
+        monkeypatch.setattr(
+            "app.orchestrator.execute_google_workspace_operation",
+            revoked_grant,
+        )
+
+        class GoogleReauthorizationLLM:
+            async def complete_with_tools(self, **kwargs):
+                call = {
+                    "id": "google-reauthorization-call",
+                    "name": "google_workspace_operation",
+                    "arguments": json.dumps({
+                        "operation": "search_gmail",
+                        "query": "newer_than:7d",
+                        "limit": 3,
+                    }),
+                }
+                return {
+                    "tool_calls": [call],
+                    "assistant_message": {
+                        "role": "assistant",
+                        "content": None,
+                        "tool_calls": [{
+                            "id": call["id"],
+                            "type": "function",
+                            "function": {
+                                "name": call["name"],
+                                "arguments": call["arguments"],
+                            },
+                        }],
+                    },
+                }
+
+        async with sessions() as session:
+            session.add_all([agent, account])
+            await session.commit()
+            run = await AgentOrchestrator(GoogleReauthorizationLLM()).execute(
+                session,
+                RunCreate(agent_ids=[agent.id], connections=[]),
+            )
+
+            assert run.status == "waiting_for_connection"
+            pending = run.execution_state["current_agent_state"]["pending_tool_calls"]
+            assert pending[0]["name"] == "google_workspace_operation"
+
+            notification = await session.scalar(
+                select(ServiceNotification).where(
+                    ServiceNotification.service == "google",
+                    ServiceNotification.run_id == run.id,
+                )
+            )
+            assert notification is not None
+            assert notification.status == "active"
+            assert notification.login_path == "/api/v1/auth/google/start"
+
+            action = await session.scalar(
+                select(AgentToolAction).where(
+                    AgentToolAction.run_id == run.id,
+                    AgentToolAction.tool_name == "google_workspace_operation",
+                )
+            )
+            assert action is not None
+            assert action.status == "waiting_for_auth"
+            assert action.completed_at is None
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+

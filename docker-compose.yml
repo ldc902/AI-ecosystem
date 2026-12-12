@@ -40,6 +40,66 @@ services:
       retries: 10
       start_period: 10s
 
+  browser-proxy:
+    build:
+      context: ./browser-proxy
+    restart: unless-stopped
+    init: true
+    read_only: true
+    user: "10001:10001"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 384m
+    cpus: 0.5
+    pids_limit: 64
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=8m,mode=1777
+    networks:
+      - browser_egress
+      - browser_private
+    healthcheck:
+      test: ["CMD", "python", "-c", "from pathlib import Path; import time; p=Path('/tmp/proxy.heartbeat'); assert p.exists() and time.time()-p.stat().st_mtime < 12"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 5s
+
+  browser:
+    build:
+      context: ./browser
+    restart: unless-stopped
+    init: true
+    read_only: true
+    user: "0:10001"
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - SETGID
+      - SETUID
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 1536m
+    cpus: 1.5
+    pids_limit: 128
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,size=512m
+    volumes:
+      - browser_jobs:/jobs
+    networks:
+      - browser_private
+    depends_on:
+      browser-proxy:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "from pathlib import Path; import time; p=Path('/jobs/browser.heartbeat'); assert p.exists() and time.time()-p.stat().st_mtime < 12"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 20s
+
   backend:
     build:
       context: ./backend
@@ -49,12 +109,18 @@ services:
       SANDBOX_ENABLED: "true"
       SANDBOX_JOBS_PATH: /sandbox_jobs
       SANDBOX_TIMEOUT_SECONDS: "35"
+      BROWSER_ENABLED: "true"
+      BROWSER_JOBS_PATH: /browser_jobs
+      BROWSER_TIMEOUT_SECONDS: "25"
     volumes:
       - sandbox_jobs:/sandbox_jobs
+      - browser_jobs:/browser_jobs
     depends_on:
       db:
         condition: service_healthy
       sandbox:
+        condition: service_healthy
+      browser:
         condition: service_healthy
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/v1/health', timeout=3)"]
@@ -90,3 +156,10 @@ volumes:
   postgres_data:
   ollama_data:
   sandbox_jobs:
+  browser_jobs:
+
+networks:
+  browser_private:
+    internal: true
+  browser_egress:
+    driver: bridge

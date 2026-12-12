@@ -1,6 +1,7 @@
 from datetime import datetime, timezone
+from decimal import Decimal
 from uuid import uuid4
-from sqlalchemy import JSON, Boolean, DateTime, ForeignKey, Index, Integer, LargeBinary, String, Text, UniqueConstraint, false, func
+from sqlalchemy import JSON, Boolean, CheckConstraint, DateTime, ForeignKey, Index, Integer, LargeBinary, Numeric, String, Text, UniqueConstraint, false, func
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship, validates
 
 def utcnow() -> datetime:
@@ -20,9 +21,26 @@ class Provider(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
 
+class WorkspaceOAuthAccount(Base):
+    """One owner-authorized external account linked to this single workspace."""
+
+    __tablename__ = "workspace_oauth_accounts"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    provider: Mapped[str] = mapped_column(String(40), nullable=False, unique=True)
+    account_subject: Mapped[str] = mapped_column(String(255), nullable=False)
+    account_email: Mapped[str] = mapped_column(String(320), nullable=False)
+    granted_scopes: Mapped[list] = mapped_column(JSON, default=list, nullable=False)
+    credential_encrypted: Mapped[str] = mapped_column(Text, nullable=False)
+    token_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    connected_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+
+
 class Agent(Base):
     __tablename__ = "agents"
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
+    parent_agent_id: Mapped[str | None] = mapped_column(ForeignKey("agents.id", ondelete="SET NULL"), nullable=True, index=True)
     name: Mapped[str] = mapped_column(String(120))
     # Legacy storage only: migration clears all historical values; runtime never reads this column.
     role: Mapped[str] = mapped_column(String(120), default="", server_default="", nullable=False)
@@ -299,17 +317,27 @@ class WorkspaceAsset(Base):
 
 
 class WorkspaceRepository(Base):
-    """A persistent data repository shared by a selected workflow agent group."""
+    """Persistent workspace-wide, group-shared, or single-agent-private repository."""
 
     __tablename__ = "workspace_repositories"
     __table_args__ = (
         Index("ix_workspace_repositories_scope_updated", "scope", "updated_at"),
+        UniqueConstraint("owner_agent_id", name="uq_workspace_repositories_owner_agent"),
+        CheckConstraint(
+            "(scope = 'agent' AND owner_agent_id IS NOT NULL) OR "
+            "(scope IN ('group', 'workspace', 'user_shared', 'ecosystem') AND owner_agent_id IS NULL)",
+            name="ck_workspace_repositories_owner_scope",
+        ),
     )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
     name: Mapped[str] = mapped_column(String(180), nullable=False)
     description: Mapped[str] = mapped_column(Text, default="", nullable=False)
     scope: Mapped[str] = mapped_column(String(24), default="group", nullable=False)
+    # Non-null only for scope="agent"; a unique owner enforces one private repo per agent.
+    owner_agent_id: Mapped[str | None] = mapped_column(
+        ForeignKey("agents.id", ondelete="CASCADE"), nullable=True
+    )
     agent_ids: Mapped[list[str]] = mapped_column(JSON, default=list, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
@@ -340,3 +368,153 @@ class WorkspaceRepositoryFile(Base):
     agent_name: Mapped[str | None] = mapped_column(String(120), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+
+
+
+class AgentMemoryEntry(Base):
+    """Bounded, private working memory owned by one agent."""
+
+    __tablename__ = "agent_memory_entries"
+    __table_args__ = (
+        UniqueConstraint("agent_id", "run_id", name="uq_agent_memory_agent_run"),
+        Index("ix_agent_memory_agent_created", "agent_id", "created_at"),
+        Index("ix_agent_memory_agent_updated", "agent_id", "updated_at"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
+    agent_id: Mapped[str] = mapped_column(ForeignKey("agents.id", ondelete="CASCADE"), nullable=False)
+    run_id: Mapped[str | None] = mapped_column(ForeignKey("runs.id", ondelete="SET NULL"), nullable=True)
+    task: Mapped[str] = mapped_column(Text, nullable=False)
+    context_summary: Mapped[str] = mapped_column(Text, default="", server_default="", nullable=False)
+    response: Mapped[str] = mapped_column(Text, nullable=False)
+    status: Mapped[str] = mapped_column(String(24), default="completed", server_default="completed", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+
+
+
+
+class WorkflowMemoryEntry(Base):
+    """Shared, bounded run history available to agents participating in a workflow."""
+
+    __tablename__ = "workflow_memory_entries"
+    __table_args__ = (
+        UniqueConstraint(
+            "workflow_id", "agent_id", "run_id",
+            name="uq_workflow_memory_workflow_agent_run",
+        ),
+        Index("ix_workflow_memory_workflow_created", "workflow_id", "created_at"),
+        Index("ix_workflow_memory_workflow_updated", "workflow_id", "updated_at"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
+    workflow_id: Mapped[str] = mapped_column(String(36), default="workspace", server_default="workspace", nullable=False)
+    agent_id: Mapped[str] = mapped_column(ForeignKey("agents.id", ondelete="CASCADE"), nullable=False)
+    run_id: Mapped[str | None] = mapped_column(ForeignKey("runs.id", ondelete="SET NULL"), nullable=True)
+    task: Mapped[str] = mapped_column(Text, nullable=False)
+    context_summary: Mapped[str] = mapped_column(Text, default="", server_default="", nullable=False)
+    response: Mapped[str] = mapped_column(Text, nullable=False)
+    status: Mapped[str] = mapped_column(String(24), default="completed", server_default="completed", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+
+class EcosystemBudget(Base):
+    """Owner-configured global budget ceiling for the agent ecosystem."""
+
+    __tablename__ = "ecosystem_budgets"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default="workspace")
+    currency: Mapped[str] = mapped_column(String(3), default="USD", server_default="USD", nullable=False)
+    total_limit: Mapped[Decimal | None] = mapped_column(Numeric(18, 6), nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+
+
+class AgentBudgetAllocation(Base):
+    """The maximum amount an agent may spend from the configured ecosystem budget."""
+
+    __tablename__ = "agent_budget_allocations"
+    __table_args__ = (
+        UniqueConstraint("agent_id", name="uq_agent_budget_allocation_agent"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
+    agent_id: Mapped[str] = mapped_column(ForeignKey("agents.id", ondelete="CASCADE"), nullable=False)
+    allocated_amount: Mapped[Decimal] = mapped_column(Numeric(18, 6), nullable=False)
+    currency: Mapped[str] = mapped_column(String(3), default="USD", server_default="USD", nullable=False)
+    allocated_by_agent_id: Mapped[str | None] = mapped_column(ForeignKey("agents.id", ondelete="SET NULL"), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+
+
+class BudgetTransaction(Base):
+    """An auditable, idempotent actual expense recorded by an agent."""
+
+    __tablename__ = "budget_transactions"
+    __table_args__ = (
+        Index("ix_budget_transactions_agent_created", "agent_id", "created_at"),
+        UniqueConstraint("idempotency_key", name="uq_budget_transaction_idempotency"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
+    agent_id: Mapped[str] = mapped_column(ForeignKey("agents.id", ondelete="CASCADE"), nullable=False)
+    run_id: Mapped[str | None] = mapped_column(ForeignKey("runs.id", ondelete="SET NULL"), nullable=True)
+    amount: Mapped[Decimal] = mapped_column(Numeric(18, 6), nullable=False)
+    currency: Mapped[str] = mapped_column(String(3), nullable=False)
+    category: Mapped[str] = mapped_column(String(80), nullable=False)
+    note: Mapped[str] = mapped_column(Text, nullable=False)
+    idempotency_key: Mapped[str | None] = mapped_column(String(180), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class AgentAutonomySchedule(Base):
+    """Durable recurring workflow objective configured by the workspace owner."""
+
+    __tablename__ = "agent_autonomy_schedules"
+    __table_args__ = (
+        Index("ix_agent_autonomy_schedules_due", "enabled", "next_run_at"),
+        Index("uq_agent_autonomy_schedules_creation_key", "creation_key", unique=True),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
+    name: Mapped[str] = mapped_column(String(120), nullable=False)
+    workflow_request: Mapped[dict] = mapped_column(JSON, nullable=False)
+    creation_key: Mapped[str | None] = mapped_column(String(180), nullable=True)
+    interval_seconds: Mapped[int] = mapped_column(Integer, nullable=False, default=3600)
+    max_runs: Mapped[int] = mapped_column(Integer, nullable=False, default=24)
+    runs_started: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    max_consecutive_failures: Mapped[int] = mapped_column(Integer, nullable=False, default=3)
+    consecutive_failures: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=false())
+    next_run_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    last_run_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_run_id: Mapped[str | None] = mapped_column(
+        ForeignKey("runs.id", ondelete="SET NULL"), nullable=True
+    )
+    last_evaluated_run_id: Mapped[str | None] = mapped_column(
+        ForeignKey("runs.id", ondelete="SET NULL"), nullable=True
+    )
+    last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow
+    )
+
+
+class AgentUsageRecord(Base):
+    """Provider-reported model token usage for one agent invocation."""
+
+    __tablename__ = "agent_usage_records"
+    __table_args__ = (
+        Index("ix_agent_usage_agent_created", "agent_id", "created_at"),
+        Index("ix_agent_usage_run_id", "run_id"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
+    agent_id: Mapped[str] = mapped_column(ForeignKey("agents.id", ondelete="CASCADE"), nullable=False)
+    run_id: Mapped[str | None] = mapped_column(ForeignKey("runs.id", ondelete="SET NULL"), nullable=True)
+    model: Mapped[str] = mapped_column(String(240), nullable=False)
+    operation: Mapped[str] = mapped_column(String(40), default="completion", server_default="completion", nullable=False)
+    input_tokens: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
+    output_tokens: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
+    total_tokens: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)

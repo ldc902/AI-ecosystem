@@ -4,6 +4,7 @@ from alembic import context
 from sqlalchemy import pool
 from sqlalchemy.ext.asyncio import async_engine_from_config
 from app.config import settings
+from app.migration_support import ensure_alembic_version_table_capacity
 from app.models import Base
 
 config = context.config
@@ -24,6 +25,12 @@ def run_migrations_offline() -> None:
         context.run_migrations()
 
 def do_run_migrations(connection) -> None:
+    # Alembic's default version_num column is VARCHAR(32), while this
+    # repository uses descriptive revision IDs longer than 32 characters.
+    # Provision or widen the table before Alembic records the first revision.
+    with connection.begin():
+        ensure_alembic_version_table_capacity(connection)
+
     context.configure(connection=connection, target_metadata=target_metadata, compare_type=True)
     with context.begin_transaction():
         context.run_migrations()

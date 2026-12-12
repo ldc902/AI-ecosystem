@@ -3,7 +3,7 @@ name: Build and test
 on:
   workflow_dispatch:
   push:
-    branches: [main, p_branch, feat/agent-git-knowledge, feat/resumable-connection-pauses, ai_branch, diagnostics/agent-invalid-operation, feature/agent-product-warehouses, fix-git, feature/nextjs-frontend-migration, feature/agent-typed-resources, feature/agent-run-history-controls, typed-resources, feature/unique-agent-names, branch1, agent-default-context-config, r_branch]
+    branches: [main, core-1-agent, p_branch, feat/agent-git-knowledge, feat/resumable-connection-pauses, ai_branch, diagnostics/agent-invalid-operation, feature/agent-product-warehouses, fix-git, feature/nextjs-frontend-migration, feature/agent-typed-resources, feature/agent-run-history-controls, typed-resources, feature/unique-agent-names, branch1, agent-default-context-config, r_branch]
   pull_request:
     branches: [main]
 
@@ -14,6 +14,20 @@ jobs:
   backend:
     name: Backend tests
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: ecosystem
+          POSTGRES_PASSWORD: ci-only-password
+          POSTGRES_DB: ai_ecosystem_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U ecosystem -d ai_ecosystem_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     defaults:
       run:
         working-directory: backend
@@ -31,6 +45,98 @@ jobs:
           cache-dependency-path: backend/requirements.txt
       - name: Install backend dependencies
         run: python -m pip install -r requirements.txt
+      - name: Apply SQLite database migrations
+        env:
+          DATABASE_URL: sqlite+aiosqlite:///./migration-test.db
+        run: python -m alembic upgrade head
+      - name: Apply PostgreSQL database migrations twice
+        env:
+          DATABASE_URL: postgresql+asyncpg://ecosystem:ci-only-password@localhost:5432/ai_ecosystem_ci
+        run: |
+          python -m alembic upgrade head
+          python -m alembic upgrade head
+      - name: Test PostgreSQL upgrade from a legacy 32-character version table
+        env:
+          CI_POSTGRES_USER: ecosystem
+          CI_POSTGRES_PASSWORD: ci-only-password
+        run: |
+          python - <<'PY'
+          import asyncio
+          import asyncpg
+
+          async def main():
+              connection = await asyncpg.connect(
+                  host="127.0.0.1",
+                  port=5432,
+                  user="ecosystem",
+                  password="ci-only-password",
+                  database="ai_ecosystem_ci",
+              )
+              try:
+                  await connection.execute("CREATE DATABASE ai_ecosystem_legacy_ci")
+              finally:
+                  await connection.close()
+
+          asyncio.run(main())
+          PY
+          export DATABASE_URL=postgresql+asyncpg://ecosystem:ci-only-password@localhost:5432/ai_ecosystem_legacy_ci
+          python -m alembic upgrade 0031_google_workspace_oauth
+          python - <<'PY'
+          import asyncio
+          import asyncpg
+
+          async def main():
+              connection = await asyncpg.connect(
+                  host="127.0.0.1",
+                  port=5432,
+                  user="ecosystem",
+                  password="ci-only-password",
+                  database="ai_ecosystem_legacy_ci",
+              )
+              try:
+                  await connection.execute(
+                      "ALTER TABLE alembic_version "
+                      "ALTER COLUMN version_num TYPE VARCHAR(32)"
+                  )
+                  revision = await connection.fetchval(
+                      "SELECT version_num FROM alembic_version"
+                  )
+                  assert revision == "0031_google_workspace_oauth", revision
+              finally:
+                  await connection.close()
+
+          asyncio.run(main())
+          PY
+          python -m alembic upgrade head
+          python - <<'PY'
+          import asyncio
+          import asyncpg
+
+          async def main():
+              connection = await asyncpg.connect(
+                  host="127.0.0.1",
+                  port=5432,
+                  user="ecosystem",
+                  password="ci-only-password",
+                  database="ai_ecosystem_legacy_ci",
+              )
+              try:
+                  revision = await connection.fetchval(
+                      "SELECT version_num FROM alembic_version"
+                  )
+                  column_length = await connection.fetchval(
+                      "SELECT character_maximum_length "
+                      "FROM information_schema.columns "
+                      "WHERE table_name = 'alembic_version' "
+                      "AND column_name = 'version_num'"
+                  )
+                  assert revision == "0036_agent_private_repositories", revision
+                  assert column_length == 128, column_length
+              finally:
+                  await connection.close()
+
+          asyncio.run(main())
+          PY
       - name: Run backend tests
         run: python -m pytest -q
 
@@ -439,4 +545,168 @@ jobs:
           finally:
               subprocess.run(["docker", "rm", "-f", name], capture_output=True)
               subprocess.run(["docker", "volume", "rm", "-f", volume], capture_output=True)
+          PY
+
+  browser:
+    name: Isolated public browser smoke test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+      - name: Build public egress proxy and Chromium worker images
+        run: |
+          docker build -t ai-ecosystem-browser-proxy ./browser-proxy
+          docker build -t ai-ecosystem-browser ./browser
+      - name: Verify DNS-pinned public browsing with no direct browser egress
+        run: |
+          python - <<'PY'
+          import json
+          import subprocess
+          import time
+          import uuid
+
+          proxy = "ai-ecosystem-browser-proxy-ci"
+          browser = "ai-ecosystem-browser-ci"
+          volume = "ai-ecosystem-browser-ci"
+          private_network = "ai-ecosystem-browser-private-ci"
+          egress_network = "ai-ecosystem-browser-egress-ci"
+          subprocess.run(["docker", "network", "create", "--internal", private_network], check=True)
+          subprocess.run(["docker", "network", "create", egress_network], check=True)
+          subprocess.run(["docker", "volume", "create", volume], check=True)
+          try:
+              subprocess.run([
+                  "docker", "run", "-d", "--name", proxy,
+                  "--network", egress_network, "--network-alias", "browser-proxy",
+                  "--read-only", "--user", "10001:10001",
+                  "--cap-drop", "ALL", "--security-opt", "no-new-privileges:true",
+                  "--memory", "384m", "--cpus", "0.5", "--pids-limit", "64",
+                  "--tmpfs", "/tmp:rw,noexec,nosuid,nodev,size=8m,mode=1777",
+                  "ai-ecosystem-browser-proxy",
+              ], check=True, capture_output=True, text=True)
+              subprocess.run(["docker", "network", "connect", "--alias", "browser-proxy", private_network, proxy], check=True)
+              proxy_networks = subprocess.run(
+                  ["docker", "inspect", proxy, "--format", "{{json .NetworkSettings.Networks}}"],
+                  check=True, capture_output=True, text=True,
+              ).stdout
+              proxy_network_names = set(json.loads(proxy_networks))
+              assert private_network in proxy_network_names and egress_network in proxy_network_names
+
+              proxy_heartbeat = (
+                  "from pathlib import Path; import time; "
+                  "p=Path('/tmp/proxy.heartbeat'); "
+                  "assert p.exists() and time.time()-p.stat().st_mtime < 12"
+              )
+              deadline = time.time() + 30
+              while time.time() < deadline:
+                  health = subprocess.run(
+                      ["docker", "exec", proxy, "python", "-c", proxy_heartbeat],
+                      capture_output=True,
+                  )
+                  if health.returncode == 0:
+                      break
+                  time.sleep(0.5)
+              else:
+                  subprocess.run(["docker", "inspect", proxy], check=False)
+                  subprocess.run(["docker", "logs", proxy], check=False)
+                  raise RuntimeError("Public egress proxy did not become healthy.")
+
+              subprocess.run([
+                  "docker", "run", "-d", "--name", browser,
+                  "--network", private_network,
+                  "--read-only", "--user", "0:10001",
+                  "--cap-drop", "ALL", "--cap-add", "CHOWN", "--cap-add", "SETGID", "--cap-add", "SETUID",
+                  "--security-opt", "no-new-privileges:true",
+                  "--memory", "1536m", "--cpus", "1.5", "--pids-limit", "128",
+                  "--tmpfs", "/tmp:rw,nosuid,nodev,size=512m",
+                  "-v", volume + ":/jobs", "ai-ecosystem-browser",
+              ], check=True, capture_output=True, text=True)
+
+              browser_networks = subprocess.run(
+                  ["docker", "inspect", browser, "--format", "{{json .NetworkSettings.Networks}}"],
+                  check=True, capture_output=True, text=True,
+              ).stdout
+              assert set(json.loads(browser_networks)) == {private_network}, "Browser container must not join the egress network."
+
+              private_connect = subprocess.run(
+                  [
+                      "docker", "exec", browser, "python", "-c",
+                      "import socket; s=socket.create_connection(('browser-proxy',3128),timeout=3); s.sendall(b'CONNECT 127.0.0.1:443 HTTP/1.1'+bytes([13,10])+b'Host: 127.0.0.1:443'+bytes([13,10,13,10])); print(s.recv(512).decode()); s.close()",
+                  ],
+                  capture_output=True, text=True, check=True,
+              )
+              assert "403 Forbidden" in private_connect.stdout, private_connect.stdout
+
+              heartbeat = (
+                  "from pathlib import Path; import time; "
+                  "p=Path('/jobs/browser.heartbeat'); "
+                  "assert p.exists() and time.time()-p.stat().st_mtime < 12"
+              )
+              deadline = time.time() + 30
+              while time.time() < deadline:
+                  health = subprocess.run(
+                      ["docker", "exec", browser, "python", "-c", heartbeat],
+                      capture_output=True,
+                  )
+                  if health.returncode == 0:
+                      break
+                  time.sleep(0.5)
+              else:
+                  subprocess.run(["docker", "inspect", browser], check=False)
+                  subprocess.run(["docker", "logs", browser], check=False)
+                  subprocess.run(["docker", "exec", browser, "id"], check=False)
+                  raise RuntimeError("Browser worker did not become healthy.")
+
+              direct_egress = subprocess.run(
+                  [
+                      "docker", "exec", browser, "python", "-c",
+                      "import socket; s=socket.create_connection(('93.184.216.34', 443), timeout=3); s.close()",
+                  ],
+                  capture_output=True,
+                  text=True,
+              )
+              assert direct_egress.returncode != 0, "Browser container unexpectedly has direct public egress."
+
+              job_id = str(uuid.uuid4())
+              payload = {
+                  "id": job_id,
+                  "action": "open_public_page",
+                  "url": "https://example.com/",
+                  "timeout_seconds": 20,
+                  "max_text_chars": 4000,
+              }
+              writer = (
+                  "from pathlib import Path; import json,sys; "
+                  "Path('/jobs/inbox', sys.argv[1]+'.json').write_text(sys.argv[2], encoding='utf-8')"
+              )
+              subprocess.run(
+                  ["docker", "exec", browser, "python", "-c", writer, job_id, json.dumps(payload)],
+                  check=True,
+              )
+              reader = (
+                  "from pathlib import Path; import sys; "
+                  "p=Path('/jobs/outbox', sys.argv[1]+'.json'); "
+                  "print(p.read_text() if p.exists() else '')"
+              )
+              deadline = time.time() + 45
+              while time.time() < deadline:
+                  raw = subprocess.run(
+                      ["docker", "exec", browser, "python", "-c", reader, job_id],
+                      capture_output=True, text=True, check=True,
+                  ).stdout.strip()
+                  if raw:
+                      result = json.loads(raw)
+                      print(json.dumps(result, indent=2))
+                      assert result.get("job_id") == job_id
+                      assert result.get("action") == "open_public_page"
+                      assert result.get("status") == "passed", result
+                      assert "Example Domain" in result.get("title", "")
+                      assert "this domain is for use in documentation examples" in result.get("text", "").lower()
+                      break
+                  time.sleep(0.5)
+              else:
+                  raise RuntimeError("Browser worker did not return its page result.")
+          finally:
+              subprocess.run(["docker", "rm", "-f", browser, proxy], capture_output=True)
+              subprocess.run(["docker", "volume", "rm", "-f", volume], capture_output=True)
+              subprocess.run(["docker", "network", "rm", private_network, egress_network], capture_output=True)
           PY

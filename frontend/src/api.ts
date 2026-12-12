@@ -46,6 +46,25 @@ export type IntegrationConnection = {
   last_connected_at: string | null;
 };
 
+export type GoogleOAuthStatus = {
+  configured: boolean;
+  connected: boolean;
+  account_email: string | null;
+  scopes: string[];
+  connected_at: string | null;
+};
+
+export type GoogleDriveFile = {
+  id: string;
+  name: string;
+  mime_type: string;
+  modified_time: string | null;
+  web_view_link: string | null;
+  size_bytes: number;
+  importable: boolean;
+  import_extension: string;
+};
+
 export type ServiceNotification = {
   id: string;
   service: string;
@@ -216,6 +235,28 @@ export type AgentRunHistoryDeleteAllResult = {
   preserved_pending_tool_actions: number;
 };
 
+export type AgentAutonomySchedule = {
+  id: string;
+  name: string;
+  workflow_request: {
+    agent_ids: string[];
+    connections: WorkflowConnection[] | null;
+    max_tokens?: number;
+  };
+  interval_seconds: number;
+  max_runs: number;
+  runs_started: number;
+  max_consecutive_failures: number;
+  consecutive_failures: number;
+  enabled: boolean;
+  next_run_at: string;
+  last_run_at: string | null;
+  last_run_id: string | null;
+  last_error: string | null;
+  created_at: string;
+  updated_at: string;
+};
+
 export type Run = {
   id: string;
   prompt: string;
@@ -303,6 +344,8 @@ export const api = {
   deleteProvider: (id: string) => request<void>("/providers/" + id, { method: "DELETE" }),
 
   integrations: () => request<IntegrationConnection[]>("/integrations"),
+  googleOAuthStatus: () => request<GoogleOAuthStatus>("/oauth/google/status"),
+  disconnectGoogleOAuth: () => request<{ disconnected: boolean; provider_revoked: boolean }>("/oauth/google", { method: "DELETE" }),
   createIntegration: (body: {
     name: string;
     base_url: string;
@@ -350,6 +393,33 @@ export const api = {
   clearAllRunHistory: () =>
     request<AgentRunHistoryDeleteAllResult>("/run-history", { method: "DELETE" }),
   runs: () => request<Run[]>("/runs?limit=100"),
+  autonomySchedules: () => request<AgentAutonomySchedule[]>("/autonomy/schedules"),
+  createAutonomySchedule: (body: {
+    name: string;
+    workflow_request: {
+      agent_ids: string[];
+      connections: WorkflowConnection[];
+    };
+    interval_seconds: number;
+    max_runs: number;
+    max_consecutive_failures: number;
+    enabled: boolean;
+  }) => request<AgentAutonomySchedule>("/autonomy/schedules", {
+    method: "POST",
+    body: JSON.stringify(body)
+  }),
+  updateAutonomySchedule: (id: string, body: {
+    enabled?: boolean;
+    name?: string;
+    interval_seconds?: number;
+    max_runs?: number;
+    max_consecutive_failures?: number;
+  }) => request<AgentAutonomySchedule>(
+    "/autonomy/schedules/" + encodeURIComponent(id),
+    { method: "PATCH", body: JSON.stringify(body) }
+  ),
+  deleteAutonomySchedule: (id: string) =>
+    request<void>("/autonomy/schedules/" + encodeURIComponent(id), { method: "DELETE" }),
   runToolActions: (runId: string) => request<ToolAction[]>("/runs/" + runId + "/tool-actions"),
   assets: () => request<WorkspaceAssetSummary[]>("/assets?limit=200"),
   assetContent: async (id: string): Promise<Blob> => {
@@ -371,6 +441,15 @@ export const api = {
   },
   workspaceRepository: () =>
     request<WorkspaceRepositorySummary>("/workspace-repository"),
+  googleDriveFiles: (query = "", limit = 10) =>
+    request<{ files: GoogleDriveFile[]; next_page_available: boolean; scope: string }>(
+      "/workspace-repository/google-drive/files?query=" + encodeURIComponent(query) + "&limit=" + encodeURIComponent(String(limit))
+    ),
+  importGoogleDriveFile: (body: { file_id: string; path: string }) =>
+    request<WorkspaceRepositorySummary>("/workspace-repository/import-google-drive", {
+      method: "POST",
+      body: JSON.stringify(body)
+    }),
   uploadWorkspaceRepositoryFiles: (files: Record<string, string>) =>
     request<WorkspaceRepositorySummary>("/workspace-repository/files", {
       method: "POST",
@@ -420,6 +499,36 @@ export const api = {
     method: "POST",
     body: JSON.stringify(body)
   }),
+  agentPrivateRepository: (agentId: string) =>
+    request<WorkspaceRepositorySummary>(
+      "/agents/" + encodeURIComponent(agentId) + "/private-repository"
+    ),
+  uploadAgentPrivateRepositoryFiles: (agentId: string, files: Record<string, string>) =>
+    request<WorkspaceRepositorySummary>(
+      "/agents/" + encodeURIComponent(agentId) + "/private-repository/files",
+      { method: "POST", body: JSON.stringify({ files }) }
+    ),
+  downloadAgentPrivateRepositoryFile: async (agentId: string, path: string): Promise<Blob> => {
+    const headers = new Headers();
+    const token = getAppKey();
+    if (token) headers.set("Authorization", "Bearer " + token);
+    const encodedPath = path.split("/").map(encodeURIComponent).join("/");
+    const response = await fetch(
+      "/api/v1/agents/" + encodeURIComponent(agentId) + "/private-repository/files/" + encodedPath,
+      { headers }
+    );
+    if (!response.ok) {
+      let message = "Could not download the private repository file (" + response.status + ").";
+      try {
+        const body = await response.json();
+        if (typeof body?.detail === "string") message = body.detail;
+      } catch {
+        // Retain the HTTP status error for non-JSON responses.
+      }
+      throw new Error(message);
+    }
+    return response.blob();
+  },
   sharedRepositories: () => request<WorkspaceRepositorySummary[]>("/shared-repositories?limit=100"),
   createSharedRepository: (body: {
     name: string;

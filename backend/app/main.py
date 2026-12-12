@@ -1,9 +1,10 @@
 from contextlib import asynccontextmanager
 import asyncio
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from io import BytesIO
 import base64
 import hmac
+import hashlib
 import json
 import logging
 import mimetypes
@@ -23,14 +24,19 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.config import settings
+from app.agent_repository import get_or_create_agent_private_repository
 from app.database import SessionLocal, engine, get_session
 from app.models import (
-    Agent, AgentExecution, AgentIntegrationAccess, AgentToolAction, Base, IntegrationConnection,
-    Provider, RunRecord, ServiceNotification, WorkflowDiagram, WorkspaceAgentConfiguration,
-    WorkspaceAsset, WorkspaceProduct, WorkspaceRepository, WorkspaceRepositoryFile,
+    Agent, AgentAutonomySchedule, AgentBudgetAllocation, AgentExecution, AgentIntegrationAccess, AgentToolAction,
+    Base, BudgetTransaction, EcosystemBudget, IntegrationConnection, Provider, RunRecord,
+    ServiceNotification, WorkflowDiagram, WorkspaceAgentConfiguration, WorkspaceAsset,
+    WorkspaceProduct, WorkspaceRepository, WorkspaceRepositoryFile, WorkspaceOAuthAccount,
 )
 from app.orchestrator import AgentOrchestrator
 from app.schemas import (
+    AgentAutonomyScheduleCreate,
+    AgentAutonomyScheduleOut,
+    AgentAutonomyScheduleUpdate,
     AgentCreate,
     AgentOut,
     AgentRunHistoryDeleteAllOut,
@@ -65,9 +71,21 @@ from app.schemas import (
     WorkspaceRepositoryFileOut,
     WorkspaceRepositoryFilesUpload,
     WorkspaceRepositoryImport,
+    WorkspaceGoogleDriveImport,
     WorkspaceRepositorySummaryOut,
+    EcosystemBudgetUpdate,
+    EcosystemBudgetOut,
+    BudgetTransactionOut,
+    EcosystemUsageOut,
 )
+from app.agent_core import ecosystem_budget_snapshot, ecosystem_usage_snapshot, update_ecosystem_budget
 from app.security import constant_time_equal, decrypt_secret, encrypt_secret
+from app.google_workspace import (
+    GOOGLE_OAUTH_SCOPES, GOOGLE_DATA_SCOPES, GOOGLE_DRIVE_READ_SCOPE, GOOGLE_PROVIDER,
+    GOOGLE_TOKEN_URL, GOOGLE_REVOKE_URL, GOOGLE_USERINFO_URL,
+    GoogleWorkspaceError, GoogleReauthorizationRequired,
+    execute_google_workspace_operation, download_google_drive_file, google_drive_import_format,
+)
 from app.tooling import execute_openapi_operation, fetch_openapi_document, validate_openapi_spec
 from app.products import (
     BINARY_PRODUCT_FILE_PREFIX,
@@ -109,6 +127,11 @@ orchestrator = AgentOrchestrator()
 # loop holds only weak references, so bare create_task() calls are not sufficient.
 _paused_run_resume_tasks: dict[str, asyncio.Task] = {}
 _queued_run_tasks: dict[str, asyncio.Task] = {}
+_autonomy_scheduler_task: asyncio.Task | None = None
+_AUTONOMY_SCHEDULER_INTERVAL_SECONDS = 15
+_AUTONOMY_SCHEDULER_BATCH_SIZE = 20
+_AUTONOMY_MAX_ENABLED_SCHEDULES = 100
+_AUTONOMY_TERMINAL_RUN_STATES = {"completed", "failed", "cancelled"}
 
 
 def _finish_queued_run(run_id: str, task: asyncio.Task) -> None:
@@ -220,6 +243,155 @@ async def resume_ready_waiting_runs() -> None:
         schedule_paused_run_resume(run_id)
 
 
+def _as_utc(value: datetime) -> datetime:
+    if value.tzinfo is None:
+        return value.replace(tzinfo=timezone.utc)
+    return value.astimezone(timezone.utc)
+
+
+def _autonomy_schedule_payload(schedule: AgentAutonomySchedule) -> dict:
+    return {
+        "id": schedule.id,
+        "name": schedule.name,
+        "workflow_request": schedule.workflow_request,
+        "interval_seconds": schedule.interval_seconds,
+        "max_runs": schedule.max_runs,
+        "runs_started": schedule.runs_started,
+        "max_consecutive_failures": schedule.max_consecutive_failures,
+        "consecutive_failures": schedule.consecutive_failures,
+        "enabled": schedule.enabled,
+        "next_run_at": schedule.next_run_at,
+        "last_run_at": schedule.last_run_at,
+        "last_run_id": schedule.last_run_id,
+        "last_error": schedule.last_error,
+        "created_at": schedule.created_at,
+        "updated_at": schedule.updated_at,
+    }
+
+
+async def process_due_autonomy_schedules(
+    session_factory=None,
+    *,
+    now: datetime | None = None,
+    dispatch: bool = True,
+) -> list[str]:
+    """Atomically claim due objectives, persist runs, and recover terminal outcomes.
+
+    Row-level skip-locked claims prevent two PostgreSQL API replicas from starting
+    the same scheduled occurrence. The run record and schedule cursor are committed
+    together, then execution is dispatched from the durable queued-run table.
+    """
+    factory = session_factory or SessionLocal
+    current = _as_utc(now or datetime.now(timezone.utc))
+    created_runs: list[tuple[str, RunCreate]] = []
+
+    async with factory() as session:
+        terminal_outcome = (
+            select(RunRecord.id)
+            .where(
+                RunRecord.id == AgentAutonomySchedule.last_run_id,
+                RunRecord.status.in_(_AUTONOMY_TERMINAL_RUN_STATES),
+            )
+            .exists()
+        )
+        pending_outcome = and_(
+            AgentAutonomySchedule.last_run_id.is_not(None),
+            or_(
+                AgentAutonomySchedule.last_evaluated_run_id.is_(None),
+                AgentAutonomySchedule.last_evaluated_run_id
+                != AgentAutonomySchedule.last_run_id,
+            ),
+            terminal_outcome,
+        )
+        schedules = list((await session.scalars(
+            select(AgentAutonomySchedule)
+            .where(
+                AgentAutonomySchedule.enabled.is_(True),
+                or_(AgentAutonomySchedule.next_run_at <= current, pending_outcome),
+            )
+            .order_by(AgentAutonomySchedule.next_run_at.asc())
+            .limit(_AUTONOMY_SCHEDULER_BATCH_SIZE)
+            .with_for_update(skip_locked=True)
+        )).all())
+
+        for schedule in schedules:
+            previous_run = (
+                await session.get(RunRecord, schedule.last_run_id)
+                if schedule.last_run_id else None
+            )
+            if previous_run and previous_run.status in _AUTONOMY_TERMINAL_RUN_STATES:
+                if previous_run.status == "completed":
+                    schedule.consecutive_failures = 0
+                    schedule.last_error = None
+                else:
+                    schedule.consecutive_failures += 1
+                    schedule.last_error = (previous_run.result or previous_run.status)[:4000]
+                schedule.last_evaluated_run_id = previous_run.id
+
+            if (
+                schedule.last_run_id
+                and previous_run
+                and previous_run.status not in _AUTONOMY_TERMINAL_RUN_STATES
+            ):
+                # Do not overlap runs for one objective. A paused workflow remains
+                # attached to its existing run until the user resolves its pause.
+                if _as_utc(schedule.next_run_at) <= current:
+                    schedule.next_run_at = current + timedelta(seconds=schedule.interval_seconds)
+                continue
+
+            if (
+                schedule.consecutive_failures >= schedule.max_consecutive_failures
+                or schedule.runs_started >= schedule.max_runs
+            ):
+                schedule.enabled = False
+                continue
+
+            if _as_utc(schedule.next_run_at) > current:
+                continue
+
+            try:
+                payload = RunCreate.model_validate(schedule.workflow_request)
+                run = await _queue_workflow_run(session, payload, commit=False)
+            except Exception as exc:
+                # Invalid or no-longer-authorized objectives back off and eventually
+                # pause themselves rather than retrying in a tight loop.
+                schedule.consecutive_failures += 1
+                schedule.last_error = str(getattr(exc, "detail", exc))[:4000]
+                backoff = min(
+                    schedule.interval_seconds * (2 ** min(schedule.consecutive_failures, 4)),
+                    86_400,
+                )
+                schedule.next_run_at = current + timedelta(seconds=backoff)
+                if schedule.consecutive_failures >= schedule.max_consecutive_failures:
+                    schedule.enabled = False
+                continue
+
+            schedule.runs_started += 1
+            schedule.last_run_at = current
+            schedule.last_run_id = run.id
+            schedule.next_run_at = current + timedelta(seconds=schedule.interval_seconds)
+            created_runs.append((run.id, payload))
+
+        await session.commit()
+
+    if dispatch:
+        for run_id, payload in created_runs:
+            schedule_queued_run(run_id, payload)
+    return [run_id for run_id, _ in created_runs]
+
+
+async def _autonomy_scheduler_loop() -> None:
+    """Poll durable schedules; database state, not this task, is the source of truth."""
+    while True:
+        try:
+            await process_due_autonomy_schedules()
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("Recurring autonomy scheduler iteration failed")
+        await asyncio.sleep(_AUTONOMY_SCHEDULER_INTERVAL_SECONDS)
+
+
 async def seed_providers() -> None:
     async with SessionLocal() as session:
         existing = {
@@ -264,6 +436,7 @@ async def seed_providers() -> None:
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
+    global _autonomy_scheduler_task
     settings.validate_production()
     if settings.app_env != "production":
         async with engine.begin() as connection:
@@ -271,8 +444,18 @@ async def lifespan(_: FastAPI):
     await seed_providers()
     asyncio.create_task(resume_ready_waiting_runs())
     await resume_queued_runs()
-    yield
-    await engine.dispose()
+    _autonomy_scheduler_task = asyncio.create_task(
+        _autonomy_scheduler_loop(),
+        name="durable-autonomy-scheduler",
+    )
+    try:
+        yield
+    finally:
+        if _autonomy_scheduler_task is not None:
+            _autonomy_scheduler_task.cancel()
+            await asyncio.gather(_autonomy_scheduler_task, return_exceptions=True)
+            _autonomy_scheduler_task = None
+        await engine.dispose()
 
 
 app = FastAPI(
@@ -299,6 +482,8 @@ async def require_application_key(request: Request, call_next):
     oauth_public_paths = {
         "/api/v1/auth/github/start",
         "/api/v1/auth/github/callback",
+        "/api/v1/auth/google/start",
+        "/api/v1/auth/google/callback",
         "/api/v1/auth/status",
     }
     protected = (
@@ -443,6 +628,253 @@ async def github_oauth_callback(request: Request, code: str | None = None, state
     except (httpx.HTTPError, ValueError, RuntimeError, TypeError, AttributeError):
         await session.rollback()
         return _github_oauth_return("failed")
+
+
+GOOGLE_OAUTH_STATE_COOKIE = "ai_ecosystem_google_oauth_state"
+GOOGLE_OAUTH_VERIFIER_COOKIE = "ai_ecosystem_google_oauth_verifier"
+GOOGLE_OAUTH_STATE_MAX_AGE = 600
+GOOGLE_OAUTH_AUTHORIZE_URL = "https://accounts.google.com/o/oauth2/v2/auth"
+
+
+def _google_oauth_is_configured() -> bool:
+    return bool(
+        settings.google_oauth_client_id
+        and settings.google_oauth_client_secret
+        and settings.google_oauth_redirect_uri
+    )
+
+
+def _google_oauth_return(status: str) -> RedirectResponse:
+    response = RedirectResponse(
+        settings.public_app_url.rstrip("/") + "/?service_auth=google&status=" + status,
+        status_code=303,
+    )
+    for cookie_name in (GOOGLE_OAUTH_STATE_COOKIE, GOOGLE_OAUTH_VERIFIER_COOKIE):
+        response.delete_cookie(
+            cookie_name,
+            path="/api/v1/auth/google",
+            secure=settings.app_env == "production",
+            httponly=True,
+            samesite="lax",
+        )
+    return response
+
+
+@app.get("/api/v1/auth/google/start")
+async def start_google_oauth():
+    """Start owner-initiated Google Workspace OAuth with state and PKCE."""
+    if not _google_oauth_is_configured():
+        raise HTTPException(
+            status_code=503,
+            detail=(
+                "Google account linking is not configured. Set GOOGLE_OAUTH_CLIENT_ID, "
+                "GOOGLE_OAUTH_CLIENT_SECRET, and GOOGLE_OAUTH_REDIRECT_URI."
+            ),
+        )
+    redirect_uri = str(settings.google_oauth_redirect_uri or "").strip()
+    if settings.app_env == "production" and not redirect_uri.startswith("https://"):
+        raise HTTPException(status_code=503, detail="Google OAuth requires an HTTPS callback URL in production.")
+
+    state = secrets.token_urlsafe(32)
+    verifier = secrets.token_urlsafe(48)
+    challenge = base64.urlsafe_b64encode(
+        hashlib.sha256(verifier.encode("ascii")).digest()
+    ).decode("ascii").rstrip("=")
+    authorization_url = GOOGLE_OAUTH_AUTHORIZE_URL + "?" + urlencode({
+        "client_id": settings.google_oauth_client_id,
+        "redirect_uri": redirect_uri,
+        "response_type": "code",
+        "scope": " ".join(GOOGLE_OAUTH_SCOPES),
+        "state": state,
+        "code_challenge": challenge,
+        "code_challenge_method": "S256",
+        "access_type": "offline",
+        "prompt": "consent",
+        "include_granted_scopes": "true",
+    })
+    response = RedirectResponse(authorization_url, status_code=302)
+    cookie_options = {
+        "max_age": GOOGLE_OAUTH_STATE_MAX_AGE,
+        "httponly": True,
+        "secure": settings.app_env == "production",
+        "samesite": "lax",
+        "path": "/api/v1/auth/google",
+    }
+    response.set_cookie(GOOGLE_OAUTH_STATE_COOKIE, state, **cookie_options)
+    response.set_cookie(GOOGLE_OAUTH_VERIFIER_COOKIE, verifier, **cookie_options)
+    return response
+
+
+@app.get("/api/v1/auth/google/callback")
+async def google_oauth_callback(
+    request: Request,
+    code: str | None = None,
+    state: str | None = None,
+    error: str | None = None,
+    session: AsyncSession = Depends(get_session),
+):
+    cookie_state = request.cookies.get(GOOGLE_OAUTH_STATE_COOKIE, "")
+    verifier = request.cookies.get(GOOGLE_OAUTH_VERIFIER_COOKIE, "")
+    if (
+        not state
+        or not cookie_state
+        or not verifier
+        or not hmac.compare_digest(state, cookie_state)
+    ):
+        return _google_oauth_return("state_error")
+    if error or not code:
+        return _google_oauth_return("denied")
+    if not _google_oauth_is_configured():
+        return _google_oauth_return("not_configured")
+
+    try:
+        async with httpx.AsyncClient(
+            timeout=httpx.Timeout(20.0, connect=8.0),
+            follow_redirects=False,
+        ) as client:
+            token_response = await client.post(
+                GOOGLE_TOKEN_URL,
+                data={
+                    "client_id": settings.google_oauth_client_id,
+                    "client_secret": settings.google_oauth_client_secret,
+                    "code": code,
+                    "code_verifier": verifier,
+                    "redirect_uri": settings.google_oauth_redirect_uri,
+                    "grant_type": "authorization_code",
+                },
+                headers={"Accept": "application/json"},
+            )
+            token_response.raise_for_status()
+            token_document = token_response.json()
+            if not isinstance(token_document, dict) or token_document.get("error"):
+                return _google_oauth_return("failed")
+            access_token = str(token_document.get("access_token") or "").strip()
+            if not access_token:
+                return _google_oauth_return("failed")
+
+            granted_scopes = set(str(token_document.get("scope") or "").split())
+            if not GOOGLE_DATA_SCOPES.issubset(granted_scopes):
+                return _google_oauth_return("scope_error")
+
+            account_response = await client.get(
+                GOOGLE_USERINFO_URL,
+                headers={
+                    "Authorization": "Bearer " + access_token,
+                    "Accept": "application/json",
+                },
+            )
+            account_response.raise_for_status()
+            account_document = account_response.json()
+            if (
+                not isinstance(account_document, dict)
+                or not account_document.get("sub")
+                or not account_document.get("email")
+                or account_document.get("email_verified") is not True
+            ):
+                return _google_oauth_return("failed")
+
+        existing = await session.get(WorkspaceOAuthAccount, GOOGLE_PROVIDER)
+        refresh_token = str(token_document.get("refresh_token") or "").strip()
+        if not refresh_token and existing is not None:
+            try:
+                old_credentials = json.loads(
+                    decrypt_secret(existing.credential_encrypted) or "{}"
+                )
+                refresh_token = str(old_credentials.get("refresh_token") or "").strip()
+            except (ValueError, TypeError, RuntimeError):
+                refresh_token = ""
+        if not refresh_token:
+            return _google_oauth_return("missing_refresh_token")
+
+        expires_in = max(60, min(int(token_document.get("expires_in") or 3600), 86400))
+        credential_document = {
+            "access_token": access_token,
+            "refresh_token": refresh_token,
+            "token_type": str(token_document.get("token_type") or "Bearer"),
+        }
+        encrypted = encrypt_secret(
+            json.dumps(credential_document, separators=(",", ":"))
+        )
+        now = datetime.now(timezone.utc)
+        if existing is None:
+            existing = WorkspaceOAuthAccount(
+                id=GOOGLE_PROVIDER,
+                provider=GOOGLE_PROVIDER,
+                account_subject=str(account_document["sub"])[:255],
+                account_email=str(account_document["email"])[:320],
+                granted_scopes=sorted(granted_scopes),
+                credential_encrypted=encrypted,
+                token_expires_at=now + timedelta(seconds=expires_in),
+                connected_at=now,
+                updated_at=now,
+            )
+            session.add(existing)
+        else:
+            existing.account_subject = str(account_document["sub"])[:255]
+            existing.account_email = str(account_document["email"])[:320]
+            existing.granted_scopes = sorted(granted_scopes)
+            existing.credential_encrypted = encrypted
+            existing.token_expires_at = now + timedelta(seconds=expires_in)
+            existing.connected_at = now
+            existing.updated_at = now
+
+        notifications = list((await session.scalars(select(ServiceNotification).where(
+            ServiceNotification.service == "google",
+            ServiceNotification.status.in_(["active", "dismissed"]),
+        ))).all())
+        resume_run_ids = {
+            notification.run_id for notification in notifications if notification.run_id
+        }
+        resolved_at = datetime.now(timezone.utc)
+        for notification in notifications:
+            notification.status = "resolved"
+            notification.resolved_at = resolved_at
+        await session.commit()
+        for run_id in resume_run_ids:
+            schedule_paused_run_resume(run_id)
+        return _google_oauth_return("connected")
+    except (httpx.HTTPError, ValueError, RuntimeError, TypeError, AttributeError):
+        await session.rollback()
+        return _google_oauth_return("failed")
+
+
+@app.get("/api/v1/oauth/google/status")
+async def google_oauth_status(session: AsyncSession = Depends(get_session)):
+    account = await session.get(WorkspaceOAuthAccount, GOOGLE_PROVIDER)
+    return {
+        "configured": _google_oauth_is_configured(),
+        "connected": account is not None,
+        "account_email": account.account_email if account else None,
+        "scopes": list(account.granted_scopes or []) if account else [],
+        "connected_at": account.connected_at if account else None,
+    }
+
+
+@app.delete("/api/v1/oauth/google")
+async def disconnect_google_oauth(session: AsyncSession = Depends(get_session)):
+    account = await session.get(WorkspaceOAuthAccount, GOOGLE_PROVIDER)
+    if account is None:
+        return {"disconnected": True, "provider_revoked": False}
+    provider_revoked = False
+    try:
+        credentials = json.loads(decrypt_secret(account.credential_encrypted) or "{}")
+        refresh_token = str(credentials.get("refresh_token") or "")
+        if refresh_token:
+            async with httpx.AsyncClient(
+                timeout=httpx.Timeout(10.0, connect=5.0),
+                follow_redirects=False,
+            ) as client:
+                response = await client.post(
+                    GOOGLE_REVOKE_URL,
+                    data={"token": refresh_token},
+                )
+                provider_revoked = response.status_code == 200
+    except (httpx.HTTPError, ValueError, TypeError, RuntimeError):
+        provider_revoked = False
+    await session.delete(account)
+    await session.commit()
+    return {"disconnected": True, "provider_revoked": provider_revoked}
+
 
 def provider_output(provider: Provider) -> ProviderOut:
     return ProviderOut(
@@ -779,6 +1211,8 @@ async def create_agent(payload: AgentCreate, session: AsyncSession = Depends(get
     await require_provider_for_model(payload.model, session)
     agent = Agent(id=str(uuid4()), **payload.model_dump())
     session.add(agent)
+    await session.flush()
+    await get_or_create_agent_private_repository(session, agent_id=agent.id)
     try:
         await session.commit()
     except IntegrityError as exc:
@@ -1107,9 +1541,10 @@ async def create_run(payload: RunCreate, session: AsyncSession = Depends(get_ses
         raise HTTPException(status_code=503, detail=str(exc)) from exc
 
 
-@app.post("/api/v1/runs/start", response_model=RunOut, status_code=202)
-async def start_run(payload: RunCreate, session: AsyncSession = Depends(get_session)):
-    """Create a durable queued run and return immediately; execution continues in a managed task."""
+async def _validate_workflow_request(
+    session: AsyncSession,
+    payload: RunCreate,
+) -> str:
     selected_agents = list((await session.scalars(
         select(Agent).where(
             Agent.enabled.is_(True),
@@ -1177,37 +1612,206 @@ async def start_run(payload: RunCreate, session: AsyncSession = Depends(get_sess
             status_code=400,
             detail="Every source box needs a query before the workflow can run.",
         )
-    prompt = (
+    return (
         prompt_parts[0][1]
         if len(prompt_parts) == 1
-        else "\n\n".join(
-            f"## {name}\n{query_text}"
-            for name, query_text in prompt_parts
-        )
+        else "\n\n".join(f"## {name}\n{query_text}" for name, query_text in prompt_parts)
     )
 
+
+async def _queue_workflow_run(
+    session: AsyncSession,
+    payload: RunCreate,
+    *,
+    commit: bool = True,
+) -> RunRecord:
+    """Persist one queued workflow run; callers dispatch it only after commit."""
+    prompt = await _validate_workflow_request(session, payload)
     run_id = str(uuid4())
-    execution_state = {
-        "version": 1,
-        "request": payload.model_dump(mode="json"),
-        "completed_agent_ids": [],
-        "outputs": {},
-        "handoffs": {},
-        "current_agent_id": None,
-        "current_agent_state": None,
-    }
     run = RunRecord(
         id=run_id,
         prompt=prompt,
         strategy="workflow",
         status="queued",
-        execution_state=execution_state,
+        execution_state={
+            "version": 1,
+            "request": payload.model_dump(mode="json"),
+            "completed_agent_ids": [],
+            "outputs": {},
+            "handoffs": {},
+            "current_agent_id": None,
+            "current_agent_state": None,
+        },
     )
     session.add(run)
-    await session.commit()
-    await session.refresh(run, attribute_names=["steps"])
-    schedule_queued_run(run.id, payload)
+    if commit:
+        await session.commit()
+        await session.refresh(run, attribute_names=["steps"])
+        schedule_queued_run(run.id, payload)
     return run
+
+
+@app.post("/api/v1/runs/start", response_model=RunOut, status_code=202)
+async def start_run(payload: RunCreate, session: AsyncSession = Depends(get_session)):
+    """Create a durable queued run and return immediately; execution continues in a managed task."""
+    try:
+        return await _queue_workflow_run(session, payload)
+    except HTTPException:
+        await session.rollback()
+        raise
+
+
+@app.get(
+    "/api/v1/autonomy/schedules",
+    response_model=list[AgentAutonomyScheduleOut],
+)
+async def list_autonomy_schedules(session: AsyncSession = Depends(get_session)):
+    schedules = list((await session.scalars(
+        select(AgentAutonomySchedule).order_by(AgentAutonomySchedule.created_at.desc())
+    )).all())
+    return [_autonomy_schedule_payload(item) for item in schedules]
+
+
+@app.post(
+    "/api/v1/autonomy/schedules",
+    response_model=AgentAutonomyScheduleOut,
+    status_code=201,
+)
+async def create_autonomy_schedule(
+    payload: AgentAutonomyScheduleCreate,
+    session: AsyncSession = Depends(get_session),
+):
+    if payload.enabled:
+        active_count = await session.scalar(
+            select(func.count())
+            .select_from(AgentAutonomySchedule)
+            .where(AgentAutonomySchedule.enabled.is_(True))
+        )
+        if int(active_count or 0) >= _AUTONOMY_MAX_ENABLED_SCHEDULES:
+            raise HTTPException(
+                status_code=409,
+                detail=f"At most {_AUTONOMY_MAX_ENABLED_SCHEDULES} autonomy schedules may be enabled.",
+            )
+    try:
+        await _validate_workflow_request(session, payload.workflow_request)
+    except HTTPException:
+        await session.rollback()
+        raise
+    now = datetime.now(timezone.utc)
+    schedule = AgentAutonomySchedule(
+        id=str(uuid4()),
+        name=payload.name,
+        workflow_request=payload.workflow_request.model_dump(mode="json"),
+        interval_seconds=payload.interval_seconds,
+        max_runs=payload.max_runs,
+        max_consecutive_failures=payload.max_consecutive_failures,
+        consecutive_failures=0,
+        runs_started=0,
+        enabled=payload.enabled,
+        next_run_at=now + timedelta(seconds=payload.interval_seconds),
+    )
+    session.add(schedule)
+    await session.commit()
+    await session.refresh(schedule)
+    return _autonomy_schedule_payload(schedule)
+
+
+@app.patch(
+    "/api/v1/autonomy/schedules/{schedule_id}",
+    response_model=AgentAutonomyScheduleOut,
+)
+async def update_autonomy_schedule(
+    schedule_id: str,
+    payload: AgentAutonomyScheduleUpdate,
+    session: AsyncSession = Depends(get_session),
+):
+    schedule = await session.get(
+        AgentAutonomySchedule,
+        schedule_id,
+        with_for_update=True,
+    )
+    if schedule is None:
+        raise HTTPException(status_code=404, detail="Autonomy schedule not found.")
+
+    changes = payload.model_dump(exclude_unset=True)
+    if changes.get("enabled") is True and not schedule.enabled:
+        active_count = await session.scalar(
+            select(func.count())
+            .select_from(AgentAutonomySchedule)
+            .where(
+                AgentAutonomySchedule.enabled.is_(True),
+                AgentAutonomySchedule.id != schedule_id,
+            )
+        )
+        if int(active_count or 0) >= _AUTONOMY_MAX_ENABLED_SCHEDULES:
+            raise HTTPException(
+                status_code=409,
+                detail=f"At most {_AUTONOMY_MAX_ENABLED_SCHEDULES} autonomy schedules may be enabled.",
+            )
+    new_request = payload.workflow_request
+    if new_request is not None:
+        try:
+            await _validate_workflow_request(session, new_request)
+        except HTTPException:
+            await session.rollback()
+            raise
+        schedule.workflow_request = new_request.model_dump(mode="json")
+    if "name" in changes and changes["name"] is not None:
+        schedule.name = changes["name"]
+    interval_changed = (
+        "interval_seconds" in changes
+        and changes["interval_seconds"] is not None
+        and changes["interval_seconds"] != schedule.interval_seconds
+    )
+    if interval_changed:
+        schedule.interval_seconds = changes["interval_seconds"]
+    if "max_runs" in changes and changes["max_runs"] is not None:
+        schedule.max_runs = changes["max_runs"]
+    if (
+        "max_consecutive_failures" in changes
+        and changes["max_consecutive_failures"] is not None
+    ):
+        schedule.max_consecutive_failures = changes["max_consecutive_failures"]
+    was_enabled = schedule.enabled
+    if "enabled" in changes and changes["enabled"] is not None:
+        schedule.enabled = changes["enabled"]
+    if schedule.enabled and not was_enabled:
+        if schedule.runs_started >= schedule.max_runs:
+            raise HTTPException(
+                status_code=409,
+                detail="This schedule has exhausted its run limit. Increase max_runs before resuming it.",
+            )
+        # An explicit owner resume is a deliberate retry after reviewing/fixing a
+        # failure; reset the consecutive-failure circuit breaker, not the run count.
+        schedule.consecutive_failures = 0
+        schedule.last_error = None
+    if new_request is not None:
+        schedule.consecutive_failures = 0
+        schedule.last_error = None
+    if interval_changed or (schedule.enabled and not was_enabled) or new_request is not None:
+        schedule.next_run_at = datetime.now(timezone.utc) + timedelta(
+            seconds=schedule.interval_seconds
+        )
+    await session.commit()
+    await session.refresh(schedule)
+    return _autonomy_schedule_payload(schedule)
+
+
+@app.delete("/api/v1/autonomy/schedules/{schedule_id}", status_code=204)
+async def delete_autonomy_schedule(
+    schedule_id: str,
+    session: AsyncSession = Depends(get_session),
+):
+    schedule = await session.get(
+        AgentAutonomySchedule,
+        schedule_id,
+        with_for_update=True,
+    )
+    if schedule is None:
+        raise HTTPException(status_code=404, detail="Autonomy schedule not found.")
+    await session.delete(schedule)
+    await session.commit()
+    return Response(status_code=204)
 
 
 @app.get("/api/v1/runs", response_model=list[RunOut])
@@ -1236,6 +1840,54 @@ async def get_run(run_id: str, session: AsyncSession = Depends(get_session)):
     if not run:
         raise HTTPException(status_code=404, detail="Run not found.")
     return run
+
+
+
+
+
+@app.get("/api/v1/budget", response_model=EcosystemBudgetOut)
+async def get_ecosystem_budget(session: AsyncSession = Depends(get_session)):
+    snapshot = await ecosystem_budget_snapshot(session)
+    await session.commit()
+    return snapshot
+
+
+@app.put("/api/v1/budget", response_model=EcosystemBudgetOut)
+async def configure_ecosystem_budget(
+    payload: EcosystemBudgetUpdate,
+    session: AsyncSession = Depends(get_session),
+):
+    try:
+        await update_ecosystem_budget(
+            session,
+            total_limit=payload.total_limit,
+            currency=payload.currency,
+        )
+        await session.commit()
+        return await ecosystem_budget_snapshot(session)
+    except ValueError as exc:
+        await session.rollback()
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+
+
+@app.get("/api/v1/usage", response_model=EcosystemUsageOut)
+async def get_ecosystem_usage(session: AsyncSession = Depends(get_session)):
+    return await ecosystem_usage_snapshot(session)
+
+
+@app.get("/api/v1/budget/transactions", response_model=list[BudgetTransactionOut])
+async def list_budget_transactions(
+    limit: int = 100,
+    session: AsyncSession = Depends(get_session),
+):
+    safe_limit = max(1, min(limit, 500))
+    return list((await session.scalars(
+        select(BudgetTransaction)
+        .order_by(BudgetTransaction.created_at.desc())
+        .limit(safe_limit)
+    )).all())
 
 
 @app.get("/api/v1/metrics")
@@ -2053,6 +2705,130 @@ async def share_workspace_asset_to_shared_repository(
     )
 
 
+
+@app.get("/api/v1/workspace-repository/google-drive/files")
+async def search_google_drive_for_workspace_repository(
+    query: str = "",
+    limit: int = 10,
+    session: AsyncSession = Depends(get_session),
+):
+    """Search the linked owner's Drive for files that may be copied into shared storage."""
+    account = await session.get(WorkspaceOAuthAccount, GOOGLE_PROVIDER)
+    if account is None:
+        raise HTTPException(status_code=409, detail="Connect Google Workspace before importing Drive files.")
+    if GOOGLE_DRIVE_READ_SCOPE not in set(account.granted_scopes or []):
+        raise HTTPException(status_code=403, detail="The linked Google account has no Drive read-only permission. Reconnect Google.")
+
+    search_text = str(query or "").strip()
+    if len(search_text) > 200 or "\x00" in search_text:
+        raise HTTPException(status_code=422, detail="Drive search text must contain at most 200 valid characters.")
+    if not 1 <= int(limit) <= 20:
+        raise HTTPException(status_code=422, detail="Drive search result limit must be between 1 and 20.")
+    # Treat the input as a literal filename fragment, not as raw Drive query syntax.
+    escaped = search_text.replace("\\", "\\\\").replace("'", "\\'")
+    drive_query = f"name contains '{escaped}'" if escaped else ""
+    try:
+        result = await execute_google_workspace_operation(
+            session,
+            account,
+            "search_drive",
+            {"query": drive_query, "limit": int(limit)},
+        )
+        # Token refresh rotates encrypted credentials; persist them even though
+        # a Drive search itself does not otherwise mutate workspace data.
+        await session.commit()
+    except GoogleReauthorizationRequired as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except GoogleWorkspaceError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    files = []
+    for item in result.get("files") or []:
+        if not isinstance(item, dict) or not item.get("id"):
+            continue
+        mime_type = str(item.get("mimeType") or "")
+        import_format = google_drive_import_format(mime_type)
+        files.append({
+            "id": str(item["id"]),
+            "name": str(item.get("name") or "Untitled Drive file")[:500],
+            "mime_type": mime_type,
+            "modified_time": item.get("modifiedTime"),
+            "web_view_link": item.get("webViewLink"),
+            "size_bytes": int(item.get("size") or 0),
+            "importable": import_format is not None,
+            "import_extension": import_format[1] if import_format else "",
+        })
+    return {
+        "files": files,
+        "next_page_available": bool(result.get("next_page_available")),
+        "scope": "Drive read-only. Search does not modify Drive files.",
+    }
+
+
+@app.post(
+    "/api/v1/workspace-repository/import-google-drive",
+    response_model=WorkspaceRepositorySummaryOut,
+)
+async def import_google_drive_file_into_workspace_repository(
+    payload: WorkspaceGoogleDriveImport,
+    session: AsyncSession = Depends(get_session),
+):
+    """Copy one supported Drive document into the workspace repository; leave Drive unchanged."""
+    account = await session.get(WorkspaceOAuthAccount, GOOGLE_PROVIDER)
+    if account is None:
+        raise HTTPException(status_code=409, detail="Connect Google Workspace before importing Drive files.")
+    if GOOGLE_DRIVE_READ_SCOPE not in set(account.granted_scopes or []):
+        raise HTTPException(status_code=403, detail="The linked Google account has no Drive read-only permission. Reconnect Google.")
+
+    try:
+        downloaded = await download_google_drive_file(
+            session,
+            account,
+            payload.file_id,
+            max_bytes=MAX_PRODUCT_FILE_BYTES,
+        )
+    except GoogleReauthorizationRequired as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except GoogleWorkspaceError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    raw_content = downloaded.get("content")
+    if not isinstance(raw_content, bytes):
+        raise HTTPException(status_code=502, detail="Google Drive did not return a valid file payload.")
+    encoded_content = BINARY_PRODUCT_FILE_PREFIX + base64.b64encode(raw_content).decode("ascii")
+    source_url = str((downloaded.get("file") or {}).get("webViewLink") or "").strip()
+    if not source_url.startswith("https://"):
+        source_url = None
+
+    repository = await _get_or_create_workspace_shared_repository(session)
+    try:
+        await _upsert_workspace_repository_file(
+            session,
+            repository,
+            payload.path,
+            encoded_content,
+            source_type="google-drive",
+            source_url=source_url[:2000] if source_url else None,
+            uploader_name=f"Imported from Google Drive ({account.account_email})",
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    try:
+        await session.commit()
+    except IntegrityError as exc:
+        await session.rollback()
+        raise HTTPException(status_code=409, detail="The Drive document could not be saved to the shared repository.") from exc
+    await session.refresh(repository)
+    return workspace_repository_output(
+        repository,
+        await _shared_repository_files(session, repository.id),
+    )
+
+
 @app.post(
     "/api/v1/workspace-repository/import",
     response_model=WorkspaceRepositorySummaryOut,
@@ -2137,6 +2913,103 @@ async def import_workspace_repository_file_from_integration(
     return workspace_repository_output(
         repository,
         await _shared_repository_files(session, repository.id),
+    )
+
+
+@app.get(
+    "/api/v1/agents/{agent_id}/private-repository",
+    response_model=WorkspaceRepositorySummaryOut,
+)
+async def get_agent_private_repository(
+    agent_id: str,
+    session: AsyncSession = Depends(get_session),
+):
+    """Workspace-owner view of one agent's private file repository."""
+    try:
+        repository = await get_or_create_agent_private_repository(session, agent_id=agent_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    await session.commit()
+    await session.refresh(repository)
+    return workspace_repository_output(
+        repository,
+        await _shared_repository_files(session, repository.id),
+    )
+
+
+@app.post(
+    "/api/v1/agents/{agent_id}/private-repository/files",
+    response_model=WorkspaceRepositorySummaryOut,
+)
+async def upload_agent_private_repository_files(
+    agent_id: str,
+    payload: WorkspaceRepositoryFilesUpload,
+    session: AsyncSession = Depends(get_session),
+):
+    """Allow the workspace owner to upload source material for exactly one agent."""
+    try:
+        safe_files = validate_product_files(payload.files)
+        repository = await get_or_create_agent_private_repository(session, agent_id=agent_id)
+        for path, content in safe_files.items():
+            await _upsert_workspace_repository_file(
+                session,
+                repository,
+                path,
+                content,
+                source_type="upload",
+                source_url=None,
+                uploader_name="Workspace user",
+            )
+        await session.commit()
+    except ValueError as exc:
+        await session.rollback()
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except IntegrityError as exc:
+        await session.rollback()
+        raise HTTPException(status_code=409, detail="A private repository file could not be saved.") from exc
+    await session.refresh(repository)
+    return workspace_repository_output(
+        repository,
+        await _shared_repository_files(session, repository.id),
+    )
+
+
+@app.get("/api/v1/agents/{agent_id}/private-repository/files/{file_path:path}")
+async def download_agent_private_repository_file(
+    agent_id: str,
+    file_path: str,
+    session: AsyncSession = Depends(get_session),
+):
+    """Workspace-owner download endpoint; agent-to-agent reads remain tool-isolated."""
+    repository = await session.scalar(
+        select(WorkspaceRepository).where(
+            WorkspaceRepository.scope == "agent",
+            WorkspaceRepository.owner_agent_id == agent_id,
+        )
+    )
+    if repository is None:
+        raise HTTPException(status_code=404, detail="Agent private repository not found.")
+    file_row = await session.scalar(
+        select(WorkspaceRepositoryFile).where(
+            WorkspaceRepositoryFile.repository_id == repository.id,
+            WorkspaceRepositoryFile.path == file_path,
+        )
+    )
+    if file_row is None:
+        raise HTTPException(status_code=404, detail="Private repository file not found.")
+    filename = re.sub(
+        r"[^A-Za-z0-9._-]+",
+        "-",
+        file_path.rsplit("/", 1)[-1],
+    ).strip("-._") or "private-repository-file"
+    return StreamingResponse(
+        BytesIO(file_row.data),
+        media_type=file_row.mime_type or "application/octet-stream",
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename[:150]}"',
+            "X-Content-Type-Options": "nosniff",
+            "Cache-Control": "private, no-store",
+        },
     )
 
 

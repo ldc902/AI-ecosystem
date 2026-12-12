@@ -13,6 +13,9 @@ class Settings(BaseSettings):
     github_oauth_client_id: str | None = None
     github_oauth_client_secret: str | None = None
     github_oauth_redirect_uri: str | None = None
+    google_oauth_client_id: str | None = None
+    google_oauth_client_secret: str | None = None
+    google_oauth_redirect_uri: str | None = None
     public_app_url: str = "http://localhost:8080"
     database_url: str = "sqlite+aiosqlite:///./ecosystem.db"
     ollama_base_url: str = "http://localhost:11434"
@@ -21,6 +24,9 @@ class Settings(BaseSettings):
     sandbox_enabled: bool = False
     sandbox_jobs_path: str = "/sandbox_jobs"
     sandbox_timeout_seconds: int = 35
+    browser_enabled: bool = False
+    browser_jobs_path: str = "/browser_jobs"
+    browser_timeout_seconds: int = Field(default=25, ge=5, le=25)
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 
@@ -32,7 +38,7 @@ class Settings(BaseSettings):
             raise ValueError("APP_ENV must be either 'development' or 'production'.")
         return normalized
 
-    @field_validator("app_api_key", "encryption_key", "tavily_api_key", "github_oauth_client_id", "github_oauth_client_secret", "github_oauth_redirect_uri")
+    @field_validator("app_api_key", "encryption_key", "tavily_api_key", "github_oauth_client_id", "github_oauth_client_secret", "github_oauth_redirect_uri", "google_oauth_client_id", "google_oauth_client_secret", "google_oauth_redirect_uri")
     @classmethod
     def empty_secrets_are_unset(cls, value: str | None) -> str | None:
         if value is None or not value.strip():
@@ -65,6 +71,25 @@ class Settings(BaseSettings):
                 app_url = urlsplit(self.public_app_url)
                 if callback.scheme != "https" or not callback.hostname or callback.query or callback.fragment:
                     raise RuntimeError("The production GitHub OAuth callback must be an HTTPS URL without query strings or fragments.")
+                if app_url.scheme != "https" or not app_url.hostname or app_url.query or app_url.fragment:
+                    raise RuntimeError("PUBLIC_APP_URL must be an HTTPS origin in production.")
+            google_oauth_values = (
+                self.google_oauth_client_id,
+                self.google_oauth_client_secret,
+                self.google_oauth_redirect_uri,
+            )
+            if any(google_oauth_values) and not all(google_oauth_values):
+                raise RuntimeError(
+                    "Configure GOOGLE_OAUTH_CLIENT_ID, GOOGLE_OAUTH_CLIENT_SECRET, "
+                    "and GOOGLE_OAUTH_REDIRECT_URI together."
+                )
+            if all(google_oauth_values):
+                callback = urlsplit(self.google_oauth_redirect_uri or "")
+                app_url = urlsplit(self.public_app_url)
+                if callback.scheme != "https" or not callback.hostname or callback.query or callback.fragment:
+                    raise RuntimeError(
+                        "The production Google OAuth callback must be an HTTPS URL without query strings or fragments."
+                    )
                 if app_url.scheme != "https" or not app_url.hostname or app_url.query or app_url.fragment:
                     raise RuntimeError("PUBLIC_APP_URL must be an HTTPS origin in production.")
             if "*" in self.allowed_origins:

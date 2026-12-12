@@ -9,6 +9,7 @@ from app.llm import (
     LLMService,
     ProviderRuntime,
     _safe_error,
+    _provider_usage_snapshot,
     _compact_system_content,
     _system_content,
     _user_content,
@@ -1346,3 +1347,123 @@ def test_tool_completion_omits_tool_choice_when_no_tools_are_available(monkeypat
     assert "tools" not in captured
     assert "tool_choice" not in captured
     assert "parallel_tool_calls" not in captured
+
+
+
+def test_provider_usage_snapshot_reads_provider_counts_without_estimating_cost():
+    response = SimpleNamespace(usage=SimpleNamespace(
+        prompt_tokens=120,
+        completion_tokens=31,
+        total_tokens=151,
+    ))
+    assert _provider_usage_snapshot(response, "openai/gpt-4o-mini", "research_plan") == {
+        "model": "openai/gpt-4o-mini",
+        "operation": "research_plan",
+        "input_tokens": 120,
+        "output_tokens": 31,
+        "total_tokens": 151,
+    }
+    assert _provider_usage_snapshot(
+        SimpleNamespace(usage={"input_tokens": 8, "output_tokens": 4}),
+        "ollama/qwen3",
+        "completion",
+    ) == {
+        "model": "ollama/qwen3",
+        "operation": "completion",
+        "input_tokens": 8,
+        "output_tokens": 4,
+        "total_tokens": 12,
+    }
+    assert _provider_usage_snapshot(SimpleNamespace(), "unknown", "completion") is None
+
+
+
+def test_complete_forwards_provider_usage_to_meter_callback(monkeypatch):
+    captured = []
+
+    async def fake_acompletion(**kwargs):
+        return SimpleNamespace(
+            choices=[
+                SimpleNamespace(
+                    message=SimpleNamespace(content="Measured answer."),
+                    finish_reason="stop",
+                )
+            ],
+            usage=SimpleNamespace(prompt_tokens=9, completion_tokens=4, total_tokens=13),
+        )
+
+    monkeypatch.setattr("app.llm.acompletion", fake_acompletion)
+    agent = Agent(
+        id="usage-agent",
+        name="Writer",
+        model="stub/test-model",
+        system_prompt="Write a concise answer.",
+    )
+    provider = ProviderRuntime(
+        provider_type="stub",
+        api_base=None,
+        api_key="test-key",
+        enabled=True,
+    )
+    result = asyncio.run(
+        LLMService().complete(
+            agent=agent,
+            provider=provider,
+            prompt="Say hello.",
+            usage_callback=captured.append,
+        )
+    )
+    assert result == "Measured answer."
+    assert captured == [{
+        "model": "stub/test-model",
+        "operation": "completion",
+        "input_tokens": 9,
+        "output_tokens": 4,
+        "total_tokens": 13,
+    }]
+
+
+def test_complete_with_tools_reports_provider_usage(monkeypatch):
+    captured = []
+
+    async def fake_acompletion(**kwargs):
+        return SimpleNamespace(
+            choices=[
+                SimpleNamespace(
+                    message=SimpleNamespace(content="Tool-enabled answer.", tool_calls=[]),
+                )
+            ],
+            usage={"prompt_tokens": 20, "completion_tokens": 5, "total_tokens": 25},
+        )
+
+    monkeypatch.setattr("app.llm.acompletion", fake_acompletion)
+    agent = Agent(
+        id="usage-tool-agent",
+        name="Tool user",
+        model="stub/test-model",
+        system_prompt="Use tools when necessary.",
+    )
+    provider = ProviderRuntime(
+        provider_type="stub",
+        api_base=None,
+        api_key="test-key",
+        enabled=True,
+    )
+    result = asyncio.run(
+        LLMService().complete_with_tools(
+            agent=agent,
+            provider=provider,
+            prompt="Answer the request.",
+            context=None,
+            tools=[],
+            usage_callback=captured.append,
+        )
+    )
+    assert result["content"] == "Tool-enabled answer."
+    assert captured == [{
+        "model": "stub/test-model",
+        "operation": "tool_completion",
+        "input_tokens": 20,
+        "output_tokens": 5,
+        "total_tokens": 25,
+    }]

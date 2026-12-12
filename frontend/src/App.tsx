@@ -62,6 +62,7 @@ import {
   getAppKey,
   saveAppKey,
   type Agent,
+  type AgentAutonomySchedule,
   type AgentRunHistoryDeleteResult,
   type IntegrationConnection,
   type ToolAction,
@@ -72,12 +73,14 @@ import {
   type Metrics,
   type Provider,
   type ServiceNotification,
+  type GoogleOAuthStatus,
+  type GoogleDriveFile,
   type Run,
   type WorkflowConnection,
   type WorkflowDiagramUpdate
 } from './api'
 
-type Tab = 'overview' | 'providers' | 'integrations' | 'products' | 'assets' | 'workflow' | 'runs'
+type Tab = 'overview' | 'providers' | 'integrations' | 'products' | 'assets' | 'workflow' | 'autonomy' | 'runs'
 type DiagramPosition = { x: number; y: number }
 const SERVICE_ONLY_PROVIDER_TYPES = new Set([
   'github',
@@ -426,13 +429,13 @@ function App () {
       return Array.isArray(saved)
         ? saved
             .filter((value): value is string => typeof value === 'string')
-            .slice(0, 12)
-        : []
+                    : []
     } catch {
       return []
     }
   })
   const [runs, setRuns] = useState<Run[]>([])
+  const [autonomySchedules, setAutonomySchedules] = useState<AgentAutonomySchedule[]>([])
   const [metrics, setMetrics] = useState<Metrics>(emptyMetrics)
   const [loading, setLoading] = useState(true)
   const [refreshing, setRefreshing] = useState(false)
@@ -482,6 +485,7 @@ function App () {
         productResult,
         assetResult,
         runResult,
+        autonomyScheduleResult,
         metricResult,
         agentConfigurationResult
       ] = await Promise.allSettled([
@@ -493,6 +497,7 @@ function App () {
         api.products(),
         api.assets(),
         api.runs(),
+        api.autonomySchedules(),
         api.metrics(),
         api.agentConfiguration()
       ])
@@ -521,6 +526,7 @@ function App () {
       applyResult(productResult, setProducts)
       applyResult(assetResult, setAssets)
       applyResult(runResult, setRuns)
+      applyResult(autonomyScheduleResult, setAutonomySchedules)
       applyResult(metricResult, setMetrics)
       applyResult(agentConfigurationResult, value =>
         setCommonAgentConfiguration(value.common_context)
@@ -554,11 +560,13 @@ function App () {
     if (liveRefreshInFlight.current) return
     liveRefreshInFlight.current = true
     try {
-      const [runResult, notificationResult] = await Promise.allSettled([
+      const [runResult, notificationResult, autonomyResult] = await Promise.allSettled([
         api.runs(),
-        api.serviceNotifications()
+        api.serviceNotifications(),
+        api.autonomySchedules()
       ])
       if (runResult.status === 'fulfilled') setRuns(runResult.value)
+      if (autonomyResult.status === 'fulfilled') setAutonomySchedules(autonomyResult.value)
       if (notificationResult.status === 'fulfilled')
         setServiceNotifications(notificationResult.value)
     } finally {
@@ -576,15 +584,30 @@ function App () {
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search)
-    if (params.get("service_auth") !== "github") return
+    const service = params.get("service_auth")
+    if (service !== "github" && service !== "google") return
     const status = params.get("status")
-    setNotice(
-      status === "connected"
-        ? "GitHub account connected. The paused workflow is resuming automatically; you do not need to submit it again."
-        : status === "denied"
-          ? "GitHub sign-in was cancelled."
-          : "GitHub sign-in could not be completed. Check the OAuth app configuration and try again."
-    )
+    if (service === "github") {
+      setNotice(
+        status === "connected"
+          ? "GitHub account connected. The paused workflow is resuming automatically; you do not need to submit it again."
+          : status === "denied"
+            ? "GitHub sign-in was cancelled."
+            : "GitHub sign-in could not be completed. Check the OAuth app configuration and try again."
+      )
+    } else {
+      setNotice(
+        status === "connected"
+          ? "Google Workspace connected. Gmail and Drive read-only tools are now available to workflow agents."
+          : status === "denied"
+            ? "Google account linking was cancelled."
+            : status === "missing_refresh_token"
+              ? "Google did not return an offline refresh token. Retry linking and approve the requested access."
+              : status === "scope_error"
+                ? "Google did not grant both requested read-only scopes. Review the consent screen and reconnect."
+                : "Google account linking could not be completed. Check the OAuth client configuration and try again."
+      )
+    }
     void load(true)
     void refreshLiveState()
     params.delete("service_auth")
@@ -666,6 +689,7 @@ function App () {
     setProducts([])
     setAssets([])
     setRuns([])
+    setAutonomySchedules([])
     setMetrics(emptyMetrics)
     setTab('overview')
     setNotice('Signed out. The application key and loaded workspace data were cleared from this browser tab.')
@@ -751,7 +775,7 @@ function App () {
     },
     {
       id: 'integrations' as const,
-      label: 'Autonomous tools',
+      label: 'Tools',
       icon: Plug,
       count: integrations.length
     },
@@ -761,6 +785,7 @@ function App () {
       icon: Workflow,
       count: agents.length
     },
+    { id: 'autonomy' as const, label: 'Autonomy', icon: Zap, count: autonomySchedules.filter(item => item.enabled).length },
     { id: 'runs' as const, label: 'Run history', icon: Activity }
   ]
   const repositoryNavigation = [
@@ -984,6 +1009,10 @@ function App () {
               <button className='service-auth-action' onClick={() => window.location.assign(notification.login_path)}>
                 <LogIn size={14} /> Sign in to GitHub
               </button>
+            ) : notification.service === "google" ? (
+              <button className='service-auth-action' onClick={() => window.location.assign(notification.login_path)}>
+                <LogIn size={14} /> Reconnect Google
+              </button>
             ) : (
               <button className='service-auth-action' onClick={() => setTab("integrations")}>
                 <LogIn size={14} /> Open service
@@ -1045,7 +1074,7 @@ function App () {
               {tab === 'integrations' && (
                 <IntegrationsPage
                   integrations={integrations}
-                  agents={agents}
+                  providers={providers}
                   pendingActions={pendingToolActions}
                   onRefresh={async () => {
                     await load(true)
@@ -1086,6 +1115,15 @@ function App () {
                     setTab('runs')
                     flash('Workflow ' + formatRunStatus(created.status) + '.')
                   }}
+                />
+              )}
+              {tab === 'autonomy' && (
+                <AutonomyPage
+                  schedules={autonomySchedules}
+                  agents={agents}
+                  workflowIds={workflowIds}
+                  onNavigate={setTab}
+                  onChanged={async () => { await load(true) }}
                 />
               )}
               {tab === 'runs' && <RunsPage runs={runs} agents={agents} onDeleteAgentHistory={clearAgentHistory} onDeleteAllHistory={clearAllAgentHistory} />}
@@ -1160,7 +1198,7 @@ function Overview ({
           value={
             agents.filter(agent => agent.enabled).length ? 'Ready' : 'Set up'
           }
-          helper='Up to 12 agents per run'
+          helper='No fixed workflow agent-count cap'
           icon={<Zap size={18} />}
         />
       </div>
@@ -1600,8 +1638,7 @@ function WorkflowPage ({
       if (!Array.isArray(legacyIds)) return []
       const oldOrder = legacyIds
         .filter((id): id is string => typeof id === 'string')
-        .slice(0, 12)
-      return oldOrder.slice(1).map((target_id, index) => ({
+              return oldOrder.slice(1).map((target_id, index) => ({
         source_id: oldOrder[index],
         target_id
       }))
@@ -1789,8 +1826,7 @@ function WorkflowPage ({
         if (saved.updated_at) {
           const retainedIds = saved.node_ids
             .filter(id => agentById.has(id))
-            .slice(0, 12)
-          const retainedSet = new Set(retainedIds)
+                      const retainedSet = new Set(retainedIds)
           applyDiagram({
             node_ids: retainedIds,
             positions: Object.fromEntries(
@@ -1810,8 +1846,7 @@ function WorkflowPage ({
         } else {
           const retainedIds = workflowIds
             .filter(id => agentById.has(id))
-            .slice(0, 12)
-          const retainedSet = new Set(retainedIds)
+                      const retainedSet = new Set(retainedIds)
           const legacyDiagram: WorkflowDiagramUpdate = {
             node_ids: retainedIds,
             positions: Object.fromEntries(
@@ -2062,10 +2097,6 @@ function WorkflowPage ({
       return
     }
     if (workflowIds.includes(agentId)) return
-    if (workflowIds.length >= 12) {
-      setCanvasError('A workflow can contain at most 12 agent boxes.')
-      return
-    }
     setWorkflowIds([...workflowIds, agentId])
   }
 
@@ -2319,10 +2350,6 @@ function WorkflowPage ({
           'Enter only the model ID, without repeating the provider prefix.'
         )
       }
-      const isDuplicate = duplicatingAgentName !== null
-      if (!editingId && !isDuplicate && workflowIds.length >= 12) {
-        throw new Error('A workflow can contain at most 12 agent boxes.')
-      }
       const model = providerType + '/' + normalizedModelId
       const existingAgent = editingId ? agentById.get(editingId) : undefined
       const payload = {
@@ -2350,15 +2377,9 @@ function WorkflowPage ({
       closeForm()
       await onChanged()
       if (!editingId) {
-        if (workflowIds.length < 12) {
-          setWorkflowIds(current =>
-            current.includes(saved.id) ? current : [...current, saved.id]
-          )
-        } else if (isDuplicate) {
-          setCanvasError(
-            'The duplicate was saved to the Agent Library but was not added to the workflow because it already has 12 boxes.'
-          )
-        }
+        setWorkflowIds(current =>
+          current.includes(saved.id) ? current : [...current, saved.id]
+        )
       }
       const selectedProvider = providers.find(
         item => item.provider_type === providerType
@@ -2761,7 +2782,7 @@ function WorkflowPage ({
               <h2>Connected workflow</h2>
             </div>
             <div className='workflow-board-actions'>
-              <span className='count-bubble'>{workflowIds.length} / 12</span>
+              <span className='count-bubble'>{workflowIds.length} agents</span>
               <button
                 type='button'
                 className='button button-secondary button-small'
@@ -3425,7 +3446,7 @@ function IntegrationCreateForm ({
   }
 
   return (
-    <form className='panel integration-create-panel' onSubmit={event => void submit(event)}>
+    <form className='panel integration-create-panel tool-add-service-form' onSubmit={event => void submit(event)}>
       <div className='panel-heading'>
         <div>
           <div className='eyebrow'>CONNECT A DATA SOURCE</div>
@@ -3559,23 +3580,138 @@ function IntegrationCreateForm ({
   )
 }
 
+function GoogleWorkspaceAccountCard ({ onRefresh }: { onRefresh: () => Promise<void> }) {
+  const [status, setStatus] = useState<GoogleOAuthStatus | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState("")
+
+  const refresh = useCallback(async () => {
+    try {
+      setStatus(await api.googleOAuthStatus())
+      setError("")
+    } catch (issue) {
+      setError(issue instanceof Error ? issue.message : "Could not load Google account status.")
+    }
+  }, [])
+
+  useEffect(() => {
+    void refresh()
+  }, [refresh])
+
+  const disconnect = async () => {
+    setBusy(true)
+    setError("")
+    try {
+      const result = await api.disconnectGoogleOAuth()
+      await refresh()
+      await onRefresh()
+      setError(
+        result.provider_revoked
+          ? "Google account disconnected and the provider grant was revoked."
+          : "The local Google account link was removed. Google could not confirm remote token revocation."
+      )
+    } catch (issue) {
+      setError(issue instanceof Error ? issue.message : "Could not disconnect Google.")
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <section className='panel manual-quick-connect-card google-workspace-quick-card'>
+      <div className='panel-heading'>
+        <div>
+          <div className='eyebrow'>OWNER-AUTHORIZED ACCOUNT</div>
+          <h2>Google Workspace</h2>
+        </div>
+        <Status good={Boolean(status?.connected)}>
+          {status?.connected ? "connected" : status?.configured ? "not connected" : "not configured"}
+        </Status>
+      </div>
+      <p>Read-only access to Gmail and Google Drive.</p>
+      {status?.connected && (
+        <div className='autonomous-service-agents'>
+          <small>Linked account</small>
+          <div><span>{status.account_email}</span></div>
+          <div className='integration-meta'>
+            <span>Gmail read-only</span>
+            <span>Drive read-only</span>
+            {status.connected_at && <span>Linked {new Date(status.connected_at).toLocaleString()}</span>}
+          </div>
+        </div>
+      )}
+      {!status?.configured && (
+        <small className='field-help'>Requires Google OAuth client settings on the server.</small>
+      )}
+      <div className='provider-actions'>
+        {status?.configured && (
+          <a className='button button-primary' href='/api/v1/auth/google/start'>
+            <LogIn size={14} /> {status.connected ? "Reconnect Google" : "Connect Google"}
+          </a>
+        )}
+        {status?.connected && (
+          <button type='button' className='button button-secondary' disabled={busy} onClick={() => void disconnect()}>
+            <LogOut size={14} /> Disconnect
+          </button>
+        )}
+        <button type='button' className='button button-secondary' disabled={busy} onClick={() => void refresh()}>
+          <RefreshCw size={14} /> Refresh
+        </button>
+      </div>
+      {error && <p className='form-error' role='status'>{error}</p>}
+    </section>
+  )
+}
+
+function GitHubAccountCard ({ provider }: { provider?: Provider }) {
+  const connected = Boolean(provider?.enabled && provider.has_api_key)
+
+  return (
+    <section className='panel manual-quick-connect-card'>
+      <div className='panel-heading'>
+        <div>
+          <div className='eyebrow'>QUICK CONNECT</div>
+          <h2>GitHub</h2>
+        </div>
+        <Status good={connected}>{connected ? 'connected' : 'not connected'}</Status>
+      </div>
+      <p>Authorize GitHub repository access for this workspace.</p>
+      <div className='provider-actions'>
+        <a className='button button-primary' href='/api/v1/auth/github/start'>
+          <LogIn size={14} /> {connected ? 'Reconnect GitHub' : 'Connect GitHub'}
+        </a>
+        {connected && <small className='field-help'>To remove the saved connection, remove the GitHub account provider under Providers.</small>}
+      </div>
+      <details className='tool-provider-config'>
+        <summary>Server configuration</summary>
+        <small>Requires GITHUB_OAUTH_CLIENT_ID, GITHUB_OAUTH_CLIENT_SECRET, and GITHUB_OAUTH_REDIRECT_URI.</small>
+      </details>
+    </section>
+  )
+}
+
 function IntegrationsPage ({
   integrations,
-  agents,
+  providers,
   pendingActions,
   onRefresh
 }: {
   integrations: IntegrationConnection[]
-  agents: Agent[]
+  providers: Provider[]
   pendingActions: ToolAction[]
   onRefresh: () => Promise<void>
 }) {
+  const [architecture, setArchitecture] = useState<'manual' | 'agent'>('manual')
+  const manualIntegrations = integrations.filter(item => item.connector_type === 'openapi')
+  const agentIntegrations = integrations.filter(item => item.connector_type === 'mcp')
+  const githubProvider = providers.find(item => item.provider_type === 'github')
+
   return (
     <>
       <PageTitle
-        eyebrow='AGENT-MANAGED CAPABILITIES'
-        title='Autonomous tools'
-        description='Agents discover, connect, and reuse external tools themselves when a task needs them. Reconnect expired credentials here to let paused workflows continue automatically.'
+        eyebrow='TOOL CONNECTION ARCHITECTURE'
+        title='Tools'
+        description='Connect services yourself or let agents discover tools when a task needs them.'
         action={
           <button type='button' className='button button-secondary' onClick={() => void onRefresh()}>
             <RefreshCw size={14} /> Refresh status
@@ -3583,132 +3719,225 @@ function IntegrationsPage ({
         }
       />
 
-      <IntegrationCreateForm
-        onCreated={async () => {
-          await onRefresh()
-        }}
-      />
+      <div className='tool-architecture-switch' role='tablist' aria-label='Tool connection architecture'>
+        <button
+          type='button'
+          role='tab'
+          aria-selected={architecture === 'manual'}
+          className={'tool-architecture-option ' + (architecture === 'manual' ? 'is-selected' : '')}
+          onClick={() => setArchitecture('manual')}
+        >
+          <span className='tool-architecture-option-copy'>
+            <span className='tool-architecture-option-title'><Plug size={16} /> Manual connection</span>
+            <small>GitHub, Google and custom APIs</small>
+          </span>
+          <span className='tool-architecture-option-count'>{manualIntegrations.length}</span>
+        </button>
+        <button
+          type='button'
+          role='tab'
+          aria-selected={architecture === 'agent'}
+          className={'tool-architecture-option ' + (architecture === 'agent' ? 'is-selected' : '')}
+          onClick={() => setArchitecture('agent')}
+        >
+          <span className='tool-architecture-option-copy'>
+            <span className='tool-architecture-option-title'><Sparkles size={16} /> Agent-managed tools</span>
+            <small>Discovered automatically when needed</small>
+          </span>
+          <span className='tool-architecture-option-count'>{agentIntegrations.length}</span>
+        </button>
+      </div>
 
-      <section className='panel autonomous-capabilities-summary'>
-        <div className='autonomous-capabilities-stat'>
-          <strong>{integrations.length}</strong>
-          <span>connected services</span>
-        </div>
-        <div className='autonomous-capabilities-stat'>
-          <strong>{integrations.filter(item => item.connector_type === 'mcp').length}</strong>
-          <span>agent-discovered MCP servers</span>
-        </div>
-        <div className='autonomous-capabilities-stat'>
-          <strong>{agents.length}</strong>
-          <span>active agents</span>
-        </div>
-        <div className='autonomous-capabilities-stat'>
-          <strong>{integrations.reduce((total, item) => total + item.operation_ids.length, 0)}</strong>
-          <span>available tools / operations</span>
-        </div>
-      </section>
-
-      <section className='integration-section'>
-        <div className='panel-heading'>
-          <div>
-            <div className='eyebrow'>AUTOMATIC DISCOVERY</div>
-            <h2>Connected capabilities</h2>
+      {architecture === 'manual' ? (
+        <>
+          <div className='tool-subsection-heading'>
+            <div>
+              <h2>Quick connect</h2>
+              <p>Authorize a supported account.</p>
+            </div>
           </div>
-          <span className='count-bubble'>{integrations.length}</span>
-        </div>
 
-        {integrations.length ? (
-          <div className='integration-grid'>
-            {integrations.map(integration => (
-              <article className='panel autonomous-service-card' key={integration.id}>
-                <div className='autonomous-service-heading'>
-                  <div>
-                    <strong>{integration.name}</strong>
-                    <small>{integration.registry_name || integration.remote_url || integration.base_url}</small>
-                  </div>
-                  <Status good={integration.enabled && integration.connection_status === 'connected'}>
-                    {integration.connection_status.replace('_', ' ')}
-                  </Status>
-                </div>
-                <div className='integration-meta'>
-                  <span>{integration.connector_type === 'mcp' ? 'MCP · agent discovered' : 'OpenAPI connector'}</span>
-                  <span>{integration.operation_ids.length} tools / operations</span>
-                  {integration.registry_version && <span>v{integration.registry_version}</span>}
-                </div>
-                <div className='autonomous-service-agents'>
-                  <small>Available to</small>
-                  <div>
-                    {integration.accesses.length
-                      ? integration.accesses.map(access => (
-                        <span key={access.agent_id}>{access.agent_name}</span>
-                      ))
-                      : <span>Workspace agents</span>}
-                  </div>
-                </div>
-                <details className='integration-operations'>
-                  <summary>Available capabilities</summary>
-                  <div>
-                    {integration.operation_ids.map(operation => <code key={operation}>{operation}</code>)}
-                  </div>
-                </details>
-                <div className='autonomous-service-footer'>
-                  <span>
-                    {integration.last_connected_at
-                      ? 'Last connected ' + new Date(integration.last_connected_at).toLocaleString()
-                      : 'Connection is stored for reuse'}
-                  </span>
-                  <span>{integration.connector_type === 'mcp' ? 'Remote MCP' : 'HTTP API'}</span>
-                </div>
-                <IntegrationReconnectForm integration={integration} onRefresh={onRefresh} />
-              </article>
-            ))}
+          <div className='manual-quick-connect-grid'>
+            <GitHubAccountCard provider={githubProvider} />
+            <GoogleWorkspaceAccountCard onRefresh={onRefresh} />
           </div>
-        ) : (
-          <Empty
-            icon={<Sparkles size={23} />}
-            title='Agents have not needed an external connection yet'
-            detail='No setup is required here. When a query needs a capability, the agent searches the public MCP Registry, connects a compatible service automatically, and makes its tools available to the workflow.'
-          />
-        )}
-      </section>
 
-      <section className='panel autonomous-capabilities-policy'>
-        <div className='panel-heading'>
-          <div>
-            <div className='eyebrow'>QUERY-DRIVEN AUTONOMY</div>
-            <h2>No per-agent setup</h2>
-          </div>
-          <Sparkles size={18} />
-        </div>
-        <p>
-          Agents can discover public remote MCP services, connect without an administrator-created connector,
-          share the connection with the workspace, and call its tools in the same run. Existing workspace
-          connections are granted to agents automatically.
-        </p>
-        <p>
-          External write actions are permitted only when the current agent query explicitly requests the
-          corresponding action. A tool's availability by itself is not permission to send unrelated emails,
-          publish content, spend money, delete data, or modify external systems.
-        </p>
-        <p>
-          Services that require a secret key, account login, OAuth consent, tenant ID, paid subscription,
-          or other missing authority cannot be conjured by the agent. The agent will report that limitation
-          and continue with capabilities that are already available.
-        </p>
-      </section>
+          <details className='tool-add-service-disclosure'>
+            <summary>
+              <span className='tool-add-service-summary-copy'>
+                <strong>Add a custom service</strong>
+                <small>Connect any OpenAPI-compatible API</small>
+              </span>
+              <span className='tool-add-service-summary-action'>Configure</span>
+            </summary>
+            <div className='tool-add-service-body'>
+              <IntegrationCreateForm
+                onCreated={async () => {
+                  await onRefresh()
+                }}
+              />
+            </div>
+          </details>
+
+          <section className='integration-section tool-connections-section'>
+            <div className='panel-heading'>
+              <div>
+                <div className='eyebrow'>USER-CONFIGURED SERVICES</div>
+                <h2>Configured services</h2>
+              </div>
+              <span className='count-bubble'>{manualIntegrations.length}</span>
+            </div>
+            {manualIntegrations.length ? (
+              <div className='integration-grid tool-service-grid'>
+                {manualIntegrations.map(integration => (
+                  <article className='panel autonomous-service-card tool-service-card' key={integration.id}>
+                    <div className='autonomous-service-heading'>
+                      <div>
+                        <strong>{integration.name}</strong>
+                        <small>{integration.base_url}</small>
+                      </div>
+                      <Status good={integration.enabled && integration.connection_status === 'connected'}>
+                        {integration.connection_status.replace('_', ' ')}
+                      </Status>
+                    </div>
+                    <div className='integration-meta'>
+                      <span>OpenAPI · manual connection</span>
+                      <span>{integration.operation_ids.length} tools / operations</span>
+                    </div>
+                    <details className='integration-operations'>
+                      <summary>Available capabilities</summary>
+                      <div>
+                        {integration.operation_ids.map(operation => <code key={operation}>{operation}</code>)}
+                      </div>
+                    </details>
+                    <div className='autonomous-service-footer'>
+                      <span>
+                        {integration.last_connected_at
+                          ? 'Last connected ' + new Date(integration.last_connected_at).toLocaleString()
+                          : 'Connection is stored for reuse'}
+                      </span>
+                      <span>HTTP API</span>
+                    </div>
+                    <IntegrationReconnectForm integration={integration} onRefresh={onRefresh} />
+                  </article>
+                ))}
+              </div>
+            ) : (
+              <Empty
+                icon={<Plug size={23} />}
+                title='No custom services connected'
+                detail='Connect GitHub or Google above, or add an OpenAPI-compatible service using its URL, authentication, and API definition.'
+              />
+            )}
+          </section>
+        </>
+      ) : (
+        <>
+          <section className='integration-section tool-connections-section'>
+            <div className='panel-heading'>
+              <div>
+                <div className='eyebrow'>AUTOMATIC DISCOVERY</div>
+                <h2>Agent-discovered connections</h2>
+              </div>
+              <span className='count-bubble'>{agentIntegrations.length}</span>
+            </div>
+
+            {agentIntegrations.length ? (
+              <div className='integration-grid tool-service-grid'>
+                {agentIntegrations.map(integration => (
+                  <article className='panel autonomous-service-card tool-service-card' key={integration.id}>
+                    <div className='autonomous-service-heading'>
+                      <div>
+                        <strong>{integration.name}</strong>
+                        <small>{integration.registry_name || integration.remote_url || integration.base_url}</small>
+                      </div>
+                      <Status good={integration.enabled && integration.connection_status === 'connected'}>
+                        {integration.connection_status.replace('_', ' ')}
+                      </Status>
+                    </div>
+                    <div className='integration-meta'>
+                      <span>MCP · agent discovered</span>
+                      <span>{integration.operation_ids.length} tools</span>
+                      {integration.registry_version && <span>v{integration.registry_version}</span>}
+                    </div>
+                    <div className='autonomous-service-agents'>
+                      <small>Available to</small>
+                      <div>
+                        {integration.accesses.length
+                          ? integration.accesses.map(access => (
+                            <span key={access.agent_id}>{access.agent_name}</span>
+                          ))
+                          : <span>Workspace agents</span>}
+                      </div>
+                    </div>
+                    <details className='integration-operations'>
+                      <summary>Available capabilities</summary>
+                      <div>
+                        {integration.operation_ids.map(operation => <code key={operation}>{operation}</code>)}
+                      </div>
+                    </details>
+                    <div className='autonomous-service-footer'>
+                      <span>
+                        {integration.last_connected_at
+                          ? 'Last connected ' + new Date(integration.last_connected_at).toLocaleString()
+                          : 'Connection is stored for reuse'}
+                      </span>
+                      <span>Remote MCP</span>
+                    </div>
+                    <IntegrationReconnectForm integration={integration} onRefresh={onRefresh} />
+                  </article>
+                ))}
+              </div>
+            ) : (
+              <Empty
+                icon={<Sparkles size={23} />}
+                title='No agent-discovered tools yet'
+                detail='No setup is required. When a task needs an external capability, an agent searches the public MCP Registry and connects a compatible service automatically.'
+              />
+            )}
+          </section>
+
+          <details className='panel autonomous-capabilities-policy'>
+            <summary className='tool-policy-summary'>
+              <span>
+                <strong>Security and permissions</strong>
+                <small>How agent access and external actions are controlled</small>
+              </span>
+              <span className='tool-policy-summary-action'>View policy</span>
+            </summary>
+            <div className='tool-policy-content'>
+              <p>
+                Agents can discover public remote MCP services, connect without a manually created connector,
+                share the connection with the workspace, and call its tools in the same run. Existing workspace
+                connections are granted to agents automatically.
+              </p>
+              <p>
+                External write actions are allowed only when the current task explicitly requests the corresponding
+                action. Tool availability alone does not authorize unrelated emails, publishing, purchases, deletion,
+                or other changes to external systems.
+              </p>
+              <p>
+                Services requiring an account login, OAuth consent, secret key, tenant ID, or paid subscription still
+                need that authority from a user. An agent cannot bypass those requirements.
+              </p>
+            </div>
+          </details>
+        </>
+      )}
 
       {pendingActions.length > 0 && (
         <section className='panel autonomous-legacy-notice'>
           <strong>{pendingActions.length} legacy API action(s) are still awaiting approval</strong>
           <p>
-            These were created by the previous manually configured OpenAPI workflow. Newly discovered MCP
-            tools use the query-driven action policy instead of an approval inbox.
+            These actions were created by the previous manually configured OpenAPI workflow and remain available
+            for review regardless of which connection architecture is selected.
           </p>
         </section>
       )}
     </>
   )
 }
+
 
 function resolveProductAssetPath (htmlPath: string, reference: string) {
   const raw = reference.trim().split(/[?#]/, 1)[0]
@@ -3964,6 +4193,15 @@ function AssetsPage ({
   const [importPath, setImportPath] = useState('')
   const [importArguments, setImportArguments] = useState('{}')
   const [importing, setImporting] = useState(false)
+  const [googleDriveStatus, setGoogleDriveStatus] = useState<GoogleOAuthStatus | null>(null)
+  const [googleDriveStatusLoading, setGoogleDriveStatusLoading] = useState(true)
+  const [googleDriveStatusError, setGoogleDriveStatusError] = useState('')
+  const [driveSearchQuery, setDriveSearchQuery] = useState('')
+  const [driveFiles, setDriveFiles] = useState<GoogleDriveFile[]>([])
+  const [driveSearchLoading, setDriveSearchLoading] = useState(false)
+  const [selectedDriveFile, setSelectedDriveFile] = useState<GoogleDriveFile | null>(null)
+  const [driveImportPath, setDriveImportPath] = useState('')
+  const [driveImporting, setDriveImporting] = useState(false)
 
   const readOnlyIntegrations = useMemo(
     () => integrations.filter(integration =>
@@ -3995,6 +4233,23 @@ function AssetsPage ({
   useEffect(() => {
     void refreshRepository()
   }, [refreshRepository])
+
+  const refreshGoogleDriveStatus = useCallback(async () => {
+    setGoogleDriveStatusLoading(true)
+    try {
+      setGoogleDriveStatus(await api.googleOAuthStatus())
+      setGoogleDriveStatusError('')
+    } catch (issue) {
+      setGoogleDriveStatus(null)
+      setGoogleDriveStatusError(issue instanceof Error ? issue.message : 'Could not check the Google Drive connection.')
+    } finally {
+      setGoogleDriveStatusLoading(false)
+    }
+  }, [])
+
+  useEffect(() => {
+    void refreshGoogleDriveStatus()
+  }, [refreshGoogleDriveStatus])
 
   useEffect(() => {
     if (!readOnlyIntegrations.some(item => item.id === selectedIntegrationId))
@@ -4100,6 +4355,72 @@ function AssetsPage ({
     }
   }
 
+
+  const searchGoogleDrive = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    if (!googleDriveStatus?.connected) {
+      setRepositoryError('Connect Google Workspace before searching Drive.')
+      return
+    }
+    setDriveSearchLoading(true)
+    setRepositoryError('')
+    setRepositoryNotice('')
+    setSelectedDriveFile(null)
+    try {
+      const result = await api.googleDriveFiles(driveSearchQuery.trim(), 20)
+      setDriveFiles(result.files)
+      if (!result.files.length) setRepositoryNotice('No Google Drive files matched that search.')
+    } catch (issue) {
+      setDriveFiles([])
+      setRepositoryError(issue instanceof Error ? issue.message : 'Could not search Google Drive.')
+    } finally {
+      setDriveSearchLoading(false)
+    }
+  }
+
+  const selectGoogleDriveFile = (file: GoogleDriveFile) => {
+    if (!file.importable) return
+    const safeName = file.name
+      .replace(/[\\/]/g, '-')
+      .replace(/[^A-Za-z0-9._-]+/g, '-')
+      .replace(/^[-._]+|[-._]+$/g, '')
+      .slice(0, 150) || 'drive-document'
+    const extension = file.import_extension || ''
+    const fileName = safeName.toLowerCase().endsWith(extension.toLowerCase())
+      ? safeName
+      : safeName.replace(/\.[^.]+$/, '') + extension
+    setSelectedDriveFile(file)
+    setDriveImportPath('google-drive/' + file.id.slice(0, 8) + '-' + fileName)
+  }
+
+  const importSelectedGoogleDriveFile = async () => {
+    if (!selectedDriveFile?.importable) {
+      setRepositoryError('Choose a supported Google Drive document first.')
+      return
+    }
+    if (!driveImportPath.trim()) {
+      setRepositoryError('Enter a destination path in the shared repository.')
+      return
+    }
+    setDriveImporting(true)
+    setRepositoryError('')
+    setRepositoryNotice('')
+    try {
+      const updated = await api.importGoogleDriveFile({
+        file_id: selectedDriveFile.id,
+        path: driveImportPath.trim()
+      })
+      setRepository(updated)
+      setRepositoryNotice('Copied “' + selectedDriveFile.name + '” from Google Drive into the shared repository. The original Drive file was not changed.')
+      setSelectedDriveFile(null)
+      setDriveImportPath('')
+    } catch (issue) {
+      setRepositoryError(issue instanceof Error ? issue.message : 'Could not copy the Google Drive document.')
+    } finally {
+      setDriveImporting(false)
+    }
+  }
+
   const downloadFile = async (path: string) => {
     setDownloadingPath(path)
     setRepositoryError('')
@@ -4121,7 +4442,7 @@ function AssetsPage ({
   }
 
   const refreshEverything = async () => {
-    await Promise.all([onRefresh(), refreshRepository()])
+    await Promise.all([onRefresh(), refreshRepository(), refreshGoogleDriveStatus()])
   }
 
   const imageCount = assets.filter(asset => asset.mime_type.startsWith('image/')).length
@@ -4195,6 +4516,100 @@ function AssetsPage ({
             </button>
           </div>
 
+
+          <div className='workspace-repository-import workspace-google-drive-import'>
+            <div className='workspace-repository-import-heading'>
+              <div>
+                <strong>Import from Google Drive</strong>
+                <span>Copy a Drive document into this shared repository for your workflow agents.</span>
+              </div>
+              <FileText size={18} />
+            </div>
+            {googleDriveStatusLoading ? (
+              <div className='repository-shared-empty'><LoaderCircle size={15} className='spin' /> Checking Google Workspace connection…</div>
+            ) : googleDriveStatus?.connected ? (
+              <>
+                <div className='integration-meta'>
+                  <span>Connected: {googleDriveStatus.account_email}</span>
+                  <span>Read-only access · original files stay unchanged</span>
+                </div>
+                <form className='workspace-google-drive-search' onSubmit={event => void searchGoogleDrive(event)}>
+                  <label className='repository-upload-field'>
+                    <span>Search Drive file names</span>
+                    <input
+                      value={driveSearchQuery}
+                      onChange={event => setDriveSearchQuery(event.target.value)}
+                      maxLength={200}
+                      placeholder='Search by document name, or leave blank for recent files'
+                    />
+                  </label>
+                  <button type='submit' className='button button-secondary button-small' disabled={driveSearchLoading}>
+                    {driveSearchLoading ? <LoaderCircle size={14} className='spin' /> : <Search size={14} />}
+                    {driveSearchLoading ? 'Searching…' : 'Search Drive'}
+                  </button>
+                </form>
+                {driveFiles.length > 0 && (
+                  <div className='workspace-repository-file-list workspace-google-drive-results'>
+                    {driveFiles.map(file => (
+                      <div className='workspace-repository-file' key={file.id}>
+                        <div className='workspace-repository-file-icon'><FileText size={17} /></div>
+                        <div className='workspace-repository-file-copy'>
+                          <strong title={file.name}>{file.name}</strong>
+                          <small>
+                            {file.mime_type}
+                            {file.modified_time ? ' · Modified ' + new Date(file.modified_time).toLocaleDateString() : ''}
+                            {file.size_bytes ? ' · ' + (file.size_bytes / 1024).toFixed(1) + ' KB' : ''}
+                            {!file.importable ? ' · Not supported for import' : ''}
+                          </small>
+                        </div>
+                        {file.web_view_link && (
+                          <a className='button button-secondary button-small' href={file.web_view_link} target='_blank' rel='noreferrer'>Open</a>
+                        )}
+                        <button
+                          type='button'
+                          className='button button-secondary button-small'
+                          disabled={!file.importable || driveImporting}
+                          onClick={() => selectGoogleDriveFile(file)}
+                        >
+                          {selectedDriveFile?.id === file.id ? 'Selected' : file.importable ? 'Select' : 'Unavailable'}
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+                {selectedDriveFile && (
+                  <div className='workspace-google-drive-selected'>
+                    <label className='repository-upload-field'>
+                      <span>Destination file path</span>
+                      <input
+                        value={driveImportPath}
+                        onChange={event => setDriveImportPath(event.target.value)}
+                        maxLength={240}
+                        required
+                      />
+                    </label>
+                    <small>Maximum 300 KB per file. Google Docs, Sheets and Slides are copied as DOCX, XLSX and PPTX files.</small>
+                    <button type='button' className='button button-primary button-small' onClick={() => void importSelectedGoogleDriveFile()} disabled={driveImporting || !driveImportPath.trim()}>
+                      {driveImporting ? <LoaderCircle size={14} className='spin' /> : <Download size={14} />}
+                      {driveImporting ? 'Copying from Drive…' : 'Copy to shared repository'}
+                    </button>
+                  </div>
+                )}
+              </>
+            ) : (
+              <div className='workspace-repository-no-integrations'>
+                <Plug size={19} />
+                <div>
+                  <strong>Google Drive is not connected</strong>
+                  <p>Connect Google Workspace to browse and copy supported documents into the shared repository.</p>
+                  <a className='button button-primary button-small' href='/api/v1/auth/google/start'><LogIn size={14} /> Connect Google</a>
+                  {googleDriveStatusError && <small>{googleDriveStatusError}</small>}
+                </div>
+              </div>
+            )}
+            <small>Supported: Google Docs, Sheets, Slides, Drawings, PDF, Word, Excel, PowerPoint, CSV and text. Drive access is read-only; imports create copies.</small>
+          </div>
+
           <form className='workspace-repository-import' onSubmit={event => void importFromService(event)}>
             <div className='workspace-repository-import-heading'>
               <div>
@@ -4253,8 +4668,8 @@ function AssetsPage ({
               <div className='workspace-repository-no-integrations'>
                 <Plug size={19} />
                 <div>
-                  <strong>No import-ready services connected</strong>
-                  <p>Connect Drive, GitHub, or another REST service under Autonomous tools. Configure its OpenAPI operations and credentials; GET and HEAD operations are enabled for imports.</p>
+                  <strong>No additional OpenAPI services connected</strong>
+                  <p>Register GitHub or another REST service under Tools to import from it. Google Drive imports are handled in the panel above.</p>
                 </div>
               </div>
             )}
@@ -4283,7 +4698,9 @@ function AssetsPage ({
                 <div className='workspace-repository-file-copy'>
                   <strong title={file.path}>{file.path}</strong>
                   <small>
-                    {file.source_type === 'external-service'
+                    {file.source_type === 'google-drive'
+                      ? file.uploader_name + ' · Google Drive copy'
+                      : file.source_type === 'external-service'
                       ? file.uploader_name + ' · external import'
                       : file.source_type === 'agent-generated'
                       ? 'Contributed by ' + (file.agent_name || file.uploader_name || 'agent')
@@ -4500,6 +4917,13 @@ function ProductsPage ({
   const [uploadingSharedRepositoryId, setUploadingSharedRepositoryId] = useState('')
   const [downloadingSharedFileKey, setDownloadingSharedFileKey] = useState('')
   const sharedRepositoryFileInputRef = useRef<HTMLInputElement | null>(null)
+  const [privateRepositoryAgentId, setPrivateRepositoryAgentId] = useState(agents[0]?.id ?? '')
+  const [agentPrivateRepository, setAgentPrivateRepository] = useState<WorkspaceRepositorySummary | null>(null)
+  const [loadingAgentPrivateRepository, setLoadingAgentPrivateRepository] = useState(false)
+  const [agentPrivateRepositoryFiles, setAgentPrivateRepositoryFiles] = useState<File[]>([])
+  const [uploadingAgentPrivateRepository, setUploadingAgentPrivateRepository] = useState(false)
+  const [downloadingAgentPrivateFilePath, setDownloadingAgentPrivateFilePath] = useState('')
+  const agentPrivateRepositoryFileInputRef = useRef<HTMLInputElement | null>(null)
 
   const workflowAgentOptions = useMemo(
     () => agents.filter(agent => workflowAgentIds.includes(agent.id) && agent.enabled),
@@ -4525,6 +4949,30 @@ function ProductsPage ({
     if (agents.some(agent => agent.id === uploadAgentId)) return
     setUploadAgentId(agents[0]?.id ?? '')
   }, [agents, uploadAgentId])
+
+  useEffect(() => {
+    if (agents.some(agent => agent.id === privateRepositoryAgentId)) return
+    setPrivateRepositoryAgentId(agents[0]?.id ?? '')
+  }, [agents, privateRepositoryAgentId])
+
+  const refreshAgentPrivateRepository = useCallback(async () => {
+    if (!privateRepositoryAgentId) {
+      setAgentPrivateRepository(null)
+      return
+    }
+    setLoadingAgentPrivateRepository(true)
+    try {
+      setAgentPrivateRepository(await api.agentPrivateRepository(privateRepositoryAgentId))
+    } catch (issue) {
+      setError(issue instanceof Error ? issue.message : 'Could not load the agent private repository.')
+    } finally {
+      setLoadingAgentPrivateRepository(false)
+    }
+  }, [privateRepositoryAgentId])
+
+  useEffect(() => {
+    void refreshAgentPrivateRepository()
+  }, [refreshAgentPrivateRepository])
 
   const toggleWarehouse = (warehouseId: string) => {
     setExpandedWarehouseIds(current => {
@@ -4843,6 +5291,57 @@ function ProductsPage ({
     return contents
   }
 
+  const uploadFilesToAgentPrivateRepository = async () => {
+    if (!privateRepositoryAgentId) {
+      setError('Choose the agent whose private repository should receive these files.')
+      return
+    }
+    if (!agentPrivateRepositoryFiles.length) {
+      setError('Choose one or more files to upload.')
+      return
+    }
+    setUploadingAgentPrivateRepository(true)
+    setError('')
+    setResourceNotice('')
+    try {
+      const contents = await readSharedRepositoryUploadFiles(agentPrivateRepositoryFiles)
+      const updated = await api.uploadAgentPrivateRepositoryFiles(privateRepositoryAgentId, contents)
+      setAgentPrivateRepository(updated)
+      setAgentPrivateRepositoryFiles([])
+      if (agentPrivateRepositoryFileInputRef.current) agentPrivateRepositoryFileInputRef.current.value = ''
+      setResourceNotice(
+        'Uploaded ' + agentPrivateRepositoryFiles.length + ' file' +
+        (agentPrivateRepositoryFiles.length === 1 ? '' : 's') +
+        ' to ' + (agents.find(agent => agent.id === privateRepositoryAgentId)?.name || 'the selected agent') +
+        '’s private repository. Other agents cannot access these files.'
+      )
+    } catch (issue) {
+      setError(issue instanceof Error ? issue.message : 'Could not upload files to the agent private repository.')
+    } finally {
+      setUploadingAgentPrivateRepository(false)
+    }
+  }
+
+  const downloadAgentPrivateRepositoryFile = async (path: string) => {
+    setDownloadingAgentPrivateFilePath(path)
+    setError('')
+    try {
+      const blob = await api.downloadAgentPrivateRepositoryFile(privateRepositoryAgentId, path)
+      const url = URL.createObjectURL(blob)
+      const anchor = document.createElement('a')
+      anchor.href = url
+      anchor.download = path.split('/').pop() || 'private-repository-file'
+      document.body.appendChild(anchor)
+      anchor.click()
+      anchor.remove()
+      window.setTimeout(() => URL.revokeObjectURL(url), 1500)
+    } catch (issue) {
+      setError(issue instanceof Error ? issue.message : 'Could not download the private repository file.')
+    } finally {
+      setDownloadingAgentPrivateFilePath('')
+    }
+  }
+
   const toggleSharedRepositoryMember = (agentId: string) => {
     setSharedRepositoryMemberIds(current => {
       const next = new Set(current)
@@ -5023,7 +5522,7 @@ function ProductsPage ({
       <PageTitle
         eyebrow='PRIVATE + SHARED WORKSPACES'
         title='Repositories'
-        description='Explore each agent’s private repository and shared repositories for selected workflow groups. Agents can create and exchange project data within their designated groups.'
+        description='Explore each agent’s private product warehouse and isolated file repository, plus shared repositories for selected workflow groups. Agents can create and exchange project data within their designated groups.'
         action={
           <button type='button' className='button button-secondary' onClick={() => void refreshRepositories()}>
             <RefreshCw size={14} /> Refresh repositories
@@ -5040,6 +5539,112 @@ function ProductsPage ({
         <Settings2 size={14} />
         Resource types are detected from file names and extensions. This is a browsing aid, not metadata written into your source files.
       </div>
+      <section className='panel repository-shared-panel repository-private-panel' aria-labelledby='agent-private-repository-title'>
+        <div className='repository-explorer-heading'>
+          <div>
+            <div className='eyebrow'>ISOLATED AGENT STORAGE</div>
+            <h2 id='agent-private-repository-title'>Private agent repository</h2>
+            <p>Upload reference files for one agent. Only that agent can list, read, update, or delete these files through its tools; other workflow agents cannot discover this repository.</p>
+          </div>
+          <div className='repository-upload-icon'><LockKeyhole size={18} /></div>
+        </div>
+        <div className='repository-private-controls'>
+          <label className='repository-upload-field'>
+            <span>Repository owner</span>
+            <select
+              value={privateRepositoryAgentId}
+              onChange={event => {
+                setPrivateRepositoryAgentId(event.target.value)
+                setAgentPrivateRepository(null)
+                setAgentPrivateRepositoryFiles([])
+                if (agentPrivateRepositoryFileInputRef.current) agentPrivateRepositoryFileInputRef.current.value = ''
+              }}
+              disabled={!agents.length || uploadingAgentPrivateRepository}
+            >
+              {agents.map(agent => (
+                <option key={agent.id} value={agent.id}>{agent.name || 'Unnamed agent'}</option>
+              ))}
+            </select>
+          </label>
+          <Status good={Boolean(agentPrivateRepository)}>
+            {loadingAgentPrivateRepository ? 'Loading private repository' : 'Single-agent access'}
+          </Status>
+        </div>
+        <div className='repository-upload-file-row'>
+          <label className='repository-upload-file-picker'>
+            <Upload size={15} />
+            <span>{agentPrivateRepositoryFiles.length ? 'Change selected files' : 'Choose files to upload'}</span>
+            <input
+              ref={agentPrivateRepositoryFileInputRef}
+              type='file'
+              multiple
+              onChange={event => setAgentPrivateRepositoryFiles(Array.from(event.target.files ?? []))}
+              disabled={!privateRepositoryAgentId || uploadingAgentPrivateRepository}
+            />
+          </label>
+          <span className='repository-upload-limit'>Any file type · 100 files max · 300 KB each · 3 MB total · credential and private-key files blocked</span>
+          <button
+            type='button'
+            className='button button-primary'
+            onClick={() => void uploadFilesToAgentPrivateRepository()}
+            disabled={!privateRepositoryAgentId || !agentPrivateRepositoryFiles.length || uploadingAgentPrivateRepository}
+          >
+            {uploadingAgentPrivateRepository ? <LoaderCircle size={14} className='spin' /> : <Upload size={14} />}
+            {uploadingAgentPrivateRepository ? 'Uploading…' : 'Upload to this agent'}
+          </button>
+        </div>
+        {agentPrivateRepositoryFiles.length > 0 && (
+          <div className='repository-upload-selected' aria-live='polite'>
+            <strong>{agentPrivateRepositoryFiles.length} selected</strong>
+            {agentPrivateRepositoryFiles.map((file, index) => (
+              <span key={file.name + ':' + index}>{file.name} · {(file.size / 1024).toFixed(1)} KB</span>
+            ))}
+          </div>
+        )}
+        <div className='repository-shared-list-heading'>
+          <strong>{agentPrivateRepository?.name || 'Private repository files'}</strong>
+          <span>
+            {loadingAgentPrivateRepository
+              ? 'Loading…'
+              : (agentPrivateRepository?.file_count ?? 0) + ' files · ' + (((agentPrivateRepository?.total_bytes ?? 0) / 1024).toFixed(1)) + ' KB'}
+          </span>
+        </div>
+        {loadingAgentPrivateRepository ? (
+          <div className='repository-shared-empty'><LoaderCircle size={16} className='spin' /> Loading private repository…</div>
+        ) : agentPrivateRepository?.files.length ? (
+          <div className='repository-shared-files'>
+            {agentPrivateRepository.files.map(file => (
+              <div className='repository-shared-file' key={file.path}>
+                <div>
+                  <strong title={file.path}>{file.path}</strong>
+                  <small>
+                    {file.source_type === 'agent-generated'
+                      ? 'Created by ' + (file.agent_name || 'this agent')
+                      : 'Uploaded by ' + (file.uploader_name || 'workspace user')}
+                    {' · ' + (file.size_bytes / 1024).toFixed(1) + ' KB'}
+                  </small>
+                </div>
+                <button
+                  type='button'
+                  className='button button-secondary'
+                  onClick={() => void downloadAgentPrivateRepositoryFile(file.path)}
+                  disabled={downloadingAgentPrivateFilePath === file.path}
+                >
+                  {downloadingAgentPrivateFilePath === file.path
+                    ? <LoaderCircle size={13} className='spin' />
+                    : <Download size={13} />}
+                  Download
+                </button>
+              </div>
+            ))}
+          </div>
+        ) : (
+          <div className='repository-shared-empty'>
+            {agentPrivateRepository ? 'This agent has no private files yet. Upload references or let the agent create its own files during a run.' : 'Choose an agent to load its private repository.'}
+          </div>
+        )}
+      </section>
+
       <section className='panel repository-shared-panel' aria-labelledby='shared-repositories-title'>
         <div className='repository-explorer-heading'>
           <div>
@@ -5740,6 +6345,342 @@ function ProductsPage ({
             )
           })}
         </section>
+      )}
+    </>
+  )
+}
+
+function formatAutonomyInterval (seconds: number) {
+  const units: Array<[number, string]> = [
+    [31_536_000, 'year'],
+    [2_592_000, 'month'],
+    [604_800, 'week'],
+    [86_400, 'day'],
+    [3_600, 'hour'],
+    [60, 'minute']
+  ]
+  const match = units.find(([size]) => seconds >= size && seconds % size === 0)
+  if (!match) return seconds.toLocaleString() + ' seconds'
+  const count = seconds / match[0]
+  return count + ' ' + match[1] + (count === 1 ? '' : 's')
+}
+
+function formatAutonomyDate (value: string | null) {
+  if (!value) return 'Not run yet'
+  const date = new Date(value)
+  return Number.isNaN(date.getTime()) ? 'Unknown' : date.toLocaleString()
+}
+
+function AutonomyPage ({
+  schedules,
+  agents,
+  workflowIds,
+  onNavigate,
+  onChanged
+}: {
+  schedules: AgentAutonomySchedule[]
+  agents: Agent[]
+  workflowIds: string[]
+  onNavigate: (tab: Tab) => void
+  onChanged: () => Promise<void>
+}) {
+  const enabledAgents = useMemo(
+    () => agents.filter(agent => agent.enabled),
+    [agents]
+  )
+  const [selectedAgentIds, setSelectedAgentIds] = useState<string[]>(() => {
+    const enabled = new Set(agents.filter(agent => agent.enabled).map(agent => agent.id))
+    const saved = workflowIds.filter(id => enabled.has(id))
+    return saved.length ? saved : [...enabled]
+  })
+  const [scheduleName, setScheduleName] = useState('Daily workflow review')
+  const [intervalSeconds, setIntervalSeconds] = useState('86400')
+  const [maxRuns, setMaxRuns] = useState('24')
+  const [maxFailures, setMaxFailures] = useState('3')
+  const [creating, setCreating] = useState(false)
+  const [busyId, setBusyId] = useState('')
+  const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
+
+  useEffect(() => {
+    const enabled = new Set(enabledAgents.map(agent => agent.id))
+    setSelectedAgentIds(current => {
+      const retained = current.filter(id => enabled.has(id))
+      if (retained.length) return retained
+      const saved = workflowIds.filter(id => enabled.has(id))
+      return saved.length ? saved : [...enabled]
+    })
+  }, [enabledAgents, workflowIds])
+
+  const toggleAgent = (agentId: string, checked: boolean) => {
+    setSelectedAgentIds(current => checked
+      ? [...new Set([...current, agentId])]
+      : current.filter(id => id !== agentId)
+    )
+  }
+
+  const createSchedule = async (event: FormEvent) => {
+    event.preventDefault()
+    setError('')
+    setNotice('')
+    const name = scheduleName.trim()
+    const interval = Number(intervalSeconds)
+    const runLimit = Number(maxRuns)
+    const failureLimit = Number(maxFailures)
+    if (name.length < 2 || name.length > 120) {
+      setError('Give the recurring objective a name between 2 and 120 characters.')
+      return
+    }
+    if (!Number.isInteger(interval) || interval < 900 || interval > 31_536_000) {
+      setError('The interval must be between 900 seconds (15 minutes) and 31,536,000 seconds (365 days).')
+      return
+    }
+    if (!Number.isInteger(runLimit) || runLimit < 1 || runLimit > 1000) {
+      setError('Maximum runs must be between 1 and 1,000.')
+      return
+    }
+    if (!Number.isInteger(failureLimit) || failureLimit < 1 || failureLimit > 10) {
+      setError('Maximum consecutive failures must be between 1 and 10.')
+      return
+    }
+    const selected = enabledAgents.filter(agent => selectedAgentIds.includes(agent.id))
+    if (!selected.length) {
+      setError('Select at least one enabled agent for the recurring workflow.')
+      return
+    }
+    setCreating(true)
+    try {
+      const diagram = await api.workflowDiagram()
+      const selectedSet = new Set(selected.map(agent => agent.id))
+      const connections = (diagram.connections ?? []).filter(edge =>
+        selectedSet.has(edge.source_id) && selectedSet.has(edge.target_id)
+      )
+      const created = await api.createAutonomySchedule({
+        name,
+        workflow_request: {
+          agent_ids: selected.map(agent => agent.id),
+          connections
+        },
+        interval_seconds: interval,
+        max_runs: runLimit,
+        max_consecutive_failures: failureLimit,
+        enabled: true
+      })
+      setNotice(
+        'Saved "' + created.name + '". Its first run is scheduled for ' +
+        formatAutonomyDate(created.next_run_at) + '.'
+      )
+      setScheduleName('')
+      await onChanged()
+    } catch (issue) {
+      setError(issue instanceof Error ? issue.message : 'Could not create the recurring objective.')
+    } finally {
+      setCreating(false)
+    }
+  }
+
+  const updateSchedule = async (schedule: AgentAutonomySchedule, enabled: boolean) => {
+    setError('')
+    setNotice('')
+    setBusyId(schedule.id)
+    try {
+      await api.updateAutonomySchedule(schedule.id, { enabled })
+      setNotice(enabled ? 'Recurring objective resumed.' : 'Recurring objective paused.')
+      await onChanged()
+    } catch (issue) {
+      setError(issue instanceof Error ? issue.message : 'Could not update the recurring objective.')
+    } finally {
+      setBusyId('')
+    }
+  }
+
+  const deleteSchedule = async (schedule: AgentAutonomySchedule) => {
+    if (!window.confirm(
+      'Delete "' + schedule.name + '"? Future occurrences will stop. Existing run history and any in-progress run will remain.'
+    )) return
+    setError('')
+    setNotice('')
+    setBusyId(schedule.id)
+    try {
+      await api.deleteAutonomySchedule(schedule.id)
+      setNotice('Recurring objective deleted. Existing run history was preserved.')
+      await onChanged()
+    } catch (issue) {
+      setError(issue instanceof Error ? issue.message : 'Could not delete the recurring objective.')
+    } finally {
+      setBusyId('')
+    }
+  }
+
+  const activeCount = schedules.filter(schedule => schedule.enabled).length
+  const totalRuns = schedules.reduce((sum, schedule) => sum + schedule.runs_started, 0)
+
+  return (
+    <>
+      <PageTitle
+        eyebrow='DURABLE AUTONOMY'
+        title='Recurring objectives'
+        description='Persisted workflow schedules that continue across requests and application restarts, with explicit limits and owner controls.'
+        action={
+          <button className='button button-secondary' onClick={() => onNavigate('workflow')}>
+            <Workflow size={14} /> Edit workflow
+          </button>
+        }
+      />
+      <div className='autonomy-stats'>
+        <div><span>Enabled schedules</span><strong>{activeCount} / 100</strong></div>
+        <div><span>Schedules saved</span><strong>{schedules.length}</strong></div>
+        <div><span>Scheduled runs started</span><strong>{totalRuns.toLocaleString()}</strong></div>
+      </div>
+
+      <form className='autonomy-create-panel' onSubmit={createSchedule}>
+        <div className='autonomy-panel-heading'>
+          <div>
+            <div className='eyebrow'>NEW OBJECTIVE</div>
+            <h2>Create a recurring workflow</h2>
+            <p>Use the selected agents and their saved workflow connections. The first run starts after the interval, not immediately.</p>
+          </div>
+          <span className='autonomy-limit-note'>100 enabled schedules maximum</span>
+        </div>
+        <div className='autonomy-fields'>
+          <label className='autonomy-field autonomy-field-name'>
+            <span>Objective name</span>
+            <input
+              value={scheduleName}
+              onChange={event => setScheduleName(event.target.value)}
+              maxLength={120}
+              minLength={2}
+              placeholder='Daily operating review'
+            />
+          </label>
+          <label className='autonomy-field'>
+            <span>Interval (seconds)</span>
+            <input
+              type='number'
+              min={900}
+              max={31536000}
+              step={60}
+              value={intervalSeconds}
+              onChange={event => setIntervalSeconds(event.target.value)}
+            />
+            <small>15 minutes to 365 days · {formatAutonomyInterval(Number(intervalSeconds) || 0)}</small>
+          </label>
+          <label className='autonomy-field'>
+            <span>Maximum runs</span>
+            <input
+              type='number'
+              min={1}
+              max={1000}
+              step={1}
+              value={maxRuns}
+              onChange={event => setMaxRuns(event.target.value)}
+            />
+          </label>
+          <label className='autonomy-field'>
+            <span>Pause after failures</span>
+            <input
+              type='number'
+              min={1}
+              max={10}
+              step={1}
+              value={maxFailures}
+              onChange={event => setMaxFailures(event.target.value)}
+            />
+          </label>
+        </div>
+        <div className='autonomy-agent-picker'>
+          <div className='autonomy-agent-picker-heading'>
+            <strong>Workflow participants</strong>
+            <span>{selectedAgentIds.length} selected</span>
+          </div>
+          {enabledAgents.length ? (
+            <div className='autonomy-agent-options'>
+              {enabledAgents.map(agent => (
+                <label className='autonomy-agent-option' key={agent.id}>
+                  <input
+                    type='checkbox'
+                    checked={selectedAgentIds.includes(agent.id)}
+                    onChange={event => toggleAgent(agent.id, event.target.checked)}
+                  />
+                  <span>{agent.name}</span>
+                </label>
+              ))}
+            </div>
+          ) : (
+            <p className='autonomy-empty-agents'>Create and enable an agent before scheduling a recurring workflow.</p>
+          )}
+          <p className='autonomy-help'>Connections between selected agents are copied from the saved workflow diagram. Each occurrence uses ordinary tool permissions, approvals, usage metering, and budget controls.</p>
+        </div>
+        <div className='autonomy-create-footer'>
+          <span>Runs do not overlap. Waiting-for-owner workflows remain attached to their existing run.</span>
+          <button className='button button-primary' type='submit' disabled={creating || !enabledAgents.length || !selectedAgentIds.length || activeCount >= 100}>
+            {creating ? <LoaderCircle size={14} className='spin' /> : <Zap size={14} />}
+            {creating ? 'Saving objective…' : 'Create schedule'}
+          </button>
+        </div>
+      </form>
+
+      {error && <div className='inline-error autonomy-feedback'>{error}</div>}
+      {notice && <div className='inline-success autonomy-feedback'>{notice}</div>}
+
+      <div className='autonomy-list-heading'>
+        <div>
+          <div className='eyebrow'>SAVED OBJECTIVES</div>
+          <h2>Schedule control</h2>
+        </div>
+        <span>Scheduler checks due work every 15 seconds</span>
+      </div>
+      {schedules.length ? (
+        <div className='autonomy-list'>
+          {schedules.map(schedule => (
+            <article className='autonomy-card' key={schedule.id}>
+              <div className='autonomy-card-heading'>
+                <div>
+                  <h3>{schedule.name}</h3>
+                  <p>{formatAutonomyInterval(schedule.interval_seconds)} · {schedule.workflow_request.agent_ids.length} workflow agent{schedule.workflow_request.agent_ids.length === 1 ? '' : 's'}</p>
+                </div>
+                <span className={'autonomy-state ' + (schedule.enabled ? 'autonomy-state-enabled' : 'autonomy-state-paused')}>
+                  <i /> {schedule.enabled ? 'Enabled' : 'Paused'}
+                </span>
+              </div>
+              <div className='autonomy-card-stats'>
+                <div><span>Runs started</span><strong>{schedule.runs_started} / {schedule.max_runs}</strong></div>
+                <div><span>Failure streak</span><strong>{schedule.consecutive_failures} / {schedule.max_consecutive_failures}</strong></div>
+                <div><span>Next occurrence</span><strong>{schedule.enabled ? formatAutonomyDate(schedule.next_run_at) : 'Paused'}</strong></div>
+                <div><span>Last run</span><strong>{formatAutonomyDate(schedule.last_run_at)}</strong></div>
+              </div>
+              {schedule.last_error && (
+                <div className='autonomy-last-error'><strong>Last failure</strong><span>{schedule.last_error}</span></div>
+              )}
+              <div className='autonomy-card-footer'>
+                <span>Created {formatAutonomyDate(schedule.created_at)}</span>
+                <div>
+                  <button
+                    className='button button-secondary button-small'
+                    disabled={busyId === schedule.id || (!schedule.enabled && schedule.runs_started >= schedule.max_runs)}
+                    onClick={() => void updateSchedule(schedule, !schedule.enabled)}
+                  >
+                    {busyId === schedule.id ? <LoaderCircle size={12} className='spin' /> : schedule.enabled ? <span>Ⅱ</span> : <Zap size={12} />}
+                    {schedule.enabled ? 'Pause' : 'Resume'}
+                  </button>
+                  <button
+                    className='button button-danger button-small'
+                    disabled={busyId === schedule.id}
+                    onClick={() => void deleteSchedule(schedule)}
+                  >
+                    <Trash2 size={12} /> Delete
+                  </button>
+                </div>
+              </div>
+            </article>
+          ))}
+        </div>
+      ) : (
+        <Empty
+          icon={<Zap size={22} />}
+          title='No recurring objectives yet'
+          detail='An agent can create a schedule when the original user request explicitly asks for recurring execution, or you can create one above from the saved workflow.'
+        />
       )}
     </>
   )
