@@ -482,6 +482,12 @@ jobs:
                   "ai-ecosystem-browser-proxy",
               ], check=True, capture_output=True, text=True)
               subprocess.run(["docker", "network", "connect", private_network, proxy], check=True)
+              proxy_networks = subprocess.run(
+                  ["docker", "inspect", proxy, "--format", "{{json .NetworkSettings.Networks}}"],
+                  check=True, capture_output=True, text=True,
+              ).stdout
+              proxy_network_names = set(json.loads(proxy_networks))
+              assert private_network in proxy_network_names and egress_network in proxy_network_names
 
               proxy_heartbeat = (
                   "from pathlib import Path; import time; "
@@ -510,6 +516,12 @@ jobs:
                   "--tmpfs", "/tmp:rw,nosuid,nodev,size=512m",
                   "-v", volume + ":/jobs", "ai-ecosystem-browser",
               ], check=True, capture_output=True, text=True)
+
+              browser_networks = subprocess.run(
+                  ["docker", "inspect", browser, "--format", "{{json .NetworkSettings.Networks}}"],
+                  check=True, capture_output=True, text=True,
+              ).stdout
+              assert set(json.loads(browser_networks)) == {private_network}, "Browser container must not join the egress network."
 
               heartbeat = (
                   "from pathlib import Path; import time; "
