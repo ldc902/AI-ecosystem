@@ -1638,7 +1638,6 @@ async def _queue_workflow_run(
         },
     )
     session.add(run)
-    await session.flush()
     if commit:
         await session.commit()
         await session.refresh(run, attribute_names=["steps"])
