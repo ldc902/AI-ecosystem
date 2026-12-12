@@ -130,7 +130,7 @@ def test_proxy_rejects_private_or_non_https_connect_authorities(authority):
 
 
 def test_proxy_resolves_and_pins_only_public_addresses(monkeypatch):
-    monkeypatch.setattr("browser_proxy.socket.getaddrinfo", _public_dns)
+    monkeypatch.setattr(browser_proxy.socket, "getaddrinfo", _public_dns)
     addresses = asyncio.run(browser_proxy.resolve_public_addresses("example.com"))
     assert [item.compressed for item in addresses] == ["93.184.216.34"]
 
@@ -139,7 +139,7 @@ def test_proxy_resolves_and_pins_only_public_addresses(monkeypatch):
             (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("192.168.1.4", 443)),
         ]
 
-    monkeypatch.setattr("browser_proxy.socket.getaddrinfo", mixed_dns)
+    monkeypatch.setattr(browser_proxy.socket, "getaddrinfo", mixed_dns)
     with pytest.raises(ValueError, match="private or non-public"):
         asyncio.run(browser_proxy.resolve_public_addresses("mixed.example"))
 
