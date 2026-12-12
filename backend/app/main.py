@@ -3544,8 +3544,40 @@ async def set_agent_integration_access(
             action.error = "Agent integration permissions changed before approval."
             action.completed_at = datetime.now(timezone.utc)
 
+    resume_run_ids: set[str] = set()
+    if payload.authorization_status in {"approved", "denied"}:
+        service_key = f"integration-permission:{integration_id}:{agent_id}"
+        notifications = list((await session.scalars(
+            select(ServiceNotification).where(
+                ServiceNotification.service == service_key,
+                ServiceNotification.status.in_(["active", "dismissed"]),
+            )
+        )).all())
+        resume_run_ids = {
+            notification.run_id for notification in notifications if notification.run_id
+        }
+        resolved_at = datetime.now(timezone.utc)
+        for notification in notifications:
+            notification.status = "resolved"
+            notification.resolved_at = resolved_at
+
+        if payload.authorization_status == "denied":
+            for run_id in resume_run_ids:
+                paused_run = await session.get(RunRecord, run_id)
+                if paused_run is not None and paused_run.status == "waiting_for_connection":
+                    paused_run.status = "failed"
+                    paused_run.result = (
+                        f"Plugin access was denied for {agent.name} on {integration.name}. "
+                        "No external plugin operation was executed."
+                    )
+                    paused_run.completed_at = resolved_at
+                    paused_run.execution_state = None
+
     await session.commit()
     await session.refresh(access)
+    if payload.authorization_status == "approved":
+        for run_id in resume_run_ids:
+            schedule_paused_run_resume(run_id)
     return access
 
 
