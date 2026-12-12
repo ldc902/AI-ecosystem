@@ -3347,19 +3347,50 @@ async def create_integration(
         except RuntimeError as exc:
             raise HTTPException(status_code=503, detail=str(exc)) from exc
 
-    integration = IntegrationConnection(
-        id=str(uuid4()),
-        name=payload.name,
-        base_url=payload.base_url,
-        openapi_spec=openapi_spec,
-        auth_type=payload.auth_type,
-        credential_encrypted=encrypted,
-        credential_header=payload.credential_header,
-        credential_prefix=payload.credential_prefix,
-        allow_private_network=payload.allow_private_network,
-        enabled=payload.enabled,
+    existing_openapi = list((await session.scalars(
+        select(IntegrationConnection).where(
+            IntegrationConnection.connector_type == "openapi"
+        )
+    )).all())
+    normalized_base_url = payload.base_url.strip().rstrip("/").lower()
+    integration = next(
+        (
+            item for item in existing_openapi
+            if str(item.base_url or "").strip().rstrip("/").lower() == normalized_base_url
+            or str(item.remote_url or "").strip().rstrip("/").lower() == normalized_base_url
+        ),
+        None,
     )
-    session.add(integration)
+    if integration is None:
+        integration = IntegrationConnection(
+            id=str(uuid4()),
+            name=payload.name,
+            base_url=payload.base_url,
+            openapi_spec=openapi_spec,
+            auth_type=payload.auth_type,
+            credential_encrypted=encrypted,
+            credential_header=payload.credential_header,
+            credential_prefix=payload.credential_prefix,
+            allow_private_network=payload.allow_private_network,
+            enabled=payload.enabled,
+        )
+        session.add(integration)
+    else:
+        # A user connecting an API that an agent already discovered should gain
+        # control of the same shared plugin record, not create a duplicate.
+        # Existing per-agent grants remain separate and are not changed here.
+        integration.name = payload.name
+        integration.base_url = payload.base_url
+        integration.openapi_spec = openapi_spec
+        integration.auth_type = payload.auth_type
+        integration.credential_encrypted = encrypted
+        integration.credential_header = payload.credential_header
+        integration.credential_prefix = payload.credential_prefix
+        integration.allow_private_network = payload.allow_private_network
+        integration.enabled = payload.enabled
+        integration.connection_status = "connected" if payload.enabled else "disconnected"
+        integration.last_connected_at = datetime.now(timezone.utc) if payload.enabled else integration.last_connected_at
+        integration.updated_at = datetime.now(timezone.utc)
     await session.commit()
     await session.refresh(integration)
     return integration_output(integration)
