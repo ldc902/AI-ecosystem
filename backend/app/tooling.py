@@ -297,7 +297,7 @@ def build_agent_tool_catalog(
     lookup: dict[str, dict[str, Any]] = {}
     allowed = set(access.allowed_operations or [])
     if (
-        getattr(access, "authorization_status", "approved") != "approved"
+        getattr(access, "authorization_status", "pending") != "approved"
         or not access.enabled
         or not integration.enabled
         or not allowed
