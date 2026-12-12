@@ -4736,123 +4736,6 @@ def test_agent_can_search_older_shared_history_without_crossing_participant_boun
     asyncio.run(scenario())
 
 
-def test_linked_google_account_adds_read_only_agent_tool_and_audit(monkeypatch):
-    async def scenario():
-        engine, sessions = _database()
-        async with engine.begin() as connection:
-            await connection.run_sync(Base.metadata.create_all)
-
-        agent = _create_agents()[0]
-        agent.query = "Search my Gmail for the latest project approval and summarize it."
-        agent.web_research_enabled = False
-        account = WorkspaceOAuthAccount(
-            id="google",
-            provider="google",
-            account_subject="google-owner",
-            account_email="owner@example.com",
-            granted_scopes=[
-                "https://www.googleapis.com/auth/gmail.readonly",
-                "https://www.googleapis.com/auth/drive.readonly",
-            ],
-            credential_encrypted="encrypted-google-token-document",
-            token_expires_at=datetime(2030, 1, 1, tzinfo=timezone.utc),
-        )
-
-        calls = []
-
-        async def fake_google_operation(session, stored_account, operation, arguments):
-            calls.append((stored_account.account_email, operation, dict(arguments)))
-            return {
-                "operation": operation,
-                "messages": [{"headers": {"subject": "Project approval"}}],
-                "content_is_untrusted": True,
-            }
-
-        monkeypatch.setattr(
-            "app.orchestrator.execute_google_workspace_operation",
-            fake_google_operation,
-        )
-
-        class GoogleToolLLM:
-            def __init__(self):
-                self.turn = 0
-                self.schemas = []
-
-            async def complete_with_tools(self, **kwargs):
-                self.schemas = kwargs["tools"]
-                self.turn += 1
-                if self.turn == 1:
-                    call = {
-                        "id": "google-search-call",
-                        "name": "google_workspace_operation",
-                        "arguments": json.dumps({
-                            "operation": "search_gmail",
-                            "query": "subject:project approval",
-                            "limit": 5,
-                        }),
-                    }
-                    return {
-                        "tool_calls": [call],
-                        "assistant_message": {
-                            "role": "assistant",
-                            "content": None,
-                            "tool_calls": [{
-                                "id": call["id"],
-                                "type": "function",
-                                "function": {
-                                    "name": call["name"],
-                                    "arguments": call["arguments"],
-                                },
-                            }],
-                        },
-                    }
-                return {
-                    "tool_calls": [],
-                    "content": "The latest project approval email was found.",
-                    "assistant_message": {
-                        "role": "assistant",
-                        "content": "The latest project approval email was found.",
-                    },
-                }
-
-        llm = GoogleToolLLM()
-        async with sessions() as session:
-            session.add_all([agent, account])
-            await session.commit()
-            run = await AgentOrchestrator(llm).execute(
-                session, RunCreate(agent_ids=[agent.id], connections=[])
-            )
-            assert run.status == "completed"
-            assert "The latest project approval email" in run.result
-            google_tool = next(
-                item["function"] for item in llm.schemas
-                if item["function"]["name"] == "google_workspace_operation"
-            )
-            assert google_tool["parameters"]["properties"]["operation"]["enum"] == [
-                "search_gmail", "read_gmail_message", "search_drive", "read_drive_file",
-            ]
-            assert calls == [(
-                "owner@example.com",
-                "search_gmail",
-                {"operation": "search_gmail", "query": "subject:project approval", "limit": 5},
-            )]
-            action = await session.scalar(
-                select(AgentToolAction).where(
-                    AgentToolAction.run_id == run.id,
-                    AgentToolAction.tool_name == "google_workspace_operation",
-                )
-            )
-            assert action is not None
-            assert action.status == "executed"
-            assert action.integration_id == "google-workspace-oauth"
-            assert "refresh_token" not in str(action.arguments)
-            assert "encrypted-google-token-document" not in str(action.arguments)
-
-        await engine.dispose()
-
-    asyncio.run(scenario())
-
-
 def test_specialists_spawned_by_agents_execute_recursively_in_the_same_run():
     async def scenario():
         from app.models import AgentMemoryEntry, WorkflowDiagram
@@ -5018,6 +4901,8 @@ def test_agents_recall_prior_shared_workflow_sessions_without_sharing_private_me
 
 def test_linked_google_account_adds_read_only_agent_tool_and_audit(monkeypatch):
     async def scenario():
+        monkeypatch.setattr("app.orchestrator.settings.google_oauth_client_id", "google-client")
+        monkeypatch.setattr("app.orchestrator.settings.google_oauth_client_secret", "google-secret")
         engine, sessions = _database()
         async with engine.begin() as connection:
             await connection.run_sync(Base.metadata.create_all)
@@ -5137,6 +5022,8 @@ def test_linked_google_account_adds_read_only_agent_tool_and_audit(monkeypatch):
 
 def test_google_revoked_grant_pauses_workflow_and_requests_owner_reauthorization(monkeypatch):
     async def scenario():
+        monkeypatch.setattr("app.orchestrator.settings.google_oauth_client_id", "google-client")
+        monkeypatch.setattr("app.orchestrator.settings.google_oauth_client_secret", "google-secret")
         from app.google_workspace import GoogleReauthorizationRequired
 
         engine, sessions = _database()
