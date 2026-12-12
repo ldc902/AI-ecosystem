@@ -9,6 +9,7 @@ from uuid import uuid4
 from sqlalchemy import delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.agent_repository import get_or_create_agent_private_repository
 from app.models import (
     Agent, AgentBudgetAllocation, AgentMemoryEntry, AgentUsageRecord, BudgetTransaction,
     EcosystemBudget, WorkflowDiagram, WorkflowMemoryEntry,
@@ -676,6 +677,7 @@ async def create_specialist_agent(
     diagram.scales = scales
     diagram.updated_at = datetime.now(timezone.utc)
     await session.flush()
+    await get_or_create_agent_private_repository(session, agent_id=child.id)
     return child, linked
 
 
