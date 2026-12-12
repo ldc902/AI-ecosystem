@@ -27,8 +27,9 @@ from app.config import settings
 from app.agent_repository import get_or_create_agent_private_repository
 from app.database import SessionLocal, engine, get_session
 from app.models import (
-    Agent, AgentAutonomySchedule, AgentBudgetAllocation, AgentExecution, AgentIntegrationAccess, AgentToolAction,
-    Base, BudgetTransaction, EcosystemBudget, IntegrationConnection, Provider, RunRecord,
+    Agent, AgentAutonomySchedule, AgentBudgetAllocation, AgentExecution, AgentIntegrationAccess,
+    AgentIntegrationAccessRequest, AgentToolAction, Base, BudgetTransaction, EcosystemBudget,
+    IntegrationConnection, Provider, RunRecord,
     ServiceNotification, WorkflowDiagram, WorkspaceAgentConfiguration, WorkspaceAsset,
     WorkspaceProduct, WorkspaceRepository, WorkspaceRepositoryFile, WorkspaceOAuthAccount,
 )
@@ -42,6 +43,7 @@ from app.schemas import (
     AgentRunHistoryDeleteAllOut,
     AgentRunHistoryDeleteOut,
     AgentUpdate,
+    AgentIntegrationAccessApprove,
     AgentIntegrationAccessOut,
     AgentIntegrationAccessUpsert,
     IntegrationCreate,
@@ -3202,10 +3204,83 @@ async def download_shared_group_repository_file(
 
 
 
+OAUTH_SERVICE_OPERATIONS = {
+    "github": [
+        "check_connection", "list_repositories", "inspect_repository", "list_branches",
+        "list_commits", "inspect_commit", "clone_repository", "pull", "create_branch",
+        "push", "commit_file", "list_pull_requests", "inspect_pull_request",
+        "create_pull_request", "submit_review", "merge_pull_request", "check_ci",
+    ],
+    "google": [
+        "search_gmail", "read_gmail_message", "search_drive", "read_drive_file",
+    ],
+}
+
+
+async def _sync_oauth_service_inventory(session: AsyncSession) -> None:
+    """Represent OAuth accounts in the same service inventory without duplicating credentials."""
+    github = await session.scalar(
+        select(Provider).where(Provider.provider_type == "github")
+    )
+    google = await session.get(WorkspaceOAuthAccount, GOOGLE_PROVIDER)
+    sources = {
+        "github": bool(github and github.enabled and github.api_key_encrypted),
+        "google": google is not None,
+    }
+    for provider, connected in sources.items():
+        integration = await session.scalar(
+            select(IntegrationConnection).where(
+                IntegrationConnection.oauth_provider == provider
+            )
+        )
+        if integration is None and not connected:
+            continue
+        if integration is None:
+            integration = IntegrationConnection(
+                id=str(uuid4()),
+                name="GitHub" if provider == "github" else "Google Workspace",
+                base_url="https://api.github.com" if provider == "github" else "https://www.googleapis.com",
+                connector_type="oauth",
+                oauth_provider=provider,
+                auth_type="none",
+                connection_source="user",
+                connection_status="connected",
+                enabled=True,
+                allow_private_network=False,
+            )
+            session.add(integration)
+        else:
+            integration.connection_status = "connected" if connected else "disconnected"
+            integration.enabled = connected
+            integration.updated_at = datetime.now(timezone.utc)
+            if not connected:
+                grants = list((await session.scalars(
+                    select(AgentIntegrationAccess).where(
+                        AgentIntegrationAccess.integration_id == integration.id
+                    )
+                )).all())
+                for grant in grants:
+                    grant.enabled = False
+                    grant.updated_at = datetime.now(timezone.utc)
+                requests = list((await session.scalars(
+                    select(AgentIntegrationAccessRequest).where(
+                        AgentIntegrationAccessRequest.integration_id == integration.id,
+                        AgentIntegrationAccessRequest.status == "pending",
+                    )
+                )).all())
+                for request in requests:
+                    request.status = "denied"
+                    request.resolution_note = "The owner disconnected this service."
+                    request.resolved_at = datetime.now(timezone.utc)
+                    request.updated_at = datetime.now(timezone.utc)
+    await session.flush()
+
+
 def integration_output(
     integration: IntegrationConnection,
     accesses: list[AgentIntegrationAccess] | None = None,
     agent_names: dict[str, str] | None = None,
+    access_requests: list[AgentIntegrationAccessRequest] | None = None,
 ) -> IntegrationOut:
     access_views = []
     for access in accesses or []:
@@ -3218,17 +3293,38 @@ def integration_output(
             "require_approval": access.require_approval,
             "enabled": access.enabled,
         })
+    request_views = []
+    for request in access_requests or []:
+        request_views.append({
+            "id": request.id,
+            "agent_id": request.agent_id,
+            "agent_name": (agent_names or {}).get(request.agent_id, "Unknown agent"),
+            "requested_operations": request.requested_operations or [],
+            "requested_write": request.requested_write,
+            "rationale": request.rationale,
+            "status": request.status,
+            "created_at": request.created_at,
+            "resolved_at": request.resolved_at,
+        })
     if integration.connector_type == "mcp":
         operation_ids = [
             str(item.get("name") or "")
             for item in (integration.mcp_tools or [])
             if isinstance(item, dict) and item.get("name")
         ]
+        tool_count = len(operation_ids)
+    elif integration.connector_type == "oauth":
+        operation_ids = list(OAUTH_SERVICE_OPERATIONS.get(integration.oauth_provider or "", []))
+        # Each OAuth provider is exposed through one workspace tool wrapper;
+        # operation_ids are the narrower permission scopes within that wrapper.
+        tool_count = 1 if operation_ids else 0
     else:
         operation_ids = (
             [item["operation_id"] for item in validate_openapi_spec(integration.openapi_spec)]
             if integration.openapi_spec else []
         )
+        tool_count = len(operation_ids)
+    created_by_agent_name = None
     return IntegrationOut(
         id=integration.id,
         name=integration.name,
@@ -3260,6 +3356,12 @@ def integration_output(
             else []
         ),
         accesses=access_views,
+        access_requests=request_views,
+        connection_source=integration.connection_source or "user",
+        created_by_agent_id=integration.created_by_agent_id,
+        oauth_provider=integration.oauth_provider,
+        user_has_access=True,
+        tool_count=tool_count,
         created_at=integration.created_at,
         last_connected_at=integration.last_connected_at,
     )
@@ -3267,28 +3369,66 @@ def integration_output(
 
 @app.get("/api/v1/integrations", response_model=list[IntegrationOut])
 async def list_integrations(session: AsyncSession = Depends(get_session)):
+    await _sync_oauth_service_inventory(session)
     integrations = list(
         (await session.scalars(select(IntegrationConnection).order_by(IntegrationConnection.name.asc()))).all()
     )
     if not integrations:
+        await session.commit()
         return []
     integration_ids = [item.id for item in integrations]
-    accesses = list(
-        (await session.scalars(
-            select(AgentIntegrationAccess).where(
-                AgentIntegrationAccess.integration_id.in_(integration_ids)
-            )
-        )).all()
-    )
+    accesses = list((await session.scalars(
+        select(AgentIntegrationAccess).where(
+            AgentIntegrationAccess.integration_id.in_(integration_ids)
+        )
+    )).all())
+    requests = list((await session.scalars(
+        select(AgentIntegrationAccessRequest).where(
+            AgentIntegrationAccessRequest.integration_id.in_(integration_ids)
+        ).order_by(AgentIntegrationAccessRequest.created_at.desc())
+    )).all())
     agents = list((await session.scalars(select(Agent))).all())
     names = {agent.id: agent.name for agent in agents}
     by_integration: dict[str, list[AgentIntegrationAccess]] = {}
     for access in accesses:
         by_integration.setdefault(access.integration_id, []).append(access)
-    return [
-        integration_output(item, by_integration.get(item.id, []), names)
-        for item in integrations
-    ]
+    requests_by_integration: dict[str, list[AgentIntegrationAccessRequest]] = {}
+    for request in requests:
+        requests_by_integration.setdefault(request.integration_id, []).append(request)
+
+    # One stable row per connected service: OAuth identity, MCP registry identity,
+    # or normalized API endpoint. Prefer the user-owned row and merge visible grants.
+    grouped: dict[str, IntegrationConnection] = {}
+    grouped_accesses: dict[str, list[AgentIntegrationAccess]] = {}
+    grouped_requests: dict[str, list[AgentIntegrationAccessRequest]] = {}
+    for item in integrations:
+        if item.oauth_provider:
+            identity = "oauth:" + item.oauth_provider
+        elif item.connector_type == "mcp" and item.registry_name:
+            identity = "mcp:" + item.registry_name.casefold()
+        else:
+            identity = item.connector_type + ":" + item.base_url.rstrip("/").casefold()
+        current = grouped.get(identity)
+        if current is None:
+            grouped[identity] = item
+            grouped_accesses[identity] = list(by_integration.get(item.id, []))
+            grouped_requests[identity] = list(requests_by_integration.get(item.id, []))
+        else:
+            if item.connection_source == "user" and current.connection_source != "user":
+                grouped[identity] = item
+            grouped_accesses[identity].extend(by_integration.get(item.id, []))
+            grouped_requests[identity].extend(requests_by_integration.get(item.id, []))
+    await session.commit()
+    result = []
+    agent_by_id = {agent.id: agent.name for agent in agents}
+    for identity, item in grouped.items():
+        access_views = grouped_accesses.get(identity, [])
+        request_views = grouped_requests.get(identity, [])
+        output = integration_output(item, access_views, agent_by_id, request_views)
+        if item.created_by_agent_id:
+            output.created_by_agent_name = agent_by_id.get(item.created_by_agent_id)
+        result.append(output)
+    return sorted(result, key=lambda item: item.name.casefold())
 
 
 @app.post("/api/v1/integrations", response_model=IntegrationOut, status_code=201)
