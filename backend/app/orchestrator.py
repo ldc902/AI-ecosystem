@@ -14,6 +14,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
+from app.agent_repository import agent_private_repository_operation
 from app.browser import (
     browser_audit_url, browser_operation_matches_task, open_public_browser_page,
 )
@@ -1534,6 +1535,31 @@ class AgentOrchestrator:
                                     "path": {"type": "string"},
                                 },
                                 "required": ["product_id", "path"],
+                                "additionalProperties": False,
+                            },
+                        },
+                    },
+                    {
+                        "type": "function",
+                        "function": {
+                            "name": "agent_private_repository_operation",
+                            "description": (
+                                "Manage files in your own durable private repository. Your repository is isolated from every other agent: "
+                                "the tool does not accept another agent ID or a repository ID, so you can only list, read, write, or delete files "
+                                "owned by the agent currently executing this workflow. The workspace owner can upload files to this repository "
+                                "through the agent's private repository page. Use create or list to initialize/discover your private files."
+                            ),
+                            "parameters": {
+                                "type": "object",
+                                "properties": {
+                                    "operation": {
+                                        "type": "string",
+                                        "enum": ["create", "list", "read_file", "write_file", "delete_file"],
+                                    },
+                                    "path": {"type": "string", "maxLength": 240},
+                                    "content": {"type": "string", "maxLength": 400000},
+                                },
+                                "required": ["operation"],
                                 "additionalProperties": False,
                             },
                         },
@@ -3632,6 +3658,14 @@ class AgentOrchestrator:
                                                 "currency": expense.currency,
                                                 "category": expense.category,
                                             }
+                                        elif tool_name == "agent_private_repository_operation":
+                                            tool_result = await agent_private_repository_operation(
+                                                session,
+                                                agent_id=agent.id,
+                                                operation=str(arguments.get("operation") or ""),
+                                                path=arguments.get("path"),
+                                                content=arguments.get("content"),
+                                            )
                                         elif tool_name == "workspace_group_repository_operation":
                                             operation = str(arguments.get("operation") or "").strip().lower()
                                             supported = {
