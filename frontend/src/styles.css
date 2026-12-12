@@ -2539,6 +2539,35 @@ input::placeholder, textarea::placeholder { color: #586881; }
   border-radius: 13px;
   background: linear-gradient(135deg, rgba(19,37,57,.62), rgba(8,16,29,.76));
 }
+.repository-private-controls {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.repository-private-controls .repository-upload-field {
+  display: grid;
+  gap: 6px;
+  min-width: min(100%, 280px);
+}
+.repository-private-controls .repository-upload-field > span {
+  color: #9cafca;
+  font-size: 10px;
+}
+.repository-private-controls select {
+  min-height: 35px;
+  padding: 8px 10px;
+  border: 1px solid rgba(138,160,199,.2);
+  border-radius: 7px;
+  color: #dce7f8;
+  background: rgba(5,12,22,.68);
+  font: inherit;
+}
+.repository-private-panel .repository-upload-file-row {
+  align-items: center;
+  flex-wrap: wrap;
+}
 .repository-shared-create-form {
   display: grid;
   gap: 12px;
