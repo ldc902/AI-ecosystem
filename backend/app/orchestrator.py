@@ -3365,75 +3365,114 @@ class AgentOrchestrator:
                                                     "The requested interval is faster than the cadence in the user's request. "
                                                     f"Use at least {minimum_interval} seconds."
                                                 )
-                                            active_schedules = await session.scalar(
-                                                select(func.count())
-                                                .select_from(AgentAutonomySchedule)
-                                                .where(AgentAutonomySchedule.enabled.is_(True))
-                                            )
-                                            if int(active_schedules or 0) >= 100:
-                                                raise ValueError(
-                                                    "The workspace already has the maximum of 100 enabled autonomy schedules."
+                                            creation_key = f"{run.id}:{agent.id}:{tool_fingerprint}"
+                                            existing_schedule = await session.scalar(
+                                                select(AgentAutonomySchedule).where(
+                                                    AgentAutonomySchedule.creation_key == creation_key
                                                 )
-                                            scheduled_request = RunCreate.model_validate(
-                                                request.model_dump(mode="json")
                                             )
-                                            schedule_now = datetime.now(timezone.utc)
-                                            schedule = AgentAutonomySchedule(
-                                                id=str(uuid4()),
-                                                name=schedule_name,
-                                                workflow_request=scheduled_request.model_dump(mode="json"),
-                                                interval_seconds=validated["interval_seconds"],
-                                                max_runs=validated["max_runs"],
-                                                max_consecutive_failures=validated["max_consecutive_failures"],
-                                                runs_started=0,
-                                                consecutive_failures=0,
-                                                enabled=True,
-                                                next_run_at=schedule_now + timedelta(
-                                                    seconds=validated["interval_seconds"]
-                                                ),
-                                                last_error=None,
-                                            )
-                                            session.add(schedule)
-                                            await record_product_action(
-                                                tool_name,
-                                                "create_recurring_workflow_schedule",
-                                                {
+                                            if existing_schedule is not None:
+                                                tool_result = {
+                                                    "status": "already_scheduled",
+                                                    "schedule_id": existing_schedule.id,
+                                                    "name": existing_schedule.name,
+                                                    "interval_seconds": existing_schedule.interval_seconds,
+                                                    "next_run_at": existing_schedule.next_run_at.isoformat(),
+                                                    "max_runs": existing_schedule.max_runs,
+                                                    "message": (
+                                                        "This exact workflow tool invocation already created the recurring objective. "
+                                                        "The existing schedule was returned; no duplicate was created."
+                                                    ),
+                                                }
+                                                await record_product_action(
+                                                    tool_name,
+                                                    "create_recurring_workflow_schedule",
+                                                    {
+                                                        "schedule_id": existing_schedule.id,
+                                                        "creation_key": creation_key,
+                                                        "duplicate_replay": True,
+                                                    },
+                                                    "duplicate_suppressed",
+                                                    json.dumps(tool_result, ensure_ascii=False),
+                                                    integration_id="autonomy-scheduler",
+                                                    integration_name="Durable workflow scheduler",
+                                                    path="/api/v1/autonomy/schedules",
+                                                )
+                                                research_notes.append(
+                                                    f"Suppressed a replay of recurring schedule creation; reused schedule {existing_schedule.id}."
+                                                )
+                                            else:
+                                                active_schedules = await session.scalar(
+                                                    select(func.count())
+                                                    .select_from(AgentAutonomySchedule)
+                                                    .where(AgentAutonomySchedule.enabled.is_(True))
+                                                )
+                                                if int(active_schedules or 0) >= 100:
+                                                    raise ValueError(
+                                                        "The workspace already has the maximum of 100 enabled autonomy schedules."
+                                                    )
+                                                scheduled_request = RunCreate.model_validate(
+                                                    request.model_dump(mode="json")
+                                                )
+                                                schedule_now = datetime.now(timezone.utc)
+                                                schedule = AgentAutonomySchedule(
+                                                    id=str(uuid4()),
+                                                    name=schedule_name,
+                                                    workflow_request=scheduled_request.model_dump(mode="json"),
+                                                    creation_key=creation_key,
+                                                    interval_seconds=validated["interval_seconds"],
+                                                    max_runs=validated["max_runs"],
+                                                    max_consecutive_failures=validated["max_consecutive_failures"],
+                                                    runs_started=0,
+                                                    consecutive_failures=0,
+                                                    enabled=True,
+                                                    next_run_at=schedule_now + timedelta(
+                                                        seconds=validated["interval_seconds"]
+                                                    ),
+                                                    last_error=None,
+                                                )
+                                                session.add(schedule)
+                                                await record_product_action(
+                                                    tool_name,
+                                                    "create_recurring_workflow_schedule",
+                                                    {
+                                                        "schedule_id": schedule.id,
+                                                        "creation_key": creation_key,
+                                                        "name": schedule_name,
+                                                        "interval_seconds": validated["interval_seconds"],
+                                                        "max_runs": validated["max_runs"],
+                                                        "max_consecutive_failures": validated["max_consecutive_failures"],
+                                                    },
+                                                    "executed",
+                                                    json.dumps({
+                                                        "schedule_id": schedule.id,
+                                                        "name": schedule_name,
+                                                        "next_run_at": schedule.next_run_at.isoformat(),
+                                                        "interval_seconds": schedule.interval_seconds,
+                                                        "max_runs": schedule.max_runs,
+                                                    }, ensure_ascii=False),
+                                                    integration_id="autonomy-scheduler",
+                                                    integration_name="Durable workflow scheduler",
+                                                    path="/api/v1/autonomy/schedules",
+                                                )
+                                                tool_result = {
+                                                    "status": "scheduled",
                                                     "schedule_id": schedule.id,
-                                                    "name": schedule_name,
-                                                    "interval_seconds": validated["interval_seconds"],
-                                                    "max_runs": validated["max_runs"],
-                                                    "max_consecutive_failures": validated["max_consecutive_failures"],
-                                                },
-                                                "executed",
-                                                json.dumps({
-                                                    "schedule_id": schedule.id,
-                                                    "name": schedule_name,
-                                                    "next_run_at": schedule.next_run_at.isoformat(),
+                                                    "name": schedule.name,
                                                     "interval_seconds": schedule.interval_seconds,
+                                                    "next_run_at": schedule.next_run_at.isoformat(),
                                                     "max_runs": schedule.max_runs,
-                                                }, ensure_ascii=False),
-                                                integration_id="autonomy-scheduler",
-                                                integration_name="Durable workflow scheduler",
-                                                path="/api/v1/autonomy/schedules",
-                                            )
-                                            tool_result = {
-                                                "status": "scheduled",
-                                                "schedule_id": schedule.id,
-                                                "name": schedule.name,
-                                                "interval_seconds": schedule.interval_seconds,
-                                                "next_run_at": schedule.next_run_at.isoformat(),
-                                                "max_runs": schedule.max_runs,
-                                                "max_consecutive_failures": schedule.max_consecutive_failures,
-                                                "message": (
-                                                    "The recurring workflow objective is saved. Its first run will start "
-                                                    "after the configured interval. It will not overlap an unfinished run, "
-                                                    "and will automatically pause at its run or consecutive-failure limit."
-                                                ),
-                                            }
-                                            research_notes.append(
-                                                f"Created recurring workflow schedule '{schedule.name}' "
-                                                f"({schedule.interval_seconds}s interval, maximum {schedule.max_runs} runs)."
-                                            )
+                                                    "max_consecutive_failures": schedule.max_consecutive_failures,
+                                                    "message": (
+                                                        "The recurring workflow objective is saved. Its first run will start "
+                                                        "after the configured interval. It will not overlap an unfinished run, "
+                                                        "and will automatically pause at its run or consecutive-failure limit."
+                                                    ),
+                                                }
+                                                research_notes.append(
+                                                    f"Created recurring workflow schedule '{schedule.name}' "
+                                                    f"({schedule.interval_seconds}s interval, maximum {schedule.max_runs} runs)."
+                                                )
                                         elif tool_name == "create_specialist_agent":
                                             child, linked = await create_specialist_agent(
                                                 session,
