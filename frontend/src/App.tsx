@@ -3446,7 +3446,7 @@ function IntegrationCreateForm ({
   }
 
   return (
-    <form className='panel integration-create-panel' onSubmit={event => void submit(event)}>
+    <form className='panel integration-create-panel tool-add-service-form' onSubmit={event => void submit(event)}>
       <div className='panel-heading'>
         <div>
           <div className='eyebrow'>CONNECT A DATA SOURCE</div>
@@ -3618,7 +3618,7 @@ function GoogleWorkspaceAccountCard ({ onRefresh }: { onRefresh: () => Promise<v
   }
 
   return (
-    <section className='panel integration-section'>
+    <section className='panel manual-quick-connect-card google-workspace-quick-card'>
       <div className='panel-heading'>
         <div>
           <div className='eyebrow'>OWNER-AUTHORIZED ACCOUNT</div>
@@ -3628,11 +3628,7 @@ function GoogleWorkspaceAccountCard ({ onRefresh }: { onRefresh: () => Promise<v
           {status?.connected ? "connected" : status?.configured ? "not connected" : "not configured"}
         </Status>
       </div>
-      <p>
-        Link one Google account to let agents search and read Gmail messages and Google Drive files
-        when a task explicitly requires them. The grant is read-only; agents cannot send email,
-        edit files, share documents, or download attachments.
-      </p>
+      <p>Read-only access to Gmail and Google Drive.</p>
       {status?.connected && (
         <div className='autonomous-service-agents'>
           <small>Linked account</small>
@@ -3645,7 +3641,7 @@ function GoogleWorkspaceAccountCard ({ onRefresh }: { onRefresh: () => Promise<v
         </div>
       )}
       {!status?.configured && (
-        <p>Configure GOOGLE_OAUTH_CLIENT_ID, GOOGLE_OAUTH_CLIENT_SECRET, and GOOGLE_OAUTH_REDIRECT_URI on the server first.</p>
+        <small className='field-help'>Requires Google OAuth client settings on the server.</small>
       )}
       <div className='provider-actions'>
         {status?.configured && (
@@ -3679,19 +3675,17 @@ function GitHubAccountCard ({ provider }: { provider?: Provider }) {
         </div>
         <Status good={connected}>{connected ? 'connected' : 'not connected'}</Status>
       </div>
-      <p>
-        Authorize this workspace to use GitHub repository tools when a workflow needs them.
-        Access follows the permissions granted to the GitHub account.
-      </p>
+      <p>Authorize GitHub repository access for this workspace.</p>
       <div className='provider-actions'>
         <a className='button button-primary' href='/api/v1/auth/github/start'>
           <LogIn size={14} /> {connected ? 'Reconnect GitHub' : 'Connect GitHub'}
         </a>
         {connected && <small className='field-help'>To remove the saved connection, remove the GitHub account provider under Providers.</small>}
       </div>
-      <small className='field-help'>
-        Requires GITHUB_OAUTH_CLIENT_ID, GITHUB_OAUTH_CLIENT_SECRET, and GITHUB_OAUTH_REDIRECT_URI on the server.
-      </small>
+      <details className='tool-provider-config'>
+        <summary>Server configuration</summary>
+        <small>Requires GITHUB_OAUTH_CLIENT_ID, GITHUB_OAUTH_CLIENT_SECRET, and GITHUB_OAUTH_REDIRECT_URI.</small>
+      </details>
     </section>
   )
 }
@@ -3717,7 +3711,7 @@ function IntegrationsPage ({
       <PageTitle
         eyebrow='TOOL CONNECTION ARCHITECTURE'
         title='Tools'
-        description='Choose how services become available to your workspace: connect them yourself, or let agents discover compatible tools when a task calls for them.'
+        description='Connect services yourself or let agents discover tools when a task needs them.'
         action={
           <button type='button' className='button button-secondary' onClick={() => void onRefresh()}>
             <RefreshCw size={14} /> Refresh status
@@ -3733,9 +3727,11 @@ function IntegrationsPage ({
           className={'tool-architecture-option ' + (architecture === 'manual' ? 'is-selected' : '')}
           onClick={() => setArchitecture('manual')}
         >
-          <span className='tool-architecture-option-title'><Plug size={17} /> Manual connection</span>
-          <small>Connect accounts with one click, or enter API and OpenAPI configuration yourself.</small>
-          <strong>YOU CONTROL THE CONNECTION</strong>
+          <span className='tool-architecture-option-copy'>
+            <span className='tool-architecture-option-title'><Plug size={16} /> Manual connection</span>
+            <small>GitHub, Google and custom APIs</small>
+          </span>
+          <span className='tool-architecture-option-count'>{manualIntegrations.length}</span>
         </button>
         <button
           type='button'
@@ -3744,46 +3740,57 @@ function IntegrationsPage ({
           className={'tool-architecture-option ' + (architecture === 'agent' ? 'is-selected' : '')}
           onClick={() => setArchitecture('agent')}
         >
-          <span className='tool-architecture-option-title'><Sparkles size={17} /> Agent-managed tools</span>
-          <small>Agents discover and connect compatible remote MCP services when a task needs them.</small>
-          <strong>{agentIntegrations.length} DISCOVERED CONNECTION{agentIntegrations.length === 1 ? '' : 'S'}</strong>
+          <span className='tool-architecture-option-copy'>
+            <span className='tool-architecture-option-title'><Sparkles size={16} /> Agent-managed tools</span>
+            <small>Discovered automatically when needed</small>
+          </span>
+          <span className='tool-architecture-option-count'>{agentIntegrations.length}</span>
         </button>
       </div>
 
       {architecture === 'manual' ? (
         <>
-          <section className='tool-architecture-intro'>
+          <div className='tool-subsection-heading'>
             <div>
-              <div className='eyebrow'>MANUAL CONNECTION</div>
-              <h2>You choose the service and authorize it</h2>
-              <p>Use a quick-connect button for a supported account, or provide the endpoint, authentication details, and OpenAPI definition for another service.</p>
+              <h2>Quick connect</h2>
+              <p>Authorize a supported account.</p>
             </div>
-            <span className='tool-architecture-mark'><KeyRound size={20} /></span>
-          </section>
+          </div>
 
           <div className='manual-quick-connect-grid'>
             <GitHubAccountCard provider={githubProvider} />
             <GoogleWorkspaceAccountCard onRefresh={onRefresh} />
           </div>
 
-          <IntegrationCreateForm
-            onCreated={async () => {
-              await onRefresh()
-            }}
-          />
+          <details className='tool-add-service-disclosure'>
+            <summary>
+              <span className='tool-add-service-summary-copy'>
+                <strong>Add a custom service</strong>
+                <small>Connect any OpenAPI-compatible API</small>
+              </span>
+              <span className='tool-add-service-summary-action'>Configure</span>
+            </summary>
+            <div className='tool-add-service-body'>
+              <IntegrationCreateForm
+                onCreated={async () => {
+                  await onRefresh()
+                }}
+              />
+            </div>
+          </details>
 
-          <section className='integration-section'>
+          <section className='integration-section tool-connections-section'>
             <div className='panel-heading'>
               <div>
                 <div className='eyebrow'>USER-CONFIGURED SERVICES</div>
-                <h2>Manual connections</h2>
+                <h2>Configured services</h2>
               </div>
               <span className='count-bubble'>{manualIntegrations.length}</span>
             </div>
             {manualIntegrations.length ? (
-              <div className='integration-grid'>
+              <div className='integration-grid tool-service-grid'>
                 {manualIntegrations.map(integration => (
-                  <article className='panel autonomous-service-card' key={integration.id}>
+                  <article className='panel autonomous-service-card tool-service-card' key={integration.id}>
                     <div className='autonomous-service-heading'>
                       <div>
                         <strong>{integration.name}</strong>
@@ -3826,16 +3833,7 @@ function IntegrationsPage ({
         </>
       ) : (
         <>
-          <section className='tool-architecture-intro'>
-            <div>
-              <div className='eyebrow'>AGENT-MANAGED TOOLS</div>
-              <h2>Agents connect tools at the point of need</h2>
-              <p>When a workflow requires an external capability, an agent can search the public MCP Registry, connect a compatible remote server, and make its tools available to the workspace.</p>
-            </div>
-            <span className='tool-architecture-mark'><Sparkles size={20} /></span>
-          </section>
-
-          <section className='integration-section'>
+          <section className='integration-section tool-connections-section'>
             <div className='panel-heading'>
               <div>
                 <div className='eyebrow'>AUTOMATIC DISCOVERY</div>
@@ -3845,9 +3843,9 @@ function IntegrationsPage ({
             </div>
 
             {agentIntegrations.length ? (
-              <div className='integration-grid'>
+              <div className='integration-grid tool-service-grid'>
                 {agentIntegrations.map(integration => (
-                  <article className='panel autonomous-service-card' key={integration.id}>
+                  <article className='panel autonomous-service-card tool-service-card' key={integration.id}>
                     <div className='autonomous-service-heading'>
                       <div>
                         <strong>{integration.name}</strong>
@@ -3899,29 +3897,31 @@ function IntegrationsPage ({
             )}
           </section>
 
-          <section className='panel autonomous-capabilities-policy'>
-            <div className='panel-heading'>
-              <div>
-                <div className='eyebrow'>QUERY-DRIVEN AUTONOMY</div>
-                <h2>Automatic does not mean unrestricted</h2>
-              </div>
-              <Sparkles size={18} />
+          <details className='panel autonomous-capabilities-policy'>
+            <summary className='tool-policy-summary'>
+              <span>
+                <strong>Security and permissions</strong>
+                <small>How agent access and external actions are controlled</small>
+              </span>
+              <span className='tool-policy-summary-action'>View policy</span>
+            </summary>
+            <div className='tool-policy-content'>
+              <p>
+                Agents can discover public remote MCP services, connect without a manually created connector,
+                share the connection with the workspace, and call its tools in the same run. Existing workspace
+                connections are granted to agents automatically.
+              </p>
+              <p>
+                External write actions are allowed only when the current task explicitly requests the corresponding
+                action. Tool availability alone does not authorize unrelated emails, publishing, purchases, deletion,
+                or other changes to external systems.
+              </p>
+              <p>
+                Services requiring an account login, OAuth consent, secret key, tenant ID, or paid subscription still
+                need that authority from a user. An agent cannot bypass those requirements.
+              </p>
             </div>
-            <p>
-              Agents can discover public remote MCP services, connect without a manually created connector,
-              share the connection with the workspace, and call its tools in the same run. Existing workspace
-              connections are granted to agents automatically.
-            </p>
-            <p>
-              External write actions are allowed only when the current task explicitly requests the corresponding
-              action. Tool availability alone does not authorize unrelated emails, publishing, purchases, deletion,
-              or other changes to external systems.
-            </p>
-            <p>
-              Services requiring an account login, OAuth consent, secret key, tenant ID, or paid subscription still
-              need that authority from a user. An agent cannot bypass those requirements.
-            </p>
-          </section>
+          </details>
         </>
       )}
 
