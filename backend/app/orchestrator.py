@@ -113,6 +113,7 @@ LOCAL_ONLY_POWERSHELL_TOOL_NAMES = frozenset({
     "list_workspace_products",
     "read_workspace_product_file",
     "run_workspace_powershell",
+    "agent_private_repository_operation",
 })
 
 
@@ -2716,6 +2717,33 @@ class AgentOrchestrator:
                 pending_tool_calls: list[dict] = list((resume_state or {}).get("pending_tool_calls") or [])
                 pending_tool_calls_counted = int((resume_state or {}).get("pending_tool_calls_counted", 0))
                 tool_context = list(model_context)
+                # Every agent receives its own isolated persistent repository.
+                # Ensure it exists before the model is called and expose only that
+                # agent's file manifest in its private context; neither file bytes
+                # nor another agent's repository metadata enter the shared handoff.
+                private_repository = await agent_private_repository_operation(
+                    session,
+                    agent_id=agent.id,
+                    operation="list",
+                )
+                private_repository_context = [
+                    "Your own private file repository (single-agent scope):",
+                    f"- Repository: {private_repository['name']}",
+                    f"- Existing files: {len(private_repository['files'])}",
+                ]
+                private_repository_context.extend(
+                    f"- {item['path']} ({item['size_bytes']} bytes, {item['source_type']})"
+                    for item in private_repository["files"][:100]
+                )
+                private_repository_context.append(
+                    "Use agent_private_repository_operation to create, list, read, write, or delete your own files. "
+                    "This private repository is not the shared workspace repository or a subgroup repository; "
+                    "never include its private file content in a workflow handoff unless the user explicitly asks to share it."
+                )
+                tool_context.append((
+                    "Your private agent repository",
+                    "\\n".join(private_repository_context)[:7000],
+                ))
                 if not local_only_powershell_task:
                     saved_workflow = await session.get(WorkflowDiagram, "workspace")
                     saved_workflow_ids = set(
