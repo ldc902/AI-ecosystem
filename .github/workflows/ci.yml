@@ -55,6 +55,88 @@ jobs:
         run: |
           python -m alembic upgrade head
           python -m alembic upgrade head
+      - name: Test PostgreSQL upgrade from a legacy 32-character version table
+        env:
+          CI_POSTGRES_USER: ecosystem
+          CI_POSTGRES_PASSWORD: ci-only-password
+        run: |
+          python - <<'PY'
+          import asyncio
+          import asyncpg
+
+          async def main():
+              connection = await asyncpg.connect(
+                  host="127.0.0.1",
+                  port=5432,
+                  user="ecosystem",
+                  password="ci-only-password",
+                  database="ai_ecosystem_ci",
+              )
+              try:
+                  await connection.execute("CREATE DATABASE ai_ecosystem_legacy_ci")
+              finally:
+                  await connection.close()
+
+          asyncio.run(main())
+          PY
+          export DATABASE_URL=postgresql+asyncpg://ecosystem:ci-only-password@localhost:5432/ai_ecosystem_legacy_ci
+          python -m alembic upgrade 0031_google_workspace_oauth
+          python - <<'PY'
+          import asyncio
+          import asyncpg
+
+          async def main():
+              connection = await asyncpg.connect(
+                  host="127.0.0.1",
+                  port=5432,
+                  user="ecosystem",
+                  password="ci-only-password",
+                  database="ai_ecosystem_legacy_ci",
+              )
+              try:
+                  await connection.execute(
+                      "ALTER TABLE alembic_version "
+                      "ALTER COLUMN version_num TYPE VARCHAR(32)"
+                  )
+                  revision = await connection.fetchval(
+                      "SELECT version_num FROM alembic_version"
+                  )
+                  assert revision == "0031_google_workspace_oauth", revision
+              finally:
+                  await connection.close()
+
+          asyncio.run(main())
+          PY
+          python -m alembic upgrade head
+          python - <<'PY'
+          import asyncio
+          import asyncpg
+
+          async def main():
+              connection = await asyncpg.connect(
+                  host="127.0.0.1",
+                  port=5432,
+                  user="ecosystem",
+                  password="ci-only-password",
+                  database="ai_ecosystem_legacy_ci",
+              )
+              try:
+                  revision = await connection.fetchval(
+                      "SELECT version_num FROM alembic_version"
+                  )
+                  column_length = await connection.fetchval(
+                      "SELECT character_maximum_length "
+                      "FROM information_schema.columns "
+                      "WHERE table_name = 'alembic_version' "
+                      "AND column_name = 'version_num'"
+                  )
+                  assert revision == "0036_agent_private_repositories", revision
+                  assert column_length == 128, column_length
+              finally:
+                  await connection.close()
+
+          asyncio.run(main())
+          PY
       - name: Run backend tests
         run: python -m pytest -q
 
