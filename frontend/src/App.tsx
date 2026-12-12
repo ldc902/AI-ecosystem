@@ -72,6 +72,7 @@ import {
   type Metrics,
   type Provider,
   type ServiceNotification,
+  type GoogleOAuthStatus,
   type Run,
   type WorkflowConnection,
   type WorkflowDiagramUpdate
@@ -575,15 +576,30 @@ function App () {
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search)
-    if (params.get("service_auth") !== "github") return
+    const service = params.get("service_auth")
+    if (service !== "github" && service !== "google") return
     const status = params.get("status")
-    setNotice(
-      status === "connected"
-        ? "GitHub account connected. The paused workflow is resuming automatically; you do not need to submit it again."
-        : status === "denied"
-          ? "GitHub sign-in was cancelled."
-          : "GitHub sign-in could not be completed. Check the OAuth app configuration and try again."
-    )
+    if (service === "github") {
+      setNotice(
+        status === "connected"
+          ? "GitHub account connected. The paused workflow is resuming automatically; you do not need to submit it again."
+          : status === "denied"
+            ? "GitHub sign-in was cancelled."
+            : "GitHub sign-in could not be completed. Check the OAuth app configuration and try again."
+      )
+    } else {
+      setNotice(
+        status === "connected"
+          ? "Google Workspace connected. Gmail and Drive read-only tools are now available to workflow agents."
+          : status === "denied"
+            ? "Google account linking was cancelled."
+            : status === "missing_refresh_token"
+              ? "Google did not return an offline refresh token. Retry linking and approve the requested access."
+              : status === "scope_error"
+                ? "Google did not grant both requested read-only scopes. Review the consent screen and reconnect."
+                : "Google account linking could not be completed. Check the OAuth client configuration and try again."
+      )
+    }
     void load(true)
     void refreshLiveState()
     params.delete("service_auth")
@@ -982,6 +998,10 @@ function App () {
             {notification.service === "github" ? (
               <button className='service-auth-action' onClick={() => window.location.assign(notification.login_path)}>
                 <LogIn size={14} /> Sign in to GitHub
+              </button>
+            ) : notification.service === "google" ? (
+              <button className='service-auth-action' onClick={() => window.location.assign(notification.login_path)}>
+                <LogIn size={14} /> Reconnect Google
               </button>
             ) : (
               <button className='service-auth-action' onClick={() => setTab("integrations")}>
@@ -3541,6 +3561,93 @@ function IntegrationCreateForm ({
   )
 }
 
+function GoogleWorkspaceAccountCard ({ onRefresh }: { onRefresh: () => Promise<void> }) {
+  const [status, setStatus] = useState<GoogleOAuthStatus | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState("")
+
+  const refresh = useCallback(async () => {
+    try {
+      setStatus(await api.googleOAuthStatus())
+      setError("")
+    } catch (issue) {
+      setError(issue instanceof Error ? issue.message : "Could not load Google account status.")
+    }
+  }, [])
+
+  useEffect(() => {
+    void refresh()
+  }, [refresh])
+
+  const disconnect = async () => {
+    setBusy(true)
+    setError("")
+    try {
+      const result = await api.disconnectGoogleOAuth()
+      await refresh()
+      await onRefresh()
+      setError(
+        result.provider_revoked
+          ? "Google account disconnected and the provider grant was revoked."
+          : "The local Google account link was removed. Google could not confirm remote token revocation."
+      )
+    } catch (issue) {
+      setError(issue instanceof Error ? issue.message : "Could not disconnect Google.")
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <section className='panel integration-section'>
+      <div className='panel-heading'>
+        <div>
+          <div className='eyebrow'>OWNER-AUTHORIZED ACCOUNT</div>
+          <h2>Google Workspace</h2>
+        </div>
+        <Status good={Boolean(status?.connected)}>
+          {status?.connected ? "connected" : status?.configured ? "not connected" : "not configured"}
+        </Status>
+      </div>
+      <p>
+        Link one Google account to let agents search and read Gmail messages and Google Drive files
+        when a task explicitly requires them. The grant is read-only; agents cannot send email,
+        edit files, share documents, or download attachments.
+      </p>
+      {status?.connected && (
+        <div className='autonomous-service-agents'>
+          <small>Linked account</small>
+          <div><span>{status.account_email}</span></div>
+          <div className='integration-meta'>
+            <span>Gmail read-only</span>
+            <span>Drive read-only</span>
+            {status.connected_at && <span>Linked {new Date(status.connected_at).toLocaleString()}</span>}
+          </div>
+        </div>
+      )}
+      {!status?.configured && (
+        <p>Configure GOOGLE_OAUTH_CLIENT_ID, GOOGLE_OAUTH_CLIENT_SECRET, and GOOGLE_OAUTH_REDIRECT_URI on the server first.</p>
+      )}
+      <div className='provider-actions'>
+        {status?.configured && (
+          <a className='button button-primary' href='/api/v1/auth/google/start'>
+            <LogIn size={14} /> {status.connected ? "Reconnect Google" : "Connect Google"}
+          </a>
+        )}
+        {status?.connected && (
+          <button type='button' className='button button-secondary' disabled={busy} onClick={() => void disconnect()}>
+            <LogOut size={14} /> Disconnect
+          </button>
+        )}
+        <button type='button' className='button button-secondary' disabled={busy} onClick={() => void refresh()}>
+          <RefreshCw size={14} /> Refresh
+        </button>
+      </div>
+      {error && <p className='form-error' role='status'>{error}</p>}
+    </section>
+  )
+}
+
 function IntegrationsPage ({
   integrations,
   agents,
@@ -3565,6 +3672,7 @@ function IntegrationsPage ({
         }
       />
 
+      <GoogleWorkspaceAccountCard onRefresh={onRefresh} />
       <IntegrationCreateForm
         onCreated={async () => {
           await onRefresh()

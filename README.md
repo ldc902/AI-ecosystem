@@ -35,6 +35,27 @@ Successful connections are stored in the workspace and made available to all age
 
 This catalogue is intended to broaden no-auth public REST access, not to make every SaaS product account-free. Private email accounts, CRMs, cloud storage, payment platforms, and personal websites typically require authenticated account linking or OAuth; these are not silently connected without an authorised credential source.
 
+### Owner-authorized Google Workspace account linking
+
+The Autonomous tools page can link one Google account for this self-hosted workspace through an owner-initiated OAuth authorization-code flow with PKCE. Configure a Google OAuth **Web application** client in Google Cloud, enable the Gmail API and Google Drive API, and set the following server variables to the values for that client:
+
+```dotenv
+GOOGLE_OAUTH_CLIENT_ID=your-web-client-id
+GOOGLE_OAUTH_CLIENT_SECRET=your-web-client-secret
+GOOGLE_OAUTH_REDIRECT_URI=https://your-workspace.example/api/v1/auth/google/callback
+PUBLIC_APP_URL=https://your-workspace.example
+```
+
+Register the exact redirect URI in the Google OAuth client. The local-development example is `http://localhost:8080/api/v1/auth/google/callback`; production configuration requires HTTPS for both the callback and public app origin. Restart the backend after changing environment variables, then open **Autonomous tools → Google Workspace → Connect Google** and approve the consent screen.
+
+The authorization asks only for identity (`openid email profile`), Gmail read-only (`https://www.googleapis.com/auth/gmail.readonly`), and Drive read-only (`https://www.googleapis.com/auth/drive.readonly`). It does not request Gmail send/modify, Drive write, file sharing, or broad account access. The backend validates OAuth state and PKCE, verifies the Google account email, checks that both data scopes were granted, and stores the refresh-token document encrypted with the workspace `ENCRYPTION_KEY`. The token is never returned by the status API or passed to an agent/model.
+
+After linking, agents in a workflow can receive the `google_workspace_operation` tool. It is not automatically called and private account content is not injected into prompts: the agent must use it only when the current user task explicitly requires the linked Gmail or Drive data. Supported operations are `search_gmail`, `read_gmail_message`, `search_drive`, and `read_drive_file`. Gmail message bodies and readable text files may be returned to the agent's configured model provider as part of that explicit request; treat that as sharing the selected content with the provider. Tool actions are recorded in run history/audit. Email attachments and binary Drive files are not downloaded. Google document formats other than Docs remain metadata-only in this initial adapter.
+
+If Google revokes or expires the offline grant, the same workflow pauses with a **Reconnect Google Workspace** notification. Reconnecting resolves the notification and resumes the saved run; it does not silently substitute another account. **Disconnect** removes the locally stored credential and attempts to revoke the Google refresh token; the UI reports whether Google confirmed remote revocation. Keep the workspace encryption key backed up: stored refresh tokens cannot be recovered without it.
+
+Google OAuth consent-screen publishing/testing rules, API enablement, quotas, and verification requirements are controlled by the Google Cloud project. This integration does not bypass those requirements or grant account access without an explicit owner consent.
+
 ### Actions and safety
 
 Side-effecting tools are only called when the current workflow query explicitly asks for the corresponding action. A generic verb such as “create” is not enough: the requested capability must match the tool. Tool availability by itself is not authorisation to send unrelated email, publish content, spend money, delete data, or modify an external account.
@@ -182,7 +203,7 @@ Media returned as binary MCP content, signed HTTPS media URLs, and direct image/
 
 ### Remaining autonomy capabilities
 
-The shared integration layer, MCP and public OpenAPI discovery, internal product workspace, isolated build/test worker, native OpenAI image/GIF generation, native fal.ai Kling 4.0 MP4 generation, native Resend email sending, guarded GitHub branch publishing, and shared media Assets are implemented when their corresponding credentials and account prerequisites are already available. Remaining major capabilities are an authorised OAuth/account-link broker for private personal SaaS accounts and inboxes, isolated browser/computer automation for websites that have no API/MCP interface, end-to-end pull-request/review workflows, and deployment infrastructure. These require dedicated service adapters and strict sandboxing; agents must not invent credentials, user consent, or claim private-account access that the workspace does not have.
+The shared integration layer, MCP and public OpenAPI discovery, internal product workspace, isolated build/test worker, native OpenAI image/GIF generation, native fal.ai Kling 4.0 MP4 generation, native Resend email sending, guarded GitHub branch publishing, and shared media Assets are implemented when their corresponding credentials and account prerequisites are already available. A first-party, owner-authorized Google OAuth path now provides Gmail and Drive read-only operations after explicit consent. A provider-neutral account-link broker and additional service adapters for other private SaaS accounts and inboxes remain to be built, as do isolated browser/computer automation for websites without APIs, end-to-end pull-request/review workflows, and deployment infrastructure. These require dedicated service adapters and strict sandboxing; agents must not invent credentials, user consent, or claim private-account access that the workspace does not have.
 
 ## Enable automatic web research
 

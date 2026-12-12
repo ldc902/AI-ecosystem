@@ -46,6 +46,14 @@ export type IntegrationConnection = {
   last_connected_at: string | null;
 };
 
+export type GoogleOAuthStatus = {
+  configured: boolean;
+  connected: boolean;
+  account_email: string | null;
+  scopes: string[];
+  connected_at: string | null;
+};
+
 export type ServiceNotification = {
   id: string;
   service: string;
@@ -303,6 +311,8 @@ export const api = {
   deleteProvider: (id: string) => request<void>("/providers/" + id, { method: "DELETE" }),
 
   integrations: () => request<IntegrationConnection[]>("/integrations"),
+  googleOAuthStatus: () => request<GoogleOAuthStatus>("/oauth/google/status"),
+  disconnectGoogleOAuth: () => request<{ disconnected: boolean; provider_revoked: boolean }>("/oauth/google", { method: "DELETE" }),
   createIntegration: (body: {
     name: string;
     base_url: string;
