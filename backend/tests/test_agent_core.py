@@ -135,6 +135,10 @@ def test_budget_allocations_expenses_and_idempotency_are_enforced():
             await allocate_agent_budget(
                 session, target_agent_id="agent-b", amount="40.00"
             )
+            with pytest.raises(ValueError, match="Currency cannot change"):
+                await update_ecosystem_budget(
+                    session, total_limit="100.00", currency="EUR"
+                )
             with pytest.raises(ValueError, match="unallocated"):
                 await allocate_agent_budget(
                     session, target_agent_id="agent-a", amount="70.00"

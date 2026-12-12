@@ -69,14 +69,11 @@ async def update_ecosystem_budget(
     transactions = int(await session.scalar(
         select(func.count()).select_from(BudgetTransaction)
     ) or 0)
-    if transactions and budget.currency != currency:
-        raise ValueError("Currency cannot change after budget transactions have been recorded.")
-    if budget.currency != currency and not transactions:
-        existing_allocations = list((await session.scalars(
-            select(AgentBudgetAllocation)
-        )).all())
-        for allocation in existing_allocations:
-            allocation.currency = currency
+    allocations = int(await session.scalar(
+        select(func.count()).select_from(AgentBudgetAllocation)
+    ) or 0)
+    if budget.currency != currency and (transactions or allocations):
+        raise ValueError("Currency cannot change after agent budget allocations or expenses exist.")
     budget.total_limit = limit
     budget.currency = currency
     budget.updated_at = datetime.now(timezone.utc)
