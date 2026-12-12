@@ -15,6 +15,9 @@ RUN python -m pip install --no-cache-dir "playwright>=1.55,<2.0" \
 
 COPY worker.py execute.py /app/
 
+RUN groupadd --gid 20000 browser \
+    && useradd --uid 20000 --gid 20000 --no-create-home --shell /usr/sbin/nologin browser
+
 RUN mkdir -p /jobs /tmp \
     && chmod 700 /jobs \
     && chmod 1777 /tmp
