@@ -259,9 +259,9 @@ def test_backend_rejects_browser_results_that_redirect_to_private_ips(tmp_path, 
 
 def test_browser_worker_queue_is_group_writable_but_child_is_not_in_that_group():
     source = (ROOT / "browser" / "worker.py").read_text(encoding="utf-8")
-    assert "JOBS.chown(0, 10001)" in source
+    assert "os.chown(JOBS, 0, 10001)" in source
     assert "JOBS.chmod(0o770)" in source
-    assert "directory.chown(0, 10001)" in source
+    assert "os.chown(directory, 0, 10001)" in source
     assert "directory.chmod(0o770)" in source
     assert "os.setgroups([])" in source
     assert "os.setgid(BROWSER_GID)" in source
