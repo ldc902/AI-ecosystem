@@ -132,6 +132,7 @@ def test_resumed_memory_uses_last_updated_time_for_recall_and_retention():
                 limit=1,
             )
             assert search["matches"][0]["task"] == "Task 0 shared memory topic"
+            assert search["matches"][0]["updated_at"].startswith("2099-01-01")
         await engine.dispose()
 
     asyncio.run(scenario())
