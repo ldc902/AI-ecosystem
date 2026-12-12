@@ -616,10 +616,10 @@ def _github_pull_request_merge_block_reason(
         if not isinstance(item, dict):
             continue
         state = str(item.get("state") or "").lower()
-        if state in {"failure", "error"}:
-            return f"GitHub status check '{str(item.get('context') or 'unnamed')[:120]}' is {state}."
-        if state == "pending":
-            return f"GitHub status check '{str(item.get('context') or 'unnamed')[:120]}' is still pending."
+        if state != "success":
+            if state == "pending":
+                return f"GitHub status check '{str(item.get('context') or 'unnamed')[:120]}' is still pending."
+            return f"GitHub status check '{str(item.get('context') or 'unnamed')[:120]}' has an unsafe or unknown state: {state or 'missing'}."
     failed_conclusions = {
         "failure", "timed_out", "cancelled", "action_required",
         "startup_failure", "stale",
@@ -634,6 +634,8 @@ def _github_pull_request_merge_block_reason(
             return f"GitHub check run '{name}' concluded with {conclusion}."
         if status != "completed" or not conclusion:
             return f"GitHub check run '{name}' is not complete."
+        if conclusion not in {"success", "neutral", "skipped"}:
+            return f"GitHub check run '{name}' has an unsafe or unknown conclusion: {conclusion}."
     if combined_status == "pending" and (statuses or check_runs):
         return "GitHub's combined commit status is still pending."
     return None
@@ -4563,6 +4565,7 @@ class AgentOrchestrator:
                                                         )
                                                         if merge_block_reason:
                                                             tool_result = {
+                                                                "blocked": True,
                                                                 "status": "blocked",
                                                                 "operation": operation,
                                                                 "repository": repository,
