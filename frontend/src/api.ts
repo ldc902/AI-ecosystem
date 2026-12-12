@@ -224,6 +224,28 @@ export type AgentRunHistoryDeleteAllResult = {
   preserved_pending_tool_actions: number;
 };
 
+export type AgentAutonomySchedule = {
+  id: string;
+  name: string;
+  workflow_request: {
+    agent_ids: string[];
+    connections: WorkflowConnection[] | null;
+    max_tokens?: number;
+  };
+  interval_seconds: number;
+  max_runs: number;
+  runs_started: number;
+  max_consecutive_failures: number;
+  consecutive_failures: number;
+  enabled: boolean;
+  next_run_at: string;
+  last_run_at: string | null;
+  last_run_id: string | null;
+  last_error: string | null;
+  created_at: string;
+  updated_at: string;
+};
+
 export type Run = {
   id: string;
   prompt: string;
@@ -360,6 +382,33 @@ export const api = {
   clearAllRunHistory: () =>
     request<AgentRunHistoryDeleteAllResult>("/run-history", { method: "DELETE" }),
   runs: () => request<Run[]>("/runs?limit=100"),
+  autonomySchedules: () => request<AgentAutonomySchedule[]>("/autonomy/schedules"),
+  createAutonomySchedule: (body: {
+    name: string;
+    workflow_request: {
+      agent_ids: string[];
+      connections: WorkflowConnection[];
+    };
+    interval_seconds: number;
+    max_runs: number;
+    max_consecutive_failures: number;
+    enabled: boolean;
+  }) => request<AgentAutonomySchedule>("/autonomy/schedules", {
+    method: "POST",
+    body: JSON.stringify(body)
+  }),
+  updateAutonomySchedule: (id: string, body: {
+    enabled?: boolean;
+    name?: string;
+    interval_seconds?: number;
+    max_runs?: number;
+    max_consecutive_failures?: number;
+  }) => request<AgentAutonomySchedule>(
+    "/autonomy/schedules/" + encodeURIComponent(id),
+    { method: "PATCH", body: JSON.stringify(body) }
+  ),
+  deleteAutonomySchedule: (id: string) =>
+    request<void>("/autonomy/schedules/" + encodeURIComponent(id), { method: "DELETE" }),
   runToolActions: (runId: string) => request<ToolAction[]>("/runs/" + runId + "/tool-actions"),
   assets: () => request<WorkspaceAssetSummary[]>("/assets?limit=200"),
   assetContent: async (id: string): Promise<Blob> => {
