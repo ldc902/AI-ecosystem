@@ -312,7 +312,7 @@ def build_agent_tool_catalog(
     integration: Any,
     access: Any,
 ) -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]]]:
-    """Return only tools granted to this agent by its workspace runtime."""
+    """Return granted tools and permission-gated tools for this exact agent."""
     tools: list[dict[str, Any]] = []
     lookup: dict[str, dict[str, Any]] = {}
     allowed = set(access.allowed_operations or [])
