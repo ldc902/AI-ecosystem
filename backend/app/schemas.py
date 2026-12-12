@@ -614,7 +614,7 @@ class AgentIntegrationAccessUpsert(BaseModel):
     allow_write: bool = False
     require_approval: bool = True
     enabled: bool = False
-    authorization_status: str = Field(default="approved", pattern="^(approved|denied)$")
+    authorization_status: str = Field(default="pending", pattern="^(pending|approved|denied)$")
 
     @field_validator("allowed_operations")
     @classmethod
