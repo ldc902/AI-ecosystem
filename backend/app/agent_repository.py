@@ -1,0 +1,218 @@
+"""Agent-owned private repositories with strict single-agent access boundaries."""
+from __future__ import annotations
+
+import mimetypes
+from uuid import uuid4
+
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.models import Agent, WorkspaceRepository, WorkspaceRepositoryFile
+from app.products import (
+    MAX_PRODUCT_FILES,
+    MAX_PRODUCT_FILE_BYTES,
+    MAX_PRODUCT_TOTAL_BYTES,
+    decode_binary_product_file,
+    is_binary_product_file,
+    product_file_size,
+    validate_product_files,
+)
+
+
+async def get_or_create_agent_private_repository(
+    session: AsyncSession, *, agent_id: str
+) -> WorkspaceRepository:
+    """Return the one private repository whose owner is exactly this agent."""
+    agent = await session.get(Agent, agent_id)
+    if agent is None:
+        raise ValueError("The requested agent does not exist.")
+
+    repository = await session.scalar(
+        select(WorkspaceRepository).where(
+            WorkspaceRepository.scope == "agent",
+            WorkspaceRepository.owner_agent_id == agent_id,
+        )
+    )
+    if repository is not None:
+        return repository
+
+    candidate = WorkspaceRepository(
+        id=str(uuid4()),
+        name=f"{agent.name} private repository",
+        description="Private files owned exclusively by this agent.",
+        scope="agent",
+        owner_agent_id=agent_id,
+        agent_ids=[agent_id],
+    )
+    # Concurrent first-use requests can race. Isolate the insert in a savepoint
+    # so a uniqueness conflict does not roll back the caller's workflow run.
+    try:
+        async with session.begin_nested():
+            session.add(candidate)
+            await session.flush()
+        return candidate
+    except IntegrityError:
+        repository = await session.scalar(
+            select(WorkspaceRepository).where(
+                WorkspaceRepository.scope == "agent",
+                WorkspaceRepository.owner_agent_id == agent_id,
+            )
+        )
+        if repository is None:
+            raise
+        return repository
+
+
+def _safe_path(path: object) -> str:
+    candidate = str(path or "").strip()
+    try:
+        return next(iter(validate_product_files({candidate: "path-validation"})))
+    except (ValueError, StopIteration) as exc:
+        raise ValueError("Provide a safe relative POSIX path inside this agent's private repository.") from exc
+
+
+async def agent_private_repository_operation(
+    session: AsyncSession,
+    *,
+    agent_id: str,
+    operation: str,
+    path: str | None = None,
+    content: str | None = None,
+) -> dict:
+    """List, read, write, or delete files in the caller's own private repository.
+
+    The tool accepts no repository or target-agent identifier: its scope is
+    derived from the authenticated orchestrator's current Agent object.
+    """
+    normalized = str(operation or "").strip().lower()
+    if normalized not in {"create", "list", "read_file", "write_file", "delete_file"}:
+        raise ValueError("Unsupported private repository operation.")
+
+    repository = await get_or_create_agent_private_repository(
+        session, agent_id=agent_id
+    )
+    if repository.owner_agent_id != agent_id or repository.scope != "agent":
+        raise ValueError("This private repository is not owned by the calling agent.")
+
+    if normalized in {"create", "list"}:
+        files = list((await session.scalars(
+            select(WorkspaceRepositoryFile)
+            .where(WorkspaceRepositoryFile.repository_id == repository.id)
+            .order_by(WorkspaceRepositoryFile.path.asc())
+        )).all())
+        return {
+            "status": "ready" if normalized == "create" else "listed",
+            "repository_id": repository.id,
+            "name": repository.name,
+            "scope": "private-agent",
+            "owner_agent_id": agent_id,
+            "files": [
+                {
+                    "path": item.path,
+                    "mime_type": item.mime_type,
+                    "size_bytes": item.size_bytes,
+                    "source_type": item.source_type,
+                    "updated_at": item.updated_at.isoformat() if item.updated_at else None,
+                }
+                for item in files
+            ],
+            "message": "Only this agent can access these files through agent tools. Workspace-owner uploads are available through the agent's private repository endpoint.",
+        }
+
+    safe_path = _safe_path(path)
+    existing = await session.scalar(
+        select(WorkspaceRepositoryFile).where(
+            WorkspaceRepositoryFile.repository_id == repository.id,
+            WorkspaceRepositoryFile.path == safe_path,
+        )
+    )
+
+    if normalized == "read_file":
+        if existing is None:
+            raise ValueError("The requested file does not exist in this agent's private repository.")
+        try:
+            text_value = existing.data.decode("utf-8", errors="strict")
+            if "\\x00" in text_value:
+                raise UnicodeDecodeError("utf-8", existing.data, 0, 1, "binary content")
+            return {
+                "status": "read",
+                "path": existing.path,
+                "content": text_value[:18000],
+                "truncated": len(text_value) > 18000,
+                "source_type": existing.source_type,
+            }
+        except UnicodeDecodeError:
+            return {
+                "status": "binary",
+                "path": existing.path,
+                "mime_type": existing.mime_type,
+                "size_bytes": existing.size_bytes,
+                "message": "Binary file retained in the private repository; retrieve it through the workspace-owner download endpoint.",
+            }
+
+    if normalized == "delete_file":
+        if existing is None:
+            return {"status": "not_found", "path": safe_path}
+        await session.delete(existing)
+        repository.updated_at = existing.updated_at
+        await session.flush()
+        return {"status": "deleted", "path": safe_path}
+
+    if not isinstance(content, str):
+        raise ValueError("Provide file content as UTF-8 text or the supported binary Base64 encoding.")
+    safe_files = validate_product_files({safe_path: content})
+    safe_content = safe_files[safe_path]
+    size_bytes = product_file_size(safe_content, path=safe_path)
+    if size_bytes > MAX_PRODUCT_FILE_BYTES:
+        raise ValueError(f"Private repository files cannot exceed {MAX_PRODUCT_FILE_BYTES} bytes.")
+    data = (
+        decode_binary_product_file(safe_content, path=safe_path)
+        if is_binary_product_file(safe_content)
+        else safe_content.encode("utf-8")
+    )
+
+    current_files = list((await session.scalars(
+        select(WorkspaceRepositoryFile).where(
+            WorkspaceRepositoryFile.repository_id == repository.id
+        )
+    )).all())
+    if existing is None and len(current_files) >= MAX_PRODUCT_FILES:
+        raise ValueError(f"An agent private repository can contain at most {MAX_PRODUCT_FILES} files.")
+    resulting_total = sum(
+        int(item.size_bytes or 0)
+        for item in current_files
+        if item.path != safe_path
+    ) + size_bytes
+    if resulting_total > MAX_PRODUCT_TOTAL_BYTES:
+        raise ValueError(f"An agent private repository cannot exceed {MAX_PRODUCT_TOTAL_BYTES} bytes.")
+
+    from datetime import datetime, timezone
+    now = datetime.now(timezone.utc)
+    row = existing or WorkspaceRepositoryFile(
+        id=str(uuid4()),
+        repository_id=repository.id,
+        path=safe_path,
+        created_at=now,
+    )
+    if existing is None:
+        session.add(row)
+    row.mime_type = mimetypes.guess_type(safe_path)[0] or "application/octet-stream"
+    row.data = data
+    row.size_bytes = len(data)
+    row.source_type = "agent-generated"
+    row.source_url = None
+    row.uploader_name = (await session.get(Agent, agent_id)).name
+    row.agent_id = agent_id
+    row.agent_name = row.uploader_name
+    row.updated_at = now
+    repository.updated_at = now
+    await session.flush()
+    return {
+        "status": "saved",
+        "repository_id": repository.id,
+        "owner_agent_id": agent_id,
+        "path": safe_path,
+        "size_bytes": len(data),
+        "mime_type": row.mime_type,
+    }
