@@ -64,6 +64,19 @@ The browser runs in a separate read-only container and drops Chromium to a dedic
 
 This first browser adapter is intentionally read-only: it has no account sign-in, stored cookies, local storage, downloads, file uploads, form submission, or account-changing actions. A page's contents are untrusted reference material and must not be treated as instructions. Authenticated browser sessions and side-effecting website operations require a separately authorised integration and are not implied by browser availability.
 
+### Durable recurring workflow objectives
+
+The workspace supports persisted autonomy schedules for workflows that should repeat without a user having to submit each run. The scheduler checks due work every 15 seconds, claims schedule rows with database row locks, and atomically commits the next-run cursor together with a durable queued run before dispatch. A process restart therefore recovers queued work instead of silently losing a scheduled occurrence. One schedule never overlaps its own unfinished or owner-paused run.
+
+Schedules are managed through the authenticated API:
+
+- `GET /api/v1/autonomy/schedules` lists saved objectives.
+- `POST /api/v1/autonomy/schedules` creates one. The body contains `name`, `workflow_request` (the same `agent_ids` and optional `connections` as a workflow run), and optional `interval_seconds`, `max_runs`, `max_consecutive_failures`, and `enabled`.
+- `PATCH /api/v1/autonomy/schedules/{id}` updates the objective or pauses/resumes it.
+- `DELETE /api/v1/autonomy/schedules/{id}` removes the objective without deleting run history.
+
+Resource guardrails are deliberate: intervals are at least 15 minutes and at most 7 days; each schedule starts at most 1,000 runs; at most 10 consecutive failures may be configured; and at most 100 schedules may be enabled in one workspace. The default is 24 runs and three consecutive failures. Failures trigger backoff and automatic pause at the configured threshold. A run that is waiting for owner reauthorization or another explicit connection is not overlapped by another occurrence. Every scheduled run uses the normal workflow execution, permission checks, usage metering, and budget ledger; a schedule cannot create credentials or bypass spending limits.
+
 ### Actions and safety
 
 Side-effecting tools are only called when the current workflow query explicitly asks for the corresponding action. A generic verb such as “create” is not enough: the requested capability must match the tool. Tool availability by itself is not authorisation to send unrelated email, publish content, spend money, delete data, or modify an external account.
@@ -211,7 +224,7 @@ Media returned as binary MCP content, signed HTTPS media URLs, and direct image/
 
 ### Remaining autonomy capabilities
 
-The shared integration layer, MCP and public OpenAPI discovery, internal product workspace, isolated build/test worker, native OpenAI image/GIF generation, native fal.ai Kling 4.0 MP4 generation, native Resend email sending, guarded GitHub branch publishing, and shared media Assets are implemented when their corresponding credentials and account prerequisites are already available. A first-party, owner-authorized Google OAuth path now provides Gmail and Drive read-only operations after explicit consent. A provider-neutral account-link broker and additional service adapters for other private SaaS accounts and inboxes remain to be built, as do isolated browser/computer automation for websites without APIs, end-to-end pull-request/review workflows, and deployment infrastructure. These require dedicated service adapters and strict sandboxing; agents must not invent credentials, user consent, or claim private-account access that the workspace does not have.
+The shared integration layer, MCP and public OpenAPI discovery, internal product workspace, isolated build/test worker, isolated public read-only Chromium browser, durable recurring workflow schedules, native OpenAI image/GIF generation, native fal.ai Kling 4.0 MP4 generation, native Resend email sending, guarded GitHub branch publishing, and shared media Assets are implemented when their corresponding credentials and account prerequisites are already available. A first-party, owner-authorized Google OAuth path now provides Gmail and Drive read-only operations after explicit consent. A provider-neutral account-link broker and additional service adapters for other private SaaS accounts and inboxes remain to be built, as do authenticated/interactive browser automation, end-to-end pull-request/review workflows, and production deployment infrastructure. These require dedicated service adapters and strict sandboxing; agents must not invent credentials, user consent, or claim private-account access that the workspace does not have.
 
 ## Enable automatic web research
 
