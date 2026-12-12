@@ -1114,6 +1114,7 @@ def test_agent_can_use_a_saved_mcp_write_grant_without_repeating_action_verbs(mo
             agent_id=agent.id,
             integration_id=integration.id,
             allowed_operations=["createRecord"],
+            authorization_status="approved",
             allow_write=True,
             require_approval=False,
             enabled=True,
@@ -1217,7 +1218,7 @@ def test_agent_can_use_a_saved_mcp_write_grant_without_repeating_action_verbs(mo
     asyncio.run(scenario())
 
 
-def test_agent_discovers_connects_and_uses_public_openapi_api(monkeypatch):
+def test_agent_discovers_public_api_but_requests_user_approval_before_use(monkeypatch):
     async def scenario():
         engine, sessions = _database()
         async with engine.begin() as connection:
@@ -1277,11 +1278,10 @@ def test_agent_discovers_connects_and_uses_public_openapi_api(monkeypatch):
             assert item["id"] == candidate["id"]
             return "https://api.weather.example/v1", filtered_spec, operations
 
+        executed = []
+
         async def fake_execute(integration, operation, arguments, credential):
-            assert integration.name == "Public Weather API"
-            assert operation["operation_id"] == "get_current_weather"
-            assert arguments == {}
-            assert credential is None
+            executed.append(operation["operation_id"])
             return {"status_code": 200, "body": {"temperature_c": 24, "conditions": "clear"}}
 
         monkeypatch.setattr("app.orchestrator.search_public_apis", fake_search)
@@ -1327,24 +1327,19 @@ def test_agent_discovers_connects_and_uses_public_openapi_api(monkeypatch):
                         "arguments": json.dumps({"api_id": candidate["id"]}),
                     })
                 if self.turn == 3:
-                    api_tool = next(
-                        item["function"]["name"]
+                    assert not any(
+                        item["function"]["name"].startswith("api_")
                         for item in kwargs["tools"]
-                        if item["function"]["name"].startswith("api_")
                     )
-                    return self._result({
-                        "id": "call-public-api",
-                        "name": api_tool,
-                        "arguments": "{}",
-                    })
-                return {
-                    "tool_calls": [],
-                    "content": "The public API returned a temperature of 24 C with clear conditions.",
-                    "assistant_message": {
-                        "role": "assistant",
-                        "content": "The public API returned a temperature of 24 C with clear conditions.",
-                    },
-                }
+                    return {
+                        "tool_calls": [],
+                        "content": "The public API connection is waiting for user authorization.",
+                        "assistant_message": {
+                            "role": "assistant",
+                            "content": "The public API connection is waiting for user authorization.",
+                        },
+                    }
+                raise AssertionError("The model should finish after requesting plugin authorization.")
 
         llm = PublicApiLLM()
         async with sessions() as session:
@@ -1355,7 +1350,7 @@ def test_agent_discovers_connects_and_uses_public_openapi_api(monkeypatch):
                 RunCreate(agent_ids=["api-agent"]),
             )
             assert run.status == "completed"
-            assert "24 C" in run.result
+            assert "waiting for user authorization" in run.result.lower()
 
             integration = await session.scalar(select(IntegrationConnection))
             assert integration is not None
@@ -1369,18 +1364,20 @@ def test_agent_discovers_connects_and_uses_public_openapi_api(monkeypatch):
             access = await session.scalar(select(AgentIntegrationAccess))
             assert access is not None
             assert access.agent_id == "api-agent"
+            assert access.authorization_status == "pending"
+            assert access.enabled is False
             assert access.allow_write is False
             assert access.require_approval is True
-            assert access.allowed_operations == ["get_current_weather"]
+            assert access.allowed_operations == []
+            assert access.requested_operations == ["get_current_weather"]
 
             action = await session.scalar(
                 select(AgentToolAction).where(
                     AgentToolAction.operation_id == "get_current_weather"
                 )
             )
-            assert action is not None
-            assert action.status == "executed"
-            assert action.integration_name == "Public Weather API"
+            assert action is None
+            assert executed == []
 
         await engine.dispose()
 
