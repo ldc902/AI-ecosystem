@@ -332,6 +332,7 @@ def test_mcp_tool_catalog_and_task_intent_gate():
     )
     access = SimpleNamespace(
         allowed_operations=["search_mail", "send_email"],
+        authorization_status="approved",
         allow_write=True,
         require_approval=False,
         enabled=True,
