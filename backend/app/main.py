@@ -1769,7 +1769,20 @@ async def update_autonomy_schedule(
     was_enabled = schedule.enabled
     if "enabled" in changes and changes["enabled"] is not None:
         schedule.enabled = changes["enabled"]
-    if interval_changed or (schedule.enabled and not was_enabled):
+    if schedule.enabled and not was_enabled:
+        if schedule.runs_started >= schedule.max_runs:
+            raise HTTPException(
+                status_code=409,
+                detail="This schedule has exhausted its run limit. Increase max_runs before resuming it.",
+            )
+        # An explicit owner resume is a deliberate retry after reviewing/fixing a
+        # failure; reset the consecutive-failure circuit breaker, not the run count.
+        schedule.consecutive_failures = 0
+        schedule.last_error = None
+    if new_request is not None:
+        schedule.consecutive_failures = 0
+        schedule.last_error = None
+    if interval_changed or (schedule.enabled and not was_enabled) or new_request is not None:
         schedule.next_run_at = datetime.now(timezone.utc) + timedelta(
             seconds=schedule.interval_seconds
         )
