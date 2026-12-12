@@ -598,7 +598,7 @@ jobs:
                       assert result.get("action") == "open_public_page"
                       assert result.get("status") == "passed", result
                       assert "Example Domain" in result.get("title", "")
-                      assert "example domain" in result.get("text", "").lower()
+                      assert "this domain is for use in documentation examples" in result.get("text", "").lower()
                       break
                   time.sleep(0.5)
               else:
