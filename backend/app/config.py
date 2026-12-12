@@ -24,6 +24,9 @@ class Settings(BaseSettings):
     sandbox_enabled: bool = False
     sandbox_jobs_path: str = "/sandbox_jobs"
     sandbox_timeout_seconds: int = 35
+    browser_enabled: bool = False
+    browser_jobs_path: str = "/browser_jobs"
+    browser_timeout_seconds: int = Field(default=25, ge=5, le=25)
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 
