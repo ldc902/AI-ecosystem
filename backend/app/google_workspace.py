@@ -245,6 +245,8 @@ async def execute_google_workspace_operation(
     if operation not in supported:
         raise ValueError("Unsupported Google Workspace operation.")
 
+    # Validate all user-controlled arguments before refreshing credentials or
+    # issuing a remote request.
     validated: dict[str, Any] = {}
     if operation == "search_gmail":
         validated["query"] = _safe_gmail_query(arguments.get("query"))
@@ -256,13 +258,36 @@ async def execute_google_workspace_operation(
         validated["message_id"] = message_id
     elif operation == "search_drive":
         query = str(arguments.get("query") or "").strip()
-        if len(query) > 500 or "\x00" in query:
+        if len(query) > 500 or "\\x00" in query:
             raise ValueError("Drive search query must contain at most 500 valid characters.")
         validated["query"] = query
         validated["limit"] = _safe_limit(arguments.get("limit"), maximum=20)
     else:
-        file_id = validated["file_id"]
-        metadata = (await _api_get(
+        file_id = str(arguments.get("file_id") or "")
+        if not _ID_PATTERN.fullmatch(file_id):
+            raise ValueError("A valid Google Drive file ID is required.")
+        validated["file_id"] = file_id
+
+    token = await get_google_access_token(session, account)
+    async with httpx.AsyncClient(
+        timeout=httpx.Timeout(25.0, connect=8.0),
+        follow_redirects=False,
+    ) as client:
+        if operation == "search_gmail":
+            query = validated["query"]
+            limit = validated["limit"]
+            listing = (await _api_get(
+                client,
+                GOOGLE_GMAIL_API + "/messages",
+                token,
+                {"q": query, "maxResults": limit},
+            )).json()
+            messages = []
+            for item in (listing.get("messages") or [])[:limit]:
+                message_id = str(item.get("id") or "")
+                if not _ID_PATTERN.fullmatch(message_id):
+                    continue
+                metadata = (await _api_get(
                     client,
                     GOOGLE_GMAIL_API + "/messages/" + message_id,
                     token,
@@ -331,9 +356,7 @@ async def execute_google_workspace_operation(
                 "content_is_untrusted": True,
             }
 
-        file_id = str(arguments.get("file_id") or "")
-        if not _ID_PATTERN.fullmatch(file_id):
-            raise ValueError("A valid Google Drive file ID is required.")
+        file_id = validated["file_id"]
         metadata = (await _api_get(
             client,
             GOOGLE_DRIVE_API + "/files/" + file_id,
@@ -352,9 +375,13 @@ async def execute_google_workspace_operation(
                 "operation": operation,
                 "file": metadata,
                 "content": None,
-                "message": "Only Google Docs and plain-text files are previewed; binary and other Google Workspace formats are not downloaded.",
+                "message": (
+                    "Only Google Docs and plain-text files are previewed; binary and other "
+                    "Google Workspace formats are not downloaded."
+                ),
                 "content_is_untrusted": True,
             }
+
         url = (
             GOOGLE_DRIVE_API + "/files/" + file_id + "/export"
             if mime_type == "application/vnd.google-apps.document"
@@ -364,7 +391,9 @@ async def execute_google_workspace_operation(
             client,
             url,
             token,
-            {"mimeType": "text/plain"} if mime_type == "application/vnd.google-apps.document" else {"alt": "media"},
+            {"mimeType": "text/plain"}
+            if mime_type == "application/vnd.google-apps.document"
+            else {"alt": "media"},
         )
         content_type = response.headers.get("content-type", "").lower()
         if "text/" not in content_type and "json" not in content_type:
@@ -372,7 +401,7 @@ async def execute_google_workspace_operation(
                 "operation": operation,
                 "file": metadata,
                 "content": None,
-                "message": "Binary content is not downloaded by this read-only preview tool.",
+                "message": "The Google Drive response is not a text preview and was not returned.",
                 "content_is_untrusted": True,
             }
         text_body = response.text[:_MAX_TEXT_RESULT_CHARS]
