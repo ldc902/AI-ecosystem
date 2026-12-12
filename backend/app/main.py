@@ -86,7 +86,7 @@ from app.google_workspace import (
     GoogleWorkspaceError, GoogleReauthorizationRequired,
     execute_google_workspace_operation, download_google_drive_file, google_drive_import_format,
 )
-from app.tooling import execute_openapi_operation, fetch_openapi_document, mcp_tool_is_read_only, validate_openapi_spec
+from app.tooling import execute_openapi_operation, fetch_openapi_document, integration_basic_operation_ids, mcp_tool_is_read_only, validate_openapi_spec
 from app.products import (
     BINARY_PRODUCT_FILE_PREFIX,
     MAX_PRODUCT_FILES,
@@ -3526,30 +3526,56 @@ async def set_agent_integration_access(
         )
         session.add(access)
 
+    current_grants = set(access.allowed_operations or [])
+    outstanding_request = set(access.requested_operations or [])
+    basic_operations = set(integration_basic_operation_ids(integration))
+
     if payload.authorization_status == "denied":
-        access.allowed_operations = []
+        # Denying one important action must not revoke already-granted basic
+        # operations or permissions previously approved for other actions.
+        if access.authorization_status != "approved":
+            current_grants.update(basic_operations)
+        access.allowed_operations = sorted(current_grants)
         access.requested_operations = []
-        access.allow_write = False
+        access.authorization_status = "approved"
+        access.enabled = True
         access.require_approval = True
-        access.enabled = False
-        access.authorization_status = "denied"
+        # Keep any earlier explicit write permission; the denied operation is
+        # not added to the per-agent operation allowlist.
     elif payload.authorization_status == "approved" and payload.enabled:
-        access.allowed_operations = payload.allowed_operations
+        selected_operations = set(payload.allowed_operations)
+        if outstanding_request and "*" not in outstanding_request:
+            unexpected = selected_operations - outstanding_request
+            if unexpected:
+                raise HTTPException(
+                    status_code=422,
+                    detail="You can only authorize operations requested by this agent: "
+                    + ", ".join(sorted(unexpected)[:10]),
+                )
+        important_operations = selected_operations - basic_operations
+        if important_operations and not (payload.allow_write or access.allow_write):
+            raise HTTPException(
+                status_code=422,
+                detail="Enable important permissions before authorizing these operations.",
+            )
+        current_grants.update(selected_operations)
+        current_grants.update(basic_operations)
+        access.allowed_operations = sorted(current_grants)
         access.requested_operations = []
-        access.allow_write = payload.allow_write
-        # Every external write remains subject to its own action-level approval.
+        access.allow_write = bool(access.allow_write or payload.allow_write)
+        # Individual external writes still need their own action-level approval.
         access.require_approval = True
         access.enabled = True
         access.authorization_status = "approved"
     else:
-        # Pending requests never carry active grants, even if an older client
-        # sends enabled/allow_write fields by mistake.
-        access.allowed_operations = []
+        # Queue only the requested operation; keep existing basic grants active.
         access.requested_operations = payload.allowed_operations
-        access.allow_write = False
+        if access.authorization_status != "approved":
+            access.allowed_operations = sorted(basic_operations)
+            access.authorization_status = "approved"
+            access.enabled = True
+        access.allow_write = bool(access.allow_write)
         access.require_approval = True
-        access.enabled = False
-        access.authorization_status = "pending"
     access.updated_at = datetime.now(timezone.utc)
 
     allowed_operations = set(access.allowed_operations or [])
