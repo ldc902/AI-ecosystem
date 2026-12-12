@@ -838,7 +838,7 @@ function App () {
   const pendingConnectionRequest = useMemo(() => {
     for (const integration of integrations) {
       const access = integration.accesses.find(item =>
-        item.authorization_status === 'pending' && item.requested_operations.length > 0
+        item.requested_operations.length > 0
       )
       if (access) return { integration, access }
     }
@@ -1220,7 +1220,7 @@ function App () {
                 allowed_operations: [],
                 allow_write: false,
                 require_approval: true,
-                enabled: false,
+                enabled: true,
                 authorization_status: 'denied'
               }
             )
@@ -3794,7 +3794,7 @@ function AgentConnectionPermissionDialog ({
   onDeny: () => Promise<void>
 }) {
   const [selectedOperations, setSelectedOperations] = useState<string[]>([])
-  const [allowWrite, setAllowWrite] = useState(false)
+  const [allowWrite, setAllowWrite] = useState(access.allow_write)
   const [busy, setBusy] = useState(false)
   const [formError, setFormError] = useState('')
   const requestedOperationIds = access.requested_operations.includes('*')
@@ -3816,13 +3816,13 @@ function AgentConnectionPermissionDialog ({
         <div className='panel-heading'>
           <div>
             <div className='eyebrow'>AGENT AUTHORIZATION REQUEST</div>
-            <h2 id='plugin-permission-title'>{access.agent_name} wants to connect {integration.name}</h2>
+            <h2 id='plugin-permission-title'>{access.agent_name} needs permission for an action</h2>
           </div>
           <span className='status status-warning'>Permission needed</span>
         </div>
         <p className='panel-description'>
-          No permissions have been granted. Select only the capabilities this agent may use.
-          This approval applies to <strong>{access.agent_name}</strong> only; other agents remain disconnected.
+          Basic read-only permissions are enabled automatically. This action needs an additional permission.
+          Approve only the requested capability. Any approval applies to <strong>{access.agent_name}</strong> only; other agents remain disconnected.
         </p>
         <div className='plugin-permission-list'>
           {requestedOperations.map(operation => (
@@ -3834,7 +3834,7 @@ function AgentConnectionPermissionDialog ({
                 <strong>{operation.operation_id}</strong><small>{operation.description}</small>
               </span>
               <span className={'plugin-permission-kind ' + (operation.read_only ? 'is-read' : 'is-write')}>
-                {operation.read_only ? 'Read' : 'Write'}
+                {operation.read_only ? 'Basic read' : 'Important'}
               </span>
             </label>
           ))}
@@ -3848,8 +3848,8 @@ function AgentConnectionPermissionDialog ({
               ))
             }} />
             <span>
-              <strong>Allow external write actions</strong>
-              <small>Enables selected send, create, update, publish, or delete operations. Each write still requires separate approval.</small>
+              <strong>Enable important permissions</strong>
+              <small>Allows the selected important operation for this agent. External write actions still require separate action-level approval.</small>
             </span>
           </label>
         )}
@@ -4062,8 +4062,8 @@ function IntegrationsPage ({
                           ? integration.accesses.filter(access => access.authorization_status === 'approved' && access.enabled)
                               .map(access => <span key={access.agent_id}>{access.agent_name}</span>)
                           : <span>No agents authorized</span>}
-                        {integration.accesses.filter(access => access.authorization_status === 'pending')
-                          .map(access => <span key={access.agent_id}>Pending · {access.agent_name}</span>)}
+                        {integration.accesses.filter(access => access.requested_operations.length > 0)
+                          .map(access => <span key={access.agent_id}>Permission requested · {access.agent_name}</span>)}
                       </div>
                     </div>
                     <details className='integration-operations'>
