@@ -346,7 +346,7 @@ async def download_google_drive_file(
                 f"The selected Drive file exceeds the repository per-file limit of {max_bytes} bytes."
             )
 
-    raw_name = str(metadata.get("name") or "drive-document").replace("\\\\", "/").rsplit("/", 1)[-1]
+    raw_name = str(metadata.get("name") or "drive-document").replace(chr(92), "/").rsplit("/", 1)[-1]
     stem = raw_name.rsplit(".", 1)[0] if "." in raw_name else raw_name
     stem = re.sub(r"[^A-Za-z0-9._-]+", "-", stem).strip("-._")[:150] or "drive-document"
     filename = stem + extension
