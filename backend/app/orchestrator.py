@@ -1380,7 +1380,8 @@ class AgentOrchestrator:
 
                 requestable_services = []
                 for integration in enabled_integrations:
-                    if integration.connection_source == "user" and integration.enabled:
+                    access = access_by_integration.get(integration.id)
+                    if integration.enabled and (access is None or not access.enabled):
                         if integration.connector_type == "mcp":
                             names = [
                                 str(item.get("name") or "")
@@ -1394,7 +1395,8 @@ class AgentOrchestrator:
                                 else ["check_connection", "list_repositories", "inspect_repository", "list_branches",
                                       "list_commits", "inspect_commit", "clone_repository", "pull", "create_branch",
                                       "push", "commit_file", "list_pull_requests", "inspect_pull_request",
-                                      "create_pull_request", "submit_review", "merge_pull_request", "check_ci"]
+                                      "create_pull_request", "submit_review", "merge_pull_request", "check_ci",
+                                      "publish_workspace_product_to_github"]
                             )
                         else:
                             try:
@@ -1405,19 +1407,20 @@ class AgentOrchestrator:
                             "service_id": integration.id,
                             "name": integration.name,
                             "connection_type": integration.connector_type,
+                            "connected_by": integration.connection_source or "user",
                             "operations": names[:100],
                         })
                 if requestable_services:
                     model_context.append((
-                        "Owner-connected services in the shared inventory",
-                        "The workspace owner has connected these services. You do not have permission to use them unless your own access grant is enabled. "
+                        "Shared services awaiting this agent's permission",
+                        "These services are visible to the workspace owner, but this agent has no active grant. User-connected services require explicit owner approval; services discovered by another agent also require an agent-specific grant. "
                         "When a listed service is relevant, proactively call request_service_access with its service_id, the narrowest required operations, "
                         "a clear task-specific reason, and request_write=true only for required write operations. The current run pauses until the owner decides. "
                         "Inventory: " + json.dumps(requestable_services, ensure_ascii=False)[:18000],
                     ))
 
                 # Connection discovery is shared, but access is explicitly granted per agent.
-                # User-connected services never become agent-readable merely because they exist.
+                # A service is never agent-readable without an active per-agent grant.
                 for integration in enabled_integrations:
                     if integration.connector_type == "oauth":
                         # OAuth-backed wrappers are added separately and checked at invocation time.
@@ -2737,6 +2740,28 @@ class AgentOrchestrator:
                                 "api_key" if header_name.lower() != "authorization" else "bearer"
                             )
                             integration.updated_at = datetime.now(timezone.utc)
+                            await session.flush()
+
+                        # The agent that discovered a new MCP service may reconnect
+                        # its own service after the owner supplies credentials. This does
+                        # not grant access to any other agent, and write operations still
+                        # remain subject to the per-agent write/approval policy.
+                        creator_access = await session.scalar(
+                            select(AgentIntegrationAccess).where(
+                                AgentIntegrationAccess.integration_id == integration.id,
+                                AgentIntegrationAccess.agent_id == agent.id,
+                            )
+                        )
+                        if creator_access is None and integration.created_by_agent_id == agent.id:
+                            session.add(AgentIntegrationAccess(
+                                id=str(uuid4()),
+                                integration_id=integration.id,
+                                agent_id=agent.id,
+                                allowed_operations=["*"],
+                                allow_write=False,
+                                require_approval=True,
+                                enabled=True,
+                            ))
                             await session.flush()
 
                         service = "integration:" + integration.id
