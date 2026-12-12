@@ -4268,7 +4268,7 @@ function AssetsPage ({
     const extension = file.import_extension || ''
     const fileName = safeName.toLowerCase().endsWith(extension.toLowerCase())
       ? safeName
-      : safeName.replace(/\\.[^.]+$/, '') + extension
+      : safeName.replace(/\.[^.]+$/, '') + extension
     setSelectedDriveFile(file)
     setDriveImportPath('google-drive/' + file.id.slice(0, 8) + '-' + fileName)
   }
@@ -4549,7 +4549,7 @@ function AssetsPage ({
                 <Plug size={19} />
                 <div>
                   <strong>No import-ready services connected</strong>
-                  <p>Connect Drive, GitHub, or another REST service under Autonomous tools. Configure its OpenAPI operations and credentials; GET and HEAD operations are enabled for imports.</p>
+                  <p>Register GitHub or another REST service under Autonomous tools and configure its OpenAPI operations. Google Drive imports are available in the panel above.</p>
                 </div>
               </div>
             )}
