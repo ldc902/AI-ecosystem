@@ -301,3 +301,54 @@ def test_orchestrator_exposes_private_repository_tool_scoped_to_running_agent():
         await engine.dispose()
 
     asyncio.run(scenario())
+
+def test_private_repository_tool_results_are_not_forwarded_to_adjacent_agents():
+    from app.orchestrator import _tool_results_for_handoff
+
+    private_content = "PRIVATE_SENTINEL: finance/acquisition-plan.md contents"
+    history = [
+        {
+            "role": "assistant",
+            "content": None,
+            "tool_calls": [{
+                "id": "private-read-1",
+                "type": "function",
+                "function": {
+                    "name": "agent_private_repository_operation",
+                    "arguments": json.dumps({
+                        "operation": "read_file",
+                        "path": "finance/acquisition-plan.md",
+                    }),
+                },
+            }],
+        },
+        {
+            "role": "tool",
+            "tool_call_id": "private-read-1",
+            "content": private_content,
+        },
+        {
+            "role": "assistant",
+            "content": None,
+            "tool_calls": [{
+                "id": "shared-read-1",
+                "type": "function",
+                "function": {
+                    "name": "workspace_group_repository_operation",
+                    "arguments": json.dumps({"operation": "list"}),
+                },
+            }],
+        },
+        {
+            "role": "tool",
+            "tool_call_id": "shared-read-1",
+            "content": "SHARED_SENTINEL: subgroup/README.md",
+        },
+    ]
+
+    handoff_results = _tool_results_for_handoff(history)
+    assert handoff_results == ["SHARED_SENTINEL: subgroup/README.md"]
+    assert private_content not in "\\n".join(handoff_results)
+
+    # Private results remain available in the originating agent's own history.
+    assert any(message.get("content") == private_content for message in history)
