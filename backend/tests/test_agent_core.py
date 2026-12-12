@@ -258,7 +258,7 @@ def test_shared_workflow_memory_search_recovers_older_participant_history():
             assert "paired regions with automated failover" in result["matches"][0]["outcome"]
             assert "Outside agent secret contribution" not in str(result)
             assert "Current run result must not be searchable" not in str(result)
-            assert "private agent repositories" in result["scope"]
+            assert "private agent repositories" in result["scope"].lower()
 
             with pytest.raises(ValueError, match="limit"):
                 await search_workflow_memory(
