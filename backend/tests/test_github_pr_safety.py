@@ -5,7 +5,7 @@ import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-from app.models import Agent, AgentToolAction, Base, Provider
+from app.models import Agent, AgentIntegrationAccess, AgentToolAction, Base, IntegrationConnection, Provider
 from app.orchestrator import AgentOrchestrator, _github_pull_request_merge_block_reason
 from app.schemas import RunCreate
 
@@ -184,6 +184,27 @@ def test_orchestrator_does_not_call_github_merge_when_latest_ci_fails(monkeypatc
             enabled=True,
         )
 
+        github_integration = IntegrationConnection(
+            id="github-pr-merge-integration",
+            name="GitHub",
+            base_url="https://api.github.com",
+            connector_type="oauth",
+            oauth_provider="github",
+            connection_status="connected",
+            auth_type="none",
+            enabled=True,
+            connection_source="user",
+        )
+        github_access = AgentIntegrationAccess(
+            id="github-pr-merge-agent-access",
+            integration_id=github_integration.id,
+            agent_id=agent.id,
+            allowed_operations=["merge_pull_request", "inspect_pull_request", "check_ci"],
+            allow_write=True,
+            require_approval=True,
+            enabled=True,
+        )
+
         class MergeRequestLLM:
             def __init__(self):
                 self.turns = 0
@@ -258,7 +279,7 @@ def test_orchestrator_does_not_call_github_merge_when_latest_ci_fails(monkeypatc
         monkeypatch.setattr("app.orchestrator.merge_github_pull_request", fake_merge)
 
         async with sessions() as session:
-            session.add_all([agent, openai, github])
+            session.add_all([agent, openai, github, github_integration, github_access])
             await session.commit()
             run = await AgentOrchestrator(MergeRequestLLM()).execute(
                 session,
