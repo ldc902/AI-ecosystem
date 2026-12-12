@@ -3465,7 +3465,7 @@ async def set_agent_integration_access(
             item["operation_id"]
             for item in validate_openapi_spec(integration.openapi_spec or {})
         }
-    if payload.authorization_status == "approved" and "*" not in payload.allowed_operations:
+    if payload.authorization_status != "denied" and "*" not in payload.allowed_operations:
         unknown = set(payload.allowed_operations) - valid_operations
         if unknown:
             raise HTTPException(
@@ -3497,17 +3497,28 @@ async def set_agent_integration_access(
 
     if payload.authorization_status == "denied":
         access.allowed_operations = []
+        access.requested_operations = []
         access.allow_write = False
         access.require_approval = True
         access.enabled = False
         access.authorization_status = "denied"
-    else:
+    elif payload.authorization_status == "approved" and payload.enabled:
         access.allowed_operations = payload.allowed_operations
         access.requested_operations = []
         access.allow_write = payload.allow_write
+        # Every external write remains subject to its own action-level approval.
         access.require_approval = True
-        access.enabled = bool(payload.enabled)
-        access.authorization_status = "approved" if payload.enabled else "pending"
+        access.enabled = True
+        access.authorization_status = "approved"
+    else:
+        # Pending requests never carry active grants, even if an older client
+        # sends enabled/allow_write fields by mistake.
+        access.allowed_operations = []
+        access.requested_operations = payload.allowed_operations
+        access.allow_write = False
+        access.require_approval = True
+        access.enabled = False
+        access.authorization_status = "pending"
     access.updated_at = datetime.now(timezone.utc)
 
     allowed_operations = set(access.allowed_operations or [])
