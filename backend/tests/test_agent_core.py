@@ -22,6 +22,7 @@ from app.agent_core import (
 from app.models import (
     Agent, AgentBudgetAllocation, AgentMemoryEntry, AgentUsageRecord, Base,
     BudgetTransaction, RunRecord, WorkflowDiagram, WorkflowMemoryEntry,
+    WorkspaceRepository,
 )
 
 
@@ -580,6 +581,14 @@ def test_specialist_agent_inherits_runtime_and_is_linked_to_parent():
             assert child.id in diagram.node_ids
             assert {"source_id": "parent", "target_id": child.id} in diagram.connections
             assert diagram.positions[child.id]["x"] == 380.0
+            private_repository = await session.scalar(
+                select(WorkspaceRepository).where(
+                    WorkspaceRepository.scope == "agent",
+                    WorkspaceRepository.owner_agent_id == child.id,
+                )
+            )
+            assert private_repository is not None
+            assert private_repository.agent_ids == [child.id]
         await engine.dispose()
     asyncio.run(scenario())
 
