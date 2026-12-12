@@ -1343,7 +1343,18 @@ def test_agent_discovers_public_api_but_requests_user_approval_before_use(monkey
 
         llm = PublicApiLLM()
         async with sessions() as session:
-            session.add(agent)
+            # A user-connected plugin must be reused in the shared inventory,
+            # without creating an implicit grant for the agent.
+            user_connected_plugin = IntegrationConnection(
+                id="user-connected-weather",
+                name="User-managed weather API",
+                base_url="https://api.weather.example/v1",
+                connector_type="openapi",
+                openapi_spec=filtered_spec,
+                auth_type="api_key",
+                credential_encrypted="encrypted-user-credential",
+            )
+            session.add_all([agent, user_connected_plugin])
             await session.commit()
             run = await AgentOrchestrator(llm).execute(
                 session,
@@ -1355,12 +1366,15 @@ def test_agent_discovers_public_api_but_requests_user_approval_before_use(monkey
 
             integration = await session.scalar(select(IntegrationConnection))
             assert integration is not None
+            assert integration.id == "user-connected-weather"
             assert integration.connector_type == "openapi"
             assert integration.registry_name == "apis.guru:weather.example:weather-api"
-            assert integration.auth_type == "none"
-            assert integration.credential_encrypted is None
+            assert integration.auth_type == "api_key"
+            assert integration.credential_encrypted == "encrypted-user-credential"
             assert integration.enabled is True
             assert set(integration.openapi_spec["paths"]) == {"/current"}
+            integration_rows = list((await session.scalars(select(IntegrationConnection))).all())
+            assert len(integration_rows) == 1
 
             access = await session.scalar(select(AgentIntegrationAccess))
             assert access is not None
