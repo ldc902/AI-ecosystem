@@ -276,7 +276,7 @@ def test_orchestrator_exposes_private_repository_tool_scoped_to_running_agent():
             own_context = "\\n".join(
                 value for _, value in llm.calls[0]["context"]
             )
-            assert "Your private file repository" in own_context
+            assert "Your own private file repository" in own_context
             assert "Existing files: 0" in own_context
 
             repository = await session.scalar(
