@@ -13,7 +13,7 @@ from app.models import (
     ServiceNotification, WorkflowDiagram, WorkspaceAgentConfiguration, WorkspaceProduct,
 )
 from app.schemas import (
-    AgentIntegrationAccessUpsert, WorkflowConnection, WorkflowDiagramUpdate,
+    AgentIntegrationAccessUpsert, IntegrationCreate, WorkflowConnection, WorkflowDiagramUpdate,
     WorkspaceAgentConfigurationUpdate, WorkspaceProductGitAutomationUpdate,
 )
 
@@ -566,6 +566,75 @@ def test_denied_agent_plugin_access_fails_paused_run_without_execution():
         assert run.status == "failed"
         assert "no external plugin operation was executed" in run.result.lower()
         assert run.execution_state is None
+        session.commit.assert_awaited_once()
+
+    asyncio.run(scenario())
+
+
+def test_user_connecting_agent_discovered_api_reuses_plugin_without_changing_agent_grants(monkeypatch):
+    async def scenario():
+        spec = {
+            "openapi": "3.0.3",
+            "info": {"title": "Mail service", "version": "1.0.0"},
+            "servers": [{"url": "https://mail.example.com/v1"}],
+            "paths": {
+                "/messages": {
+                    "get": {
+                        "operationId": "list_messages",
+                        "summary": "List messages",
+                        "responses": {"200": {"description": "OK"}},
+                    }
+                }
+            },
+        }
+        integration = main.IntegrationConnection(
+            id="agent-discovered-mail",
+            name="Mail service",
+            base_url="https://mail.example.com/v1",
+            connector_type="openapi",
+            openapi_spec=spec,
+            registry_name="apis.guru:mail.example:mail-service",
+            auth_type="none",
+            credential_encrypted=None,
+        )
+        access = AgentIntegrationAccess(
+            id="agent-mail-access",
+            integration_id=integration.id,
+            agent_id="mail-agent",
+            allowed_operations=["list_messages"],
+            requested_operations=[],
+            authorization_status="approved",
+            allow_write=False,
+            require_approval=True,
+            enabled=True,
+        )
+        session = SimpleNamespace(
+            scalars=AsyncMock(return_value=SimpleNamespace(all=lambda: [integration])),
+            add=Mock(),
+            commit=AsyncMock(),
+            refresh=AsyncMock(),
+        )
+        monkeypatch.setattr(main, "encrypt_secret", lambda secret: "encrypted-user-mail-token")
+
+        result = await main.create_integration(
+            IntegrationCreate(
+                name="My mail plugin",
+                base_url="https://mail.example.com/v1/",
+                openapi_spec=spec,
+                auth_type="bearer",
+                credential="user-mail-token",
+            ),
+            session,
+        )
+
+        assert result.id == integration.id
+        assert integration.name == "My mail plugin"
+        assert integration.registry_name == "apis.guru:mail.example:mail-service"
+        assert integration.auth_type == "bearer"
+        assert integration.credential_encrypted == "encrypted-user-mail-token"
+        assert access.authorization_status == "approved"
+        assert access.allowed_operations == ["list_messages"]
+        session.add.assert_not_called()
         session.commit.assert_awaited_once()
 
     asyncio.run(scenario())
