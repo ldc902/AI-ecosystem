@@ -74,6 +74,7 @@ import {
   type Provider,
   type ServiceNotification,
   type GoogleOAuthStatus,
+  type GoogleDriveFile,
   type Run,
   type WorkflowConnection,
   type WorkflowDiagramUpdate
@@ -4072,6 +4073,15 @@ function AssetsPage ({
   const [importPath, setImportPath] = useState('')
   const [importArguments, setImportArguments] = useState('{}')
   const [importing, setImporting] = useState(false)
+  const [googleDriveStatus, setGoogleDriveStatus] = useState<GoogleOAuthStatus | null>(null)
+  const [googleDriveStatusLoading, setGoogleDriveStatusLoading] = useState(true)
+  const [googleDriveStatusError, setGoogleDriveStatusError] = useState('')
+  const [driveSearchQuery, setDriveSearchQuery] = useState('')
+  const [driveFiles, setDriveFiles] = useState<GoogleDriveFile[]>([])
+  const [driveSearchLoading, setDriveSearchLoading] = useState(false)
+  const [selectedDriveFile, setSelectedDriveFile] = useState<GoogleDriveFile | null>(null)
+  const [driveImportPath, setDriveImportPath] = useState('')
+  const [driveImporting, setDriveImporting] = useState(false)
 
   const readOnlyIntegrations = useMemo(
     () => integrations.filter(integration =>
@@ -4103,6 +4113,23 @@ function AssetsPage ({
   useEffect(() => {
     void refreshRepository()
   }, [refreshRepository])
+
+  const refreshGoogleDriveStatus = useCallback(async () => {
+    setGoogleDriveStatusLoading(true)
+    try {
+      setGoogleDriveStatus(await api.googleOAuthStatus())
+      setGoogleDriveStatusError('')
+    } catch (issue) {
+      setGoogleDriveStatus(null)
+      setGoogleDriveStatusError(issue instanceof Error ? issue.message : 'Could not check the Google Drive connection.')
+    } finally {
+      setGoogleDriveStatusLoading(false)
+    }
+  }, [])
+
+  useEffect(() => {
+    void refreshGoogleDriveStatus()
+  }, [refreshGoogleDriveStatus])
 
   useEffect(() => {
     if (!readOnlyIntegrations.some(item => item.id === selectedIntegrationId))
@@ -4208,6 +4235,72 @@ function AssetsPage ({
     }
   }
 
+
+  const searchGoogleDrive = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    if (!googleDriveStatus?.connected) {
+      setRepositoryError('Connect Google Workspace before searching Drive.')
+      return
+    }
+    setDriveSearchLoading(true)
+    setRepositoryError('')
+    setRepositoryNotice('')
+    setSelectedDriveFile(null)
+    try {
+      const result = await api.googleDriveFiles(driveSearchQuery.trim(), 20)
+      setDriveFiles(result.files)
+      if (!result.files.length) setRepositoryNotice('No Google Drive files matched that search.')
+    } catch (issue) {
+      setDriveFiles([])
+      setRepositoryError(issue instanceof Error ? issue.message : 'Could not search Google Drive.')
+    } finally {
+      setDriveSearchLoading(false)
+    }
+  }
+
+  const selectGoogleDriveFile = (file: GoogleDriveFile) => {
+    if (!file.importable) return
+    const safeName = file.name
+      .replace(/[\\/]/g, '-')
+      .replace(/[^A-Za-z0-9._-]+/g, '-')
+      .replace(/^[-._]+|[-._]+$/g, '')
+      .slice(0, 150) || 'drive-document'
+    const extension = file.import_extension || ''
+    const fileName = safeName.toLowerCase().endsWith(extension.toLowerCase())
+      ? safeName
+      : safeName.replace(/\\.[^.]+$/, '') + extension
+    setSelectedDriveFile(file)
+    setDriveImportPath('google-drive/' + file.id.slice(0, 8) + '-' + fileName)
+  }
+
+  const importSelectedGoogleDriveFile = async () => {
+    if (!selectedDriveFile?.importable) {
+      setRepositoryError('Choose a supported Google Drive document first.')
+      return
+    }
+    if (!driveImportPath.trim()) {
+      setRepositoryError('Enter a destination path in the shared repository.')
+      return
+    }
+    setDriveImporting(true)
+    setRepositoryError('')
+    setRepositoryNotice('')
+    try {
+      const updated = await api.importGoogleDriveFile({
+        file_id: selectedDriveFile.id,
+        path: driveImportPath.trim()
+      })
+      setRepository(updated)
+      setRepositoryNotice('Copied “' + selectedDriveFile.name + '” from Google Drive into the shared repository. The original Drive file was not changed.')
+      setSelectedDriveFile(null)
+      setDriveImportPath('')
+    } catch (issue) {
+      setRepositoryError(issue instanceof Error ? issue.message : 'Could not copy the Google Drive document.')
+    } finally {
+      setDriveImporting(false)
+    }
+  }
+
   const downloadFile = async (path: string) => {
     setDownloadingPath(path)
     setRepositoryError('')
@@ -4229,7 +4322,7 @@ function AssetsPage ({
   }
 
   const refreshEverything = async () => {
-    await Promise.all([onRefresh(), refreshRepository()])
+    await Promise.all([onRefresh(), refreshRepository(), refreshGoogleDriveStatus()])
   }
 
   const imageCount = assets.filter(asset => asset.mime_type.startsWith('image/')).length
@@ -4301,6 +4394,100 @@ function AssetsPage ({
               {uploadingFiles ? <LoaderCircle size={14} className='spin' /> : <Upload size={14} />}
               {uploadingFiles ? 'Uploading…' : 'Upload to shared repository'}
             </button>
+          </div>
+
+
+          <div className='workspace-repository-import workspace-google-drive-import'>
+            <div className='workspace-repository-import-heading'>
+              <div>
+                <strong>Import from Google Drive</strong>
+                <span>Copy a Drive document into this shared repository for your workflow agents.</span>
+              </div>
+              <FileText size={18} />
+            </div>
+            {googleDriveStatusLoading ? (
+              <div className='repository-shared-empty'><LoaderCircle size={15} className='spin' /> Checking Google Workspace connection…</div>
+            ) : googleDriveStatus?.connected ? (
+              <>
+                <div className='integration-meta'>
+                  <span>Connected: {googleDriveStatus.account_email}</span>
+                  <span>Read-only access · original files stay unchanged</span>
+                </div>
+                <form className='workspace-google-drive-search' onSubmit={event => void searchGoogleDrive(event)}>
+                  <label className='repository-upload-field'>
+                    <span>Search Drive file names</span>
+                    <input
+                      value={driveSearchQuery}
+                      onChange={event => setDriveSearchQuery(event.target.value)}
+                      maxLength={200}
+                      placeholder='Search by document name, or leave blank for recent files'
+                    />
+                  </label>
+                  <button type='submit' className='button button-secondary button-small' disabled={driveSearchLoading}>
+                    {driveSearchLoading ? <LoaderCircle size={14} className='spin' /> : <Search size={14} />}
+                    {driveSearchLoading ? 'Searching…' : 'Search Drive'}
+                  </button>
+                </form>
+                {driveFiles.length > 0 && (
+                  <div className='workspace-repository-file-list workspace-google-drive-results'>
+                    {driveFiles.map(file => (
+                      <div className='workspace-repository-file' key={file.id}>
+                        <div className='workspace-repository-file-icon'><FileText size={17} /></div>
+                        <div className='workspace-repository-file-copy'>
+                          <strong title={file.name}>{file.name}</strong>
+                          <small>
+                            {file.mime_type}
+                            {file.modified_time ? ' · Modified ' + new Date(file.modified_time).toLocaleDateString() : ''}
+                            {file.size_bytes ? ' · ' + (file.size_bytes / 1024).toFixed(1) + ' KB' : ''}
+                            {!file.importable ? ' · Not supported for import' : ''}
+                          </small>
+                        </div>
+                        {file.web_view_link && (
+                          <a className='button button-secondary button-small' href={file.web_view_link} target='_blank' rel='noreferrer'>Open</a>
+                        )}
+                        <button
+                          type='button'
+                          className='button button-secondary button-small'
+                          disabled={!file.importable || driveImporting}
+                          onClick={() => selectGoogleDriveFile(file)}
+                        >
+                          {selectedDriveFile?.id === file.id ? 'Selected' : file.importable ? 'Select' : 'Unavailable'}
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+                {selectedDriveFile && (
+                  <div className='workspace-google-drive-selected'>
+                    <label className='repository-upload-field'>
+                      <span>Destination file path</span>
+                      <input
+                        value={driveImportPath}
+                        onChange={event => setDriveImportPath(event.target.value)}
+                        maxLength={240}
+                        required
+                      />
+                    </label>
+                    <small>Maximum 300 KB per file. Google Docs, Sheets and Slides are copied as DOCX, XLSX and PPTX files.</small>
+                    <button type='button' className='button button-primary button-small' onClick={() => void importSelectedGoogleDriveFile()} disabled={driveImporting || !driveImportPath.trim()}>
+                      {driveImporting ? <LoaderCircle size={14} className='spin' /> : <Download size={14} />}
+                      {driveImporting ? 'Copying from Drive…' : 'Copy to shared repository'}
+                    </button>
+                  </div>
+                )}
+              </>
+            ) : (
+              <div className='workspace-repository-no-integrations'>
+                <Plug size={19} />
+                <div>
+                  <strong>Google Drive is not connected</strong>
+                  <p>Connect Google Workspace to browse and copy supported documents into the shared repository.</p>
+                  <a className='button button-primary button-small' href='/api/v1/auth/google/start'><LogIn size={14} /> Connect Google</a>
+                  {googleDriveStatusError && <small>{googleDriveStatusError}</small>}
+                </div>
+              </div>
+            )}
+            <small>Supported: Google Docs, Sheets, Slides, Drawings, PDF, Word, Excel, PowerPoint, CSV and text. Drive access is read-only; imports create copies.</small>
           </div>
 
           <form className='workspace-repository-import' onSubmit={event => void importFromService(event)}>
@@ -4391,7 +4578,9 @@ function AssetsPage ({
                 <div className='workspace-repository-file-copy'>
                   <strong title={file.path}>{file.path}</strong>
                   <small>
-                    {file.source_type === 'external-service'
+                    {file.source_type === 'google-drive'
+                      ? file.uploader_name + ' · Google Drive copy'
+                      : file.source_type === 'external-service'
                       ? file.uploader_name + ' · external import'
                       : file.source_type === 'agent-generated'
                       ? 'Contributed by ' + (file.agent_name || file.uploader_name || 'agent')
