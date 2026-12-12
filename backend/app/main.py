@@ -3211,6 +3211,7 @@ OAUTH_SERVICE_OPERATIONS = {
         "list_commits", "inspect_commit", "clone_repository", "pull", "create_branch",
         "push", "commit_file", "list_pull_requests", "inspect_pull_request",
         "create_pull_request", "submit_review", "merge_pull_request", "check_ci",
+        "publish_workspace_product_to_github",
     ],
     "google": [
         "search_gmail", "read_gmail_message", "search_drive", "read_drive_file",
@@ -3320,7 +3321,7 @@ def integration_output(
         operation_ids = list(OAUTH_SERVICE_OPERATIONS.get(integration.oauth_provider or "", []))
         # Each OAuth provider is exposed through one workspace tool wrapper;
         # operation_ids are the narrower permission scopes within that wrapper.
-        tool_count = 1 if operation_ids else 0
+        tool_count = 2 if integration.oauth_provider == 'github' and operation_ids else (1 if operation_ids else 0)
     else:
         operation_ids = (
             [item["operation_id"] for item in validate_openapi_spec(integration.openapi_spec)]
