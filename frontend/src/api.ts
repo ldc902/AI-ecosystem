@@ -57,6 +57,7 @@ export type IntegrationConnection = {
   user_has_access: boolean;
   source_integration_ids: string[];
   connection_sources: Array<"user" | "agent">;
+  source_operations: Array<{ integration_id: string; operation_ids: string[] }>;
   read_operations: Array<{
     operation_id: string;
     method: string;
