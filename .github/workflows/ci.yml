@@ -504,6 +504,8 @@ jobs:
                       break
                   time.sleep(0.5)
               else:
+                  subprocess.run(["docker", "inspect", proxy], check=False)
+                  subprocess.run(["docker", "logs", proxy], check=False)
                   raise RuntimeError("Public egress proxy did not become healthy.")
 
               subprocess.run([
@@ -547,6 +549,9 @@ jobs:
                       break
                   time.sleep(0.5)
               else:
+                  subprocess.run(["docker", "inspect", browser], check=False)
+                  subprocess.run(["docker", "logs", browser], check=False)
+                  subprocess.run(["docker", "exec", browser, "id"], check=False)
                   raise RuntimeError("Browser worker did not become healthy.")
 
               direct_egress = subprocess.run(
