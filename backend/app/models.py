@@ -1,7 +1,7 @@
 from datetime import datetime, timezone
 from decimal import Decimal
 from uuid import uuid4
-from sqlalchemy import JSON, Boolean, DateTime, ForeignKey, Index, Integer, LargeBinary, Numeric, String, Text, UniqueConstraint, false, func
+from sqlalchemy import JSON, Boolean, CheckConstraint, DateTime, ForeignKey, Index, Integer, LargeBinary, Numeric, String, Text, UniqueConstraint, false, func
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship, validates
 
 def utcnow() -> datetime:
@@ -323,6 +323,11 @@ class WorkspaceRepository(Base):
     __table_args__ = (
         Index("ix_workspace_repositories_scope_updated", "scope", "updated_at"),
         UniqueConstraint("owner_agent_id", name="uq_workspace_repositories_owner_agent"),
+        CheckConstraint(
+            "(scope = 'agent' AND owner_agent_id IS NOT NULL) OR "
+            "(scope IN ('group', 'workspace') AND owner_agent_id IS NULL)",
+            name="ck_workspace_repositories_owner_scope",
+        ),
     )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
