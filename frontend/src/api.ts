@@ -55,6 +55,8 @@ export type IntegrationConnection = {
   created_by_agent_name: string | null;
   oauth_provider: "github" | "google" | null;
   user_has_access: boolean;
+  source_integration_ids: string[];
+  connection_sources: Array<"user" | "agent">;
   read_operations: Array<{
     operation_id: string;
     method: string;
