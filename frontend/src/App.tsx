@@ -89,7 +89,7 @@ function integrationIdentityAliases (integration: IntegrationConnection): string
   if (registryName) identities.add('registry:' + registryName)
   try {
     const url = new URL(integration.remote_url || integration.base_url)
-    const path = url.pathname.replace(/\\/+$/, '').toLowerCase()
+    const path = url.pathname.replace(new RegExp("/+$"), '').toLowerCase()
     identities.add('service:' + url.host.toLowerCase() + path)
   } catch {
     // The registry identity may still be sufficient when no valid endpoint is available.
