@@ -18,7 +18,17 @@ MEMORY_ENTRY_LIMIT = 12
 MEMORY_RECALL_LIMIT = 6
 WORKFLOW_MEMORY_ENTRY_LIMIT = 200
 WORKFLOW_MEMORY_RECALL_LIMIT = 8
+_PRIVATE_TOOL_HISTORY_MARKER = "Prior tool conversation:\n"
 ZERO = Decimal("0")
+
+
+def _shared_workflow_context(value: str | None) -> str:
+    """Hide agent-private tool transcripts, including legacy rows, from shared memory."""
+    text = str(value or "")
+    marker_at = text.find(_PRIVATE_TOOL_HISTORY_MARKER)
+    if marker_at >= 0:
+        text = text[:marker_at]
+    return text.strip()
 
 
 def _decimal(value, field: str = "amount") -> Decimal:
@@ -333,7 +343,7 @@ async def load_workflow_memory(
             f"### Prior workflow contribution ({entry.created_at.isoformat()}) "
             f"[{entry.status}] — {agent_name}\n"
             f"Task: {entry.task[:1200]}\n"
-            f"Shared context: {entry.context_summary[:1000]}\n"
+            f"Shared context: {_shared_workflow_context(entry.context_summary)[:1000]}\n"
             f"Recorded outcome: {entry.response[:1800]}"
         )
         for entry, agent_name in reversed(rows)
@@ -414,7 +424,7 @@ async def search_workflow_memory(
     ranked = []
     for entry, agent_name in rows:
         task_text = str(entry.task or "").casefold()
-        context_text = str(entry.context_summary or "").casefold()
+        context_text = _shared_workflow_context(entry.context_summary).casefold()
         response_text = str(entry.response or "").casefold()
 
         def hits_in(text: str) -> int:
@@ -439,7 +449,7 @@ async def search_workflow_memory(
             "created_at": entry.created_at.isoformat(),
             "status": entry.status,
             "task": str(entry.task or "")[:1200],
-            "shared_context": str(entry.context_summary or "")[:1400],
+            "shared_context": _shared_workflow_context(entry.context_summary)[:1400],
             "outcome": str(entry.response or "")[:3000],
             "relevance_score": score,
         }
@@ -541,6 +551,9 @@ async def remember_agent_turn(
                 " | requested: " + "; ".join(call_summary) if call_summary else ""
             )
         )
+    # Keep tool arguments/results in the agent's private memory only. Workflow
+    # memory receives the upstream handoff context, never this private transcript.
+    shared_context_text = "\n\n".join(context_parts)[:6000]
     if history_parts:
         context_parts.append("Prior tool conversation:\n" + "\n".join(history_parts))
     context_text = "\n\n".join(context_parts)[:6000]
@@ -576,7 +589,7 @@ async def remember_agent_turn(
         agent_id=agent_id,
         run_id=run_id,
         task=task,
-        context_summary=context_text,
+        context_summary=shared_context_text,
         response=response,
         status=status,
     )
