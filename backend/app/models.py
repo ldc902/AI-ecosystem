@@ -325,7 +325,7 @@ class WorkspaceRepository(Base):
         UniqueConstraint("owner_agent_id", name="uq_workspace_repositories_owner_agent"),
         CheckConstraint(
             "(scope = 'agent' AND owner_agent_id IS NOT NULL) OR "
-            "(scope IN ('group', 'workspace') AND owner_agent_id IS NULL)",
+            "(scope IN ('group', 'workspace', 'user_shared', 'ecosystem') AND owner_agent_id IS NULL)",
             name="ck_workspace_repositories_owner_scope",
         ),
     )
