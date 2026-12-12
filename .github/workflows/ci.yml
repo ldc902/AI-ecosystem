@@ -481,7 +481,7 @@ jobs:
                   "--tmpfs", "/tmp:rw,noexec,nosuid,nodev,size=8m,mode=1777",
                   "ai-ecosystem-browser-proxy",
               ], check=True, capture_output=True, text=True)
-              subprocess.run(["docker", "network", "connect", private_network, proxy], check=True)
+              subprocess.run(["docker", "network", "connect", "--alias", "browser-proxy", private_network, proxy], check=True)
               proxy_networks = subprocess.run(
                   ["docker", "inspect", proxy, "--format", "{{json .NetworkSettings.Networks}}"],
                   check=True, capture_output=True, text=True,
