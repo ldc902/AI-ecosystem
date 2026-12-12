@@ -3971,10 +3971,15 @@ function IntegrationsPage ({
                           key={agent.id}
                           integration={integration}
                           agent={agent}
-                          access={
-                            integration.accesses.find(access => access.agent_id === agent.id && access.enabled) ||
-                            integration.accesses.find(access => access.agent_id === agent.id)
-                          }
+                          access={(() => {
+                            const agentAccesses = integration.accesses.filter(access => access.agent_id === agent.id)
+                            const primary = agentAccesses.find(access => access.enabled) || agentAccesses[0]
+                            return primary ? {
+                              ...primary,
+                              enabled: agentAccesses.some(access => access.enabled),
+                              allow_write: agentAccesses.some(access => access.enabled && access.allow_write)
+                            } : undefined
+                          })()}
                           onRefresh={onRefresh}
                         />
                       ))
