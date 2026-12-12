@@ -2726,6 +2726,10 @@ class AgentOrchestrator:
                     if not operation_names:
                         raise ValueError("No unauthenticated REST operations are available for this API.")
                     basic_operations = set(integration_basic_operation_ids(integration))
+                    all_integration_operations = {
+                        str(item["operation_id"])
+                        for item in validate_openapi_spec(integration.openapi_spec or {})
+                    }
                     if access is None:
                         access = AgentIntegrationAccess(
                             id=str(uuid4()),
@@ -2743,7 +2747,7 @@ class AgentOrchestrator:
                         was_approved = access.authorization_status == "approved"
                         previous_grants = set(access.allowed_operations or [])
                         explicitly_granted = (
-                            previous_grants.intersection(operation_names)
+                            previous_grants.intersection(all_integration_operations)
                             if was_approved else set()
                         )
                         access.allowed_operations = sorted(explicitly_granted.union(basic_operations))
