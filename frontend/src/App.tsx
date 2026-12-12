@@ -775,7 +775,7 @@ function App () {
     },
     {
       id: 'integrations' as const,
-      label: 'Autonomous tools',
+      label: 'Tools',
       icon: Plug,
       count: integrations.length
     },
@@ -3682,7 +3682,7 @@ function IntegrationsPage ({
     <>
       <PageTitle
         eyebrow='AGENT-MANAGED CAPABILITIES'
-        title='Autonomous tools'
+        title='Tools'
         description='Agents discover, connect, and reuse external tools themselves when a task needs them. Reconnect expired credentials here to let paused workflows continue automatically.'
         action={
           <button type='button' className='button button-secondary' onClick={() => void onRefresh()}>
@@ -4549,7 +4549,7 @@ function AssetsPage ({
                 <Plug size={19} />
                 <div>
                   <strong>No additional OpenAPI services connected</strong>
-                  <p>Register GitHub or another REST service under Autonomous tools to import from it. Google Drive imports are handled in the panel above.</p>
+                  <p>Register GitHub or another REST service under Tools to import from it. Google Drive imports are handled in the panel above.</p>
                 </div>
               </div>
             )}
