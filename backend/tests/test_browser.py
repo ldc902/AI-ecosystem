@@ -21,6 +21,12 @@ assert SPEC is not None and SPEC.loader is not None
 browser_execute = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(browser_execute)
 
+PROXY_PATH = ROOT / "browser-proxy" / "worker.py"
+PROXY_SPEC = importlib.util.spec_from_file_location("ecosystem_browser_proxy", PROXY_PATH)
+assert PROXY_SPEC is not None and PROXY_SPEC.loader is not None
+browser_proxy = importlib.util.module_from_spec(PROXY_SPEC)
+PROXY_SPEC.loader.exec_module(browser_proxy)
+
 
 def _public_dns(*args, **kwargs):
     return [
@@ -93,6 +99,49 @@ def test_browser_intent_requires_a_public_page_read_request():
     assert not browser_operation_matches_task("Create a new website for my business.")
     assert not browser_operation_matches_task("Explain how browser automation works.")
     assert not browser_operation_matches_task("Do not browse the website; use only local files.")
+
+
+def test_proxy_accepts_public_https_connect_authorities():
+    assert browser_proxy.parse_connect_authority("example.com:443") == ("example.com", 443)
+    assert browser_proxy.parse_connect_authority("[2606:4700:4700::1111]:443") == (
+        "2606:4700:4700::1111", 443
+    )
+
+
+@pytest.mark.parametrize(
+    "authority",
+    [
+        "localhost:443",
+        "service.local:443",
+        "127.0.0.1:443",
+        "10.0.0.1:443",
+        "169.254.169.254:443",
+        "[::1]:443",
+        "[fd00::1]:443",
+        "example.com:80",
+        "example.com:8443",
+        "user@example.com:443",
+        "example.com",
+    ],
+)
+def test_proxy_rejects_private_or_non_https_connect_authorities(authority):
+    with pytest.raises(ValueError):
+        browser_proxy.parse_connect_authority(authority)
+
+
+def test_proxy_resolves_and_pins_only_public_addresses(monkeypatch):
+    monkeypatch.setattr("browser_proxy.socket.getaddrinfo", _public_dns)
+    addresses = asyncio.run(browser_proxy.resolve_public_addresses("example.com"))
+    assert [item.compressed for item in addresses] == ["93.184.216.34"]
+
+    def mixed_dns(*args, **kwargs):
+        return _public_dns() + [
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("192.168.1.4", 443)),
+        ]
+
+    monkeypatch.setattr("browser_proxy.socket.getaddrinfo", mixed_dns)
+    with pytest.raises(ValueError, match="private or non-public"):
+        asyncio.run(browser_proxy.resolve_public_addresses("mixed.example"))
 
 
 def test_browser_worker_uses_the_same_public_url_policy():
@@ -210,8 +259,9 @@ def test_backend_rejects_browser_results_that_redirect_to_private_ips(tmp_path, 
 
 def test_browser_container_is_restricted_and_separate_from_code_sandbox():
     compose = (ROOT / "docker-compose.yml").read_text(encoding="utf-8")
-    browser_section = compose.split("  browser:\n", 1)[1].split("\n  backend:\n", 1)[0]
-    sandbox_section = compose.split("  sandbox:\n", 1)[1].split("\n  browser:\n", 1)[0]
+    browser_section = compose.split("  browser:\\n", 1)[1].split("\\n  backend:\\n", 1)[0]
+    proxy_section = compose.split("  browser-proxy:\\n", 1)[1].split("\\n  browser:\\n", 1)[0]
+    sandbox_section = compose.split("  sandbox:\\n", 1)[1].split("\\n  browser-proxy:\\n", 1)[0]
 
     assert "read_only: true" in browser_section
     assert 'user: "0:10001"' in browser_section
@@ -221,5 +271,12 @@ def test_browser_container_is_restricted_and_separate_from_code_sandbox():
     assert "mem_limit: 1536m" in browser_section
     assert "pids_limit: 128" in browser_section
     assert "browser_jobs:/jobs" in browser_section
+    assert "browser_private" in browser_section
+    assert "browser-proxy:" in browser_section
+    assert "read_only: true" in proxy_section
+    assert 'user: "10001:10001"' in proxy_section
+    assert "cap_drop:" in proxy_section and "- ALL" in proxy_section
+    assert "browser_private:" in compose and "internal: true" in compose
+    assert "browser_egress:" in compose
     assert "network_mode: none" in sandbox_section
     assert "browser_jobs:/jobs" not in sandbox_section
