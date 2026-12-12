@@ -2008,7 +2008,7 @@ def test_agent_cannot_publish_product_to_repository_not_named_by_user(monkeypatc
         monkeypatch.setattr("app.orchestrator.publish_workspace_product", should_not_publish)
 
         async with sessions() as session:
-            session.add_all([agent, github_provider, github_integration, github_access, product])
+            session.add_all([agent, github_provider, product])
             await session.commit()
             run = await AgentOrchestrator(RedirectAttemptLLM()).execute(
                 session,
@@ -2144,7 +2144,7 @@ def test_agent_opens_pull_request_only_when_user_explicitly_requests_it(monkeypa
         monkeypatch.setattr("app.orchestrator.publish_workspace_product", fake_publish)
 
         async with sessions() as session:
-            session.add_all([agent, github_provider, product])
+            session.add_all([agent, github_provider, github_integration, github_access, product])
             await session.commit()
             run = await AgentOrchestrator(PullRequestLLM()).execute(
                 session,
@@ -3211,6 +3211,9 @@ def test_paused_github_run_resumes_the_same_step_without_replaying_completed_age
             api_key_encrypted="expired-encrypted-token",
             enabled=True,
         )
+        github_integration, github_access = _oauth_service_access(
+            agents[1].id, "github", ["commit_file"], allow_write=True
+        )
 
         current_token = {"value": "expired-token"}
 
@@ -3305,7 +3308,7 @@ def test_paused_github_run_resumes_the_same_step_without_replaying_completed_age
         orchestrator = AgentOrchestrator(llm)
 
         async with sessions() as session:
-            session.add_all([*agents, provider])
+            session.add_all([*agents, provider, github_integration, github_access])
             await session.commit()
             paused = await orchestrator.execute(
                 session,
