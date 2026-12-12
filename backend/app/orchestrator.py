@@ -588,6 +588,57 @@ def _github_reconnect_notice(error: Exception | str) -> tuple[str, str]:
     )
 
 
+def _github_pull_request_merge_block_reason(
+    pull_request: dict[str, Any],
+    checks: dict[str, Any],
+) -> str | None:
+    """Fail closed before a merge when PR state or known CI signals are unsafe."""
+    if not isinstance(pull_request, dict):
+        return "GitHub did not return a valid pull-request document."
+    if str(pull_request.get("state") or "").lower() != "open" or pull_request.get("merged"):
+        return "The pull request is not open and unmerged."
+    if bool(pull_request.get("draft")):
+        return "Draft pull requests cannot be merged by the agent workflow."
+    if pull_request.get("mergeable") is not True:
+        return "GitHub has not confirmed that the pull request is mergeable. Refresh the pull request state and retry."
+    mergeable_state = str(pull_request.get("mergeable_state") or "").lower()
+    if mergeable_state in {"dirty", "blocked", "behind", "diverged", "unstable"}:
+        return f"GitHub reports the pull request merge state as '{mergeable_state}'. Resolve the repository requirements before merging."
+
+    if not isinstance(checks, dict):
+        return "GitHub did not return a valid CI status document."
+    statuses = checks.get("statuses") if isinstance(checks.get("statuses"), list) else []
+    check_runs = checks.get("check_runs") if isinstance(checks.get("check_runs"), list) else []
+    combined_status = str(checks.get("combined_status") or "").lower()
+    if combined_status in {"failure", "error"}:
+        return f"GitHub reports combined commit status '{combined_status}'."
+    for item in statuses:
+        if not isinstance(item, dict):
+            continue
+        state = str(item.get("state") or "").lower()
+        if state in {"failure", "error"}:
+            return f"GitHub status check '{str(item.get('context') or 'unnamed')[:120]}' is {state}."
+        if state == "pending":
+            return f"GitHub status check '{str(item.get('context') or 'unnamed')[:120]}' is still pending."
+    failed_conclusions = {
+        "failure", "timed_out", "cancelled", "action_required",
+        "startup_failure", "stale",
+    }
+    for item in check_runs:
+        if not isinstance(item, dict):
+            continue
+        name = str(item.get("name") or "unnamed check")[:120]
+        status = str(item.get("status") or "").lower()
+        conclusion = str(item.get("conclusion") or "").lower()
+        if conclusion in failed_conclusions:
+            return f"GitHub check run '{name}' concluded with {conclusion}."
+        if status != "completed" or not conclusion:
+            return f"GitHub check run '{name}' is not complete."
+    if combined_status == "pending" and (statuses or check_runs):
+        return "GitHub's combined commit status is still pending."
+    return None
+
+
 def _tool_call_fingerprint(name: str, arguments: Any) -> str:
     """Return a stable identity for one exact tool invocation."""
     normalized_arguments = arguments
@@ -4495,16 +4546,39 @@ class AgentOrchestrator:
                                                         )
                                                     elif operation == "merge_pull_request":
                                                         number = int(arguments.get("pull_request_number") or 0)
-                                                        number_match = re.search(r"\b(?:pr|pull request)\s*#?\s*(\d+)\b", explicit_lower)
+                                                        number_match = re.search(r"\\b(?:pr|pull request)\\s*#?\\s*(\\d+)\\b", explicit_lower)
                                                         if not number_match or int(number_match.group(1)) != number:
                                                             raise ValueError("The pull request number must be explicitly named in the original user task.")
-                                                        tool_result = await merge_github_pull_request(
-                                                            github_token,
-                                                            repository=repository,
-                                                            number=number,
-                                                            merge_method=str(arguments.get("merge_method") or "squash"),
-                                                            commit_title=arguments.get("title"),
+                                                        pull_request_state = await inspect_github_pull_request(
+                                                            github_token, repository, number
                                                         )
+                                                        head_sha = str((pull_request_state.get("head") or {}).get("sha") or "")
+                                                        if not re.fullmatch(r"[0-9a-fA-F]{40}", head_sha):
+                                                            raise ValueError("GitHub did not return a valid pull-request head SHA; merge was not attempted.")
+                                                        commit_checks = await get_github_commit_checks(
+                                                            github_token, repository, head_sha
+                                                        )
+                                                        merge_block_reason = _github_pull_request_merge_block_reason(
+                                                            pull_request_state, commit_checks
+                                                        )
+                                                        if merge_block_reason:
+                                                            tool_result = {
+                                                                "status": "blocked",
+                                                                "operation": operation,
+                                                                "repository": repository,
+                                                                "pull_request_number": number,
+                                                                "head_sha": head_sha,
+                                                                "message": merge_block_reason,
+                                                                "ci": commit_checks,
+                                                            }
+                                                        else:
+                                                            tool_result = await merge_github_pull_request(
+                                                                github_token,
+                                                                repository=repository,
+                                                                number=number,
+                                                                merge_method=str(arguments.get("merge_method") or "squash"),
+                                                                commit_title=arguments.get("title"),
+                                                            )
                                                     elif operation == "check_ci":
                                                         sha = str(arguments.get("commit_sha") or "").strip()
                                                         if not sha and product is not None:
