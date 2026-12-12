@@ -24,14 +24,20 @@ def upgrade() -> None:
             ondelete="SET NULL",
         )
     op.create_index("ix_agents_parent_agent_id", "agents", ["parent_agent_id"])
-    # Alembic/SQLite cannot reflect expression indexes during batch table
-    # recreation, so explicitly restore the normalized-name uniqueness rule.
-    op.create_index(
-        "uq_agents_name_normalized",
-        "agents",
-        [sa.text("lower(trim(name))")],
-        unique=True,
-    )
+    # SQLite batch recreation drops expression indexes, while PostgreSQL
+    # preserves them when it applies these operations with ALTER TABLE. Restore
+    # the index only when it is actually absent; unconditional creation fails
+    # on PostgreSQL databases that already carry the index from revision 0021.
+    existing_indexes = {
+        index["name"] for index in sa.inspect(op.get_bind()).get_indexes("agents")
+    }
+    if "uq_agents_name_normalized" not in existing_indexes:
+        op.create_index(
+            "uq_agents_name_normalized",
+            "agents",
+            [sa.text("lower(trim(name))")],
+            unique=True,
+        )
 
     op.create_table(
         "agent_memory_entries",
@@ -104,10 +110,15 @@ def downgrade() -> None:
         batch_op.drop_index("ix_agents_parent_agent_id")
         batch_op.drop_constraint("fk_agents_parent_agent_id", type_="foreignkey")
         batch_op.drop_column("parent_agent_id")
-    # Preserve the expression-based unique-name index across SQLite rebuilds.
-    op.create_index(
-        "uq_agents_name_normalized",
-        "agents",
-        [sa.text("lower(trim(name))")],
-        unique=True,
-    )
+    # The index survives native PostgreSQL column/FK changes but is dropped
+    # when SQLite recreates the table; restore it only when needed.
+    existing_indexes = {
+        index["name"] for index in sa.inspect(op.get_bind()).get_indexes("agents")
+    }
+    if "uq_agents_name_normalized" not in existing_indexes:
+        op.create_index(
+            "uq_agents_name_normalized",
+            "agents",
+            [sa.text("lower(trim(name))")],
+            unique=True,
+        )
