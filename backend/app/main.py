@@ -1208,6 +1208,8 @@ async def create_agent(payload: AgentCreate, session: AsyncSession = Depends(get
     await require_provider_for_model(payload.model, session)
     agent = Agent(id=str(uuid4()), **payload.model_dump())
     session.add(agent)
+    await session.flush()
+    await get_or_create_agent_private_repository(session, agent_id=agent.id)
     try:
         await session.commit()
     except IntegrityError as exc:
