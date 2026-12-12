@@ -429,10 +429,16 @@ def test_approving_agent_plugin_access_resolves_request_and_resumes_paused_run(m
             name="Mail service",
             base_url="https://mail.example.com",
             connector_type="mcp",
-            mcp_tools=[{
-                "name": "search_mail",
-                "annotations": {"readOnlyHint": True},
-            }],
+            mcp_tools=[
+                {
+                    "name": "search_mail",
+                    "annotations": {"readOnlyHint": True},
+                },
+                {
+                    "name": "send_mail",
+                    "annotations": {"readOnlyHint": False},
+                },
+            ],
         )
         agent = Agent(
             id="agent-1",
@@ -444,12 +450,12 @@ def test_approving_agent_plugin_access_resolves_request_and_resumes_paused_run(m
             id="access-1",
             integration_id=integration.id,
             agent_id=agent.id,
-            allowed_operations=[],
-            requested_operations=["search_mail"],
-            authorization_status="pending",
+            allowed_operations=["search_mail"],
+            requested_operations=["send_mail"],
+            authorization_status="approved",
             allow_write=False,
             require_approval=True,
-            enabled=False,
+            enabled=True,
         )
         notification = ServiceNotification(
             id="notification-1",
@@ -478,8 +484,8 @@ def test_approving_agent_plugin_access_resolves_request_and_resumes_paused_run(m
             integration.id,
             agent.id,
             AgentIntegrationAccessUpsert(
-                allowed_operations=["search_mail"],
-                allow_write=False,
+                allowed_operations=["send_mail"],
+                allow_write=True,
                 enabled=True,
                 authorization_status="approved",
             ),
@@ -487,9 +493,9 @@ def test_approving_agent_plugin_access_resolves_request_and_resumes_paused_run(m
         )
 
         assert result.authorization_status == "approved"
-        assert result.allowed_operations == ["search_mail"]
+        assert set(result.allowed_operations) == {"search_mail", "send_mail"}
         assert result.enabled is True
-        assert result.allow_write is False
+        assert result.allow_write is True
         assert notification.status == "resolved"
         assert resumed == ["run-1"]
         session.commit.assert_awaited_once()
@@ -497,7 +503,7 @@ def test_approving_agent_plugin_access_resolves_request_and_resumes_paused_run(m
     asyncio.run(scenario())
 
 
-def test_denied_agent_plugin_access_fails_paused_run_without_execution():
+def test_denied_important_plugin_permission_preserves_basic_access_and_fails_paused_run():
     async def scenario():
         integration = IntegrationConnection(
             id="integration-2",
@@ -565,9 +571,11 @@ def test_denied_agent_plugin_access_fails_paused_run_without_execution():
             session,
         )
 
-        assert result.authorization_status == "denied"
-        assert result.allowed_operations == []
-        assert result.enabled is False
+        assert result.authorization_status == "approved"
+        assert result.allowed_operations == ["search_mail"]
+        assert result.enabled is True
+        assert result.allow_write is False
+        assert result.requested_operations == []
         assert notification.status == "resolved"
         assert run.status == "failed"
         assert "no external plugin operation was executed" in run.result.lower()
