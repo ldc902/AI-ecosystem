@@ -281,6 +281,14 @@ async def process_due_autonomy_schedules(
     created_runs: list[tuple[str, RunCreate]] = []
 
     async with factory() as session:
+        terminal_outcome = (
+            select(RunRecord.id)
+            .where(
+                RunRecord.id == AgentAutonomySchedule.last_run_id,
+                RunRecord.status.in_(_AUTONOMY_TERMINAL_RUN_STATES),
+            )
+            .exists()
+        )
         pending_outcome = and_(
             AgentAutonomySchedule.last_run_id.is_not(None),
             or_(
@@ -288,6 +296,7 @@ async def process_due_autonomy_schedules(
                 AgentAutonomySchedule.last_evaluated_run_id
                 != AgentAutonomySchedule.last_run_id,
             ),
+            terminal_outcome,
         )
         schedules = list((await session.scalars(
             select(AgentAutonomySchedule)
@@ -1708,7 +1717,7 @@ async def update_autonomy_schedule(
         raise HTTPException(status_code=404, detail="Autonomy schedule not found.")
 
     changes = payload.model_dump(exclude_unset=True)
-    new_request = changes.get("workflow_request")
+    new_request = payload.workflow_request
     if new_request is not None:
         try:
             await _validate_workflow_request(session, new_request)
