@@ -2662,6 +2662,27 @@ class AgentOrchestrator:
                         )
                     )
                     if integration is None:
+                        # Reuse a plugin that the user has already connected manually
+                        # when its canonical endpoint matches this public API. This keeps
+                        # one shared inventory record while still creating a distinct
+                        # per-agent authorization record below.
+                        existing_openapi = list((await session.scalars(
+                            select(IntegrationConnection).where(
+                                IntegrationConnection.connector_type == "openapi"
+                            )
+                        )).all())
+                        normalized_base_url = base_url.strip().rstrip("/").lower()
+                        integration = next(
+                            (
+                                item for item in existing_openapi
+                                if str(item.base_url or "").strip().rstrip("/").lower()
+                                == normalized_base_url
+                                or str(item.remote_url or "").strip().rstrip("/").lower()
+                                == normalized_base_url
+                            ),
+                            None,
+                        )
+                    if integration is None:
                         integration = IntegrationConnection(
                             id=str(uuid4()),
                             name=str(candidate.get("title") or candidate["service"])[:120],
@@ -2686,6 +2707,7 @@ class AgentOrchestrator:
                         integration.name = str(candidate.get("title") or candidate["service"])[:120]
                         integration.base_url = base_url
                         integration.openapi_spec = filtered_spec
+                        integration.registry_name = integration.registry_name or registry_name
                         integration.registry_version = str(candidate.get("version") or "")[:80]
                         integration.connection_status = "connected"
                         integration.enabled = True
