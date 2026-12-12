@@ -8,10 +8,13 @@ import pytest
 from fastapi import HTTPException
 
 from app import main
-from app.models import WorkflowDiagram, WorkspaceAgentConfiguration, WorkspaceProduct
+from app.models import (
+    Agent, AgentIntegrationAccess, IntegrationConnection, RunRecord,
+    ServiceNotification, WorkflowDiagram, WorkspaceAgentConfiguration, WorkspaceProduct,
+)
 from app.schemas import (
-    WorkflowConnection, WorkflowDiagramUpdate, WorkspaceAgentConfigurationUpdate,
-    WorkspaceProductGitAutomationUpdate,
+    AgentIntegrationAccessUpsert, WorkflowConnection, WorkflowDiagramUpdate,
+    WorkspaceAgentConfigurationUpdate, WorkspaceProductGitAutomationUpdate,
 )
 
 
@@ -417,3 +420,152 @@ def test_agent_configuration_context_can_be_omitted_or_cleared():
 
     assert result.common_context == ""
     session.commit.assert_awaited_once()
+
+
+def test_approving_agent_plugin_access_resolves_request_and_resumes_paused_run(monkeypatch):
+    async def scenario():
+        integration = IntegrationConnection(
+            id="integration-1",
+            name="Mail service",
+            base_url="https://mail.example.com",
+            connector_type="mcp",
+            mcp_tools=[{"name": "search_mail"}],
+        )
+        agent = Agent(
+            id="agent-1",
+            name="Mail assistant",
+            model="stub/model",
+            system_prompt="Test",
+        )
+        access = AgentIntegrationAccess(
+            id="access-1",
+            integration_id=integration.id,
+            agent_id=agent.id,
+            allowed_operations=[],
+            requested_operations=["search_mail"],
+            authorization_status="pending",
+            allow_write=False,
+            require_approval=True,
+            enabled=False,
+        )
+        notification = ServiceNotification(
+            id="notification-1",
+            run_id="run-1",
+            service=f"integration-permission:{integration.id}:{agent.id}",
+            title="Authorize mail",
+            message="Select allowed tools.",
+            status="active",
+            login_path="/?tab=integrations",
+        )
+        scalars_results = [
+            SimpleNamespace(all=lambda: []),
+            SimpleNamespace(all=lambda: [notification]),
+        ]
+        session = SimpleNamespace(
+            get=AsyncMock(side_effect=[integration, agent]),
+            scalar=AsyncMock(return_value=access),
+            scalars=AsyncMock(side_effect=scalars_results),
+            commit=AsyncMock(),
+            refresh=AsyncMock(),
+        )
+        resumed = []
+        monkeypatch.setattr(main, "schedule_paused_run_resume", lambda run_id: resumed.append(run_id))
+
+        result = await main.set_agent_integration_access(
+            integration.id,
+            agent.id,
+            AgentIntegrationAccessUpsert(
+                allowed_operations=["search_mail"],
+                allow_write=False,
+                enabled=True,
+                authorization_status="approved",
+            ),
+            session,
+        )
+
+        assert result.authorization_status == "approved"
+        assert result.allowed_operations == ["search_mail"]
+        assert result.enabled is True
+        assert result.allow_write is False
+        assert notification.status == "resolved"
+        assert resumed == ["run-1"]
+        session.commit.assert_awaited_once()
+
+    asyncio.run(scenario())
+
+
+def test_denied_agent_plugin_access_fails_paused_run_without_execution():
+    async def scenario():
+        integration = IntegrationConnection(
+            id="integration-2",
+            name="Mail service",
+            base_url="https://mail.example.com",
+            connector_type="mcp",
+            mcp_tools=[{"name": "search_mail"}],
+        )
+        agent = Agent(
+            id="agent-2",
+            name="Mail assistant",
+            model="stub/model",
+            system_prompt="Test",
+        )
+        access = AgentIntegrationAccess(
+            id="access-2",
+            integration_id=integration.id,
+            agent_id=agent.id,
+            allowed_operations=[],
+            requested_operations=["search_mail"],
+            authorization_status="pending",
+            allow_write=False,
+            require_approval=True,
+            enabled=False,
+        )
+        notification = ServiceNotification(
+            id="notification-2",
+            run_id="run-2",
+            service=f"integration-permission:{integration.id}:{agent.id}",
+            title="Authorize mail",
+            message="Select allowed tools.",
+            status="active",
+            login_path="/?tab=integrations",
+        )
+        run = RunRecord(
+            id="run-2",
+            prompt="Search mail",
+            strategy="single",
+            status="waiting_for_connection",
+            execution_state={"pending": "tool call"},
+        )
+        session = SimpleNamespace(
+            get=AsyncMock(side_effect=[integration, agent, run]),
+            scalar=AsyncMock(return_value=access),
+            scalars=AsyncMock(side_effect=[
+                SimpleNamespace(all=lambda: []),
+                SimpleNamespace(all=lambda: [notification]),
+            ]),
+            commit=AsyncMock(),
+            refresh=AsyncMock(),
+        )
+
+        result = await main.set_agent_integration_access(
+            integration.id,
+            agent.id,
+            AgentIntegrationAccessUpsert(
+                allowed_operations=[],
+                allow_write=False,
+                enabled=False,
+                authorization_status="denied",
+            ),
+            session,
+        )
+
+        assert result.authorization_status == "denied"
+        assert result.allowed_operations == []
+        assert result.enabled is False
+        assert notification.status == "resolved"
+        assert run.status == "failed"
+        assert "no external plugin operation was executed" in run.result.lower()
+        assert run.execution_state is None
+        session.commit.assert_awaited_once()
+
+    asyncio.run(scenario())
