@@ -2734,6 +2734,9 @@ async def search_google_drive_for_workspace_repository(
             "search_drive",
             {"query": drive_query, "limit": int(limit)},
         )
+        # Token refresh rotates encrypted credentials; persist them even though
+        # a Drive search itself does not otherwise mutate workspace data.
+        await session.commit()
     except GoogleReauthorizationRequired as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except GoogleWorkspaceError as exc:
