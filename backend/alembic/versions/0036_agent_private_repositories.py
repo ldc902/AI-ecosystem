@@ -29,10 +29,19 @@ def upgrade() -> None:
             "uq_workspace_repositories_owner_agent",
             ["owner_agent_id"],
         )
+        batch.create_check_constraint(
+            "ck_workspace_repositories_owner_scope",
+            "(scope = 'agent' AND owner_agent_id IS NOT NULL) OR "
+            "(scope IN ('group', 'workspace') AND owner_agent_id IS NULL)",
+        )
 
 
 def downgrade() -> None:
     with op.batch_alter_table("workspace_repositories") as batch:
+        batch.drop_constraint(
+            "ck_workspace_repositories_owner_scope",
+            type_="check",
+        )
         batch.drop_constraint(
             "uq_workspace_repositories_owner_agent",
             type_="unique",
