@@ -110,3 +110,12 @@ def test_merge_preflight_allows_pull_request_when_repository_has_no_configured_c
         _checks(combined_status="pending"),
     )
     assert reason is None
+
+
+def test_merge_preflight_rejects_unknown_combined_ci_state():
+    reason = _github_pull_request_merge_block_reason(
+        _pull_request(),
+        _checks(combined_status="maintenance"),
+    )
+    assert reason is not None
+    assert "unknown combined commit status" in reason
