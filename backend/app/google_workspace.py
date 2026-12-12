@@ -234,6 +234,130 @@ async def _api_get(client: httpx.AsyncClient, url: str, token: str, params=None)
     return response
 
 
+# The shared repository stores exact source bytes, so native Google documents are
+# exported to portable Office formats while ordinary document files are copied
+# without modification. Executables, archives and arbitrary binary formats are
+# deliberately excluded from this import path.
+GOOGLE_DRIVE_READ_SCOPE = "https://www.googleapis.com/auth/drive.readonly"
+_GOOGLE_DRIVE_NATIVE_EXPORTS = {
+    "application/vnd.google-apps.document": (
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        ".docx",
+    ),
+    "application/vnd.google-apps.spreadsheet": (
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        ".xlsx",
+    ),
+    "application/vnd.google-apps.presentation": (
+        "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        ".pptx",
+    ),
+    "application/vnd.google-apps.drawing": ("application/pdf", ".pdf"),
+}
+_GOOGLE_DRIVE_DOWNLOAD_TYPES = {
+    "application/pdf": ".pdf",
+    "text/plain": ".txt",
+    "text/markdown": ".md",
+    "text/csv": ".csv",
+    "application/json": ".json",
+    "application/rtf": ".rtf",
+    "application/msword": ".doc",
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document": ".docx",
+    "application/vnd.ms-excel": ".xls",
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": ".xlsx",
+    "application/vnd.ms-powerpoint": ".ppt",
+    "application/vnd.openxmlformats-officedocument.presentationml.presentation": ".pptx",
+}
+
+
+def google_drive_import_format(mime_type: str | None) -> tuple[str, str] | None:
+    """Return (download/export MIME type, safe filename extension) for importable files."""
+    normalized = str(mime_type or "").split(";", 1)[0].strip().lower()
+    native = _GOOGLE_DRIVE_NATIVE_EXPORTS.get(normalized)
+    if native:
+        return native
+    extension = _GOOGLE_DRIVE_DOWNLOAD_TYPES.get(normalized)
+    return (normalized, extension) if extension else None
+
+
+async def download_google_drive_file(
+    session: AsyncSession,
+    account: WorkspaceOAuthAccount,
+    file_id: str,
+    *,
+    max_bytes: int,
+) -> dict[str, Any]:
+    """Download one explicitly selected, supported Drive document for repository import.
+
+    Google Docs, Sheets, Slides and Drawings are exported to DOCX, XLSX, PPTX
+    and PDF respectively. Other supported document files are copied byte-for-byte.
+    The response is bounded by the shared repository's per-file limit.
+    """
+    safe_file_id = str(file_id or "")
+    if not _ID_PATTERN.fullmatch(safe_file_id):
+        raise ValueError("A valid Google Drive file ID is required.")
+    if not isinstance(max_bytes, int) or max_bytes < 1:
+        raise ValueError("A positive repository file-size limit is required.")
+
+    token = await get_google_access_token(session, account)
+    async with httpx.AsyncClient(
+        timeout=httpx.Timeout(25.0, connect=8.0),
+        follow_redirects=False,
+    ) as client:
+        metadata = (await _api_get(
+            client,
+            GOOGLE_DRIVE_API + "/files/" + safe_file_id,
+            token,
+            {"fields": "id,name,mimeType,modifiedTime,webViewLink,size"},
+        )).json()
+        if not isinstance(metadata, dict) or str(metadata.get("id") or "") != safe_file_id:
+            raise GoogleWorkspaceError("Google Drive did not return the requested file metadata.")
+
+        file_format = google_drive_import_format(metadata.get("mimeType"))
+        if file_format is None:
+            raise ValueError(
+                "This Drive file type cannot be imported. Supported formats include Google Docs, "
+                "Sheets, Slides, Drawings, PDF, Word, Excel, PowerPoint, CSV and text files."
+            )
+        download_mime, extension = file_format
+
+        raw_size = metadata.get("size")
+        if raw_size not in (None, ""):
+            try:
+                declared_size = int(raw_size)
+            except (TypeError, ValueError, OverflowError):
+                declared_size = 0
+            if declared_size > max_bytes:
+                raise GoogleWorkspaceError(
+                    f"The selected Drive file exceeds the repository per-file limit of {max_bytes} bytes."
+                )
+
+        if str(metadata.get("mimeType") or "").lower().startswith("application/vnd.google-apps."):
+            url = GOOGLE_DRIVE_API + "/files/" + safe_file_id + "/export"
+            params = {"mimeType": download_mime}
+        else:
+            url = GOOGLE_DRIVE_API + "/files/" + safe_file_id
+            params = {"alt": "media"}
+
+        response = await _api_get(client, url, token, params)
+        data = bytes(response.content)
+        if len(data) > max_bytes:
+            raise GoogleWorkspaceError(
+                f"The selected Drive file exceeds the repository per-file limit of {max_bytes} bytes."
+            )
+
+    raw_name = str(metadata.get("name") or "drive-document").replace("\\\\", "/").rsplit("/", 1)[-1]
+    stem = raw_name.rsplit(".", 1)[0] if "." in raw_name else raw_name
+    stem = re.sub(r"[^A-Za-z0-9._-]+", "-", stem).strip("-._")[:150] or "drive-document"
+    filename = stem + extension
+    return {
+        "file": metadata,
+        "filename": filename,
+        "mime_type": download_mime,
+        "content": data,
+    }
+
+
 async def execute_google_workspace_operation(
     session: AsyncSession,
     account: WorkspaceOAuthAccount,
