@@ -278,6 +278,7 @@ def test_browser_container_is_restricted_and_separate_from_code_sandbox():
     assert 'user: "0:10001"' in browser_section
     assert "no-new-privileges:true" in browser_section
     assert "cap_drop:" in browser_section and "- ALL" in browser_section
+    assert "CHOWN" in browser_section
     assert "SETUID" in browser_section and "SETGID" in browser_section
     assert "mem_limit: 1536m" in browser_section
     assert "pids_limit: 128" in browser_section
