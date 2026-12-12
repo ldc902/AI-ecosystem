@@ -32,7 +32,7 @@ def upgrade() -> None:
         batch.create_check_constraint(
             "ck_workspace_repositories_owner_scope",
             "(scope = 'agent' AND owner_agent_id IS NOT NULL) OR "
-            "(scope IN ('group', 'workspace') AND owner_agent_id IS NULL)",
+            "(scope IN ('group', 'workspace', 'user_shared', 'ecosystem') AND owner_agent_id IS NULL)",
         )
 
 
