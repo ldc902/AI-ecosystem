@@ -378,6 +378,72 @@ def test_explicit_requested_schedule_cadence_is_extracted(query, expected):
     assert _requested_recurring_interval_seconds(query) == expected
 
 
+def test_owner_resume_resets_failure_circuit_breaker_but_preserves_run_count():
+    async def scenario():
+        engine, sessions = _database()
+        await _create_database(sessions)
+        now = datetime.now(timezone.utc)
+        async with sessions() as session:
+            session.add(_agent())
+            schedule = _schedule(now=now, max_runs=5, max_failures=1)
+            schedule.enabled = False
+            schedule.runs_started = 2
+            schedule.consecutive_failures = 1
+            schedule.last_error = "previous failure"
+            session.add(schedule)
+            await session.commit()
+
+            resumed = await main.update_autonomy_schedule(
+                "schedule-a",
+                AgentAutonomyScheduleUpdate(enabled=True),
+                session=session,
+            )
+            assert resumed["enabled"] is True
+            assert resumed["runs_started"] == 2
+            assert resumed["consecutive_failures"] == 0
+            assert resumed["last_error"] is None
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_schedule_cannot_resume_after_exhausting_run_limit_until_limit_is_increased():
+    async def scenario():
+        from fastapi import HTTPException
+
+        engine, sessions = _database()
+        await _create_database(sessions)
+        now = datetime.now(timezone.utc)
+        async with sessions() as session:
+            session.add(_agent())
+            schedule = _schedule(now=now, max_runs=1)
+            schedule.enabled = False
+            schedule.runs_started = 1
+            session.add(schedule)
+            await session.commit()
+
+            with pytest.raises(HTTPException) as error:
+                await main.update_autonomy_schedule(
+                    "schedule-a",
+                    AgentAutonomyScheduleUpdate(enabled=True),
+                    session=session,
+                )
+            assert error.value.status_code == 409
+
+            resumed = await main.update_autonomy_schedule(
+                "schedule-a",
+                AgentAutonomyScheduleUpdate(enabled=True, max_runs=2),
+                session=session,
+            )
+            assert resumed["enabled"] is True
+            assert resumed["max_runs"] == 2
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
 def test_schedule_api_accepts_annual_interval_and_rejects_larger_interval():
     from pydantic import ValidationError
 
