@@ -385,7 +385,7 @@ async def search_workflow_memory(
         "the", "to", "was", "were", "what", "when", "where", "which",
         "who", "with", "you", "your",
     }
-    useful_terms = [term for term in terms if term not in stop_words] or terms
+    useful_terms = [term for term in terms if term not in stop_words]
     if not useful_terms:
         raise ValueError("Memory search query must include at least one searchable word.")
 
