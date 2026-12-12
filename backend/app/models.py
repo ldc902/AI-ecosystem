@@ -368,6 +368,7 @@ class AgentMemoryEntry(Base):
     __table_args__ = (
         UniqueConstraint("agent_id", "run_id", name="uq_agent_memory_agent_run"),
         Index("ix_agent_memory_agent_created", "agent_id", "created_at"),
+        Index("ix_agent_memory_agent_updated", "agent_id", "updated_at"),
     )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
@@ -393,6 +394,7 @@ class WorkflowMemoryEntry(Base):
             name="uq_workflow_memory_workflow_agent_run",
         ),
         Index("ix_workflow_memory_workflow_created", "workflow_id", "created_at"),
+        Index("ix_workflow_memory_workflow_updated", "workflow_id", "updated_at"),
     )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
