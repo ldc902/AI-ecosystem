@@ -4548,8 +4548,8 @@ function AssetsPage ({
               <div className='workspace-repository-no-integrations'>
                 <Plug size={19} />
                 <div>
-                  <strong>No import-ready services connected</strong>
-                  <p>Register GitHub or another REST service under Autonomous tools and configure its OpenAPI operations. Google Drive imports are available in the panel above.</p>
+                  <strong>No additional OpenAPI services connected</strong>
+                  <p>Register GitHub or another REST service under Autonomous tools to import from it. Google Drive imports are handled in the panel above.</p>
                 </div>
               </div>
             )}
