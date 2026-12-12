@@ -270,9 +270,9 @@ def test_browser_worker_queue_is_group_writable_but_child_is_not_in_that_group()
 
 def test_browser_container_is_restricted_and_separate_from_code_sandbox():
     compose = (ROOT / "docker-compose.yml").read_text(encoding="utf-8")
-    browser_section = compose.split("  browser:\\n", 1)[1].split("\\n  backend:\\n", 1)[0]
-    proxy_section = compose.split("  browser-proxy:\\n", 1)[1].split("\\n  browser:\\n", 1)[0]
-    sandbox_section = compose.split("  sandbox:\\n", 1)[1].split("\\n  browser-proxy:\\n", 1)[0]
+    browser_section = compose.split("  browser:", 1)[1].split("  backend:", 1)[0]
+    proxy_section = compose.split("  browser-proxy:", 1)[1].split("  browser:", 1)[0]
+    sandbox_section = compose.split("  sandbox:", 1)[1].split("  browser-proxy:", 1)[0]
 
     assert "read_only: true" in browser_section
     assert 'user: "0:10001"' in browser_section
