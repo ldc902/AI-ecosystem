@@ -1225,7 +1225,7 @@ function App () {
               }
             )
             await load(true)
-            flash('Plugin access request denied.')
+            flash('Action permission denied; basic permissions remain enabled.')
           }}
         />
       )}
