@@ -198,7 +198,8 @@ def test_shared_workflow_memory_excludes_private_tool_history():
                 query="PRIVATE_MAIL_BODY_SENTINEL",
             )
             assert search_result["match_count"] == 0
-            assert "PRIVATE_MAIL_BODY_SENTINEL" not in str(search_result)
+            # The query is echoed as request metadata; inspect only returned data.
+            assert "PRIVATE_MAIL_BODY_SENTINEL" not in str(search_result["matches"])
         await engine.dispose()
 
     asyncio.run(scenario())
