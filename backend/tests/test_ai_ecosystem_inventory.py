@@ -108,6 +108,32 @@ def test_shared_inventory_deduplicates_user_and_agent_service_rows_and_counts_to
             created_at=datetime.now(timezone.utc),
             updated_at=datetime.now(timezone.utc),
         )
+        discovered_mcp = IntegrationConnection(
+            id="agent-mcp",
+            name="Agent calendar",
+            base_url="https://mcp.example.com/calendar",
+            remote_url="https://mcp.example.com/calendar",
+            registry_name="calendar-server",
+            connector_type="mcp",
+            mcp_tools=[
+                {"name": "search_events", "description": "Search calendar events"},
+                {"name": "create_event", "description": "Create a calendar event"},
+            ],
+            auth_type="none",
+            enabled=True,
+            connection_status="connected",
+            connection_source="agent",
+            created_by_agent_id=agent.id,
+        )
+        discovered_mcp_grant = AgentIntegrationAccess(
+            id="agent-mcp-grant",
+            agent_id=agent.id,
+            integration_id=discovered_mcp.id,
+            allowed_operations=["search_events"],
+            allow_write=False,
+            require_approval=True,
+            enabled=True,
+        )
         github = Provider(
             id="inventory-github-provider",
             provider_type="github",
@@ -130,16 +156,22 @@ def test_shared_inventory_deduplicates_user_and_agent_service_rows_and_counts_to
 
         async with sessions() as session:
             session.add_all([
-                agent, user_connection, agent_connection, grant, request, github, google,
+                agent, user_connection, agent_connection, grant, request,
+                discovered_mcp, discovered_mcp_grant, github, google,
             ])
             await session.commit()
             inventory = await main.list_integrations(session)
 
-            assert len(inventory) == 3
+            assert len(inventory) == 4
             api = next(item for item in inventory if item.connector_type == "openapi")
             github_row = next(item for item in inventory if item.oauth_provider == "github")
             google_row = next(item for item in inventory if item.oauth_provider == "google")
+            mcp_row = next(item for item in inventory if item.connector_type == "mcp")
 
+            assert mcp_row.connection_source == "agent"
+            assert mcp_row.created_by_agent_id == agent.id
+            assert mcp_row.tool_count == 2
+            assert len(mcp_row.operation_ids) == 2
             assert api.id == "user-api"
             assert api.connection_source == "user"
             assert api.user_has_access is True
