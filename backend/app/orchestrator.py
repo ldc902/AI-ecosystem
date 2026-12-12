@@ -2708,7 +2708,11 @@ class AgentOrchestrator:
                     else:
                         integration.name = str(candidate.get("title") or candidate["service"])[:120]
                         integration.base_url = base_url
-                        integration.openapi_spec = filtered_spec
+                        # Preserve a user's full OpenAPI document when reusing their
+                        # existing plugin. Agent permissions are still restricted to
+                        # the discovered operation IDs saved in that agent's allowlist.
+                        if integration.openapi_spec is None:
+                            integration.openapi_spec = filtered_spec
                         integration.registry_name = integration.registry_name or registry_name
                         integration.registry_version = str(candidate.get("version") or "")[:80]
                         integration.connection_status = "connected"
