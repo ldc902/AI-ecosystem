@@ -93,7 +93,7 @@ def test_due_schedule_creates_one_durable_run_and_survives_scheduler_reentry():
             assert schedule is not None
             assert schedule.runs_started == 1
             assert schedule.last_run_id == first[0]
-            assert schedule.next_run_at == now + timedelta(seconds=900)
+            assert main._as_utc(schedule.next_run_at) == now + timedelta(seconds=900)
             assert run is not None and run.status == "queued"
             assert run.execution_state["request"]["agent_ids"] == ["agent-a"]
             assert len(all_runs) == 1
@@ -221,7 +221,7 @@ def test_waiting_scheduled_run_is_never_overlapped():
             all_runs = list((await session.scalars(select(RunRecord))).all())
             assert schedule.runs_started == 1
             assert schedule.last_run_id == first[0]
-            assert schedule.next_run_at == later + timedelta(seconds=900)
+            assert main._as_utc(schedule.next_run_at) == later + timedelta(seconds=900)
             assert len(all_runs) == 1
 
         await engine.dispose()
@@ -250,7 +250,7 @@ def test_invalid_objective_backs_off_and_pauses_after_failure_limit():
             assert persisted.runs_started == 0
             assert persisted.consecutive_failures == 1
             assert "disabled" in persisted.last_error.lower() or "exist" in persisted.last_error.lower()
-            assert persisted.next_run_at > now
+            assert main._as_utc(persisted.next_run_at) > now
 
         await engine.dispose()
 
@@ -291,14 +291,20 @@ def test_schedule_api_validates_workflow_and_updates_pause_and_resume_state():
 
             resumed = await main.update_autonomy_schedule(
                 created["id"],
-                AgentAutonomyScheduleUpdate(enabled=True, interval_seconds=1800),
+                AgentAutonomyScheduleUpdate(
+                    enabled=True,
+                    interval_seconds=1800,
+                    workflow_request=_request(),
+                ),
                 session=session,
             )
             assert resumed["enabled"] is True
             assert resumed["interval_seconds"] == 1800
-            assert resumed["next_run_at"] > now
+            assert main._as_utc(resumed["next_run_at"]) > now
 
-            with pytest.raises(Exception):
+            from fastapi import HTTPException
+
+            with pytest.raises(HTTPException):
                 await main.create_autonomy_schedule(
                     AgentAutonomyScheduleCreate(
                         name="Invalid objective",
