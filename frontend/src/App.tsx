@@ -3717,12 +3717,18 @@ function IntegrationAgentGrantRow ({
     setSaving(true)
     setError('')
     try {
-      await api.setIntegrationAccess(access?.integration_id || integration.id, agent.id, {
-        allowed_operations: integration.operation_ids,
+      const sourceScopes = integration.source_operations.length
+        ? integration.source_operations
+        : [{
+            integration_id: access?.integration_id || integration.id,
+            operation_ids: integration.operation_ids
+          }]
+      await Promise.all(sourceScopes.map(source => api.setIntegrationAccess(source.integration_id, agent.id, {
+        allowed_operations: source.operation_ids,
         allow_write: enabled && allowWrite,
         require_approval: true,
         enabled
-      })
+      })))
       await onRefresh()
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : 'Could not update this agent permission.')
@@ -3907,6 +3913,7 @@ function IntegrationsPage ({
             {integrations.map(integration => {
               const pendingRequests = integration.access_requests.filter(request => request.status === 'pending')
               const activeAccesses = integration.accesses.filter(access => access.enabled)
+              const activeAgentCount = new Set(activeAccesses.map(access => access.agent_id)).size
               const isConnected = integration.enabled && integration.connection_status === 'connected'
               return (
                 <article className='panel autonomous-service-card tool-service-card' key={integration.id}>
@@ -3922,7 +3929,11 @@ function IntegrationsPage ({
 
                   <div className='integration-meta'>
                     <span>{serviceKind(integration)}</span>
-                    <span>{integration.connection_source === 'agent' ? 'Agent connected' : 'User connected'}</span>
+                    {integration.connection_sources.includes('user') && <span>User connected</span>}
+                    {integration.connection_sources.includes('agent') && <span>Agent connected</span>}
+                    {!integration.connection_sources.length && (
+                      <span>{integration.connection_source === 'agent' ? 'Agent connected' : 'User connected'}</span>
+                    )}
                     <span>{integration.tool_count} {integration.tool_count === 1 ? 'tool' : 'tools'}</span>
                     {integration.registry_version && <span>v{integration.registry_version}</span>}
                   </div>
@@ -3934,7 +3945,7 @@ function IntegrationsPage ({
                     </div>
                     <div>
                       <span>Agent access</span>
-                      <strong>{activeAccesses.length} {activeAccesses.length === 1 ? 'agent' : 'agents'} authorized</strong>
+                      <strong>{activeAgentCount} {activeAgentCount === 1 ? 'agent' : 'agents'} authorized</strong>
                     </div>
                     {integration.created_by_agent_name && (
                       <small>Discovered by {integration.created_by_agent_name}</small>
@@ -3960,7 +3971,10 @@ function IntegrationsPage ({
                           key={agent.id}
                           integration={integration}
                           agent={agent}
-                          access={integration.accesses.find(access => access.agent_id === agent.id)}
+                          access={
+                            integration.accesses.find(access => access.agent_id === agent.id && access.enabled) ||
+                            integration.accesses.find(access => access.agent_id === agent.id)
+                          }
                           onRefresh={onRefresh}
                         />
                       ))
