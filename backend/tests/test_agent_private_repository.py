@@ -199,3 +199,99 @@ def test_agent_private_repository_rejects_unsafe_paths_and_enforces_owner_scope(
         await engine.dispose()
 
     asyncio.run(scenario())
+
+class PrivateRepositoryToolLLM:
+    def __init__(self):
+        self.dispatched = False
+        self.calls = []
+        self.exposed_tools = []
+
+    async def complete_with_tools(self, **kwargs):
+        self.calls.append({
+            "agent_id": kwargs["agent"].id,
+            "tool_history": json.loads(json.dumps(kwargs.get("tool_history") or [])),
+        })
+        self.exposed_tools = [
+            item.get("function", {}).get("name")
+            for item in (kwargs.get("tools") or [])
+            if isinstance(item, dict)
+        ]
+        if not self.dispatched:
+            self.dispatched = True
+            tool_call = {
+                "id": "private-repository-write-1",
+                "name": "agent_private_repository_operation",
+                "arguments": json.dumps({
+                    "operation": "write_file",
+                    "path": "deliverables/plan.md",
+                    "content": "# Private plan\\nPersisted only in my own repository.",
+                }),
+            }
+            return {
+                "tool_calls": [tool_call],
+                "assistant_message": {
+                    "role": "assistant",
+                    "content": None,
+                    "tool_calls": [{
+                        "id": tool_call["id"],
+                        "type": "function",
+                        "function": {
+                            "name": tool_call["name"],
+                            "arguments": tool_call["arguments"],
+                        },
+                    }],
+                },
+            }
+
+        answer = "The private deliverable has been saved."
+        return {
+            "tool_calls": [],
+            "content": answer,
+            "assistant_message": {"role": "assistant", "content": answer},
+        }
+
+
+def test_orchestrator_exposes_private_repository_tool_scoped_to_running_agent():
+    from app.orchestrator import AgentOrchestrator
+    from app.schemas import RunCreate
+
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        agent = _agent("tool-private-owner")
+        llm = PrivateRepositoryToolLLM()
+        async with sessions() as session:
+            session.add(agent)
+            await session.commit()
+
+            run = await AgentOrchestrator(llm).execute(
+                session,
+                RunCreate(agent_ids=[agent.id], connections=[]),
+            )
+            assert run.status == "completed"
+            assert "agent_private_repository_operation" in llm.exposed_tools
+
+            repository = await session.scalar(
+                select(WorkspaceRepository).where(
+                    WorkspaceRepository.scope == "agent",
+                    WorkspaceRepository.owner_agent_id == agent.id,
+                )
+            )
+            assert repository is not None
+            file_item = await session.scalar(
+                select(WorkspaceRepositoryFile).where(
+                    WorkspaceRepositoryFile.repository_id == repository.id,
+                    WorkspaceRepositoryFile.path == "deliverables/plan.md",
+                )
+            )
+            assert file_item is not None
+            assert file_item.data == b"# Private plan\\nPersisted only in my own repository."
+            assert file_item.agent_id == agent.id
+            assert file_item.agent_name == agent.name
+            assert file_item.source_type == "agent-generated"
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
