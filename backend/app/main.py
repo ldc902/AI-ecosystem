@@ -3287,6 +3287,7 @@ def integration_output(
     for access in accesses or []:
         access_views.append({
             "id": access.id,
+            "integration_id": access.integration_id,
             "agent_id": access.agent_id,
             "agent_name": (agent_names or {}).get(access.agent_id, "Unknown agent"),
             "allowed_operations": access.allowed_operations or [],
@@ -3298,6 +3299,7 @@ def integration_output(
     for request in access_requests or []:
         request_views.append({
             "id": request.id,
+            "integration_id": request.integration_id,
             "agent_id": request.agent_id,
             "agent_name": (agent_names or {}).get(request.agent_id, "Unknown agent"),
             "requested_operations": request.requested_operations or [],
