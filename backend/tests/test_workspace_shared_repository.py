@@ -16,10 +16,16 @@ from app.models import (
     WorkspaceAsset,
     WorkspaceRepository,
     WorkspaceRepositoryFile,
+    WorkspaceOAuthAccount,
 )
 from app.products import BINARY_PRODUCT_FILE_PREFIX
 from app.orchestrator import AgentOrchestrator
-from app.schemas import RunCreate, WorkspaceRepositoryFilesUpload, WorkspaceRepositoryImport
+from app.schemas import (
+    RunCreate,
+    WorkspaceRepositoryFilesUpload,
+    WorkspaceRepositoryImport,
+    WorkspaceGoogleDriveImport,
+)
 
 
 class WorkspaceRepositoryToolLLM:
@@ -391,6 +397,121 @@ def test_workspace_repository_user_upload_binary_asset_share_and_external_import
                 )
             assert unsafe_import.value.status_code == 403
 
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_google_drive_files_can_be_searched_and_copied_into_workspace_shared_repository(monkeypatch):
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        account = WorkspaceOAuthAccount(
+            id="google",
+            provider="google",
+            account_subject="owner-subject",
+            account_email="owner@example.com",
+            granted_scopes=["https://www.googleapis.com/auth/drive.readonly"],
+            credential_encrypted="encrypted-google-credentials",
+        )
+        docx_bytes = b"PK\\x03\\x04shared-google-doc"
+
+        async def fake_search(session, selected_account, operation, arguments):
+            assert selected_account.account_email == "owner@example.com"
+            assert operation == "search_drive"
+            assert arguments == {"query": "name contains 'Quarterly'", "limit": 10}
+            return {
+                "files": [{
+                    "id": "DRIVE_FILE_123",
+                    "name": "Quarterly plan",
+                    "mimeType": "application/vnd.google-apps.document",
+                    "modifiedTime": "2026-12-10T12:00:00Z",
+                    "webViewLink": "https://drive.google.com/document/d/DRIVE_FILE_123/edit",
+                }],
+                "next_page_available": False,
+            }
+
+        async def fake_download(session, selected_account, file_id, *, max_bytes):
+            assert selected_account.account_email == "owner@example.com"
+            assert file_id == "DRIVE_FILE_123"
+            assert max_bytes == main.MAX_PRODUCT_FILE_BYTES
+            return {
+                "file": {
+                    "id": file_id,
+                    "name": "Quarterly plan",
+                    "mimeType": "application/vnd.google-apps.document",
+                    "webViewLink": "https://drive.google.com/document/d/DRIVE_FILE_123/edit",
+                },
+                "filename": "Quarterly-plan.docx",
+                "mime_type": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                "content": docx_bytes,
+            }
+
+        monkeypatch.setattr(main, "execute_google_workspace_operation", fake_search)
+        monkeypatch.setattr(main, "download_google_drive_file", fake_download)
+
+        async with sessions() as session:
+            session.add(account)
+            await session.commit()
+
+            search = await main.search_google_drive_for_workspace_repository(
+                query="Quarterly",
+                limit=10,
+                session=session,
+            )
+            assert search["files"][0]["importable"] is True
+            assert search["files"][0]["import_extension"] == ".docx"
+            assert search["files"][0]["web_view_link"].startswith("https://drive.google.com/")
+            assert search["scope"].startswith("Drive read-only")
+
+            imported = await main.import_google_drive_file_into_workspace_repository(
+                WorkspaceGoogleDriveImport(
+                    file_id="DRIVE_FILE_123",
+                    path="google-drive/quarterly-plan.docx",
+                ),
+                session=session,
+            )
+            assert imported.file_count == 1
+            item = next(file for file in imported.files if file.path == "google-drive/quarterly-plan.docx")
+            assert item.source_type == "google-drive"
+            assert item.source_url == "https://drive.google.com/document/d/DRIVE_FILE_123/edit"
+            assert "owner@example.com" in item.uploader_name
+
+            row = await session.scalar(select(WorkspaceRepositoryFile).where(
+                WorkspaceRepositoryFile.repository_id == "workspace-shared-repo",
+                WorkspaceRepositoryFile.path == "google-drive/quarterly-plan.docx",
+            ))
+            assert row is not None
+            assert row.data == docx_bytes
+            assert row.size_bytes == len(docx_bytes)
+            assert row.mime_type == "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_google_drive_repository_import_requires_drive_read_only_scope():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+        account = WorkspaceOAuthAccount(
+            id="google",
+            provider="google",
+            account_subject="owner-subject",
+            account_email="owner@example.com",
+            granted_scopes=[],
+            credential_encrypted="encrypted-google-credentials",
+        )
+        async with sessions() as session:
+            session.add(account)
+            await session.commit()
+            with pytest.raises(HTTPException) as denied:
+                await main.search_google_drive_for_workspace_repository(session=session)
+            assert denied.value.status_code == 403
         await engine.dispose()
 
     asyncio.run(scenario())
