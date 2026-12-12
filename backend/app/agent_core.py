@@ -75,7 +75,10 @@ async def update_ecosystem_budget(
     limit = None if total_limit is None else _decimal(total_limit, "total_limit")
     budget = await ensure_ecosystem_budget(session)
     budget = await session.scalar(
-        select(EcosystemBudget).where(EcosystemBudget.id == "workspace").with_for_update()
+        select(EcosystemBudget)
+        .where(EcosystemBudget.id == "workspace")
+        .with_for_update()
+        .execution_options(populate_existing=True)
     ) or budget
     allocated = _decimal(await session.scalar(
         select(func.coalesce(func.sum(AgentBudgetAllocation.allocated_amount), 0))
@@ -108,9 +111,12 @@ async def allocate_agent_budget(
     if amount <= ZERO:
         raise ValueError("Allocation must be greater than zero.")
     budget = await ensure_ecosystem_budget(session)
-    await session.scalar(
-        select(EcosystemBudget).where(EcosystemBudget.id == "workspace").with_for_update()
-    )
+    budget = await session.scalar(
+        select(EcosystemBudget)
+        .where(EcosystemBudget.id == "workspace")
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    ) or budget
     target = await session.get(Agent, target_agent_id)
     if target is None or not target.enabled:
         raise ValueError("The target agent does not exist or is disabled.")
@@ -173,9 +179,25 @@ async def record_budget_expense(
             raise ValueError("The expense idempotency key was already used for a different expense.")
         return existing
     budget = await ensure_ecosystem_budget(session)
-    await session.scalar(
-        select(EcosystemBudget).where(EcosystemBudget.id == "workspace").with_for_update()
+    budget = await session.scalar(
+        select(EcosystemBudget)
+        .where(EcosystemBudget.id == "workspace")
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    ) or budget
+
+    # Another request may have committed this same idempotency key while this
+    # request waited for the singleton budget lock. Re-check only after taking
+    # the lock so concurrent retries return the first transaction instead of
+    # racing into the unique constraint.
+    existing = await session.scalar(
+        select(BudgetTransaction).where(BudgetTransaction.idempotency_key == idempotency_key)
     )
+    if existing is not None:
+        if existing.agent_id != agent_id or _decimal(existing.amount) != amount:
+            raise ValueError("The expense idempotency key was already used for a different expense.")
+        return existing
+
     agent = await session.get(Agent, agent_id)
     if agent is None or not agent.enabled:
         raise ValueError("The spending agent does not exist or is disabled.")
