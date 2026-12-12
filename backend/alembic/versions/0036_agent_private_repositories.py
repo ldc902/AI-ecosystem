@@ -14,34 +14,31 @@ depends_on = None
 
 
 def upgrade() -> None:
-    op.add_column(
-        "workspace_repositories",
-        sa.Column("owner_agent_id", sa.String(length=36), nullable=True),
-    )
-    op.create_foreign_key(
-        "fk_workspace_repositories_owner_agent_id_agents",
-        "workspace_repositories",
-        "agents",
-        ["owner_agent_id"],
-        ["id"],
-        ondelete="CASCADE",
-    )
-    op.create_unique_constraint(
-        "uq_workspace_repositories_owner_agent",
-        "workspace_repositories",
-        ["owner_agent_id"],
-    )
+    # Batch mode keeps this migration compatible with SQLite test/development
+    # databases as well as PostgreSQL production deployments.
+    with op.batch_alter_table("workspace_repositories") as batch:
+        batch.add_column(sa.Column("owner_agent_id", sa.String(length=36), nullable=True))
+        batch.create_foreign_key(
+            "fk_workspace_repositories_owner_agent_id_agents",
+            "agents",
+            ["owner_agent_id"],
+            ["id"],
+            ondelete="CASCADE",
+        )
+        batch.create_unique_constraint(
+            "uq_workspace_repositories_owner_agent",
+            ["owner_agent_id"],
+        )
 
 
 def downgrade() -> None:
-    op.drop_constraint(
-        "uq_workspace_repositories_owner_agent",
-        "workspace_repositories",
-        type_="unique",
-    )
-    op.drop_constraint(
-        "fk_workspace_repositories_owner_agent_id_agents",
-        "workspace_repositories",
-        type_="foreignkey",
-    )
-    op.drop_column("workspace_repositories", "owner_agent_id")
+    with op.batch_alter_table("workspace_repositories") as batch:
+        batch.drop_constraint(
+            "uq_workspace_repositories_owner_agent",
+            type_="unique",
+        )
+        batch.drop_constraint(
+            "fk_workspace_repositories_owner_agent_id_agents",
+            type_="foreignkey",
+        )
+        batch.drop_column("owner_agent_id")
