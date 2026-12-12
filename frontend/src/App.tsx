@@ -426,8 +426,7 @@ function App () {
       return Array.isArray(saved)
         ? saved
             .filter((value): value is string => typeof value === 'string')
-            .slice(0, 12)
-        : []
+                    : []
     } catch {
       return []
     }
@@ -1160,7 +1159,7 @@ function Overview ({
           value={
             agents.filter(agent => agent.enabled).length ? 'Ready' : 'Set up'
           }
-          helper='Up to 12 agents per run'
+          helper='No fixed workflow agent-count cap'
           icon={<Zap size={18} />}
         />
       </div>
@@ -1600,8 +1599,7 @@ function WorkflowPage ({
       if (!Array.isArray(legacyIds)) return []
       const oldOrder = legacyIds
         .filter((id): id is string => typeof id === 'string')
-        .slice(0, 12)
-      return oldOrder.slice(1).map((target_id, index) => ({
+              return oldOrder.slice(1).map((target_id, index) => ({
         source_id: oldOrder[index],
         target_id
       }))
@@ -1789,8 +1787,7 @@ function WorkflowPage ({
         if (saved.updated_at) {
           const retainedIds = saved.node_ids
             .filter(id => agentById.has(id))
-            .slice(0, 12)
-          const retainedSet = new Set(retainedIds)
+                      const retainedSet = new Set(retainedIds)
           applyDiagram({
             node_ids: retainedIds,
             positions: Object.fromEntries(
@@ -1810,8 +1807,7 @@ function WorkflowPage ({
         } else {
           const retainedIds = workflowIds
             .filter(id => agentById.has(id))
-            .slice(0, 12)
-          const retainedSet = new Set(retainedIds)
+                      const retainedSet = new Set(retainedIds)
           const legacyDiagram: WorkflowDiagramUpdate = {
             node_ids: retainedIds,
             positions: Object.fromEntries(
@@ -2062,10 +2058,6 @@ function WorkflowPage ({
       return
     }
     if (workflowIds.includes(agentId)) return
-    if (workflowIds.length >= 12) {
-      setCanvasError('A workflow can contain at most 12 agent boxes.')
-      return
-    }
     setWorkflowIds([...workflowIds, agentId])
   }
 
@@ -2319,10 +2311,6 @@ function WorkflowPage ({
           'Enter only the model ID, without repeating the provider prefix.'
         )
       }
-      const isDuplicate = duplicatingAgentName !== null
-      if (!editingId && !isDuplicate && workflowIds.length >= 12) {
-        throw new Error('A workflow can contain at most 12 agent boxes.')
-      }
       const model = providerType + '/' + normalizedModelId
       const existingAgent = editingId ? agentById.get(editingId) : undefined
       const payload = {
@@ -2350,15 +2338,9 @@ function WorkflowPage ({
       closeForm()
       await onChanged()
       if (!editingId) {
-        if (workflowIds.length < 12) {
-          setWorkflowIds(current =>
-            current.includes(saved.id) ? current : [...current, saved.id]
-          )
-        } else if (isDuplicate) {
-          setCanvasError(
-            'The duplicate was saved to the Agent Library but was not added to the workflow because it already has 12 boxes.'
-          )
-        }
+        setWorkflowIds(current =>
+          current.includes(saved.id) ? current : [...current, saved.id]
+        )
       }
       const selectedProvider = providers.find(
         item => item.provider_type === providerType
@@ -2761,7 +2743,7 @@ function WorkflowPage ({
               <h2>Connected workflow</h2>
             </div>
             <div className='workflow-board-actions'>
-              <span className='count-bubble'>{workflowIds.length} / 12</span>
+              <span className='count-bubble'>{workflowIds.length} agents</span>
               <button
                 type='button'
                 className='button button-secondary button-small'

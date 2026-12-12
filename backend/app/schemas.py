@@ -318,10 +318,10 @@ class WorkflowDiagramPosition(BaseModel):
 
 
 class WorkflowDiagramUpdate(BaseModel):
-    node_ids: list[str] = Field(default_factory=list, max_length=12)
+    node_ids: list[str] = Field(default_factory=list)
     positions: dict[str, WorkflowDiagramPosition] = Field(default_factory=dict)
     scales: dict[str, float] = Field(default_factory=dict)
-    connections: list[WorkflowConnection] = Field(default_factory=list, max_length=66)
+    connections: list[WorkflowConnection] = Field(default_factory=list)
 
     @field_validator("node_ids")
     @classmethod
@@ -369,10 +369,10 @@ class WorkflowDiagramOut(BaseModel):
 
 
 class RunCreate(BaseModel):
-    agent_ids: list[str] = Field(min_length=1, max_length=12)
+    agent_ids: list[str] = Field(min_length=1)
     # None preserves compatibility with older clients that sent an ordered chain.
     # New diagram clients always send the explicit list, including an empty list.
-    connections: list[WorkflowConnection] | None = Field(default=None, max_length=66)
+    connections: list[WorkflowConnection] | None = Field(default=None)
     # Accepted for older clients; current workflow execution uses each Agent.max_tokens.
     max_tokens: int = Field(default=1200, ge=64, le=4096)
 

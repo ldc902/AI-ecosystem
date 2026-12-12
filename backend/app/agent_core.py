@@ -15,8 +15,6 @@ from app.models import (
 
 MEMORY_ENTRY_LIMIT = 12
 MEMORY_RECALL_LIMIT = 6
-MAX_CHILD_AGENTS_PER_PARENT = 12
-MAX_WORKFLOW_AGENTS = 12
 ZERO = Decimal("0")
 
 
@@ -375,8 +373,6 @@ async def create_specialist_agent(
     child_count = int(await session.scalar(
         select(func.count()).select_from(Agent).where(Agent.parent_agent_id == parent.id)
     ) or 0)
-    if child_count >= MAX_CHILD_AGENTS_PER_PARENT:
-        raise ValueError("This agent has reached its specialist creation limit.")
     diagram = await session.get(WorkflowDiagram, "workspace")
     if diagram is None:
         diagram = WorkflowDiagram(
@@ -385,11 +381,7 @@ async def create_specialist_agent(
         session.add(diagram)
     node_ids = list(dict.fromkeys(diagram.node_ids or []))
     if parent.id not in node_ids:
-        if len(node_ids) >= MAX_WORKFLOW_AGENTS:
-            raise ValueError("The saved workflow is full; remove an agent before spawning a linked specialist.")
         node_ids.append(parent.id)
-    if len(node_ids) >= MAX_WORKFLOW_AGENTS:
-        raise ValueError("The saved workflow is full; remove an agent before spawning a linked specialist.")
     child = Agent(
         id=str(uuid4()), parent_agent_id=parent.id, name=name,
         description=description, query=query, model=parent.model,

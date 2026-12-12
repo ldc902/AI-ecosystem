@@ -232,6 +232,29 @@ def test_run_rejects_invalid_or_duplicate_connections():
 
 
 
+def test_workflow_and_run_schemas_accept_more_than_twelve_agents_and_sixty_six_edges():
+    agent_ids = [f"agent-{index}" for index in range(14)]
+    connections = [
+        WorkflowConnection(source_id=agent_ids[source], target_id=agent_ids[target])
+        for source in range(len(agent_ids))
+        for target in range(source + 1, len(agent_ids))
+    ]
+    assert len(connections) == 91
+
+    diagram = WorkflowDiagramUpdate(
+        node_ids=agent_ids,
+        positions={agent_id: {"x": index * 100, "y": 0}
+                   for index, agent_id in enumerate(agent_ids)},
+        connections=connections,
+    )
+    run = RunCreate(agent_ids=agent_ids, connections=connections)
+
+    assert len(diagram.node_ids) == 14
+    assert len(diagram.connections) == 91
+    assert len(run.agent_ids) == 14
+    assert len(run.connections) == 91
+
+
 def test_saved_workflow_diagram_accepts_nodes_positions_sizes_and_arrows():
     diagram = WorkflowDiagramUpdate(
         node_ids=["question-1", "specialist-1", "specialist-2"],

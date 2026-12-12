@@ -3129,12 +3129,7 @@ class AgentOrchestrator:
                                                 "name": child.name,
                                                 "model": child.model,
                                                 "linked_to_parent": linked,
-                                                "workflow_agent_limit": 12,
-                                                "message": (
-                                                    "The specialist was saved and linked downstream; it has not run yet."
-                                                    if linked else
-                                                    "The specialist was saved but not added to the full workflow because the 12-agent limit is reached."
-                                                ),
+                                                "message": "The specialist was saved and linked downstream; it has not run yet.",
                                             }
                                         elif tool_name == "get_ecosystem_budget":
                                             tool_result = await ecosystem_budget_snapshot(session)

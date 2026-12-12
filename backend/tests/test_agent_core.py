@@ -291,32 +291,40 @@ def test_agent_usage_meter_aggregates_only_provider_reported_tokens():
     asyncio.run(scenario())
 
 
-def test_specialist_creation_rejects_full_workflow_without_orphaning_agent():
+def test_specialist_spawning_has_no_parent_or_workflow_agent_count_cap():
     async def scenario():
         engine, sessions = _database()
         async with engine.begin() as connection:
             await connection.run_sync(Base.metadata.create_all)
         async with sessions() as session:
-            agents = [_agent(f"agent-{index}", f"Agent {index}") for index in range(12)]
-            session.add_all(agents)
+            parent = _agent("parent", "Parent")
+            session.add(parent)
             session.add(WorkflowDiagram(
                 id="workspace",
-                node_ids=[agent.id for agent in agents],
+                node_ids=["parent"],
                 positions={},
                 scales={},
                 connections=[],
             ))
             await session.commit()
-            with pytest.raises(ValueError, match="workflow is full"):
-                await create_specialist_agent(
+
+            for index in range(14):
+                child, linked = await create_specialist_agent(
                     session,
-                    parent=agents[0],
-                    name="Overflow specialist",
-                    query="Review the generated project for correctness.",
-                    system_prompt="You are a focused project reviewer.",
+                    parent=parent,
+                    name=f"Specialist {index + 1}",
+                    query=f"Handle specialist task number {index + 1}.",
+                    system_prompt="You are a focused project specialist.",
                 )
-            await session.rollback()
+                assert child.parent_agent_id == parent.id
+                assert linked is True
+
+            await session.commit()
+            diagram = await session.get(WorkflowDiagram, "workspace")
             stored_agents = list((await session.scalars(select(Agent))).all())
-            assert len(stored_agents) == 12
+            assert len(stored_agents) == 15
+            assert len(diagram.node_ids) == 15
+            assert len(diagram.connections) == 14
+            assert len(set(diagram.node_ids)) == 15
         await engine.dispose()
     asyncio.run(scenario())
