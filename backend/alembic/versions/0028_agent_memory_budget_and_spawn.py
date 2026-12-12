@@ -10,13 +10,28 @@ depends_on = None
 
 
 def upgrade() -> None:
-    # SQLite needs the batch recreate strategy to add a self-referencing FK.
+    # SQLite needs batch mode to create a self-referencing FK. Name the
+    # constraint explicitly because SQLite reflection returns unnamed FKs.
     with op.batch_alter_table("agents") as batch_op:
         batch_op.add_column(sa.Column(
-            "parent_agent_id", sa.String(length=36),
-            sa.ForeignKey("agents.id", ondelete="SET NULL"), nullable=True,
+            "parent_agent_id", sa.String(length=36), nullable=True,
         ))
+        batch_op.create_foreign_key(
+            "fk_agents_parent_agent_id",
+            "agents",
+            ["parent_agent_id"],
+            ["id"],
+            ondelete="SET NULL",
+        )
     op.create_index("ix_agents_parent_agent_id", "agents", ["parent_agent_id"])
+    # Alembic/SQLite cannot reflect expression indexes during batch table
+    # recreation, so explicitly restore the normalized-name uniqueness rule.
+    op.create_index(
+        "uq_agents_name_normalized",
+        "agents",
+        [sa.text("lower(trim(name))")],
+        unique=True,
+    )
 
     op.create_table(
         "agent_memory_entries",
@@ -87,4 +102,12 @@ def downgrade() -> None:
     op.drop_table("agent_memory_entries")
     with op.batch_alter_table("agents") as batch_op:
         batch_op.drop_index("ix_agents_parent_agent_id")
+        batch_op.drop_constraint("fk_agents_parent_agent_id", type_="foreignkey")
         batch_op.drop_column("parent_agent_id")
+    # Preserve the expression-based unique-name index across SQLite rebuilds.
+    op.create_index(
+        "uq_agents_name_normalized",
+        "agents",
+        [sa.text("lower(trim(name))")],
+        unique=True,
+    )
