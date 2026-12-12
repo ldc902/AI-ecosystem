@@ -287,7 +287,7 @@ async def load_agent_memory(
         ).limit(MEMORY_RECALL_LIMIT)
     )).all())
     sections = [
-        f"### Previous task ({entry.created_at.isoformat()}) [{entry.status}]\n"
+        f"### Previous task (last updated {entry.updated_at.isoformat()}) [{entry.status}]\n"
         f"Task: {entry.task[:1200]}\n"
         f"Collaborator context: {entry.context_summary[:1200]}\n"
         f"Your recorded outcome: {entry.response[:1800]}"
@@ -342,7 +342,7 @@ async def load_workflow_memory(
         return ""
     sections = [
         (
-            f"### Prior workflow contribution ({entry.created_at.isoformat()}) "
+            f"### Prior workflow contribution (last updated {entry.updated_at.isoformat()}) "
             f"[{entry.status}] — {agent_name}\n"
             f"Task: {entry.task[:1200]}\n"
             f"Shared context: {_shared_workflow_context(entry.context_summary)[:1000]}\n"
@@ -449,6 +449,7 @@ async def search_workflow_memory(
         {
             "agent_name": agent_name,
             "created_at": entry.created_at.isoformat(),
+            "updated_at": entry.updated_at.isoformat(),
             "status": entry.status,
             "task": str(entry.task or "")[:1200],
             "shared_context": _shared_workflow_context(entry.context_summary)[:1400],
