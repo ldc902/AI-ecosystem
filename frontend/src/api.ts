@@ -11,6 +11,7 @@ export type Provider = {
 
 export type IntegrationAccess = {
   id: string;
+  integration_id: string;
   agent_id: string;
   agent_name: string;
   allowed_operations: string[];
@@ -21,6 +22,7 @@ export type IntegrationAccess = {
 
 export type IntegrationAccessRequest = {
   id: string;
+  integration_id: string;
   agent_id: string;
   agent_name: string;
   requested_operations: string[];
