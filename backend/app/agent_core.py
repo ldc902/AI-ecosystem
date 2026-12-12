@@ -282,7 +282,9 @@ async def load_agent_memory(
             AgentMemoryEntry.run_id != exclude_run_id,
         ))
     entries = list((await session.scalars(
-        statement.order_by(AgentMemoryEntry.created_at.desc()).limit(MEMORY_RECALL_LIMIT)
+        statement.order_by(
+            AgentMemoryEntry.updated_at.desc(), AgentMemoryEntry.id.desc()
+        ).limit(MEMORY_RECALL_LIMIT)
     )).all())
     sections = [
         f"### Previous task ({entry.created_at.isoformat()}) [{entry.status}]\n"
@@ -332,7 +334,7 @@ async def load_workflow_memory(
         )
     rows = list((await session.execute(
         statement.order_by(
-            WorkflowMemoryEntry.created_at.desc(),
+            WorkflowMemoryEntry.updated_at.desc(),
             WorkflowMemoryEntry.id.desc(),
         ).limit(WORKFLOW_MEMORY_RECALL_LIMIT)
     )).all())
@@ -416,7 +418,7 @@ async def search_workflow_memory(
         )
     rows = list((await session.execute(
         statement.order_by(
-            WorkflowMemoryEntry.created_at.desc(),
+            WorkflowMemoryEntry.updated_at.desc(),
             WorkflowMemoryEntry.id.desc(),
         ).limit(WORKFLOW_MEMORY_ENTRY_LIMIT)
     )).all())
@@ -440,7 +442,7 @@ async def search_workflow_memory(
         if query_text.casefold() in (task_text + " " + context_text + " " + response_text):
             score += 2
         if score:
-            ranked.append((score, entry.created_at, entry, agent_name))
+            ranked.append((score, entry.updated_at, entry, agent_name))
 
     ranked.sort(key=lambda item: (item[0], item[1]), reverse=True)
     matches = [
@@ -510,7 +512,7 @@ async def remember_workflow_turn(
         select(WorkflowMemoryEntry.id)
         .where(WorkflowMemoryEntry.workflow_id == workflow_id)
         .order_by(
-            WorkflowMemoryEntry.created_at.desc(),
+            WorkflowMemoryEntry.updated_at.desc(),
             WorkflowMemoryEntry.id.desc(),
         )
         .offset(WORKFLOW_MEMORY_ENTRY_LIMIT)
@@ -578,7 +580,9 @@ async def remember_agent_turn(
     await session.flush()
     stale_ids = list((await session.scalars(
         select(AgentMemoryEntry.id).where(AgentMemoryEntry.agent_id == agent_id)
-        .order_by(AgentMemoryEntry.created_at.desc()).offset(MEMORY_ENTRY_LIMIT)
+        .order_by(
+            AgentMemoryEntry.updated_at.desc(), AgentMemoryEntry.id.desc()
+        ).offset(MEMORY_ENTRY_LIMIT)
     )).all())
     if stale_ids:
         await session.execute(delete(AgentMemoryEntry).where(AgentMemoryEntry.id.in_(stale_ids)))
