@@ -257,6 +257,15 @@ def test_backend_rejects_browser_results_that_redirect_to_private_ips(tmp_path, 
     asyncio.run(scenario())
 
 
+def test_browser_worker_queue_is_group_writable_but_child_is_not_in_that_group():
+    source = (ROOT / "browser" / "worker.py").read_text(encoding="utf-8")
+    assert "JOBS.chmod(0o770)" in source
+    assert "directory.chmod(0o770)" in source
+    assert "os.setgroups([])" in source
+    assert "os.setgid(BROWSER_GID)" in source
+    assert "os.setuid(BROWSER_UID)" in source
+
+
 def test_browser_container_is_restricted_and_separate_from_code_sandbox():
     compose = (ROOT / "docker-compose.yml").read_text(encoding="utf-8")
     browser_section = compose.split("  browser:\\n", 1)[1].split("\\n  backend:\\n", 1)[0]
