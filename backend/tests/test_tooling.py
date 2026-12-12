@@ -77,6 +77,7 @@ def _integration(**overrides):
 def _access(**overrides):
     values = {
         "allowed_operations": ["*"],
+        "authorization_status": "approved",
         "allow_write": False,
         "require_approval": True,
         "enabled": True,
@@ -113,6 +114,19 @@ def test_pending_agent_plugin_request_exposes_no_tools_until_user_approves():
     definitions, lookup = build_agent_tool_catalog(integration, approved)
     assert len(definitions) == 1
     assert "search_mail" in next(iter(lookup.values()))["operation"]["name"]
+
+
+def test_access_without_authorization_status_fails_closed():
+    integration = _integration()
+    legacy_access = SimpleNamespace(
+        allowed_operations=["*"],
+        allow_write=True,
+        require_approval=False,
+        enabled=True,
+    )
+    definitions, lookup = build_agent_tool_catalog(integration, legacy_access)
+    assert definitions == []
+    assert lookup == {}
 
 
 def test_openapi_parser_discovers_read_and_write_operations():
