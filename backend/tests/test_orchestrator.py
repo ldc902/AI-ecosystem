@@ -4629,17 +4629,17 @@ def test_specialists_spawned_by_agents_execute_recursively_in_the_same_run():
                     "tools": kwargs["tools"],
                 })
                 child_spec = {
-                    "question-1": {
+                    "Market brief": {
                         "name": "First specialist",
                         "query": "Research and synthesize the specialist subtask.",
                         "system_prompt": "You are a specialist who performs the assigned research task.",
                     },
-                    "first-specialist-id": {
+                    "First specialist": {
                         "name": "Second specialist",
                         "query": "Review the first specialist's findings and add an independent critique.",
                         "system_prompt": "You are an independent critical reviewer.",
                     },
-                }.get(agent.id)
+                }.get(agent.name)
                 if child_spec and agent.id not in self.spawned:
                     self.spawned.add(agent.id)
                     call = {
