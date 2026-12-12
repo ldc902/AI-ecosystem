@@ -118,6 +118,32 @@ def _database():
     return engine, async_sessionmaker(engine, expire_on_commit=False)
 
 
+def _oauth_service_access(agent_id, provider, allowed_operations=None, allow_write=False):
+    service_name = "GitHub" if provider == "github" else "Google Workspace"
+    base_url = "https://api.github.com" if provider == "github" else "https://www.googleapis.com"
+    integration = IntegrationConnection(
+        id=f"{provider}-oauth-service-{agent_id}",
+        name=service_name,
+        base_url=base_url,
+        connector_type="oauth",
+        oauth_provider=provider,
+        connection_status="connected",
+        auth_type="none",
+        enabled=True,
+        connection_source="user",
+    )
+    access = AgentIntegrationAccess(
+        id=f"{provider}-oauth-access-{agent_id}",
+        agent_id=agent_id,
+        integration_id=integration.id,
+        allowed_operations=allowed_operations or ["*"],
+        allow_write=allow_write,
+        require_approval=True,
+        enabled=True,
+    )
+    return integration, access
+
+
 def test_queued_run_executes_against_its_precreated_record():
     async def scenario():
         engine, sessions = _database()
