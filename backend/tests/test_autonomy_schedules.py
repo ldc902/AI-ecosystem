@@ -444,6 +444,41 @@ def test_schedule_cannot_resume_after_exhausting_run_limit_until_limit_is_increa
     asyncio.run(scenario())
 
 
+def test_agent_created_schedule_creation_key_is_unique_but_owner_schedules_can_be_null():
+    async def scenario():
+        from sqlalchemy.exc import IntegrityError
+
+        engine, sessions = _database()
+        await _create_database(sessions)
+        now = datetime.now(timezone.utc)
+        async with sessions() as session:
+            session.add_all([
+                _schedule(now=now, schedule_id="schedule-key-a"),
+                _schedule(now=now, schedule_id="schedule-key-b"),
+            ])
+            await session.commit()
+
+        async with sessions() as session:
+            first = await session.get(AgentAutonomySchedule, "schedule-key-a")
+            second = await session.get(AgentAutonomySchedule, "schedule-key-b")
+            first.creation_key = "run-1:agent-1:tool-fingerprint"
+            second.creation_key = "run-1:agent-1:tool-fingerprint"
+            with pytest.raises(IntegrityError):
+                await session.commit()
+            await session.rollback()
+
+        async with sessions() as session:
+            rows = list((await session.scalars(
+                select(AgentAutonomySchedule).order_by(AgentAutonomySchedule.id)
+            )).all())
+            assert len(rows) == 2
+            assert all(item.creation_key is None for item in rows)
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
 def test_schedule_api_accepts_annual_interval_and_rejects_larger_interval():
     from pydantic import ValidationError
 
