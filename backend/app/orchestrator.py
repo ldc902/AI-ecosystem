@@ -2611,6 +2611,8 @@ class AgentOrchestrator:
                         )
                     )
                     operation_names = [str(item["name"]) for item in discovered_tools]
+                    if not operation_names:
+                        raise ValueError("The connected MCP server did not expose any tools to authorize.")
                     if access is None:
                         access = AgentIntegrationAccess(
                             id=str(uuid4()),
