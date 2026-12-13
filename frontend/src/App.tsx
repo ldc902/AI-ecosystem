@@ -3796,11 +3796,7 @@ function IntegrationPermissionEditor ({
   }, [access, integration.operation_ids, integration.id])
 
   const writeSet = new Set(integration.write_operation_ids || [])
-  const basicOperations = integration.operation_ids.filter(operation => !writeSet.has(operation))
   const writeOperations = integration.operation_ids.filter(operation => writeSet.has(operation))
-
-  const toggle = (current: string[], value: string, checked: boolean) =>
-    checked ? Array.from(new Set([...current, value])) : current.filter(item => item !== value)
 
   const save = async (event: FormEvent) => {
     event.preventDefault()
