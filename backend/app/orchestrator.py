@@ -10,7 +10,7 @@ from email.utils import parseaddr
 from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
@@ -2661,7 +2661,10 @@ class AgentOrchestrator:
                     integration = await session.scalar(
                         select(IntegrationConnection).where(
                             IntegrationConnection.connector_type == "openapi",
-                            IntegrationConnection.registry_name == registry_name,
+                            or_(
+                                IntegrationConnection.registry_name == registry_name,
+                                func.lower(IntegrationConnection.base_url) == base_url.lower(),
+                            ),
                         )
                     )
                     if integration is None:
