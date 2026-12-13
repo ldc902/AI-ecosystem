@@ -222,6 +222,37 @@ def test_github_disconnect_is_idempotent_when_no_account_is_connected():
     session.commit.assert_not_awaited()
 
 
+def test_github_provider_is_managed_only_through_oauth_not_manual_tokens():
+    create_session = SimpleNamespace(scalar=AsyncMock())
+    with pytest.raises(HTTPException) as create_error:
+        asyncio.run(
+            main.create_provider(
+                payload=SimpleNamespace(provider_type="github"),
+                session=create_session,
+            )
+        )
+    assert create_error.value.status_code == 409
+    create_session.scalar.assert_not_awaited()
+
+    github_provider = SimpleNamespace(provider_type="github")
+    update_session = SimpleNamespace(get=AsyncMock(return_value=github_provider))
+    with pytest.raises(HTTPException) as update_error:
+        asyncio.run(
+            main.update_provider(
+                provider_id="github-provider",
+                payload=None,
+                session=update_session,
+            )
+        )
+    assert update_error.value.status_code == 409
+
+    delete_session = SimpleNamespace(get=AsyncMock(return_value=github_provider))
+    with pytest.raises(HTTPException) as delete_error:
+        asyncio.run(main.delete_provider("github-provider", delete_session))
+    assert delete_error.value.status_code == 409
+    delete_session.get.assert_awaited_once_with(main.Provider, "github-provider")
+
+
 def test_paused_run_resume_task_is_retained_and_deduplicated(monkeypatch):
     async def scenario():
         run_id = "run-retained-resume"
