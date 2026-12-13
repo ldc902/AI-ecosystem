@@ -571,6 +571,7 @@ async def start_github_oauth():
     authorization_url = GITHUB_OAUTH_AUTHORIZE_URL + "?" + urlencode({
         "client_id": settings.github_oauth_client_id, "redirect_uri": redirect_uri,
         "scope": "repo", "state": state,
+        "prompt": "select_account",
     })
     response = RedirectResponse(authorization_url, status_code=302)
     response.set_cookie(GITHUB_OAUTH_STATE_COOKIE, state, max_age=GITHUB_OAUTH_STATE_MAX_AGE,
@@ -613,11 +614,15 @@ async def github_oauth_callback(request: Request, code: str | None = None, state
                 return _github_oauth_return("failed")
         encrypted_token = encrypt_secret(access_token)
         provider = await session.scalar(select(Provider).where(Provider.provider_type == "github"))
+        account_login = str(account_document.get("login") or "").strip()
         if provider is None:
-            session.add(Provider(id=str(uuid4()), provider_type="github", name="GitHub account",
+            session.add(Provider(id=str(uuid4()), provider_type="github",
+                                 name=f"GitHub account (@{account_login})",
                                  api_base=GITHUB_API_URL, api_key_encrypted=encrypted_token, enabled=True))
         else:
-            provider.name = "GitHub account"
+            # Provider.provider_type is unique: this overwrites the one workspace
+            # GitHub identity rather than accumulating multiple connected accounts.
+            provider.name = f"GitHub account (@{account_login})"
             provider.api_base = GITHUB_API_URL
             provider.api_key_encrypted = encrypted_token
             provider.enabled = True
@@ -640,6 +645,23 @@ async def github_oauth_callback(request: Request, code: str | None = None, state
     except (httpx.HTTPError, ValueError, RuntimeError, TypeError, AttributeError):
         await session.rollback()
         return _github_oauth_return("failed")
+
+
+@app.delete("/api/v1/auth/github")
+async def disconnect_github_oauth(session: AsyncSession = Depends(get_session)):
+    """Remove the one GitHub OAuth credential saved for this workspace."""
+    provider = await session.scalar(
+        select(Provider).where(Provider.provider_type == "github")
+    )
+    if provider is None:
+        return {"disconnected": True}
+    provider.api_key_encrypted = None
+    provider.enabled = False
+    provider.name = "GitHub account"
+    provider.api_base = GITHUB_API_URL
+    provider.updated_at = datetime.now(timezone.utc)
+    await session.commit()
+    return {"disconnected": True}
 
 
 GOOGLE_OAUTH_STATE_COOKIE = "ai_ecosystem_google_oauth_state"
@@ -998,6 +1020,11 @@ async def reveal_provider_api_key(provider_id: str, session: AsyncSession = Depe
     provider = await session.get(Provider, provider_id)
     if not provider:
         raise HTTPException(status_code=404, detail="Provider not found.")
+    if provider.provider_type.lower() == "github":
+        raise HTTPException(
+            status_code=409,
+            detail="GitHub OAuth credentials cannot be revealed. Manage the connection in Tools.",
+        )
     if not provider.api_key_encrypted:
         raise HTTPException(status_code=404, detail="No API key is saved for this provider.")
     try:
@@ -1009,6 +1036,11 @@ async def reveal_provider_api_key(provider_id: str, session: AsyncSession = Depe
 
 @app.post("/api/v1/providers", response_model=ProviderOut, status_code=201)
 async def create_provider(payload: ProviderCreate, session: AsyncSession = Depends(get_session)):
+    if str(payload.provider_type or "").strip().lower() == "github":
+        raise HTTPException(
+            status_code=409,
+            detail="GitHub uses the account-selection OAuth connection in Tools; personal access tokens are not accepted here.",
+        )
     existing = await session.scalar(
         select(Provider).where(Provider.provider_type == payload.provider_type)
     )
@@ -1055,6 +1087,11 @@ async def update_provider(
     provider = await session.get(Provider, provider_id)
     if not provider:
         raise HTTPException(status_code=404, detail="Provider not found.")
+    if provider.provider_type.lower() == "github":
+        raise HTTPException(
+            status_code=409,
+            detail="GitHub is managed through the OAuth connection in Tools. Use Connect GitHub to change accounts.",
+        )
 
     changes = payload.model_dump(exclude_unset=True)
     secret = changes.pop("api_key", None)
@@ -1080,6 +1117,11 @@ async def delete_provider(provider_id: str, session: AsyncSession = Depends(get_
     provider = await session.get(Provider, provider_id)
     if not provider:
         raise HTTPException(status_code=404, detail="Provider not found.")
+    if provider.provider_type.lower() == "github":
+        raise HTTPException(
+            status_code=409,
+            detail="Use Disconnect GitHub in Tools to remove the workspace connection.",
+        )
 
     agents = list((await session.scalars(select(Agent))).all())
     using_provider = [
