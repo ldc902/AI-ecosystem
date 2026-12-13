@@ -935,7 +935,7 @@ def test_commit_github_file_honors_explicit_main_branch_and_reports_identity(mon
         "github-secret-token",
         repository="acme/widget",
         path="README.md",
-        append_text="# Test Repository\\n\\nThis is a test commit created by AI Ecosystem.",
+        append_text="# Test Repository\n\nThis is a test commit created by AI Ecosystem.",
         commit_message="Add README.md test file",
         run_id="run-24681357",
         target_branch="main",
@@ -951,7 +951,7 @@ def test_commit_github_file_honors_explicit_main_branch_and_reports_identity(mon
     assert put_file["payload"]["branch"] == "main"
     assert "sha" not in put_file["payload"]
     assert base64.b64decode(put_file["payload"]["content"]).decode() == (
-        "# Test Repository\\n\\nThis is a test commit created by AI Ecosystem.\\n"
+        "# Test Repository\n\nThis is a test commit created by AI Ecosystem.\n"
     )
     assert not any(item["method"] == "POST" for item in calls)
 
