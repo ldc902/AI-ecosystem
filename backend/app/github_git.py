@@ -671,13 +671,13 @@ async def commit_github_file(
 ) -> dict[str, Any]:
     """Create a missing file or append to an existing file on an explicitly selected branch."""
     owner, repo = _validate_repository(repository)
-    selected_path = str(path or "").strip().replace("\\\\", "/")
+    selected_path = str(path or "").strip().replace("\\", "/")
     path_parts = selected_path.split("/")
     if (
         not selected_path
         or selected_path.startswith("/")
         or any(part in {"", ".", ".."} for part in path_parts)
-        or "\\x00" in selected_path
+        or "\x00" in selected_path
         or len(selected_path) > 500
     ):
         raise ValueError("Provide a safe relative repository file path.")
@@ -744,7 +744,7 @@ async def commit_github_file(
         if file_missing:
             # The Contents API creates a new file when sha is omitted.
             # This is expected for first-time files such as a missing README.md.
-            updated_content = addition.rstrip("\\r\\n") + "\\n"
+            updated_content = addition.rstrip("\r\n") + "\n"
             file_action = "created"
         else:
             if not isinstance(file_document, dict) or file_document.get("type") != "file":
@@ -762,8 +762,8 @@ async def commit_github_file(
             except (ValueError, UnicodeDecodeError) as exc:
                 raise RuntimeError("The selected file is not valid UTF-8 text.") from exc
 
-            separator = "" if not original or original.endswith("\\n") else "\\n"
-            updated_content = original + separator + "\\n" + addition + "\\n"
+            separator = "" if not original or original.endswith("\n") else "\\n"
+            updated_content = original + separator + "\n" + addition + "\n"
             file_action = "appended"
 
         if len(updated_content.encode("utf-8")) > MAX_REMOTE_FILE_BYTES:
