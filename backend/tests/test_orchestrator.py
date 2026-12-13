@@ -3082,8 +3082,9 @@ def test_explicit_github_test_commit_executes_without_model_tool_selection(monke
                 "append_text": "<!-- AI Ecosystem test commit -->",
                 "commit_message": "Test commit: update README.md",
                 "run_id": run.id,
+                "target_branch": None,
             }]
-            assert "Created the requested test commit" in run.result
+            assert "Updated the requested file and committed it" in run.result
             assert "https://github.com/ldc902/ai-business-ecosystem/commit/" in run.result
             assert "default branch was not changed" in run.result
 
@@ -5121,4 +5122,98 @@ def test_google_revoked_grant_pauses_workflow_and_requests_owner_reauthorization
 
     asyncio.run(scenario())
 
+def test_explicit_multistep_github_main_branch_commit_is_routed_and_keeps_prompt_details(monkeypatch):
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        agent = _create_agents()[0]
+        agent.query = (
+            'On the main branch of "https://github.com/LeDinhCuong-lady/test": '
+            '1. Verify the connected GitHub identity. '
+            '2. Create a new README.md file. '
+            '3. Put this content in it: # Test Repository This is a test commit created by AI Ecosystem. '
+            '4. Commit with the message: "Add README.md test file". '
+            'Do not modify any other files or request permissions from another GitHub account.'
+        )
+        provider = Provider(
+            id="github-multistep-direct-provider",
+            provider_type="github",
+            name="GitHub repository access",
+            api_base="https://api.github.com",
+            api_key_encrypted="encrypted-github-key",
+            enabled=True,
+        )
+
+        class NoToolSelectionLLM:
+            def __init__(self):
+                self.calls = 0
+
+            async def complete_with_tools(self, **kwargs):
+                self.calls += 1
+                raise AssertionError(
+                    "The explicit multi-step GitHub file commit should be routed by the backend."
+                )
+
+        commit_calls = []
+
+        async def fake_commit(token, **kwargs):
+            assert token == "decrypted-github-key"
+            commit_calls.append(kwargs)
+            return {
+                "repository": "LeDinhCuong-lady/test",
+                "path": "README.md",
+                "branch": "main",
+                "default_branch": "main",
+                "default_branch_modified": True,
+                "authenticated_login": "LeDinhCuong-lady",
+                "commit_sha": "d" * 40,
+                "commit_url": "https://github.com/LeDinhCuong-lady/test/commit/" + "d" * 40,
+                "status": "committed",
+                "file_action": "created",
+                "message": "Created README.md on main.",
+            }
+
+        monkeypatch.setattr("app.orchestrator.decrypt_secret", lambda value: "decrypted-github-key")
+        monkeypatch.setattr("app.orchestrator.commit_github_file", fake_commit)
+        llm = NoToolSelectionLLM()
+
+        async with sessions() as session:
+            session.add_all([agent, provider])
+            await session.commit()
+            run = await AgentOrchestrator(llm).execute(
+                session,
+                RunCreate(agent_ids=[agent.id]),
+            )
+
+            assert run.status == "completed"
+            assert llm.calls == 0
+            assert commit_calls == [{
+                "repository": "LeDinhCuong-lady/test",
+                "path": "README.md",
+                "append_text": "# Test Repository\\n\\nThis is a test commit created by AI Ecosystem.",
+                "commit_message": "Add README.md test file",
+                "run_id": run.id,
+                "target_branch": "main",
+            }]
+            assert "Authenticated GitHub account: @LeDinhCuong-lady." in run.result
+            assert "explicitly requested default branch was updated" in run.result
+            assert "Add README.md test file" not in run.result or "commit" in run.result.lower()
+
+            action = await session.scalar(
+                select(AgentToolAction).where(
+                    AgentToolAction.run_id == run.id,
+                    AgentToolAction.operation_id == "commit_file",
+                )
+            )
+            assert action is not None
+            assert action.status == "executed"
+            assert action.arguments["repository"] == "LeDinhCuong-lady/test"
+            assert action.arguments["file_path"] == "README.md"
+            assert action.arguments["branch"] == "main"
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
 
