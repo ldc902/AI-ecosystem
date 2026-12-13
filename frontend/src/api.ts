@@ -14,6 +14,7 @@ export type IntegrationAccess = {
   agent_id: string;
   agent_name: string;
   allowed_operations: string[];
+  allowed_write_operations: string[];
   allow_write: boolean;
   require_approval: boolean;
   enabled: boolean;
@@ -35,6 +36,7 @@ export type IntegrationConnection = {
   enabled: boolean;
   has_credential: boolean;
   operation_ids: string[];
+  write_operation_ids: string[];
   read_operations: Array<{
     operation_id: string;
     method: string;
@@ -369,6 +371,7 @@ export const api = {
   deleteIntegration: (id: string) => request<void>("/integrations/" + id, { method: "DELETE" }),
   setIntegrationAccess: (integrationId: string, agentId: string, body: {
     allowed_operations: string[];
+    allowed_write_operations: string[];
     allow_write: boolean;
     require_approval: boolean;
     enabled: boolean;
@@ -377,8 +380,15 @@ export const api = {
   serviceNotifications: () => request<ServiceNotification[]>("/service-notifications"),
   dismissServiceNotification: (id: string) =>
     request<ServiceNotification>("/service-notifications/" + encodeURIComponent(id) + "/dismiss", { method: "POST" }),
-  decideToolAction: (id: string, approved: boolean, note = "") =>
-    request<ToolAction>("/tool-actions/" + id + "/decision", { method: "POST", body: JSON.stringify({ approved, note }) }),
+  decideToolAction: (
+    id: string,
+    approved: boolean,
+    note = "",
+    permissions: { persist_operation_permission?: boolean; grant_all_write_operations?: boolean } = {}
+  ) => request<ToolAction>("/tool-actions/" + id + "/decision", {
+    method: "POST",
+    body: JSON.stringify({ approved, note, ...permissions })
+  }),
   agents: () => request<Agent[]>("/agents"),
   workflowDiagram: () => request<WorkflowDiagram>("/workflow/diagram"),
   saveWorkflowDiagram: (body: WorkflowDiagramUpdate, keepalive = false) =>
