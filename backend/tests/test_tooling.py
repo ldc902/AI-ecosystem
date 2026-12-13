@@ -141,6 +141,37 @@ def test_agent_tool_catalog_exposes_write_operations_only_when_granted():
     assert any(item["operation"]["method"] == "POST" for item in lookup.values())
 
 
+def test_mcp_catalog_exposes_write_tools_as_permission_requests_by_default():
+    integration = SimpleNamespace(
+        id="mcp-plugin-1234",
+        name="MCP service",
+        connector_type="mcp",
+        enabled=True,
+        mcp_tools=[
+            {
+                "name": "list_messages",
+                "description": "List messages",
+                "annotations": {"readOnlyHint": True},
+                "input_schema": {"type": "object"},
+            },
+            {
+                "name": "send_message",
+                "description": "Send a message",
+                "annotations": {"readOnlyHint": False},
+                "input_schema": {"type": "object"},
+            },
+        ],
+    )
+    access = _access(allowed_operations=["*"], allowed_write_operations=[])
+
+    tools, lookup = build_agent_tool_catalog(integration, access)
+
+    assert len(tools) == 2
+    write_tool = next(item for item in tools if "send_message" in item["function"]["name"])
+    assert "requests owner permission" in write_tool["function"]["description"]
+    assert {item["operation"]["name"] for item in lookup.values()} == {"list_messages", "send_message"}
+
+
 def test_agent_tool_catalog_returns_no_tools_without_an_operation_grant():
     tools, lookup = build_agent_tool_catalog(
         _integration(),
