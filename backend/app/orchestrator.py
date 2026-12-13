@@ -554,13 +554,25 @@ def _explicit_github_test_file_commit_call(
         return None
 
     message_match = re.search(
-        r"\bcommit\s+with\s+(?:the\s+)?message\s*:\s*[\""']([^\""']{1,500})[\""']",
+        r'\bcommit\s+with\s+(?:the\s+)?message\s*:\s*"([^"]{1,500})"',
         task,
         re.IGNORECASE,
     )
     if message_match is None:
         message_match = re.search(
-            r"\bcommit\s+message\s*:\s*[\""']([^\""']{1,500})[\""']",
+            r"\bcommit\s+with\s+(?:the\s+)?message\s*:\s*'([^']{1,500})'",
+            task,
+            re.IGNORECASE,
+        )
+    if message_match is None:
+        message_match = re.search(
+            r'\bcommit\s+message\s*:\s*"([^"]{1,500})"',
+            task,
+            re.IGNORECASE,
+        )
+    if message_match is None:
+        message_match = re.search(
+            r"\bcommit\s+message\s*:\s*'([^']{1,500})'",
             task,
             re.IGNORECASE,
         )
