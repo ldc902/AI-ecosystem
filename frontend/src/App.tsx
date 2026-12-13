@@ -3827,8 +3827,6 @@ function IntegrationPermissionEditor ({
         <small>{allowedWriteOperations.includes('*') ? writeOperations.length : allowedWriteOperations.length} saved write grants</small>
       </summary>
       <form onSubmit={save}>
-        
-        
         {error && <div className='inline-error'>{error}</div>}
         <div className='integration-permission-footer'>
           <small>Permissions apply only to {agent.name} and this plugin.</small>
