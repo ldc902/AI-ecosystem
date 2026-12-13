@@ -668,7 +668,7 @@ async def commit_github_file(
     commit_message: str,
     run_id: str,
 ) -> dict[str, Any]:
-    """Append text to one explicitly selected file on a new AI Ecosystem review branch."""
+    """Create a missing file or append text to an existing file on a review branch."""
     owner, repo = _validate_repository(repository)
     selected_path = str(path or "").strip().replace("\\", "/")
     path_parts = selected_path.split("/")
