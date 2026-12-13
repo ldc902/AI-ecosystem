@@ -53,6 +53,18 @@ def test_shared_integration_is_provisioned_for_all_agents_with_safe_defaults():
                     assert access.allowed_write_operations == []
                     assert access.allow_write is False
                     assert access.require_approval is True
+                session.add(Agent(
+                    id="agent-c",
+                    name="Agent C",
+                    model="test-model",
+                    system_prompt="",
+                ))
+                await session.flush()
+                refreshed = await ensure_workspace_agent_accesses(session, integration)
+                added = next(access for access in refreshed if access.agent_id == "agent-c")
+                assert added.allowed_operations == ["listMessages", "sendMessage"]
+                assert added.allowed_write_operations == []
+                assert added.allow_write is False
                 await session.commit()
         finally:
             await engine.dispose()
