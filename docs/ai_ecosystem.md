@@ -35,3 +35,13 @@
 - The directives above are mandatory but are not limiting; they can be expanded, supplemented, or upgraded during the development of the AI ecosystem
 
 - Proposed technologies: langchain, langgraph, langsmith, OpenStack, n8n.io, cloud.dify.ai, railway.com, dify.ai, fal.ai, OpenHands, litellm.ai, claude, cloud...
+
+- Shared plugin and service access:
+     + Plugins and external services connected by users or agents belong to one workspace-wide connection inventory and are displayed together in the single Tools tab. The interface must not split the inventory into manual-connection and agent-managed sections
+     + A workspace connection is created once and is available to users and every agent. A user or agent must not need to connect the same service a second time
+     + A plugin connected by both a user and an agent is one logical connection and is counted once
+     + All agents receive basic/read capabilities by default. Sensitive or mutating operations are disabled until the workspace owner authorizes them
+     + When an agent needs an ungranted sensitive operation, the system must show the owner an authorization dialog before any external side effect. The owner can approve only that action, save the operation permission for that agent, grant all write operations for that agent on that plugin, or deny the request
+     + Plugin permissions are independently configurable for each agent. A permission granted to one agent must not silently authorize another agent
+     + Connections and credentials are shared at workspace scope; operation permissions remain scoped to the individual agent and plugin
+

@@ -33,6 +33,11 @@ from app.models import (
     WorkspaceProduct, WorkspaceRepository, WorkspaceRepositoryFile, WorkspaceOAuthAccount,
 )
 from app.orchestrator import AgentOrchestrator
+from app.integration_permissions import (
+    ensure_workspace_agent_accesses,
+    integration_operation_ids,
+    integration_write_operation_ids,
+)
 from app.schemas import (
     AgentAutonomyScheduleCreate,
     AgentAutonomyScheduleOut,
@@ -86,7 +91,14 @@ from app.google_workspace import (
     GoogleWorkspaceError, GoogleReauthorizationRequired,
     execute_google_workspace_operation, download_google_drive_file, google_drive_import_format,
 )
-from app.tooling import execute_openapi_operation, fetch_openapi_document, validate_openapi_spec
+from app.tooling import (
+    execute_openapi_operation,
+    fetch_openapi_document,
+    has_integration_write_permission,
+    mcp_tool_is_read_only,
+    validate_openapi_spec,
+)
+from app.mcp_registry import call_mcp_tool
 from app.products import (
     BINARY_PRODUCT_FILE_PREFIX,
     MAX_PRODUCT_FILES,
@@ -1213,6 +1225,11 @@ async def create_agent(payload: AgentCreate, session: AsyncSession = Depends(get
     session.add(agent)
     await session.flush()
     await get_or_create_agent_private_repository(session, agent_id=agent.id)
+    integrations = list((await session.scalars(
+        select(IntegrationConnection).where(IntegrationConnection.enabled.is_(True))
+    )).all())
+    for integration in integrations:
+        await ensure_workspace_agent_accesses(session, integration)
     try:
         await session.commit()
     except IntegrityError as exc:
@@ -3214,6 +3231,7 @@ def integration_output(
             "agent_id": access.agent_id,
             "agent_name": (agent_names or {}).get(access.agent_id, "Unknown agent"),
             "allowed_operations": access.allowed_operations or [],
+            "allowed_write_operations": access.allowed_write_operations or [],
             "allow_write": access.allow_write,
             "require_approval": access.require_approval,
             "enabled": access.enabled,
@@ -3245,6 +3263,7 @@ def integration_output(
         enabled=integration.enabled,
         has_credential=bool(integration.credential_encrypted),
         operation_ids=operation_ids,
+        write_operation_ids=integration_write_operation_ids(integration),
         read_operations=(
             [
                 {
@@ -3272,6 +3291,10 @@ async def list_integrations(session: AsyncSession = Depends(get_session)):
     )
     if not integrations:
         return []
+    for integration in integrations:
+        if integration.enabled:
+            await ensure_workspace_agent_accesses(session, integration)
+    await session.commit()
     integration_ids = [item.id for item in integrations]
     accesses = list(
         (await session.scalars(
@@ -3321,19 +3344,43 @@ async def create_integration(
         except RuntimeError as exc:
             raise HTTPException(status_code=503, detail=str(exc)) from exc
 
-    integration = IntegrationConnection(
-        id=str(uuid4()),
-        name=payload.name,
-        base_url=payload.base_url,
-        openapi_spec=openapi_spec,
-        auth_type=payload.auth_type,
-        credential_encrypted=encrypted,
-        credential_header=payload.credential_header,
-        credential_prefix=payload.credential_prefix,
-        allow_private_network=payload.allow_private_network,
-        enabled=payload.enabled,
+    integration = await session.scalar(
+        select(IntegrationConnection).where(
+            IntegrationConnection.connector_type == "openapi",
+            func.lower(IntegrationConnection.base_url) == payload.base_url.lower(),
+        )
     )
-    session.add(integration)
+    if integration is not None:
+        integration.name = payload.name
+        integration.openapi_spec = openapi_spec
+        integration.auth_type = payload.auth_type
+        if payload.auth_type == "none":
+            integration.credential_encrypted = None
+        elif encrypted is not None:
+            integration.credential_encrypted = encrypted
+        integration.credential_header = payload.credential_header
+        integration.credential_prefix = payload.credential_prefix
+        integration.allow_private_network = payload.allow_private_network
+        integration.enabled = payload.enabled
+        integration.connection_status = "connected"
+        integration.last_connected_at = datetime.now(timezone.utc)
+        integration.updated_at = datetime.now(timezone.utc)
+    else:
+        integration = IntegrationConnection(
+            id=str(uuid4()),
+            name=payload.name,
+            base_url=payload.base_url,
+            openapi_spec=openapi_spec,
+            auth_type=payload.auth_type,
+            credential_encrypted=encrypted,
+            credential_header=payload.credential_header,
+            credential_prefix=payload.credential_prefix,
+            allow_private_network=payload.allow_private_network,
+            enabled=payload.enabled,
+        )
+        session.add(integration)
+    await session.flush()
+    await ensure_workspace_agent_accesses(session, integration)
     await session.commit()
     await session.refresh(integration)
     return integration_output(integration)
@@ -3428,15 +3475,21 @@ async def set_agent_integration_access(
     if agent is None:
         raise HTTPException(status_code=404, detail="Agent not found.")
 
-    valid_operations = {
-        item["operation_id"] for item in validate_openapi_spec(integration.openapi_spec)
-    }
+    valid_operations = set(integration_operation_ids(integration))
+    valid_write_operations = set(integration_write_operation_ids(integration))
     if "*" not in payload.allowed_operations:
         unknown = set(payload.allowed_operations) - valid_operations
         if unknown:
             raise HTTPException(
                 status_code=422,
                 detail="Unknown integration operation(s): " + ", ".join(sorted(unknown)[:10]),
+            )
+    if "*" not in payload.allowed_write_operations:
+        unknown_writes = set(payload.allowed_write_operations) - valid_write_operations
+        if unknown_writes:
+            raise HTTPException(
+                status_code=422,
+                detail="Unknown or read-only write operation(s): " + ", ".join(sorted(unknown_writes)[:10]),
             )
 
     access = await session.scalar(
@@ -3451,6 +3504,7 @@ async def set_agent_integration_access(
             integration_id=integration_id,
             agent_id=agent_id,
             allowed_operations=payload.allowed_operations,
+            allowed_write_operations=payload.allowed_write_operations,
             allow_write=payload.allow_write,
             require_approval=payload.require_approval,
             enabled=payload.enabled,
@@ -3458,30 +3512,35 @@ async def set_agent_integration_access(
         session.add(access)
     else:
         access.allowed_operations = payload.allowed_operations
+        access.allowed_write_operations = payload.allowed_write_operations
         access.allow_write = payload.allow_write
         access.require_approval = payload.require_approval
         access.enabled = payload.enabled
         access.updated_at = datetime.now(timezone.utc)
 
     allowed_operations = set(payload.allowed_operations)
+    allowed_write_operations = set(payload.allowed_write_operations)
     pending_actions = list((await session.scalars(
         select(AgentToolAction).where(
             AgentToolAction.integration_id == integration_id,
             AgentToolAction.agent_id == agent_id,
-            AgentToolAction.status == "pending_approval",
+            AgentToolAction.status.in_(["pending_approval", "pending_permission"]),
         )
     )).all())
     for action in pending_actions:
-        still_allowed = (
-            payload.enabled
-            and payload.allow_write
-            and payload.require_approval
-            and (
-                "*" in allowed_operations
-                or action.operation_id in allowed_operations
-            )
+        operation_allowed = (
+            "*" in allowed_operations or action.operation_id in allowed_operations
         )
-        if not still_allowed:
+        write_allowed = (
+            action.status == "pending_permission"
+            or payload.allow_write
+            or "*" in allowed_write_operations
+            or action.operation_id in allowed_write_operations
+        )
+        still_requires_approval = (
+            action.status == "pending_permission" or payload.require_approval
+        )
+        if not (payload.enabled and operation_allowed and write_allowed and still_requires_approval):
             action.status = "revoked"
             action.error = "Agent integration permissions changed before approval."
             action.completed_at = datetime.now(timezone.utc)
@@ -3497,7 +3556,7 @@ async def list_pending_tool_actions(
 ):
     actions = list((await session.scalars(
         select(AgentToolAction)
-        .where(AgentToolAction.status == "pending_approval")
+        .where(AgentToolAction.status.in_(["pending_permission", "pending_approval"]))
         .order_by(AgentToolAction.created_at.asc())
         .limit(100)
     )).all())
@@ -3526,14 +3585,15 @@ async def decide_tool_action(
     action = await session.get(AgentToolAction, action_id)
     if action is None:
         raise HTTPException(status_code=404, detail="Tool action not found.")
-    if action.status != "pending_approval":
-        raise HTTPException(status_code=409, detail="This tool action is no longer awaiting approval.")
+    if action.status not in {"pending_permission", "pending_approval"}:
+        raise HTTPException(status_code=409, detail="This tool action is no longer awaiting authorization.")
 
+    permission_request = action.status == "pending_permission"
     action.approval_note = payload.note.strip() or None
     if not payload.approved:
         action.status = "denied"
         action.completed_at = datetime.now(timezone.utc)
-        action.result = "The workspace administrator denied this action."
+        action.result = "The workspace owner denied this action."
         await session.commit()
         await session.refresh(action)
         return action
@@ -3555,40 +3615,93 @@ async def decide_tool_action(
     )
     if integration is None or not integration.enabled:
         return await revoke_pending_action("Integration is no longer enabled.")
-    if access is None or not access.enabled or not access.allow_write:
-        return await revoke_pending_action("The agent's write access has been revoked.")
-    if not access.require_approval:
-        return await revoke_pending_action("The integration approval policy changed after this action was requested.")
+    if access is None or not access.enabled:
+        return await revoke_pending_action("The agent's integration access has been revoked.")
 
-    operation = next(
-        (
-            item for item in validate_openapi_spec(integration.openapi_spec)
-            if item["operation_id"] == action.operation_id
-            and item["method"] == action.http_method
-            and item["path"] == action.path
-        ),
-        None,
-    )
+    if integration.connector_type == "mcp":
+        operation = next(
+            (
+                item for item in (integration.mcp_tools or [])
+                if isinstance(item, dict) and item.get("name") == action.operation_id
+            ),
+            None,
+        )
+        is_write = operation is not None and not mcp_tool_is_read_only(operation)
+    else:
+        operation = next(
+            (
+                item for item in validate_openapi_spec(integration.openapi_spec or {})
+                if item["operation_id"] == action.operation_id
+                and item["method"] == action.http_method
+                and item["path"] == action.path
+            ),
+            None,
+        )
+        is_write = operation is not None and operation["method"].lower() not in {"get", "head", "options"}
+
     if operation is None:
-        return await revoke_pending_action("The API operation changed after this action was requested.")
-    allowed = set(access.allowed_operations or [])
-    if "*" not in allowed and action.operation_id not in allowed:
-        return await revoke_pending_action("This operation is no longer authorized for the agent.")
+        return await revoke_pending_action("The service operation changed after this action was requested.")
+    allowed_operations = set(access.allowed_operations or [])
+    if "*" not in allowed_operations and action.operation_id not in allowed_operations:
+        return await revoke_pending_action("This operation is no longer enabled for the agent.")
+
+    has_saved_write_permission = has_integration_write_permission(access, action.operation_id)
+    if is_write and not permission_request and not has_saved_write_permission:
+        return await revoke_pending_action("The agent's write permission has been revoked.")
+    if is_write and not permission_request and not access.require_approval:
+        return await revoke_pending_action("The per-action approval request is no longer required.")
+
+    if permission_request and is_write:
+        if payload.grant_all_write_operations:
+            access.allowed_write_operations = ["*"]
+            access.allow_write = False
+        elif payload.persist_operation_permission:
+            granted = set(access.allowed_write_operations or [])
+            granted.add(action.operation_id)
+            access.allowed_write_operations = sorted(granted)
+            access.allow_write = False
+        access.updated_at = datetime.now(timezone.utc)
 
     try:
-        credential = decrypt_secret(integration.credential_encrypted)
-        result = await execute_openapi_operation(
-            integration,
-            operation,
-            action.arguments,
-            credential,
-        )
-        import json
-        action.result = json.dumps(result, ensure_ascii=False, default=str)[:48_000]
-        status_code = int(result.get("status_code", 0) or 0)
-        action.status = "executed" if 200 <= status_code < 300 else "failed"
-        if action.status == "failed":
-            action.error = f"External API returned HTTP {status_code}."
+        if integration.connector_type == "mcp":
+            credential_headers = {
+                name: value
+                for name, value in ((integration.remote_config or {}).get("headers") or {}).items()
+            }
+            if integration.credential_encrypted:
+                credential_headers[integration.credential_header] = (
+                    str(integration.credential_prefix or "")
+                    + str(decrypt_secret(integration.credential_encrypted))
+                )
+            result = await call_mcp_tool(
+                str(integration.remote_url or integration.base_url),
+                action.operation_id,
+                action.arguments,
+                credential_headers,
+                protocol_version=str(
+                    (integration.remote_config or {}).get("protocol_version") or "2025-11-25"
+                ),
+                input_schema=operation.get("input_schema"),
+            )
+            import json
+            action.result = json.dumps(result, ensure_ascii=False, default=str)[:48_000]
+            action.status = "failed" if result.get("isError") else "executed"
+            if action.status == "failed":
+                action.error = "The MCP service reported an error while executing the tool."
+        else:
+            credential = decrypt_secret(integration.credential_encrypted)
+            result = await execute_openapi_operation(
+                integration,
+                operation,
+                action.arguments,
+                credential,
+            )
+            import json
+            action.result = json.dumps(result, ensure_ascii=False, default=str)[:48_000]
+            status_code = int(result.get("status_code", 0) or 0)
+            action.status = "executed" if 200 <= status_code < 300 else "failed"
+            if action.status == "failed":
+                action.error = f"External API returned HTTP {status_code}."
     except Exception as exc:
         action.error = str(exc)[:1000]
         action.status = "failed"

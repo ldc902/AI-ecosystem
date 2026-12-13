@@ -130,7 +130,7 @@ jobs:
                       "WHERE table_name = 'alembic_version' "
                       "AND column_name = 'version_num'"
                   )
-                  assert revision == "0036_agent_private_repositories", revision
+                  assert revision == "0040_merge_plugin_histories", revision
                   assert column_length == 128, column_length
               finally:
                   await connection.close()

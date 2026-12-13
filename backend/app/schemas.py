@@ -602,6 +602,7 @@ class IntegrationOut(BaseModel):
     enabled: bool
     has_credential: bool
     operation_ids: list[str]
+    write_operation_ids: list[str] = Field(default_factory=list)
     read_operations: list[dict[str, str]] = Field(default_factory=list)
     accesses: list[dict[str, Any]] = Field(default_factory=list)
     created_at: datetime
@@ -610,9 +611,20 @@ class IntegrationOut(BaseModel):
 
 class AgentIntegrationAccessUpsert(BaseModel):
     allowed_operations: list[str] = Field(default_factory=list, max_length=200)
+    allowed_write_operations: list[str] = Field(default_factory=list, max_length=200)
     allow_write: bool = False
     require_approval: bool = True
     enabled: bool = True
+
+    @field_validator("allowed_write_operations")
+    @classmethod
+    def write_operation_ids_unique_and_safe(cls, value: list[str]) -> list[str]:
+        cleaned = [_clean_text(item, "Write operation ID", 1) for item in value]
+        if len(set(cleaned)) != len(cleaned):
+            raise ValueError("Write operation IDs must be unique.")
+        if any(len(item) > 150 for item in cleaned):
+            raise ValueError("Write operation IDs cannot exceed 150 characters.")
+        return cleaned
 
     @field_validator("allowed_operations")
     @classmethod
@@ -630,6 +642,7 @@ class AgentIntegrationAccessOut(BaseModel):
     agent_id: str
     integration_id: str
     allowed_operations: list[str]
+    allowed_write_operations: list[str] = Field(default_factory=list)
     allow_write: bool
     require_approval: bool
     enabled: bool
@@ -660,6 +673,8 @@ class ToolActionOut(BaseModel):
 class ToolActionDecision(BaseModel):
     approved: bool
     note: str = Field(default="", max_length=1000)
+    persist_operation_permission: bool = False
+    grant_all_write_operations: bool = False
 
 
 class ServiceNotificationOut(BaseModel):

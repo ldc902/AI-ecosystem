@@ -164,6 +164,7 @@ class AgentIntegrationAccess(Base):
     agent_id: Mapped[str] = mapped_column(ForeignKey("agents.id", ondelete="CASCADE"), nullable=False)
     integration_id: Mapped[str] = mapped_column(ForeignKey("integration_connections.id", ondelete="CASCADE"), nullable=False)
     allowed_operations: Mapped[list] = mapped_column(JSON, default=list, nullable=False)
+    allowed_write_operations: Mapped[list] = mapped_column(JSON, default=list, nullable=False)
     allow_write: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     require_approval: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)

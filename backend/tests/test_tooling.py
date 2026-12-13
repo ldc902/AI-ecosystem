@@ -112,12 +112,26 @@ def test_openapi_parser_rejects_duplicate_operation_ids():
         validate_openapi_spec(invalid)
 
 
-def test_agent_tool_catalog_exposes_only_granted_read_operations_by_default():
+def test_agent_tool_catalog_exposes_read_operations_and_requestable_writes_by_default():
     tools, lookup = build_agent_tool_catalog(_integration(), _access())
 
-    assert len(tools) == 2
-    assert {item["operation"]["method"] for item in lookup.values()} == {"GET"}
-    assert all("sendMessage" not in item["function"]["description"] for item in tools)
+    assert len(tools) == 3
+    assert {item["operation"]["method"] for item in lookup.values()} == {"GET", "POST"}
+    write_tool = next(
+        item for item in tools
+        if "requests owner permission" in item["function"]["description"]
+    )
+    assert write_tool["function"]["name"]
+
+
+def test_write_permission_is_disabled_by_default_and_can_be_granted_per_operation():
+    from app.tooling import has_integration_write_permission
+
+    access = _access(allow_write=False, allowed_write_operations=[])
+    assert not has_integration_write_permission(access, "sendMessage")
+    access.allowed_write_operations = ["sendMessage"]
+    assert has_integration_write_permission(access, "sendMessage")
+    assert not has_integration_write_permission(access, "deleteUser")
 
 
 def test_agent_tool_catalog_exposes_write_operations_only_when_granted():
@@ -128,6 +142,37 @@ def test_agent_tool_catalog_exposes_write_operations_only_when_granted():
 
     assert len(tools) == 3
     assert any(item["operation"]["method"] == "POST" for item in lookup.values())
+
+
+def test_mcp_catalog_exposes_write_tools_as_permission_requests_by_default():
+    integration = SimpleNamespace(
+        id="mcp-plugin-1234",
+        name="MCP service",
+        connector_type="mcp",
+        enabled=True,
+        mcp_tools=[
+            {
+                "name": "list_messages",
+                "description": "List messages",
+                "annotations": {"readOnlyHint": True},
+                "input_schema": {"type": "object"},
+            },
+            {
+                "name": "send_message",
+                "description": "Send a message",
+                "annotations": {"readOnlyHint": False},
+                "input_schema": {"type": "object"},
+            },
+        ],
+    )
+    access = _access(allowed_operations=["*"], allowed_write_operations=[])
+
+    tools, lookup = build_agent_tool_catalog(integration, access)
+
+    assert len(tools) == 2
+    write_tool = next(item for item in tools if "send_message" in item["function"]["name"])
+    assert "requests owner permission" in write_tool["function"]["description"]
+    assert {item["operation"]["name"] for item in lookup.values()} == {"list_messages", "send_message"}
 
 
 def test_agent_tool_catalog_returns_no_tools_without_an_operation_grant():
