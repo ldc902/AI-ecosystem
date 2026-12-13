@@ -2000,7 +2000,7 @@ class AgentOrchestrator:
                                     "append_text": {
                                         "type": "string",
                                         "maxLength": 20000,
-                                        "description": "Required by commit_file. Text to append to the existing UTF-8 file; existing contents are preserved.",
+                                        "description": "Required by commit_file. Text to append to an existing UTF-8 file (preserving its contents), or initial file contents when the path does not exist.",
                                     },
                                     "pull_request_number": {
                                         "type": "integer",
