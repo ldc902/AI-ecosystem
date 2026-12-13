@@ -4260,6 +4260,12 @@ input:focus, textarea:focus, select:focus {
   font: 11px "DM Mono", monospace;
   overflow-wrap: anywhere;
 }
+.integration-permission-toggle small {
+  margin-left: auto;
+  color: var(--muted);
+  font-size: 10px;
+  text-align: right;
+}
 .integration-permission-footer {
   display: flex;
   align-items: center;
