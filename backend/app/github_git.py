@@ -719,38 +719,54 @@ async def commit_github_file(
             "GET",
             contents_path + "?ref=" + quote(branch, safe=""),
             token=token,
+            accepted_statuses={200, 404},
         )
-        if not isinstance(file_document, dict) or file_document.get("type") != "file":
-            raise RuntimeError("GitHub did not return the selected repository file.")
-        file_sha = str(file_document.get("sha") or "")
-        if not re.fullmatch(r"[0-9a-fA-F]{40}", file_sha):
-            raise RuntimeError("GitHub did not return a valid file SHA.")
-        if str(file_document.get("encoding") or "").lower() != "base64":
-            raise RuntimeError("GitHub returned the selected file in an unsupported encoding.")
-        try:
-            original = base64.b64decode(
-                "".join(str(file_document.get("content") or "").split()),
-                validate=True,
-            ).decode("utf-8")
-        except (ValueError, UnicodeDecodeError) as exc:
-            raise RuntimeError("The selected file is not valid UTF-8 text.") from exc
+        file_missing = (
+            isinstance(file_document, dict)
+            and file_document.get("message") == "Not Found"
+        )
+        file_sha: str | None = None
+        if file_missing:
+            # The Contents API creates a new file when sha is omitted.
+            # This is expected for first-time files such as a missing README.md.
+            updated_content = addition.rstrip("\\r\\n") + "\n"
+            file_action = "created"
+        else:
+            if not isinstance(file_document, dict) or file_document.get("type") != "file":
+                raise RuntimeError("GitHub did not return the selected repository file.")
+            file_sha = str(file_document.get("sha") or "")
+            if not re.fullmatch(r"[0-9a-fA-F]{40}", file_sha):
+                raise RuntimeError("GitHub did not return a valid file SHA.")
+            if str(file_document.get("encoding") or "").lower() != "base64":
+                raise RuntimeError("GitHub returned the selected file in an unsupported encoding.")
+            try:
+                original = base64.b64decode(
+                    "".join(str(file_document.get("content") or "").split()),
+                    validate=True,
+                ).decode("utf-8")
+            except (ValueError, UnicodeDecodeError) as exc:
+                raise RuntimeError("The selected file is not valid UTF-8 text.") from exc
 
-        separator = "" if not original or original.endswith("\n") else "\n"
-        updated_content = original + separator + "\n" + addition + "\n"
+            separator = "" if not original or original.endswith("\\n") else "\\n"
+            updated_content = original + separator + "\\n" + addition + "\\n"
+            file_action = "appended"
+
         if len(updated_content.encode("utf-8")) > MAX_REMOTE_FILE_BYTES:
             raise ValueError("The updated file exceeds the 300 KB GitHub file limit.")
+        update_payload = {
+            "message": clean_message,
+            "content": base64.b64encode(updated_content.encode("utf-8")).decode("ascii"),
+            "branch": branch,
+        }
+        if file_sha:
+            update_payload["sha"] = file_sha
         updated = await _request(
             client,
             "PUT",
             contents_path,
             token=token,
-            payload={
-                "message": clean_message,
-                "content": base64.b64encode(updated_content.encode("utf-8")).decode("ascii"),
-                "branch": branch,
-                "sha": file_sha,
-            },
-            accepted_statuses={200},
+            payload=update_payload,
+            accepted_statuses={200, 201},
         )
 
     commit = updated.get("commit") if isinstance(updated, dict) else None
@@ -766,10 +782,12 @@ async def commit_github_file(
         "commit_url": str((commit or {}).get("html_url") or f"https://github.com/{owner}/{repo}/commit/{commit_sha}"),
         "branch_url": f"https://github.com/{owner}/{repo}/tree/{quote(branch, safe='/')}",
         "status": "committed",
+        "file_action": file_action,
         "message": (
-            f"Appended the requested text to {selected_path} and committed it on {branch}. "
-            "The repository default branch was not changed."
-        ),
+            f"Created {selected_path} and committed it on {branch}."
+            if file_action == "created"
+            else f"Appended the requested text to {selected_path} and committed it on {branch}."
+        ) + " The repository default branch was not changed.",
     }
 
 
