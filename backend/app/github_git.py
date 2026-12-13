@@ -1134,6 +1134,18 @@ def github_read_matches_task(query: str, operation: str, repository: str | None 
     if not task:
         return False
 
+    if operation == "diagnose_repository":
+        target = str(repository or "").strip().lower()
+        if not target:
+            return False
+        identity_check = bool(re.search(r"\bcheck_connection\b", task))
+        repository_check = bool(re.search(r"\binspect_repository\b", task))
+        target_named = bool(re.search(
+            r"(?<![a-z0-9_.-])" + re.escape(target) + r"(?=$|[\s.,;:!?\]\)])",
+            task,
+        ))
+        return identity_check and repository_check and target_named
+
     if operation == "list_repositories":
         return all((
             re.search(r"\b(?:list|show|enumerate|find|search|display)\b", task),
