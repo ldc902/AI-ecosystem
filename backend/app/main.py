@@ -3642,8 +3642,8 @@ async def decide_tool_action(
     has_saved_write_permission = has_integration_write_permission(access, action.operation_id)
     if is_write and not permission_request and not has_saved_write_permission:
         return await revoke_pending_action("The agent's write permission has been revoked.")
-    if is_write and not permission_request and not access.allow_write and access.require_approval:
-        return await revoke_pending_action("The per-action approval policy changed before execution.")
+    if is_write and not permission_request and not access.require_approval:
+        return await revoke_pending_action("The per-action approval request is no longer required.")
 
     if permission_request and is_write:
         if payload.grant_all_write_operations:
