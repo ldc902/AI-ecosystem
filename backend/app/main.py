@@ -3354,7 +3354,10 @@ async def create_integration(
         integration.name = payload.name
         integration.openapi_spec = openapi_spec
         integration.auth_type = payload.auth_type
-        integration.credential_encrypted = encrypted
+        if payload.auth_type == "none":
+            integration.credential_encrypted = None
+        elif encrypted is not None:
+            integration.credential_encrypted = encrypted
         integration.credential_header = payload.credential_header
         integration.credential_prefix = payload.credential_prefix
         integration.allow_private_network = payload.allow_private_network
