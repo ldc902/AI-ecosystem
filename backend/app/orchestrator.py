@@ -1539,12 +1539,10 @@ class AgentOrchestrator:
                             allowed_operations=operation_names,
                             allowed_write_operations=[],
                             allow_write=False,
-                            require_approval=True,
-                            enabled=True,
                         )
                         session.add(access)
                     else:
-                        # Preserve an administrator's per-agent grant and approval policy.
+                        # Preserve an administrator's per-agent operation grants.
                         # A runtime refresh must never silently elevate a connection.
                         granted_operations = set(access.allowed_operations or [])
                         access.allowed_operations = (
@@ -2628,8 +2626,7 @@ class AgentOrchestrator:
                                 credential_header=header_name,
                                 credential_prefix=prefix,
                                 allow_private_network=False,
-                                enabled=True,
-                            )
+                                )
                             session.add(integration)
                             await session.flush()
                         else:
@@ -2724,7 +2721,6 @@ class AgentOrchestrator:
                             auth_type="none",
                             credential_encrypted=None,
                             allow_private_network=False,
-                            enabled=True,
                             last_connected_at=datetime.now(timezone.utc),
                         )
                         session.add(integration)
@@ -2756,12 +2752,10 @@ class AgentOrchestrator:
                             allowed_operations=operation_names,
                             allowed_write_operations=[],
                             allow_write=False,
-                            require_approval=True,
-                            enabled=True,
                         )
                         session.add(access)
                     else:
-                        # Preserve an administrator's per-agent grant and approval policy.
+                        # Preserve an administrator's per-agent operation grants.
                         # A runtime refresh must never silently elevate a connection.
                         granted_operations = set(access.allowed_operations or [])
                         access.allowed_operations = (
@@ -2810,7 +2804,6 @@ class AgentOrchestrator:
                             auth_type="none",
                             credential_encrypted=None,
                             allow_private_network=False,
-                            enabled=True,
                             last_connected_at=datetime.now(timezone.utc),
                         )
                         session.add(integration)
@@ -2842,12 +2835,10 @@ class AgentOrchestrator:
                             allowed_operations=operation_names,
                             allowed_write_operations=[],
                             allow_write=False,
-                            require_approval=True,
-                            enabled=True,
                         )
                         session.add(access)
                     else:
-                        # Preserve an administrator's per-agent grant and approval policy.
+                        # Preserve an administrator's per-agent operation grants.
                         # A runtime refresh must never silently elevate a connection.
                         granted_operations = set(access.allowed_operations or [])
                         access.allowed_operations = (
@@ -3716,8 +3707,7 @@ class AgentOrchestrator:
                                                     max_consecutive_failures=validated["max_consecutive_failures"],
                                                     runs_started=0,
                                                     consecutive_failures=0,
-                                                    enabled=True,
-                                                    next_run_at=schedule_now + timedelta(
+                                                                            next_run_at=schedule_now + timedelta(
                                                         seconds=validated["interval_seconds"]
                                                     ),
                                                     last_error=None,
@@ -6320,20 +6310,6 @@ class AgentOrchestrator:
                                                     research_notes.append(
                                                         f"Write action {integration.name}.{operation.get('name') or operation.get('operation_id')} is awaiting permission."
                                                     )
-                                                elif is_write and access.require_approval:
-                                                    action.status = "pending_approval"
-                                                    action.result = "Waiting for workspace administrator approval."
-                                                    tool_result = {
-                                                        "status": "pending_approval",
-                                                        "action_id": action.id,
-                                                        "message": (
-                                                            "This write action has been queued for human approval. "
-                                                            "Do not claim it has been executed."
-                                                        ),
-                                                    }
-                                                    research_notes.append(
-                                                        f"Tool action {integration.name}.{operation.get('operation_id') or operation.get('name')} is awaiting human approval."
-                                                    )
                                                 else:
                                                     try:
                                                         if is_mcp:
@@ -6515,11 +6491,7 @@ class AgentOrchestrator:
                                                         research_notes.append(
                                                             f"Tool {integration.name}.{operation.get('operation_id') or operation.get('name')} failed: {str(tool_error)[:250]}"
                                                         )
-                                                action.completed_at = (
-                                                    datetime.now(timezone.utc)
-                                                    if action.status != "pending_approval"
-                                                    else None
-                                                )
+                                                action.completed_at = datetime.now(timezone.utc)
                                                 await session.flush()
                                     except DuplicateToolCall as repeated_tool_call:
                                         duplicate_tool_call_detected = True
