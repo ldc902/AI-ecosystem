@@ -5218,3 +5218,141 @@ def test_explicit_multistep_github_main_branch_commit_is_routed_and_keeps_prompt
 
     asyncio.run(scenario())
 
+
+
+def test_explicit_github_repository_diagnostic_is_routed_before_model_tool_selection(monkeypatch):
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        agent = _create_agents()[0]
+        agent.query = (
+            "Please diagnose the GitHub connection before attempting any write operation. "
+            "1. Run `github_repository_operation` with operation `check_connection`. "
+            "2. Report the authenticated GitHub username returned by GitHub's `/user` endpoint. "
+            "3. Run `inspect_repository` for `LeDinhCuong-lady/test`. "
+            "4. Report the repository's visibility, default branch, and effective push permission. "
+            "Do not create a branch, commit, pull request, or modify any files."
+        )
+        agent.web_research_enabled = False
+        provider = Provider(
+            id="github-diagnostic-provider",
+            provider_type="github",
+            name="GitHub repository access",
+            api_base="https://api.github.com",
+            api_key_encrypted="encrypted-github-key",
+            enabled=True,
+        )
+
+        class NoToolSelectionLLM:
+            def __init__(self):
+                self.calls = 0
+
+            async def complete_with_tools(self, **kwargs):
+                self.calls += 1
+                raise AssertionError(
+                    "The explicit GitHub diagnostic should be routed by the backend."
+                )
+
+        api_calls = []
+
+        async def fake_check_connection(token):
+            assert token == "decrypted-github-key"
+            api_calls.append("check_connection")
+            return {
+                "status": "connected",
+                "authenticated": True,
+                "login": "LeDinhCuong-lady",
+            }
+
+        async def fake_inspect_repository(token, repository):
+            assert token == "decrypted-github-key"
+            api_calls.append("inspect_repository")
+            assert repository == "LeDinhCuong-lady/test"
+            return {
+                "repository": repository,
+                "private": False,
+                "archived": False,
+                "default_branch": "main",
+                "html_url": "https://github.com/" + repository,
+                "description": "Read-only diagnostic test repository",
+                "permissions": {"pull": True, "push": True},
+                "size_kb": 1,
+            }
+
+        monkeypatch.setattr("app.orchestrator.decrypt_secret", lambda value: "decrypted-github-key")
+        monkeypatch.setattr("app.orchestrator.check_github_connection", fake_check_connection)
+        monkeypatch.setattr("app.orchestrator.inspect_github_repository", fake_inspect_repository)
+        llm = NoToolSelectionLLM()
+
+        async with sessions() as session:
+            session.add_all([agent, provider])
+            await session.commit()
+            run = await AgentOrchestrator(llm).execute(
+                session,
+                RunCreate(agent_ids=[agent.id]),
+            )
+
+            assert run.status == "completed"
+            assert llm.calls == 0
+            assert api_calls == ["check_connection", "inspect_repository"]
+            assert "Authenticated GitHub account: @LeDinhCuong-lady." in run.result
+            assert "is public" in run.result
+            assert "default branch: main" in run.result
+            assert "effective push permission: granted" in run.result
+            assert "read-only diagnostic" in run.result
+            assert await session.scalar(select(WorkspaceProduct)) is None
+
+            action = await session.scalar(
+                select(AgentToolAction).where(
+                    AgentToolAction.run_id == run.id,
+                    AgentToolAction.operation_id == "diagnose_repository",
+                )
+            )
+            assert action is not None
+            assert action.status == "executed"
+            assert action.arguments["repository"] == "LeDinhCuong-lady/test"
+            assert action.arguments["operation"] == "diagnose_repository"
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_explicit_github_repository_diagnostic_router_rejects_ambiguous_or_write_requests():
+    from app.orchestrator import _explicit_github_repository_diagnostic_call
+
+    available_tools = [{
+        "type": "function",
+        "function": {"name": "github_repository_operation"},
+    }]
+    exact_read_only_steps = (
+        "Run github_repository_operation with operation check_connection, then "
+        "run inspect_repository for acme/widget. Do not create a branch, commit, "
+        "pull request, or modify any files."
+    )
+    call = _explicit_github_repository_diagnostic_call(
+        exact_read_only_steps,
+        available_tools,
+    )
+    assert call is not None
+    assert json.loads(call["arguments"]) == {
+        "operation": "diagnose_repository",
+        "repository": "acme/widget",
+    }
+
+    assert _explicit_github_repository_diagnostic_call(
+        "Run check_connection and inspect_repository for acme/widget.",
+        available_tools,
+    ) is None
+    assert _explicit_github_repository_diagnostic_call(
+        "Run check_connection and inspect_repository for acme/widget. "
+        "Also create a branch and commit README.md.",
+        available_tools,
+    ) is None
+    assert _explicit_github_repository_diagnostic_call(
+        "Run check_connection and inspect_repository for acme/widget and octocat/repo. "
+        "Do not create a branch, commit, pull request, or modify any files.",
+        available_tools,
+    ) is None
