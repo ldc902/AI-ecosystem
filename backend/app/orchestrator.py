@@ -475,21 +475,19 @@ def _explicit_github_test_file_commit_call(
     query: str,
     available_tools: list[dict],
 ) -> dict | None:
-    """Route a very explicit GitHub test-file commit without LLM tool selection.
+    """Route one explicit GitHub file commit without relying on LLM tool selection.
 
-    Small local models can confuse the app's in-workspace shared repositories with
-    remote GitHub repositories. This bounded path handles only a test commit to one
-    explicitly named file in one explicitly linked github.com repository. All GitHub
-    authentication and write-authorization checks still run in the normal dispatcher.
+    This bounded path requires one explicit github.com repository, one explicitly
+    named text file, and a direct create/add/write plus commit instruction. It
+    preserves supplied file content, commit message and target branch. All
+    authentication and authorization checks still run in the normal dispatcher.
     """
     task = " ".join(str(query or "").split())
-    if not task or not re.search(r"\btest\s+commit\b", task, re.IGNORECASE):
-        return None
-    if not github_write_matches_task(task, "commit_file"):
+    if not task or not github_write_matches_task(task, "commit_file"):
         return None
 
     repository_matches = re.findall(
-        r"https?://(?:www\.)?github\.com/([^/\s?#\"'<>]+)/([^/\s?#\"'<>]+)",
+        r"https?://(?:www\.)?github\.com/([^/\s?#\""'<>\)]+)/([^/\s?#\""'<>\)]+)",
         task,
         re.IGNORECASE,
     )
@@ -530,16 +528,69 @@ def _explicit_github_test_file_commit_call(
     if "github_repository_operation" not in available_names:
         return None
 
+    content_match = re.search(
+        r"\b(?:put|write|place)\s+(?:this|the following)\s+content\s+"
+        r"(?:in it|in the file|in README\.md)?\s*:\s*(.*?)"
+        r"(?=\s+\d+\s*[.)]\s*(?:commit|save|publish)\b)",
+        str(query or ""),
+        re.IGNORECASE | re.DOTALL,
+    )
+    if content_match:
+        file_content = content_match.group(1).strip()
+        heading_and_paragraph = re.match(
+            r"^(#{1,6}\s+[^#\n]+?)\s+(This is\b.*)$",
+            file_content,
+            re.IGNORECASE | re.DOTALL,
+        )
+        if heading_and_paragraph:
+            file_content = (
+                heading_and_paragraph.group(1).rstrip()
+                + "\n\n"
+                + heading_and_paragraph.group(2).strip()
+            )
+    elif re.search(r"\btest\s+commit\b", task, re.IGNORECASE):
+        file_content = "<!-- AI Ecosystem test commit -->"
+    else:
+        return None
+
+    message_match = re.search(
+        r"\bcommit\s+with\s+(?:the\s+)?message\s*:\s*[\""']([^\""']{1,500})[\""']",
+        task,
+        re.IGNORECASE,
+    )
+    if message_match is None:
+        message_match = re.search(
+            r"\bcommit\s+message\s*:\s*[\""']([^\""']{1,500})[\""']",
+            task,
+            re.IGNORECASE,
+        )
+    commit_message = (
+        message_match.group(1).strip()
+        if message_match
+        else f"Test commit: update {file_path}"
+    )
+
+    branch_match = re.search(
+        r"\bon\s+(?:the\s+)?([a-z0-9._/-]{1,180})\s+branch\b",
+        task,
+        re.IGNORECASE,
+    )
+    target_branch = branch_match.group(1).strip("/") if branch_match else None
+
+    arguments = {
+        "operation": "commit_file",
+        "repository": next(iter(repositories)),
+        "file_path": file_path,
+        "append_text": file_content,
+        "commit_message": commit_message,
+    }
+    if target_branch:
+        arguments["branch"] = target_branch
+
     return {
-        "id": "direct-github-test-file-commit",
+        "id": "direct-github-file-commit",
         "name": "github_repository_operation",
-        "arguments": json.dumps({
-            "operation": "commit_file",
-            "repository": next(iter(repositories)),
-            "file_path": file_path,
-            "append_text": "<!-- AI Ecosystem test commit -->",
-            "commit_message": f"Test commit: update {file_path}",
-        }),
+        "arguments": json.dumps(arguments),
     }
 
 
