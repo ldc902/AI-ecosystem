@@ -1991,7 +1991,7 @@ class AgentOrchestrator:
                                 "Inspect explicitly named public repositories with read-only GitHub API requests; these reads work without a saved GitHub credential. Read tools include repository metadata, branches, recent commits, commit changed files, pull requests, and CI checks. Private repositories and account-wide repository discovery require an enabled saved GitHub credential. "
                                 "Remote writes—including creating branches, pushing, opening pull requests, submitting reviews, and merging—require an enabled saved GitHub credential and the task-specific authorization checks below. "
                                 "A direct request such as “make a commit on/to this named repository” is explicit authorization for the requested commit; it does not need a second confirmation. "
-                                "A github.com URL or owner/repository reference always identifies a remote GitHub repository, not an in-app shared repository. For a single explicitly named file, use commit_file: if the file exists, it appends the supplied text; if the file is missing, it creates the file with that text. It uses a generated ai-ecosystem/* review branch and never writes to the default branch. This does not require a separate workspace-product automation grant. "
+                                "A github.com URL or owner/repository reference always identifies a remote GitHub repository, not an in-app shared repository. For a single explicitly named file, use commit_file: if the file exists, it appends the supplied text; if the file is missing, it creates the file with that text. If the user explicitly names a target branch, commit only to that branch (including main when explicitly requested); otherwise use a generated ai-ecosystem/* review branch. This does not require a separate workspace-product automation grant. "
                                 "When a GitHub account or write operation needs login, create a durable workspace service notification with a Sign in to GitHub action; never ask the user to paste a personal access token. "
                                 f"{github_write_credential_note}"
                                 "Any saved credential is sent only to https://api.github.com. Never ask the user to paste credentials. "
@@ -2032,7 +2032,7 @@ class AgentOrchestrator:
                                     "branch": {
                                         "type": "string",
                                         "maxLength": 180,
-                                        "description": "Branch to clone, pull, create, or push. For an opted-in product, omit on create_branch to generate its ai-ecosystem/* review branch; omit on push to use its tracked review branch. Direct default-branch writes are blocked.",
+                                        "description": "Optional explicit branch. For commit_file, use only when the original user task names the target branch; otherwise a generated review branch is used. Other operations use this field for clone, pull, create_branch, or push as described by their operation.",
                                     },
                                     "source_branch": {
                                         "type": "string",
@@ -4413,6 +4413,16 @@ class AgentOrchestrator:
                                                         file_path = str(arguments.get("file_path") or "").strip()
                                                         if not file_path or file_path.casefold() not in explicit_lower:
                                                             raise ValueError("The exact file path must be explicitly named in the original user task.")
+                                                        target_branch = branch or None
+                                                        if target_branch:
+                                                            escaped_branch = re.escape(target_branch.lower())
+                                                            explicit_branch = re.search(
+                                                                rf"\\b(?:on|to|into)\\s+(?:the\\s+)?{escaped_branch}\\s+branch\\b"
+                                                                rf"|\\bbranch\\s+(?:named\\s+)?{escaped_branch}\\b",
+                                                                explicit_lower,
+                                                            )
+                                                            if not explicit_branch:
+                                                                raise ValueError("The target branch must be explicitly named in the original user task.")
                                                         tool_result = await commit_github_file(
                                                             github_token,
                                                             repository=repository,
@@ -4420,6 +4430,7 @@ class AgentOrchestrator:
                                                             append_text=str(arguments.get("append_text") or ""),
                                                             commit_message=str(arguments.get("commit_message") or f"Test commit: update {file_path}"),
                                                             run_id=run.id,
+                                                            target_branch=target_branch,
                                                         )
                                                     elif operation == "clone_repository":
                                                         snapshot = await clone_github_repository(
@@ -6539,13 +6550,24 @@ class AgentOrchestrator:
                                     except (TypeError, ValueError, json.JSONDecodeError):
                                         direct_result = {}
                                     if direct_result.get("status") == "committed":
+                                        default_branch_note = (
+                                            "The explicitly requested default branch was updated."
+                                            if direct_result.get("default_branch_modified")
+                                            else "The repository's default branch was not changed."
+                                        )
+                                        identity = str(direct_result.get("authenticated_login") or "").strip()
+                                        identity_note = f" Authenticated GitHub account: @{identity}." if identity else ""
+                                        file_action = (
+                                            "Created" if direct_result.get("file_action") == "created"
+                                            else "Updated"
+                                        )
                                         output = (
-                                            f"Created the requested test commit in "
+                                            f"{file_action} the requested file and committed it in "
                                             f"{direct_result.get('repository', 'the GitHub repository')} "
-                                            f"for {direct_result.get('path', 'the selected file')} "
-                                            f"on review branch {direct_result.get('branch', 'ai-ecosystem/*')}. "
-                                            f"Commit: {direct_result.get('commit_url', '')}. "
-                                            "The repository's default branch was not changed."
+                                            f"at {direct_result.get('path', 'the selected file')} "
+                                            f"on branch {direct_result.get('branch', 'the selected branch')}. "
+                                            f"{default_branch_note}{identity_note} "
+                                            f"Commit: {direct_result.get('commit_url', '')}."
                                         )
                                     else:
                                         output = str(
