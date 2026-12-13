@@ -3406,8 +3406,8 @@ class AgentOrchestrator:
                             )
                         else:
                             research_notes.append(
-                                "Routed the explicit GitHub test-file commit to github_repository_operation "
-                                "directly; normal GitHub sign-in and write-authorization checks still apply."
+                                "Routed the explicit single-file GitHub commit to github_repository_operation "
+                                "directly; normal GitHub identity, sign-in and write-authorization checks still apply."
                             )
 
                 if not output and available_tools and callable(getattr(self.llm, "complete_with_tools", None)):
