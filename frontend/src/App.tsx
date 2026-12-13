@@ -3781,8 +3781,11 @@ function IntegrationPermissionEditor ({
   access?: IntegrationAccess
   onSaved: () => Promise<void>
 }) {
+  const operationIds = integration.operation_ids ?? []
+  const writeSet = new Set(integration.write_operation_ids || [])
+  const writeOperations = operationIds.filter(operation => writeSet.has(operation))
   const [allowedOperations, setAllowedOperations] = useState<string[]>(
-    access?.allowed_operations ?? integration.operation_ids
+    access?.allowed_operations ?? operationIds
   )
   const [allowedWriteOperations, setAllowedWriteOperations] = useState<string[]>(
     access?.allow_write ? ['*'] : (access?.allowed_write_operations ?? [])
@@ -3791,12 +3794,54 @@ function IntegrationPermissionEditor ({
   const [error, setError] = useState('')
 
   useEffect(() => {
-    setAllowedOperations(access?.allowed_operations ?? integration.operation_ids)
+    setAllowedOperations(access?.allowed_operations ?? operationIds)
     setAllowedWriteOperations(access?.allow_write ? ['*'] : (access?.allowed_write_operations ?? []))
   }, [access, integration.operation_ids, integration.id])
 
-  const writeSet = new Set(integration.write_operation_ids || [])
-  const writeOperations = integration.operation_ids.filter(operation => writeSet.has(operation))
+  const operationIsEnabled = (operation: string) =>
+    allowedOperations.includes('*') || allowedOperations.includes(operation)
+  const writeIsPreapproved = (operation: string) =>
+    allowedWriteOperations.includes('*') || allowedWriteOperations.includes(operation)
+
+  const toggleOperation = (operation: string, enabled: boolean) => {
+    setAllowedOperations(current => {
+      const next = new Set(current.includes('*') ? operationIds : current)
+      if (enabled) next.add(operation)
+      else next.delete(operation)
+      return operationIds.filter(item => next.has(item))
+    })
+
+    // A disabled operation must not retain a saved write grant. Expand a
+    // wildcard before removing one item so the remaining grants are preserved.
+    if (!enabled && writeSet.has(operation)) {
+      setAllowedWriteOperations(current => {
+        const next = new Set(current.includes('*') ? writeOperations : current)
+        next.delete(operation)
+        return writeOperations.filter(item => next.has(item))
+      })
+    }
+  }
+
+  const toggleWritePermission = (operation: string, enabled: boolean) => {
+    setAllowedWriteOperations(current => {
+      const next = new Set(current.includes('*') ? writeOperations : current)
+      if (enabled) next.add(operation)
+      else next.delete(operation)
+      return writeOperations.filter(item => next.has(item))
+    })
+
+    // A write cannot be pre-approved unless the underlying operation is enabled.
+    if (enabled) {
+      setAllowedOperations(current => {
+        const next = new Set(current.includes('*') ? operationIds : current)
+        next.add(operation)
+        return operationIds.filter(item => next.has(item))
+      })
+    }
+  }
+
+  const enabledOperationCount = operationIds.filter(operationIsEnabled).length
+  const preapprovedWriteCount = writeOperations.filter(writeIsPreapproved).length
 
   const save = async (event: FormEvent) => {
     event.preventDefault()
@@ -3820,10 +3865,53 @@ function IntegrationPermissionEditor ({
     <details className='integration-agent-permissions'>
       <summary>
         <span>{agent.name}</span>
-        <small>{allowedWriteOperations.includes('*') ? writeOperations.length : allowedWriteOperations.length} saved write grants</small>
+        <small>
+          {enabledOperationCount}/{operationIds.length} operations enabled
+          {' · '}
+          {preapprovedWriteCount}/{writeOperations.length} writes pre-approved
+        </small>
       </summary>
       <form onSubmit={save}>
         {error && <div className='inline-error'>{error}</div>}
+        <div className='integration-permission-group'>
+          <strong>Available operations</strong>
+          <small>Choose which individual operations this agent can access on this plugin.</small>
+          {operationIds.length ? operationIds.map(operation => (
+            <label className='integration-permission-toggle' key={operation}>
+              <input
+                type='checkbox'
+                checked={operationIsEnabled(operation)}
+                onChange={event => toggleOperation(operation, event.target.checked)}
+                aria-label={`Enable ${operation} for ${agent.name}`}
+              />
+              <code>{operation}</code>
+              <small>{writeSet.has(operation) ? 'Sensitive write' : 'Read / lookup'}</small>
+            </label>
+          )) : (
+            <small>No operations are currently available for this plugin.</small>
+          )}
+        </div>
+        {writeOperations.length > 0 && (
+          <div className='integration-permission-group integration-sensitive-group'>
+            <strong>Saved write permissions</strong>
+            <small>
+              Pre-approve individual writes so they can run without a separate owner
+              approval each time. An enabled write without this grant still requires approval.
+            </small>
+            {writeOperations.map(operation => (
+              <label className='integration-permission-toggle' key={operation}>
+                <input
+                  type='checkbox'
+                  checked={writeIsPreapproved(operation)}
+                  onChange={event => toggleWritePermission(operation, event.target.checked)}
+                  aria-label={`Allow ${agent.name} to run ${operation} without approval`}
+                />
+                <code>{operation}</code>
+                <small>Allow without approval</small>
+              </label>
+            ))}
+          </div>
+        )}
         <div className='integration-permission-footer'>
           <small>Permissions apply only to {agent.name} and this plugin.</small>
           <button type='submit' className='button button-primary button-small' disabled={saving}>
@@ -3834,7 +3922,6 @@ function IntegrationPermissionEditor ({
     </details>
   )
 }
-
 
 function ToolPermissionRequestModal ({
   actions,
