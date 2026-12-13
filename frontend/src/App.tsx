@@ -3654,7 +3654,7 @@ function GoogleWorkspaceAccountCard ({ onRefresh }: { onRefresh: () => Promise<v
   }
 
   return (
-    <section className='panel manual-quick-connect-card google-workspace-quick-card'>
+    <div className='tool-oauth-account-controls google-workspace-quick-card'>
       <div className='panel-heading'>
         <div>
           <div className='eyebrow'>OWNER-AUTHORIZED ACCOUNT</div>
@@ -3695,7 +3695,7 @@ function GoogleWorkspaceAccountCard ({ onRefresh }: { onRefresh: () => Promise<v
         </button>
       </div>
       {error && <p className='form-error' role='status'>{error}</p>}
-    </section>
+    </div>
   )
 }
 
@@ -3703,7 +3703,7 @@ function GitHubAccountCard ({ provider }: { provider?: Provider }) {
   const connected = Boolean(provider?.enabled && provider.has_api_key)
 
   return (
-    <section className='panel manual-quick-connect-card'>
+    <div className='tool-oauth-account-controls'>
       <div className='panel-heading'>
         <div>
           <div className='eyebrow'>QUICK CONNECT</div>
@@ -3722,7 +3722,7 @@ function GitHubAccountCard ({ provider }: { provider?: Provider }) {
         <summary>Server configuration</summary>
         <small>Requires GITHUB_OAUTH_CLIENT_ID, GITHUB_OAUTH_CLIENT_SECRET, and GITHUB_OAUTH_REDIRECT_URI.</small>
       </details>
-    </section>
+    </div>
   )
 }
 
@@ -3956,6 +3956,20 @@ function ToolPermissionRequestModal ({
 }
 
 
+function getOAuthServiceKind (integration: IntegrationConnection): 'github' | 'google' | null {
+  const name = integration.name.trim().toLowerCase()
+  const markers = [integration.base_url, integration.remote_url, integration.registry_name]
+    .filter(Boolean)
+    .join(' ')
+    .toLowerCase()
+
+  if (markers.includes('oauth:github') || name === 'github' || name === 'github account')
+    return 'github'
+  if (markers.includes('oauth:google') || name === 'google workspace')
+    return 'google'
+  return null
+}
+
 function IntegrationsPage ({
   integrations,
   providers,
@@ -3970,6 +3984,8 @@ function IntegrationsPage ({
   onRefresh: () => Promise<void>
 }) {
   const githubProvider = providers.find(item => item.provider_type === 'github')
+  const hasGitHubIntegration = integrations.some(item => getOAuthServiceKind(item) === 'github')
+  const hasGoogleIntegration = integrations.some(item => getOAuthServiceKind(item) === 'google')
   const [refreshing, setRefreshing] = useState(false)
   const pendingCount = pendingActions.length
 
@@ -4004,11 +4020,6 @@ function IntegrationsPage ({
           <span className='count-bubble'>{integrations.length}</span>
         </div>
 
-        <div className='manual-quick-connect-grid'>
-          <GitHubAccountCard provider={githubProvider} />
-          <GoogleWorkspaceAccountCard onRefresh={onRefresh} />
-        </div>
-
         <details className='tool-add-service-disclosure'>
           <summary>
             <span className='tool-add-service-summary-copy'>
@@ -4028,19 +4039,26 @@ function IntegrationsPage ({
           </div>
         )}
 
-        {integrations.length ? (
-          <div className='integration-grid tool-service-grid'>
-            {integrations.map(integration => (
+        <div className='integration-grid tool-service-grid'>
+          {integrations.map(integration => {
+            const oauthService = getOAuthServiceKind(integration)
+            return (
               <article className='panel autonomous-service-card tool-service-card' key={integration.id}>
-                <div className='autonomous-service-heading'>
-                  <div>
-                    <strong>{integration.name}</strong>
-                    <small>{integration.registry_name || integration.remote_url || integration.base_url}</small>
+                {oauthService === 'github' ? (
+                  <GitHubAccountCard provider={githubProvider} />
+                ) : oauthService === 'google' ? (
+                  <GoogleWorkspaceAccountCard onRefresh={onRefresh} />
+                ) : (
+                  <div className='autonomous-service-heading'>
+                    <div>
+                      <strong>{integration.name}</strong>
+                      <small>{integration.registry_name || integration.remote_url || integration.base_url}</small>
+                    </div>
+                    <Status good={integration.enabled && integration.connection_status === 'connected'}>
+                      {integration.connection_status.replace('_', ' ')}
+                    </Status>
                   </div>
-                  <Status good={integration.enabled && integration.connection_status === 'connected'}>
-                    {integration.connection_status.replace('_', ' ')}
-                  </Status>
-                </div>
+                )}
                 <div className='integration-meta'>
                   <span>{integration.connector_type === 'mcp' ? 'MCP service' : 'OpenAPI service'}</span>
                   <span>{integration.operation_ids.length} capabilities</span>
@@ -4083,11 +4101,24 @@ function IntegrationsPage ({
                   </span>
                   <span>{integration.connector_type === 'mcp' ? 'Remote MCP' : 'HTTP API'}</span>
                 </div>
-                <IntegrationReconnectForm integration={integration} onRefresh={onRefresh} />
+                {!oauthService && <IntegrationReconnectForm integration={integration} onRefresh={onRefresh} />}
               </article>
-            ))}
-          </div>
-        ) : (
+            )
+          })}
+
+          {!hasGitHubIntegration && (
+            <article className='panel autonomous-service-card tool-service-card'>
+              <GitHubAccountCard provider={githubProvider} />
+            </article>
+          )}
+          {!hasGoogleIntegration && (
+            <article className='panel autonomous-service-card tool-service-card'>
+              <GoogleWorkspaceAccountCard onRefresh={onRefresh} />
+            </article>
+          )}
+        </div>
+
+        {!integrations.length && (
           <Empty
             icon={<Plug size={23} />}
             title='No custom or agent-discovered services yet'
