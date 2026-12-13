@@ -3928,7 +3928,7 @@ function ToolPermissionRequestModal ({
                 disabled={grantAll}
                 onChange={event => setPersistOperation(event.target.checked)}
               />
-              <span>Remember this operation for this agent on this plugin. Future uses can run automatically.</span>
+              <span>Remember this operation permission for this agent on this plugin. Future uses will not request this permission again; per-action approval settings still apply.</span>
             </label>
             <label>
               <input
@@ -3937,7 +3937,7 @@ function ToolPermissionRequestModal ({
                 disabled={persistOperation}
                 onChange={event => setGrantAll(event.target.checked)}
               />
-              <span>Grant this agent all write operations on this plugin.</span>
+              <span>Grant this agent all write operations on this plugin. Existing per-action approval settings still apply.</span>
             </label>
           </div>
         )}
