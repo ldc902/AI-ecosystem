@@ -3368,11 +3368,11 @@ async def create_integration(
             name=payload.name,
             base_url=payload.base_url,
             openapi_spec=openapi_spec,
-        auth_type=payload.auth_type,
-        credential_encrypted=encrypted,
-        credential_header=payload.credential_header,
-        credential_prefix=payload.credential_prefix,
-        allow_private_network=payload.allow_private_network,
+            auth_type=payload.auth_type,
+            credential_encrypted=encrypted,
+            credential_header=payload.credential_header,
+            credential_prefix=payload.credential_prefix,
+            allow_private_network=payload.allow_private_network,
             enabled=payload.enabled,
         )
         session.add(integration)
@@ -3472,15 +3472,21 @@ async def set_agent_integration_access(
     if agent is None:
         raise HTTPException(status_code=404, detail="Agent not found.")
 
-    valid_operations = {
-        item["operation_id"] for item in validate_openapi_spec(integration.openapi_spec)
-    }
+    valid_operations = set(integration_operation_ids(integration))
+    valid_write_operations = set(integration_write_operation_ids(integration))
     if "*" not in payload.allowed_operations:
         unknown = set(payload.allowed_operations) - valid_operations
         if unknown:
             raise HTTPException(
                 status_code=422,
                 detail="Unknown integration operation(s): " + ", ".join(sorted(unknown)[:10]),
+            )
+    if "*" not in payload.allowed_write_operations:
+        unknown_writes = set(payload.allowed_write_operations) - valid_write_operations
+        if unknown_writes:
+            raise HTTPException(
+                status_code=422,
+                detail="Unknown or read-only write operation(s): " + ", ".join(sorted(unknown_writes)[:10]),
             )
 
     access = await session.scalar(
@@ -3495,6 +3501,7 @@ async def set_agent_integration_access(
             integration_id=integration_id,
             agent_id=agent_id,
             allowed_operations=payload.allowed_operations,
+            allowed_write_operations=payload.allowed_write_operations,
             allow_write=payload.allow_write,
             require_approval=payload.require_approval,
             enabled=payload.enabled,
@@ -3502,30 +3509,32 @@ async def set_agent_integration_access(
         session.add(access)
     else:
         access.allowed_operations = payload.allowed_operations
+        access.allowed_write_operations = payload.allowed_write_operations
         access.allow_write = payload.allow_write
         access.require_approval = payload.require_approval
         access.enabled = payload.enabled
         access.updated_at = datetime.now(timezone.utc)
 
     allowed_operations = set(payload.allowed_operations)
+    allowed_write_operations = set(payload.allowed_write_operations)
     pending_actions = list((await session.scalars(
         select(AgentToolAction).where(
             AgentToolAction.integration_id == integration_id,
             AgentToolAction.agent_id == agent_id,
-            AgentToolAction.status == "pending_approval",
+            AgentToolAction.status.in_(["pending_approval", "pending_permission"]),
         )
     )).all())
     for action in pending_actions:
-        still_allowed = (
-            payload.enabled
-            and payload.allow_write
-            and payload.require_approval
-            and (
-                "*" in allowed_operations
-                or action.operation_id in allowed_operations
-            )
+        operation_allowed = (
+            "*" in allowed_operations or action.operation_id in allowed_operations
         )
-        if not still_allowed:
+        write_allowed = (
+            action.status == "pending_permission"
+            or payload.allow_write
+            or "*" in allowed_write_operations
+            or action.operation_id in allowed_write_operations
+        )
+        if not (payload.enabled and operation_allowed and write_allowed):
             action.status = "revoked"
             action.error = "Agent integration permissions changed before approval."
             action.completed_at = datetime.now(timezone.utc)
