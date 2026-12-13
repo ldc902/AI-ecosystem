@@ -4417,8 +4417,8 @@ class AgentOrchestrator:
                                                         if target_branch:
                                                             escaped_branch = re.escape(target_branch.lower())
                                                             explicit_branch = re.search(
-                                                                rf"\\b(?:on|to|into)\\s+(?:the\\s+)?{escaped_branch}\\s+branch\\b"
-                                                                rf"|\\bbranch\\s+(?:named\\s+)?{escaped_branch}\\b",
+                                                                rf"\b(?:on|to|into)\s+(?:the\s+)?{escaped_branch}\s+branch\b"
+                                                                rf"|\bbranch\s+(?:named\s+)?{escaped_branch}\b",
                                                                 explicit_lower,
                                                             )
                                                             if not explicit_branch:
