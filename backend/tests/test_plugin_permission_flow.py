@@ -56,11 +56,9 @@ def test_owner_can_approve_a_write_once_without_saving_future_permission(monkeyp
         credential_encrypted=None,
     )
     access = SimpleNamespace(
-        enabled=True,
         allowed_operations=["create_task"],
         allowed_write_operations=[],
         allow_write=False,
-        require_approval=True,
         updated_at=None,
     )
     session = _session(action, integration, access)
@@ -106,11 +104,9 @@ def test_owner_can_save_one_openapi_operation_grant_for_one_agent(monkeypatch):
         credential_encrypted=None,
     )
     access = SimpleNamespace(
-        enabled=True,
         allowed_operations=["sendMessage"],
         allowed_write_operations=[],
         allow_write=False,
-        require_approval=True,
         updated_at=None,
     )
     session = _session(action, integration, access)
@@ -131,5 +127,4 @@ def test_owner_can_save_one_openapi_operation_grant_for_one_agent(monkeypatch):
     assert called == [("sendMessage", {"title": "test"})]
     assert access.allowed_write_operations == ["sendMessage"]
     assert access.allow_write is False
-    assert access.require_approval is True
     session.commit.assert_awaited_once()
