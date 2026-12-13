@@ -72,8 +72,6 @@ async def ensure_workspace_agent_accesses(
                 allowed_operations=operations,
                 allowed_write_operations=[],
                 allow_write=False,
-                require_approval=True,
-                enabled=True,
             )
             session.add(access)
             by_agent[agent.id] = access
