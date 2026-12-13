@@ -667,8 +667,9 @@ async def commit_github_file(
     append_text: str,
     commit_message: str,
     run_id: str,
+    target_branch: str | None = None,
 ) -> dict[str, Any]:
-    """Append text to one explicitly selected file on a new AI Ecosystem review branch."""
+    """Create a missing file or append to an existing file on an explicitly selected branch."""
     owner, repo = _validate_repository(repository)
     selected_path = str(path or "").strip().replace("\\", "/")
     path_parts = selected_path.split("/")
@@ -687,9 +688,14 @@ async def commit_github_file(
     if not clean_message or len(clean_message) > 500:
         raise ValueError("Commit messages must contain 1 to 500 characters.")
 
-    branch = autonomous_git_branch_name(f"{repo}-test-commit", run_id)
+    selected_branch = _validate_branch_component(target_branch) if target_branch else None
     prefix = _repo_path(owner, repo)
     async with _client() as client:
+        profile = await _request(client, "GET", "/user", token=token)
+        authenticated_login = str(profile.get("login") or "").strip() if isinstance(profile, dict) else ""
+        if not authenticated_login:
+            raise RuntimeError("GitHub did not return the connected account identity.")
+
         info = _require_repo_document(await _request(client, "GET", prefix, token=token))
         permissions = info.get("permissions")
         if isinstance(permissions, dict) and permissions.get("push") is False:
@@ -699,76 +705,111 @@ async def commit_github_file(
         if not default_branch:
             raise RuntimeError("GitHub did not return a default branch.")
 
-        _, _, source_branch, base_sha = await _repository_and_branch(
-            client, token, repository, default_branch
-        )
-        created = await _request(
-            client,
-            "POST",
-            prefix + "/git/refs",
-            token=token,
-            payload={"ref": "refs/heads/" + branch, "sha": base_sha},
-            accepted_statuses={201},
-        )
-        if str(created.get("ref") or "") != "refs/heads/" + branch:
-            raise RuntimeError("GitHub returned a different review branch than requested.")
+        if selected_branch:
+            # Honor an explicitly named branch, including the default branch.
+            # The dispatcher only passes this value when the original user task names it.
+            _, _, source_branch, base_sha = await _repository_and_branch(
+                client, token, repository, selected_branch
+            )
+        else:
+            # Keep the safe review-branch default when the user did not name a branch.
+            selected_branch = autonomous_git_branch_name(f"{repo}-test-commit", run_id)
+            _, _, source_branch, base_sha = await _repository_and_branch(
+                client, token, repository, default_branch
+            )
+            created = await _request(
+                client,
+                "POST",
+                prefix + "/git/refs",
+                token=token,
+                payload={"ref": "refs/heads/" + selected_branch, "sha": base_sha},
+                accepted_statuses={201},
+            )
+            if str(created.get("ref") or "") != "refs/heads/" + selected_branch:
+                raise RuntimeError("GitHub returned a different review branch than requested.")
 
         contents_path = prefix + "/contents/" + quote(selected_path, safe="/")
         file_document = await _request(
             client,
             "GET",
-            contents_path + "?ref=" + quote(branch, safe=""),
+            contents_path + "?ref=" + quote(selected_branch, safe=""),
             token=token,
+            accepted_statuses={200, 404},
         )
-        if not isinstance(file_document, dict) or file_document.get("type") != "file":
-            raise RuntimeError("GitHub did not return the selected repository file.")
-        file_sha = str(file_document.get("sha") or "")
-        if not re.fullmatch(r"[0-9a-fA-F]{40}", file_sha):
-            raise RuntimeError("GitHub did not return a valid file SHA.")
-        if str(file_document.get("encoding") or "").lower() != "base64":
-            raise RuntimeError("GitHub returned the selected file in an unsupported encoding.")
-        try:
-            original = base64.b64decode(
-                "".join(str(file_document.get("content") or "").split()),
-                validate=True,
-            ).decode("utf-8")
-        except (ValueError, UnicodeDecodeError) as exc:
-            raise RuntimeError("The selected file is not valid UTF-8 text.") from exc
+        file_missing = (
+            isinstance(file_document, dict)
+            and file_document.get("message") == "Not Found"
+        )
+        file_sha: str | None = None
+        if file_missing:
+            # The Contents API creates a new file when sha is omitted.
+            # This is expected for first-time files such as a missing README.md.
+            updated_content = addition.rstrip("\r\n") + "\n"
+            file_action = "created"
+        else:
+            if not isinstance(file_document, dict) or file_document.get("type") != "file":
+                raise RuntimeError("GitHub did not return the selected repository file.")
+            file_sha = str(file_document.get("sha") or "")
+            if not re.fullmatch(r"[0-9a-fA-F]{40}", file_sha):
+                raise RuntimeError("GitHub did not return a valid file SHA.")
+            if str(file_document.get("encoding") or "").lower() != "base64":
+                raise RuntimeError("GitHub returned the selected file in an unsupported encoding.")
+            try:
+                original = base64.b64decode(
+                    "".join(str(file_document.get("content") or "").split()),
+                    validate=True,
+                ).decode("utf-8")
+            except (ValueError, UnicodeDecodeError) as exc:
+                raise RuntimeError("The selected file is not valid UTF-8 text.") from exc
 
-        separator = "" if not original or original.endswith("\n") else "\n"
-        updated_content = original + separator + "\n" + addition + "\n"
+            separator = "" if not original or original.endswith("\n") else "\\n"
+            updated_content = original + separator + "\n" + addition + "\n"
+            file_action = "appended"
+
         if len(updated_content.encode("utf-8")) > MAX_REMOTE_FILE_BYTES:
             raise ValueError("The updated file exceeds the 300 KB GitHub file limit.")
+        update_payload = {
+            "message": clean_message,
+            "content": base64.b64encode(updated_content.encode("utf-8")).decode("ascii"),
+            "branch": selected_branch,
+        }
+        if file_sha:
+            update_payload["sha"] = file_sha
         updated = await _request(
             client,
             "PUT",
             contents_path,
             token=token,
-            payload={
-                "message": clean_message,
-                "content": base64.b64encode(updated_content.encode("utf-8")).decode("ascii"),
-                "branch": branch,
-                "sha": file_sha,
-            },
-            accepted_statuses={200},
+            payload=update_payload,
+            accepted_statuses={200, 201},
         )
 
     commit = updated.get("commit") if isinstance(updated, dict) else None
     commit_sha = str((commit or {}).get("sha") or "")
     if not re.fullmatch(r"[0-9a-fA-F]{40}", commit_sha):
         raise RuntimeError("GitHub did not return a valid commit SHA after updating the file.")
+    default_branch_modified = selected_branch == default_branch
     return {
         "repository": f"{owner}/{repo}",
         "path": selected_path,
-        "branch": branch,
+        "branch": selected_branch,
         "source_branch": source_branch,
+        "default_branch": default_branch,
+        "default_branch_modified": default_branch_modified,
+        "authenticated_login": authenticated_login,
         "commit_sha": commit_sha,
         "commit_url": str((commit or {}).get("html_url") or f"https://github.com/{owner}/{repo}/commit/{commit_sha}"),
-        "branch_url": f"https://github.com/{owner}/{repo}/tree/{quote(branch, safe='/')}",
+        "branch_url": f"https://github.com/{owner}/{repo}/tree/{quote(selected_branch, safe='/')}",
         "status": "committed",
+        "file_action": file_action,
         "message": (
-            f"Appended the requested text to {selected_path} and committed it on {branch}. "
-            "The repository default branch was not changed."
+            f"Created {selected_path} and committed it on {selected_branch}."
+            if file_action == "created"
+            else f"Appended the requested text to {selected_path} and committed it on {selected_branch}."
+        ) + (
+            " The explicitly requested default branch was updated."
+            if default_branch_modified
+            else " The repository default branch was not changed."
         ),
     }
 
@@ -1093,6 +1134,18 @@ def github_read_matches_task(query: str, operation: str, repository: str | None 
     if not task:
         return False
 
+    if operation == "diagnose_repository":
+        target = str(repository or "").strip().lower()
+        if not target:
+            return False
+        identity_check = bool(re.search(r"\bcheck_connection\b", task))
+        repository_check = bool(re.search(r"\binspect_repository\b", task))
+        target_named = bool(re.search(
+            r"(?<![a-z0-9_.-])" + re.escape(target) + r"(?=$|[\s.,;:!?\]\)\x60\x27\x22])",
+            task,
+        ))
+        return identity_check and repository_check and target_named
+
     if operation == "list_repositories":
         return all((
             re.search(r"\b(?:list|show|enumerate|find|search|display)\b", task),
@@ -1127,6 +1180,38 @@ def github_write_matches_task(query: str, operation: str) -> bool:
     task = " ".join(str(query or "").lower().split())
     if not task:
         return False
+    if operation == "commit_file":
+        # Numbered, multi-step user requests are still explicit authorization.
+        # Small local models often fail to emit tool calls for these prompts.
+        has_named_repository = bool(re.search(
+            r"https?://(?:www\.)?github\.com/[a-z0-9_.-]{1,100}/[a-z0-9_.-]{1,100}\b"
+            r"|(?<![a-z0-9_.-])[a-z0-9_.-]{1,100}/[a-z0-9_.-]{1,100}(?![a-z0-9_.-])",
+            task,
+        ))
+        has_named_file = bool(re.search(
+            r"(?<![a-z0-9_./-])[a-z0-9_.-]+(?:/[a-z0-9_.-]+)*\."
+            r"(?:md|markdown|rst|txt|json|ya?ml|toml|ini|cfg|csv|ts|tsx|js|jsx|py|go|rs|java|sh|html|css|xml)\b",
+            task,
+        ))
+        creates_named_file = bool(re.search(
+            r"\b(?:create|add|write)\b.{0,100}\b[a-z0-9_.-]+\."
+            r"(?:md|markdown|rst|txt|json|ya?ml|toml|ini|cfg|csv|ts|tsx|js|jsx|py|go|rs|java|sh|html|css|xml)\b",
+            task,
+        ))
+        commits_file = bool(re.search(r"\b(?:commit|push|publish)\b", task))
+        explicitly_denied = bool(re.search(
+            r"\b(?:don't|do not|never|avoid|must not|should not)\b"
+            r"[^.!?;]{0,120}\b(?:create|add|write|commit|push|publish)\b",
+            task,
+        ))
+        if (
+            has_named_repository
+            and has_named_file
+            and creates_named_file
+            and commits_file
+            and not explicitly_denied
+        ):
+            return True
     forbidden = re.compile(
         r"\b(?:don't|do not|never|avoid|without|must not|should not)\b[^.!?;]{0,120}$"
     )

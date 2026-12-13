@@ -471,25 +471,86 @@ def _explicit_workspace_product_list_call(
     }
 
 
+def _explicit_github_repository_diagnostic_call(
+    query: str,
+    available_tools: list[dict],
+) -> dict | None:
+    """Route an explicit read-only GitHub identity/repository diagnostic directly.
+
+    The user must name both diagnostic steps, name exactly one owner/repository,
+    and explicitly prohibit writes. This avoids unreliable model tool selection
+    without granting any additional remote-write authority.
+    """
+    task = " ".join(str(query or "").split())
+    lowered = task.lower()
+    if not task:
+        return None
+
+    if not re.search(r"\bcheck_connection\b", lowered):
+        return None
+    if not re.search(r"\binspect_repository\b", lowered):
+        return None
+    if lowered.index("check_connection") > lowered.index("inspect_repository"):
+        return None
+    if not re.search(
+        r"\b(?:do\s+not|don't|never|must not|should not)\b"
+        r"[^.!?;]{0,180}\b(?:create|commit|pull request|modify|change)\b",
+        lowered,
+    ):
+        return None
+    if github_write_matches_task(task, "commit_file"):
+        return None
+
+    repository_matches = re.findall(
+        r"(?<![A-Za-z0-9_.-])([A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100})"
+        r"(?![A-Za-z0-9_.-])",
+        task,
+    )
+    repositories = {item.rstrip(".,;:!?)") for item in repository_matches}
+    if len(repositories) != 1:
+        return None
+    repository = next(iter(repositories))
+    if not re.fullmatch(
+        r"[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}",
+        repository,
+    ):
+        return None
+
+    available_names = {
+        str((item.get("function") or {}).get("name") or "")
+        for item in available_tools
+        if isinstance(item, dict)
+    }
+    if "github_repository_operation" not in available_names:
+        return None
+
+    return {
+        "id": "direct-github-repository-diagnostic",
+        "name": "github_repository_operation",
+        "arguments": json.dumps({
+            "operation": "diagnose_repository",
+            "repository": repository,
+        }),
+    }
+
+
 def _explicit_github_test_file_commit_call(
     query: str,
     available_tools: list[dict],
 ) -> dict | None:
-    """Route a very explicit GitHub test-file commit without LLM tool selection.
+    """Route one explicit GitHub file commit without relying on LLM tool selection.
 
-    Small local models can confuse the app's in-workspace shared repositories with
-    remote GitHub repositories. This bounded path handles only a test commit to one
-    explicitly named file in one explicitly linked github.com repository. All GitHub
-    authentication and write-authorization checks still run in the normal dispatcher.
+    This bounded path requires one explicit github.com repository, one explicitly
+    named text file, and a direct create/add/write plus commit instruction. It
+    preserves supplied file content, commit message and target branch. All
+    authentication and authorization checks still run in the normal dispatcher.
     """
     task = " ".join(str(query or "").split())
-    if not task or not re.search(r"\btest\s+commit\b", task, re.IGNORECASE):
-        return None
-    if not github_write_matches_task(task, "commit_file"):
+    if not task or not github_write_matches_task(task, "commit_file"):
         return None
 
     repository_matches = re.findall(
-        r"https?://(?:www\.)?github\.com/([^/\s?#\"'<>]+)/([^/\s?#\"'<>]+)",
+        r"https?://(?:www\.)?github\.com/([A-Za-z0-9_.-]{1,100})/([A-Za-z0-9_.-]{1,100})",
         task,
         re.IGNORECASE,
     )
@@ -530,16 +591,81 @@ def _explicit_github_test_file_commit_call(
     if "github_repository_operation" not in available_names:
         return None
 
+    content_match = re.search(
+        r"\b(?:put|write|place)\s+(?:this|the following)\s+content\s+"
+        r"(?:in it|in the file|in README\.md)?\s*:\s*(.*?)"
+        r"(?=\s+\d+\s*[.)]\s*(?:commit|save|publish)\b)",
+        str(query or ""),
+        re.IGNORECASE | re.DOTALL,
+    )
+    if content_match:
+        file_content = content_match.group(1).strip()
+        heading_and_paragraph = re.match(
+            r"^(#{1,6}\s+[^#\n]+?)\s+(This is\b.*)$",
+            file_content,
+            re.IGNORECASE | re.DOTALL,
+        )
+        if heading_and_paragraph:
+            file_content = (
+                heading_and_paragraph.group(1).rstrip()
+                + "\n\n"
+                + heading_and_paragraph.group(2).strip()
+            )
+    elif re.search(r"\btest\s+commit\b", task, re.IGNORECASE):
+        file_content = "<!-- AI Ecosystem test commit -->"
+    else:
+        return None
+
+    message_match = re.search(
+        r'\bcommit\s+with\s+(?:the\s+)?message\s*:\s*"([^"]{1,500})"',
+        task,
+        re.IGNORECASE,
+    )
+    if message_match is None:
+        message_match = re.search(
+            r"\bcommit\s+with\s+(?:the\s+)?message\s*:\s*'([^']{1,500})'",
+            task,
+            re.IGNORECASE,
+        )
+    if message_match is None:
+        message_match = re.search(
+            r'\bcommit\s+message\s*:\s*"([^"]{1,500})"',
+            task,
+            re.IGNORECASE,
+        )
+    if message_match is None:
+        message_match = re.search(
+            r"\bcommit\s+message\s*:\s*'([^']{1,500})'",
+            task,
+            re.IGNORECASE,
+        )
+    commit_message = (
+        message_match.group(1).strip()
+        if message_match
+        else f"Test commit: update {file_path}"
+    )
+
+    branch_match = re.search(
+        r"\bon\s+(?:the\s+)?([a-z0-9._/-]{1,180})\s+branch\b",
+        task,
+        re.IGNORECASE,
+    )
+    target_branch = branch_match.group(1).strip("/") if branch_match else None
+
+    arguments = {
+        "operation": "commit_file",
+        "repository": next(iter(repositories)),
+        "file_path": file_path,
+        "append_text": file_content,
+        "commit_message": commit_message,
+    }
+    if target_branch:
+        arguments["branch"] = target_branch
+
     return {
-        "id": "direct-github-test-file-commit",
+        "id": "direct-github-file-commit",
         "name": "github_repository_operation",
-        "arguments": json.dumps({
-            "operation": "commit_file",
-            "repository": next(iter(repositories)),
-            "file_path": file_path,
-            "append_text": "<!-- AI Ecosystem test commit -->",
-            "commit_message": f"Test commit: update {file_path}",
-        }),
+        "arguments": json.dumps(arguments),
     }
 
 
@@ -1936,11 +2062,12 @@ class AgentOrchestrator:
                         "function": {
                             "name": "github_repository_operation",
                             "description": (
-                                "Before a GitHub operation that depends on account access, use check_connection when the saved connection state is unknown or may be stale; this operation needs no repository and checks only the saved workspace GitHub connection. If not connected, the runtime creates a Sign in to GitHub notification and pauses/resumes this same run after OAuth. If connected, it returns the connected state. Decide from the task's prerequisites, not exact login wording. " 
+                                "Before a GitHub operation that depends on account access, use check_connection when the saved connection state is unknown or may be stale; this operation needs no repository and checks only the saved workspace GitHub connection. If not connected, the runtime creates a Sign in to GitHub notification and pauses/resumes this same run after OAuth. If connected, it returns the connected state. Decide from the task's prerequisites, not exact login wording. "
+                                "For an explicit read-only diagnostic that requests both the authenticated GitHub identity and one repository's metadata/permissions, use diagnose_repository. It checks /user first, then inspects the named repository and reports visibility, default branch, and effective push permission in one call; it does not require a Workspace Product. "
                                 "Inspect explicitly named public repositories with read-only GitHub API requests; these reads work without a saved GitHub credential. Read tools include repository metadata, branches, recent commits, commit changed files, pull requests, and CI checks. Private repositories and account-wide repository discovery require an enabled saved GitHub credential. "
                                 "Remote writes—including creating branches, pushing, opening pull requests, submitting reviews, and merging—require an enabled saved GitHub credential and the task-specific authorization checks below. "
                                 "A direct request such as “make a commit on/to this named repository” is explicit authorization for the requested commit; it does not need a second confirmation. "
-                                "A github.com URL or owner/repository reference always identifies a remote GitHub repository, not an in-app shared repository. For a single explicitly named file, use commit_file: it appends the supplied text on a generated ai-ecosystem/* review branch and never writes to the default branch. This does not require a separate workspace-product automation grant. "
+                                "A github.com URL or owner/repository reference always identifies a remote GitHub repository, not an in-app shared repository. For a single explicitly named file, use commit_file: if the file exists, it appends the supplied text; if the file is missing, it creates the file with that text. If the user explicitly names a target branch, commit only to that branch (including main when explicitly requested); otherwise use a generated ai-ecosystem/* review branch. This does not require a separate workspace-product automation grant. "
                                 "When a GitHub account or write operation needs login, create a durable workspace service notification with a Sign in to GitHub action; never ask the user to paste a personal access token. "
                                 f"{github_write_credential_note}"
                                 "Any saved credential is sent only to https://api.github.com. Never ask the user to paste credentials. "
@@ -1953,7 +2080,7 @@ class AgentOrchestrator:
                                     "operation": {
                                         "type": "string",
                                         "enum": [
-                                            "check_connection", "list_repositories", "inspect_repository", "list_branches",
+                                            "check_connection", "diagnose_repository", "list_repositories", "inspect_repository", "list_branches",
                                             "list_commits", "inspect_commit",
                                             "clone_repository", "pull", "create_branch", "push", "commit_file",
                                             "list_pull_requests", "inspect_pull_request",
@@ -1981,7 +2108,7 @@ class AgentOrchestrator:
                                     "branch": {
                                         "type": "string",
                                         "maxLength": 180,
-                                        "description": "Branch to clone, pull, create, or push. For an opted-in product, omit on create_branch to generate its ai-ecosystem/* review branch; omit on push to use its tracked review branch. Direct default-branch writes are blocked.",
+                                        "description": "Optional explicit branch. For commit_file, use only when the original user task names the target branch; otherwise a generated review branch is used. Other operations use this field for clone, pull, create_branch, or push as described by their operation.",
                                     },
                                     "source_branch": {
                                         "type": "string",
@@ -2000,7 +2127,7 @@ class AgentOrchestrator:
                                     "append_text": {
                                         "type": "string",
                                         "maxLength": 20000,
-                                        "description": "Required by commit_file. Text to append to the existing UTF-8 file; existing contents are preserved.",
+                                        "description": "Required by commit_file. Text to append to an existing UTF-8 file (preserving its contents), or initial file contents when the path does not exist.",
                                     },
                                     "pull_request_number": {
                                         "type": "integer",
@@ -3336,6 +3463,11 @@ class AgentOrchestrator:
                         available_tools,
                     )
                     if direct_tool_call is None:
+                        direct_tool_call = _explicit_github_repository_diagnostic_call(
+                            explicit_tool_request_text,
+                            available_tools,
+                        )
+                    if direct_tool_call is None:
                         direct_tool_call = _explicit_github_test_file_commit_call(
                             explicit_tool_request_text,
                             available_tools,
@@ -3353,10 +3485,16 @@ class AgentOrchestrator:
                                 "Executed the explicitly requested read-only list_workspace_products "
                                 "call directly in the backend; no model tool-choice decision was needed."
                             )
+                        elif json.loads(direct_tool_call["arguments"]).get("operation") == "diagnose_repository":
+                            research_notes.append(
+                                "Routed the explicit read-only GitHub identity and repository diagnostic "
+                                "directly to github_repository_operation; no Workspace Product or model "
+                                "tool-selection decision was needed."
+                            )
                         else:
                             research_notes.append(
-                                "Routed the explicit GitHub test-file commit to github_repository_operation "
-                                "directly; normal GitHub sign-in and write-authorization checks still apply."
+                                "Routed the explicit single-file GitHub commit to github_repository_operation "
+                                "directly; normal GitHub identity, sign-in and write-authorization checks still apply."
                             )
 
                 if not output and available_tools and callable(getattr(self.llm, "complete_with_tools", None)):
@@ -4181,7 +4319,7 @@ class AgentOrchestrator:
                                         elif tool_name == "github_repository_operation":
                                             operation = str(arguments.get("operation") or "").strip().lower()
                                             supported_operations = {
-                                                "check_connection", "list_repositories", "inspect_repository", "list_branches",
+                                                "check_connection", "diagnose_repository", "list_repositories", "inspect_repository", "list_branches",
                                                 "list_commits", "inspect_commit",
                                                 "clone_repository", "pull", "create_branch", "push", "commit_file",
                                                 "list_pull_requests", "inspect_pull_request",
@@ -4233,20 +4371,20 @@ class AgentOrchestrator:
                                                 "create_pull_request", "submit_review", "merge_pull_request",
                                             }
                                             read_repository_operation = operation in {
-                                                "list_repositories", "inspect_repository", "list_branches",
+                                                "diagnose_repository", "list_repositories", "inspect_repository", "list_branches",
                                                 "list_commits", "inspect_commit",
                                                 "list_pull_requests", "inspect_pull_request", "check_ci",
                                             }
 
                                             credential_required = operation in {
-                                                "check_connection", "list_repositories", "create_branch", "push", "commit_file",
+                                                "check_connection", "diagnose_repository", "list_repositories", "create_branch", "push", "commit_file",
                                                 "create_pull_request", "submit_review", "merge_pull_request",
                                             }
                                             if credential_required and not github_remote_write_enabled:
                                                 auth_pause_message = (
                                                     "The agent checked the workspace GitHub connection and found no active sign-in. "
                                                     "Sign in using this notification; the same run will continue automatically."
-                                                    if operation == "check_connection"
+                                                    if operation in {"check_connection", "diagnose_repository"}
                                                     else "This workflow is paused at its GitHub operation. Sign in using this notification; the same run will continue automatically."
                                                 )
                                                 await notify_service_auth_required(
@@ -4331,6 +4469,30 @@ class AgentOrchestrator:
                                                 try:
                                                     if operation == "check_connection":
                                                         tool_result = await check_github_connection(github_token)
+                                                    elif operation == "diagnose_repository":
+                                                        connection_result = await check_github_connection(github_token)
+                                                        repository_result = await inspect_github_repository(
+                                                            github_token, repository
+                                                        )
+                                                        repository_permissions = repository_result.get("permissions") or {}
+                                                        tool_result = {
+                                                            "status": "diagnosed",
+                                                            "authenticated_login": connection_result["login"],
+                                                            "repository": repository_result["repository"],
+                                                            "visibility": (
+                                                                "private" if repository_result.get("private") else "public"
+                                                            ),
+                                                            "default_branch": repository_result.get("default_branch"),
+                                                            "effective_push_permission": (
+                                                                repository_permissions.get("push")
+                                                                if "push" in repository_permissions else None
+                                                            ),
+                                                            "permissions": repository_permissions,
+                                                            "message": (
+                                                                "GitHub identity was verified with /user before repository metadata "
+                                                                "and effective permissions were inspected. No repository writes were made."
+                                                            ),
+                                                        }
                                                     elif operation == "list_repositories":
                                                         tool_result = await list_github_repositories(
                                                             github_token,
@@ -4362,6 +4524,16 @@ class AgentOrchestrator:
                                                         file_path = str(arguments.get("file_path") or "").strip()
                                                         if not file_path or file_path.casefold() not in explicit_lower:
                                                             raise ValueError("The exact file path must be explicitly named in the original user task.")
+                                                        target_branch = branch or None
+                                                        if target_branch:
+                                                            escaped_branch = re.escape(target_branch.lower())
+                                                            explicit_branch = re.search(
+                                                                rf"\b(?:on|to|into)\s+(?:the\s+)?{escaped_branch}\s+branch\b"
+                                                                rf"|\bbranch\s+(?:named\s+)?{escaped_branch}\b",
+                                                                explicit_lower,
+                                                            )
+                                                            if not explicit_branch:
+                                                                raise ValueError("The target branch must be explicitly named in the original user task.")
                                                         tool_result = await commit_github_file(
                                                             github_token,
                                                             repository=repository,
@@ -4369,6 +4541,7 @@ class AgentOrchestrator:
                                                             append_text=str(arguments.get("append_text") or ""),
                                                             commit_message=str(arguments.get("commit_message") or f"Test commit: update {file_path}"),
                                                             run_id=run.id,
+                                                            target_branch=target_branch,
                                                         )
                                                     elif operation == "clone_repository":
                                                         snapshot = await clone_github_repository(
@@ -6487,14 +6660,43 @@ class AgentOrchestrator:
                                         direct_result = json.loads(direct_tool_result_content)
                                     except (TypeError, ValueError, json.JSONDecodeError):
                                         direct_result = {}
-                                    if direct_result.get("status") == "committed":
+                                    if direct_result.get("status") == "diagnosed":
+                                        identity = str(direct_result.get("authenticated_login") or "").strip()
+                                        visibility = str(direct_result.get("visibility") or "unknown")
+                                        default_branch = str(direct_result.get("default_branch") or "not returned")
+                                        push_permission = direct_result.get("effective_push_permission")
+                                        push_label = (
+                                            "granted" if push_permission is True
+                                            else "not granted" if push_permission is False
+                                            else "not returned by GitHub"
+                                        )
+                                        identity_note = f"@{identity}" if identity else "the connected GitHub account"
                                         output = (
-                                            f"Created the requested test commit in "
+                                            f"Authenticated GitHub account: {identity_note}. "
+                                            f"Repository {direct_result.get('repository', 'the requested repository')} "
+                                            f"is {visibility}; default branch: {default_branch}; "
+                                            f"effective push permission: {push_label}. "
+                                            "This was a read-only diagnostic; no branches, commits, pull requests, or files were changed."
+                                        )
+                                    elif direct_result.get("status") == "committed":
+                                        default_branch_note = (
+                                            "The explicitly requested default branch was updated."
+                                            if direct_result.get("default_branch_modified")
+                                            else "The repository's default branch was not changed."
+                                        )
+                                        identity = str(direct_result.get("authenticated_login") or "").strip()
+                                        identity_note = f" Authenticated GitHub account: @{identity}." if identity else ""
+                                        file_action = (
+                                            "Created" if direct_result.get("file_action") == "created"
+                                            else "Updated"
+                                        )
+                                        output = (
+                                            f"{file_action} the requested file and committed it in "
                                             f"{direct_result.get('repository', 'the GitHub repository')} "
-                                            f"for {direct_result.get('path', 'the selected file')} "
-                                            f"on review branch {direct_result.get('branch', 'ai-ecosystem/*')}. "
-                                            f"Commit: {direct_result.get('commit_url', '')}. "
-                                            "The repository's default branch was not changed."
+                                            f"at {direct_result.get('path', 'the selected file')} "
+                                            f"on branch {direct_result.get('branch', 'the selected branch')}. "
+                                            f"{default_branch_note}{identity_note} "
+                                            f"Commit: {direct_result.get('commit_url', '')}."
                                         )
                                     else:
                                         output = str(

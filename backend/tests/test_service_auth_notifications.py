@@ -21,6 +21,7 @@ def test_github_oauth_start_redirects_with_repo_scope_and_http_only_state_cookie
     params = parse_qs(urlparse(response.headers["location"]).query)
     assert params["client_id"] == ["client-id"]
     assert params["scope"] == ["repo"]
+    assert params["prompt"] == ["select_account"]
     assert params["redirect_uri"] == ["http://localhost:8080/api/v1/auth/github/callback"]
     cookie = response.headers["set-cookie"].lower()
     assert "httponly" in cookie and "samesite=lax" in cookie
@@ -144,8 +145,16 @@ def test_github_oauth_resolves_dismissed_pause_and_schedules_original_run(monkey
         def all(self):
             return notifications
 
+    existing_github_provider = SimpleNamespace(
+        provider_type="github",
+        name="GitHub account (@previous-account)",
+        api_base=main.GITHUB_API_URL,
+        api_key_encrypted="encrypted:old-token",
+        enabled=True,
+        updated_at=None,
+    )
     session = SimpleNamespace(
-        scalar=AsyncMock(return_value=None),
+        scalar=AsyncMock(return_value=existing_github_provider),
         scalars=AsyncMock(return_value=ScalarResults()),
         add=Mock(),
         commit=AsyncMock(),
@@ -170,9 +179,78 @@ def test_github_oauth_resolves_dismissed_pause_and_schedules_original_run(monkey
 
     assert response.status_code == 303
     assert "status=connected" in response.headers["location"]
+    assert existing_github_provider.name == "GitHub account (@test-user)"
+    assert existing_github_provider.api_key_encrypted == "encrypted:github-oauth-token"
+    assert existing_github_provider.enabled is True
+    session.add.assert_not_called()
     assert all(item.status == "resolved" for item in notifications)
     assert set(scheduled) == {"run-active", "run-dismissed"}
     session.commit.assert_awaited_once()
+
+
+def test_github_disconnect_clears_the_single_workspace_credential():
+    provider = SimpleNamespace(
+        api_key_encrypted="encrypted:github-token",
+        enabled=True,
+        name="GitHub account (@test-user)",
+        api_base=main.GITHUB_API_URL,
+        updated_at=None,
+    )
+    session = SimpleNamespace(
+        scalar=AsyncMock(return_value=provider),
+        commit=AsyncMock(),
+    )
+
+    result = asyncio.run(main.disconnect_github_oauth(session))
+
+    assert result == {"disconnected": True}
+    assert provider.api_key_encrypted is None
+    assert provider.enabled is False
+    assert provider.name == "GitHub account"
+    session.commit.assert_awaited_once()
+
+
+def test_github_disconnect_is_idempotent_when_no_account_is_connected():
+    session = SimpleNamespace(
+        scalar=AsyncMock(return_value=None),
+        commit=AsyncMock(),
+    )
+
+    result = asyncio.run(main.disconnect_github_oauth(session))
+
+    assert result == {"disconnected": True}
+    session.commit.assert_not_awaited()
+
+
+def test_github_provider_is_managed_only_through_oauth_not_manual_tokens():
+    create_session = SimpleNamespace(scalar=AsyncMock())
+    with pytest.raises(HTTPException) as create_error:
+        asyncio.run(
+            main.create_provider(
+                payload=SimpleNamespace(provider_type="github"),
+                session=create_session,
+            )
+        )
+    assert create_error.value.status_code == 409
+    create_session.scalar.assert_not_awaited()
+
+    github_provider = SimpleNamespace(provider_type="github")
+    update_session = SimpleNamespace(get=AsyncMock(return_value=github_provider))
+    with pytest.raises(HTTPException) as update_error:
+        asyncio.run(
+            main.update_provider(
+                provider_id="github-provider",
+                payload=None,
+                session=update_session,
+            )
+        )
+    assert update_error.value.status_code == 409
+
+    delete_session = SimpleNamespace(get=AsyncMock(return_value=github_provider))
+    with pytest.raises(HTTPException) as delete_error:
+        asyncio.run(main.delete_provider("github-provider", delete_session))
+    assert delete_error.value.status_code == 409
+    delete_session.get.assert_awaited_once_with(main.Provider, "github-provider")
 
 
 def test_paused_run_resume_task_is_retained_and_deduplicated(monkeypatch):

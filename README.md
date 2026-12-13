@@ -151,7 +151,7 @@ The local tool can access only this application's saved workspace product reposi
 
 ### Authenticated remote GitHub operations
 
-When the workspace has an enabled GitHub provider with a saved credential for the official \`https://api.github.com\` host, every agent also receives \`github_repository_operation\`. The saved key is used only by the backend and is never passed into the isolated Git sandbox.
+When the workspace has one connected GitHub OAuth account for the official \`https://api.github.com\` host, every agent also receives \`github_repository_operation\`. Its encrypted credential is used only by the backend and is never passed into the isolated Git sandbox.
 
 The remote tool supports:
 
@@ -163,7 +163,7 @@ The remote tool supports:
 - List and inspect pull requests, including changed files and available patches; inspect commit statuses and CI check runs.
 - Create pull requests, submit comment/approval/request-changes reviews, and merge an explicitly identified pull request. PR reviews and merges always require a direct user request.
 
-**Remote write protections:** remote writes normally require a direct request in the original user task. An exception is an explicit per-product GitHub automation grant that can be enabled in the Products dashboard. Enabling it requires an already-linked upstream, an enabled saved official GitHub credential, and confirmation in the UI. The first grant allows agents to inspect/pull that product's exact tracked repository, create one `ai-ecosystem/*` review branch from the tracked branch when the product is not already on a review branch, and push only to the product's tracked `ai-ecosystem/*` branch. Subsequent runs reuse that same review branch. A second separately confirmed setting allows opening **draft** pull requests from that review branch to the repository's default branch; open PRs are reused rather than duplicated. These grants do not permit account-wide discovery, other repositories, default-branch writes, force-pushes, branch/tag deletion, releases, PR reviews/approvals, or PR merges. Those actions still require direct authorisation. The runtime records remote Git operations in the run's tool-action audit.
+**Remote write protections:** remote writes normally require a direct request in the original user task. An exception is an explicit per-product GitHub automation grant that can be enabled in the Products dashboard. Enabling it requires an already-linked upstream, the one connected GitHub OAuth account, and confirmation in the UI. The first grant allows agents to inspect/pull that product's exact tracked repository, create one `ai-ecosystem/*` review branch from the tracked branch when the product is not already on a review branch, and push only to the product's tracked `ai-ecosystem/*` branch. Subsequent runs reuse that same review branch. A second separately confirmed setting allows opening **draft** pull requests from that review branch to the repository's default branch; open PRs are reused rather than duplicated. These grants do not permit account-wide discovery, other repositories, default-branch writes, force-pushes, branch/tag deletion, releases, PR reviews/approvals, or PR merges. Those actions still require direct authorisation. The runtime records remote Git operations in the run's tool-action audit.
 
 A cloned workspace product stores its upstream baseline in the database. Docker Compose applies the associated Alembic migration automatically at backend startup. The repository source importer currently supports up to 100 UTF-8 text files and 3 MB total; binary assets, symlinks, and submodules are not cloned into the text-file workspace product.
 
@@ -171,32 +171,65 @@ A cloned workspace product stores its upstream baseline in the database. Docker 
 
 ### Product-scoped autonomous GitHub publishing
 
-A workspace administrator can enable GitHub automation for an individual linked product in the Products dashboard. Enabling the first setting requires a confirmation and an already-linked repository plus an enabled saved GitHub credential for the official API host. The grant is bound to that product's exact tracked repository; it does not grant account-wide repository discovery or access to another repository.
+A workspace administrator can enable GitHub automation for an individual linked product in the Products dashboard. Enabling the first setting requires a confirmation and an already-linked repository plus the one connected GitHub OAuth account. The grant is bound to that product's exact tracked repository; it does not grant account-wide repository discovery or access to another repository.
 
 - **Automatically publish feature branches:** agents may inspect/pull the linked product's tracked branch, create a branch under `ai-ecosystem/*` from that tracked branch when needed, and push only to the product's tracked review branch. Pushes remain fast-forward-only.
 - **Open draft PRs after publishing:** a second, separate confirmation allows agents to open a draft pull request from that tracked review branch into the repository's default branch. Agents check for an existing open PR first.
 
-These grants never permit default-branch pushes, force-pushes, branch/tag deletion, releases, pull-request reviews or approvals, or PR merging. Those remain separately authorised. Turning off automatic publishing also turns off automatic draft PR creation. Removing the saved GitHub credential prevents further remote operations even while the preference remains enabled.
+These grants never permit default-branch pushes, force-pushes, branch/tag deletion, releases, pull-request reviews or approvals, or PR merging. Those remain separately authorised. Turning off automatic publishing also turns off automatic draft PR creation. Disconnecting the workspace GitHub account prevents further remote operations even while the preference remains enabled.
 
-### GitHub credential permissions
+### One GitHub account for the workspace
 
-Use a GitHub fine-grained personal access token scoped only to the repositories the agents should access. Recommended permissions are:
+The workspace supports exactly one connected GitHub identity at a time. In
+**Tools → GitHub**, **Connect GitHub** and **Change GitHub account** use OAuth
+with GitHub's `prompt=select_account` option, so the user can choose which
+signed-in GitHub identity to authorize. Choosing another account replaces the
+previous credential; there is no multi-account inventory or per-workflow
+account selector. Every agent and product-publishing action uses this same
+workspace account.
 
-- **Metadata: read** and **Contents: read and write** for repository inspection, clone, pull, branch creation, and push.
-- **Pull requests: read and write** for PR listing, inspection, creation, reviews, and merging.
-- **Checks: read** and **Commit statuses: read** for CI/check inspection, where those permissions are available for the token type.
+GitHub authentication is managed through OAuth in Tools, not through a
+manually entered personal access token in Providers. The OAuth access token is
+encrypted at rest and remains server-side. The system never asks the user or
+agent to paste a GitHub token. The selected account's own repository
+permissions, organization policies, token scopes, and branch-protection rules
+still apply. Follow [the GitHub sign-in setup guide](docs/GITHUB_SIGN_IN.md)
+to configure the OAuth app, callback URL, and `repo` scope.
 
-The repository's own branch protection rules, organization policies, and token selection still apply. The ecosystem cannot elevate a token's scopes. If GitHub denies an operation, agents report the missing permission and continue with available read-only or local capabilities; they never ask for the credential itself. Without a saved eligible GitHub credential, agents continue using the local Git tool and workspace product tools.
+**Disconnect** removes the credential saved by this workspace but does not
+revoke the OAuth grant from the user's GitHub settings. Disconnecting or
+changing the selected identity affects all agents and all linked products.
 
 ### Native GitHub product publishing
 
-The workspace seeds a service-only `github` provider entry using the official `https://api.github.com` API host. When an enabled GitHub provider has a saved credential, every agent automatically receives `publish_workspace_product_to_github`. The agent can publish an existing workspace product to a repository only when the user explicitly names the exact `owner/repository` in the current request and asks to push, publish, or commit the product.
+The workspace maintains one service-only `github` provider slot for its
+selected OAuth account. When the account is connected, every agent
+automatically receives `publish_workspace_product_to_github`. The agent can
+publish an existing workspace product to a repository only when the user
+explicitly names the exact `owner/repository` in the current request and asks
+to push, publish, or commit the product.
 
-Publication creates a single atomic Git commit on a new `ai-ecosystem/<product>-<run>` branch based on the repository's current default branch. It never updates the default branch. The tool returns a commit URL and compare URL so the changes can be reviewed or used to open a pull request. Repository metadata and push permission are checked first. The provider key is sent only to `api.github.com`, and tool-action audit records the repository, branch, product ID, and file count without storing the token or source contents.
+Publication creates a single atomic Git commit on a new
+`ai-ecosystem/<product>-<run>` branch based on the repository's current
+default branch. It never updates the default branch. The tool returns a commit
+URL and compare URL so the changes can be reviewed or used to open a pull
+request. Repository metadata and push permission are checked first. The
+OAuth credential is sent only to `api.github.com`, and tool-action audit
+records the repository, branch, product ID, and file count without storing
+the token or source contents.
 
-Use a GitHub fine-grained personal access token with access only to the intended repository and the required **Contents: read and write** and **Metadata: read** permissions. Add **Pull requests: read and write** only when the user expects agents to open pull requests. The GitHub provider is filtered out of the language-model selector; it is used only by the repository publishing tool. Without a saved eligible credential, agents continue with the internal product workspace and do not request a manual connector flow.
+The GitHub provider is filtered out of the language-model selector; it is used
+only by repository operations and publishing. When no account is connected,
+an agent that needs authenticated GitHub access creates a **Sign in to
+GitHub** notification and pauses its run. Completing OAuth with the account
+chooser resumes that saved run automatically.
 
-When the current user query also explicitly asks to open/create a pull request (including “PR”), the agent opens a pull request from that new branch against the repository's default branch. A normal push/publish request never opens a PR implicitly. If GitHub refuses PR creation because the token lacks the required permission or repository policy, the successful branch/commit remains published and the PR error is reported separately.
+When the current user query also explicitly asks to open/create a pull request
+(including “PR”), the agent opens a pull request from that new branch against
+the repository's default branch. A normal push/publish request never opens a
+PR implicitly. If GitHub refuses PR creation because the selected account
+lacks the required permission or repository policy, the successful
+branch/commit remains published and the PR error is reported separately.
 
 The implementation follows GitHub's official [Git references API](https://docs.github.com/en/rest/git/refs), [Git trees API](https://docs.github.com/en/rest/git/trees), [Git database guide](https://docs.github.com/en/rest/guides/using-the-rest-api-to-interact-with-your-git-database), and [Pull Requests API](https://docs.github.com/en/rest/pulls/pulls#create-a-pull-request). It sends the currently documented `X-GitHub-Api-Version: 2026-03-10` header. The integration creates branches and optional pull requests; it never merges pull requests or changes the repository's default branch.
 
