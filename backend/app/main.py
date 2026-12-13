@@ -1020,7 +1020,7 @@ async def reveal_provider_api_key(provider_id: str, session: AsyncSession = Depe
     provider = await session.get(Provider, provider_id)
     if not provider:
         raise HTTPException(status_code=404, detail="Provider not found.")
-    if provider.provider_type.lower() == "github":
+    if str(getattr(provider, "provider_type", "")).lower() == "github":
         raise HTTPException(
             status_code=409,
             detail="GitHub OAuth credentials cannot be revealed. Manage the connection in Tools.",
@@ -1087,7 +1087,7 @@ async def update_provider(
     provider = await session.get(Provider, provider_id)
     if not provider:
         raise HTTPException(status_code=404, detail="Provider not found.")
-    if provider.provider_type.lower() == "github":
+    if str(getattr(provider, "provider_type", "")).lower() == "github":
         raise HTTPException(
             status_code=409,
             detail="GitHub is managed through the OAuth connection in Tools. Use Connect GitHub to change accounts.",
@@ -1117,7 +1117,7 @@ async def delete_provider(provider_id: str, session: AsyncSession = Depends(get_
     provider = await session.get(Provider, provider_id)
     if not provider:
         raise HTTPException(status_code=404, detail="Provider not found.")
-    if provider.provider_type.lower() == "github":
+    if str(getattr(provider, "provider_type", "")).lower() == "github":
         raise HTTPException(
             status_code=409,
             detail="Use Disconnect GitHub in Tools to remove the workspace connection.",
