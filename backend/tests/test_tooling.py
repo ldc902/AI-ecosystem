@@ -78,9 +78,7 @@ def _access(**overrides):
     values = {
         "allowed_operations": ["*"],
         "allow_write": False,
-        "require_approval": True,
-        "enabled": True,
-    }
+            }
     values.update(overrides)
     return SimpleNamespace(**values)
 
