@@ -1141,7 +1141,7 @@ def github_read_matches_task(query: str, operation: str, repository: str | None 
         identity_check = bool(re.search(r"\bcheck_connection\b", task))
         repository_check = bool(re.search(r"\binspect_repository\b", task))
         target_named = bool(re.search(
-            r"(?<![a-z0-9_.-])" + re.escape(target) + r"(?=$|[\s.,;:!?\]\)])",
+            r"(?<![a-z0-9_.-])" + re.escape(target) + r"(?=$|[\s.,;:!?\]\)\x60\x27\x22])",
             task,
         ))
         return identity_check and repository_check and target_named
