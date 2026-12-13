@@ -348,6 +348,7 @@ export const api = {
   integrations: () => request<IntegrationConnection[]>("/integrations"),
   googleOAuthStatus: () => request<GoogleOAuthStatus>("/oauth/google/status"),
   disconnectGoogleOAuth: () => request<{ disconnected: boolean; provider_revoked: boolean }>("/oauth/google", { method: "DELETE" }),
+  disconnectGitHubOAuth: () => request<{ disconnected: boolean }>("/auth/github", { method: "DELETE" }),
   createIntegration: (body: {
     name: string;
     base_url: string;
