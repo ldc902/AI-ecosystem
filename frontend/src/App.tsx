@@ -184,8 +184,7 @@ function StatCard ({
 function ProviderCard ({
   provider,
   onSave,
-  onDelete,
-  embedded = false
+  onDelete
 }: {
   provider: Provider
   onSave: (
@@ -193,7 +192,6 @@ function ProviderCard ({
     body: { api_base: string | null; api_key?: string; enabled: boolean }
   ) => Promise<void>
   onDelete: (id: string) => Promise<void>
-  embedded?: boolean
 }) {
   const [base, setBase] = useState(provider.api_base ?? '')
   const [secretDraft, setSecretDraft] = useState<string | null>(null)
@@ -290,41 +288,35 @@ function ProviderCard ({
     }
   }
   return (
-    <div className={'provider-card' + (embedded ? ' provider-card-embedded' : '')}>
+    <div className='provider-card'>
       <div className='provider-head'>
         <div className='provider-mark'>
           <Server size={19} />
         </div>
         <div className='provider-identity'>
-          <strong>{embedded ? 'GitHub API credentials' : provider.name}</strong>
-          <span>
-            {embedded
-              ? 'Used by agents for GitHub repository access'
-              : 'Provider prefix: ' + provider.provider_type}
-          </span>
+          <strong>{provider.name}</strong>
+          <span>Provider prefix: {provider.provider_type}</span>
         </div>
-        {!embedded && (
-          <Status
-            good={
-              provider.enabled &&
-              (provider.has_api_key || provider.provider_type === 'ollama')
-            }
-          >
-            {provider.has_api_key
-              ? 'Key saved'
-              : provider.provider_type === 'ollama'
-              ? 'Local endpoint'
-              : 'Needs setup'}
-          </Status>
-        )}
+        <Status
+          good={
+            provider.enabled &&
+            (provider.has_api_key || provider.provider_type === 'ollama')
+          }
+        >
+          {provider.has_api_key
+            ? 'Key saved'
+            : provider.provider_type === 'ollama'
+            ? 'Local endpoint'
+            : 'Needs setup'}
+        </Status>
       </div>
-      <label className='field-label'>{embedded ? 'GitHub API base URL' : 'API base URL'}</label>
+      <label className='field-label'>API base URL</label>
       <input
         value={base}
         onChange={event => setBase(event.target.value)}
         placeholder='https://api.example.com/v1'
       />
-      <label className='field-label'>{embedded ? 'GitHub OAuth access token' : 'API key'}</label>
+      <label className='field-label'>API key</label>
       <div className='provider-api-key-row'>
         <input
           type={keyVisible ? 'text' : 'password'}
@@ -335,9 +327,7 @@ function ProviderCard ({
             setCopied(false)
           }}
           placeholder={
-            embedded
-              ? 'OAuth token saved — reveal or copy'
-              : provider.has_api_key
+            provider.has_api_key
               ? 'Saved — reveal or copy, or enter a new key'
               : provider.provider_type === 'ollama'
               ? 'Not required for local Ollama'
@@ -374,9 +364,7 @@ function ProviderCard ({
         </div>
       </div>
       <small className='field-help'>
-        {embedded
-          ? 'The OAuth token is encrypted before storage. Reconnect with GitHub to refresh authorization; use the credential controls here only when necessary.'
-          : provider.has_api_key
+        {provider.has_api_key
           ? 'Reveal the saved key or copy it. Leave unchanged to keep it; enter a new value to replace it.'
           : 'Enter the provider API key here. It is encrypted before being stored.'}
       </small>
@@ -1114,8 +1102,6 @@ function App () {
                   providers={providers}
                   agents={agents}
                   pendingActions={pendingToolActions}
-                  onSaveProvider={saveProvider}
-                  onDeleteProvider={deleteProvider}
                   onRefresh={async () => {
                     await load(true)
                     await refreshLiveState()
@@ -1402,7 +1388,6 @@ function ProvidersPage ({
   onDelete: (id: string) => Promise<void>
   onCreated: () => Promise<void>
 }) {
-  const modelProviders = providers.filter(provider => provider.provider_type !== 'github')
   const [name, setName] = useState('')
   const [secret, setSecret] = useState('')
   const [base, setBase] = useState('')
@@ -1435,11 +1420,11 @@ function ProvidersPage ({
       <PageTitle
         eyebrow='MODEL CONNECTIVITY'
         title='Providers'
-        description='Manage language-model providers and service credentials. GitHub account authorization and its saved token are managed together under Tools.'
+        description='Manage language-model providers and service credentials used by agents for GitHub publishing, email, and media generation. Service-only credentials are not offered as language models.'
       />
       <div className='section-intro'>
         <div>
-          <strong>{modelProviders.length} model provider adapters</strong>
+          <strong>{providers.length} provider adapters</strong>
           <span>
             Choose a provider in the Agent workflow builder; provider prefixes
             are added automatically.
@@ -1450,9 +1435,9 @@ function ProvidersPage ({
           <Status good={false}>Needs setup</Status>
         </div>
       </div>
-      {modelProviders.length ? (
+      {providers.length ? (
         <div className='provider-grid'>
-          {modelProviders.map(provider => (
+          {providers.map(provider => (
             <ProviderCard
               key={provider.id}
               provider={provider}
@@ -1464,7 +1449,7 @@ function ProvidersPage ({
       ) : (
         <Empty
           icon={<Boxes size={24} />}
-          title='No model providers yet'
+          title='No providers yet'
           detail='Add a provider endpoint to give agents access to a model.'
         />
       )}
@@ -3714,22 +3699,11 @@ function GoogleWorkspaceAccountCard ({ onRefresh }: { onRefresh: () => Promise<v
   )
 }
 
-function GitHubAccountCard ({
-  provider,
-  onSave,
-  onDelete
-}: {
-  provider?: Provider
-  onSave: (
-    id: string,
-    body: { api_base: string | null; api_key?: string; enabled: boolean }
-  ) => Promise<void>
-  onDelete: (id: string) => Promise<void>
-}) {
+function GitHubAccountCard ({ provider }: { provider?: Provider }) {
   const connected = Boolean(provider?.enabled && provider.has_api_key)
 
   return (
-    <section className='panel manual-quick-connect-card github-quick-connect-card'>
+    <section className='panel manual-quick-connect-card'>
       <div className='panel-heading'>
         <div>
           <div className='eyebrow'>QUICK CONNECT</div>
@@ -3737,30 +3711,17 @@ function GitHubAccountCard ({
         </div>
         <Status good={connected}>{connected ? 'connected' : 'not connected'}</Status>
       </div>
-      <p>Authorize GitHub repository access for this workspace. Connection status and credentials are managed together here.</p>
+      <p>Authorize GitHub repository access for this workspace.</p>
       <div className='provider-actions'>
         <a className='button button-primary' href='/api/v1/auth/github/start'>
           <LogIn size={14} /> {connected ? 'Reconnect GitHub' : 'Connect GitHub'}
         </a>
-        {provider && (
-          <small className='field-help github-reconnect-help'>
-            Reconnect through GitHub to refresh the OAuth authorization.
-          </small>
-        )}
+        {connected && <small className='field-help'>To remove the saved connection, remove the GitHub account provider under Providers.</small>}
       </div>
-      {provider ? (
-        <ProviderCard
-          provider={provider}
-          onSave={onSave}
-          onDelete={onDelete}
-          embedded
-        />
-      ) : (
-        <details className='tool-provider-config'>
-          <summary>Server configuration</summary>
-          <small>Requires GITHUB_OAUTH_CLIENT_ID, GITHUB_OAUTH_CLIENT_SECRET, and GITHUB_OAUTH_REDIRECT_URI.</small>
-        </details>
-      )}
+      <details className='tool-provider-config'>
+        <summary>Server configuration</summary>
+        <small>Requires GITHUB_OAUTH_CLIENT_ID, GITHUB_OAUTH_CLIENT_SECRET, and GITHUB_OAUTH_REDIRECT_URI.</small>
+      </details>
     </section>
   )
 }
@@ -4000,20 +3961,13 @@ function IntegrationsPage ({
   providers,
   agents,
   pendingActions,
-  onRefresh,
-  onSaveProvider,
-  onDeleteProvider
+  onRefresh
 }: {
   integrations: IntegrationConnection[]
   providers: Provider[]
   agents: Agent[]
   pendingActions: ToolAction[]
   onRefresh: () => Promise<void>
-  onSaveProvider: (
-    id: string,
-    body: { api_base: string | null; api_key?: string; enabled: boolean }
-  ) => Promise<void>
-  onDeleteProvider: (id: string) => Promise<void>
 }) {
   const githubProvider = providers.find(item => item.provider_type === 'github')
   const [refreshing, setRefreshing] = useState(false)
@@ -4051,11 +4005,7 @@ function IntegrationsPage ({
         </div>
 
         <div className='manual-quick-connect-grid'>
-          <GitHubAccountCard
-            provider={githubProvider}
-            onSave={onSaveProvider}
-            onDelete={onDeleteProvider}
-          />
+          <GitHubAccountCard provider={githubProvider} />
           <GoogleWorkspaceAccountCard onRefresh={onRefresh} />
         </div>
 
