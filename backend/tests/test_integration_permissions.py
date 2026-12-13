@@ -2,8 +2,27 @@ import asyncio
 
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-from app.integration_permissions import ensure_workspace_agent_accesses
+from types import SimpleNamespace
+
+from app.integration_permissions import (
+    ensure_workspace_agent_accesses,
+    integration_operation_ids,
+    integration_write_operation_ids,
+)
 from app.models import Agent, AgentIntegrationAccess, Base, IntegrationConnection
+
+
+def test_mcp_operation_inventory_marks_unannotated_mutations_as_sensitive():
+    integration = SimpleNamespace(
+        connector_type="mcp",
+        mcp_tools=[
+            {"name": "list_projects", "annotations": {"readOnlyHint": True}},
+            {"name": "create_project", "annotations": {}},
+        ],
+    )
+
+    assert integration_operation_ids(integration) == ["list_projects", "create_project"]
+    assert integration_write_operation_ids(integration) == ["create_project"]
 
 
 OPENAPI = {
