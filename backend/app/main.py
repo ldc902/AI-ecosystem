@@ -3534,7 +3534,10 @@ async def set_agent_integration_access(
             or "*" in allowed_write_operations
             or action.operation_id in allowed_write_operations
         )
-        if not (payload.enabled and operation_allowed and write_allowed):
+        still_requires_approval = (
+            action.status == "pending_permission" or payload.require_approval
+        )
+        if not (payload.enabled and operation_allowed and write_allowed and still_requires_approval):
             action.status = "revoked"
             action.error = "Agent integration permissions changed before approval."
             action.completed_at = datetime.now(timezone.utc)
