@@ -720,6 +720,8 @@ def test_commit_github_file_appends_on_generated_review_branch_without_touching_
     async def fake_request(client, method, path, *, token, payload=None, accepted_statuses=None):
         assert token == "github-secret-token"
         calls.append({"method": method, "path": path, "payload": payload})
+        if method == "GET" and path == "/user":
+            return {"login": "LeDinhCuong-lady", "id": 12345}
         if method == "GET" and path == "/repos/acme/widget":
             return {
                 "default_branch": "main",
@@ -763,6 +765,7 @@ def test_commit_github_file_appends_on_generated_review_branch_without_touching_
 
     assert result["status"] == "committed"
     assert result["file_action"] == "appended"
+    assert result["authenticated_login"] == "LeDinhCuong-lady"
     assert result["commit_sha"] == NEW_COMMIT_SHA
     assert result["branch"] == "ai-ecosystem/widget-test-commit-12345678"
     assert result["path"] == "README.md"
@@ -802,6 +805,8 @@ def test_commit_github_file_creates_missing_file_on_generated_review_branch(monk
             "payload": payload,
             "accepted_statuses": accepted_statuses,
         })
+        if method == "GET" and path == "/user":
+            return {"login": "LeDinhCuong-lady", "id": 12345}
         if method == "GET" and path == "/repos/acme/widget":
             return {
                 "default_branch": "main",
@@ -863,4 +868,76 @@ def test_commit_github_file_creates_missing_file_on_generated_review_branch(monk
         item["method"] in {"PATCH", "PUT"} and item["path"].endswith("/refs/heads/main")
         for item in calls
     )
+
+def test_commit_github_file_honors_explicit_main_branch_and_reports_identity(monkeypatch):
+    calls = []
+
+    class FakeClient:
+        def __init__(self, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+    async def fake_request(client, method, path, *, token, payload=None, accepted_statuses=None):
+        calls.append({
+            "method": method,
+            "path": path,
+            "payload": payload,
+            "accepted_statuses": accepted_statuses,
+        })
+        assert token == "github-secret-token"
+        if method == "GET" and path == "/user":
+            return {"login": "LeDinhCuong-lady", "id": 12345}
+        if method == "GET" and path == "/repos/acme/widget":
+            return {
+                "default_branch": "main",
+                "archived": False,
+                "permissions": {"push": True},
+            }
+        if method == "GET" and path == "/repos/acme/widget/git/ref/heads/main":
+            return {"object": {"sha": BASE_SHA}}
+        if method == "GET" and path == "/repos/acme/widget/contents/README.md?ref=main":
+            assert accepted_statuses == {200, 404}
+            return {"message": "Not Found"}
+        if method == "PUT" and path == "/repos/acme/widget/contents/README.md":
+            assert accepted_statuses == {200, 201}
+            return {
+                "content": {"path": "README.md", "sha": "f" * 40},
+                "commit": {
+                    "sha": NEW_COMMIT_SHA,
+                    "html_url": "https://github.com/acme/widget/commit/" + NEW_COMMIT_SHA,
+                },
+            }
+        raise AssertionError("Unexpected GitHub request: " + method + " " + path)
+
+    monkeypatch.setattr("app.github_git.httpx.AsyncClient", FakeClient)
+    monkeypatch.setattr("app.github_git._request", fake_request)
+
+    result = asyncio.run(commit_github_file(
+        "github-secret-token",
+        repository="acme/widget",
+        path="README.md",
+        append_text="# Test Repository\\n\\nThis is a test commit created by AI Ecosystem.",
+        commit_message="Add README.md test file",
+        run_id="run-24681357",
+        target_branch="main",
+    ))
+
+    assert result["status"] == "committed"
+    assert result["file_action"] == "created"
+    assert result["authenticated_login"] == "LeDinhCuong-lady"
+    assert result["branch"] == "main"
+    assert result["default_branch"] == "main"
+    assert result["default_branch_modified"] is True
+    put_file = next(item for item in calls if item["method"] == "PUT")
+    assert put_file["payload"]["branch"] == "main"
+    assert "sha" not in put_file["payload"]
+    assert base64.b64decode(put_file["payload"]["content"]).decode() == (
+        "# Test Repository\\n\\nThis is a test commit created by AI Ecosystem.\\n"
+    )
+    assert not any(item["method"] == "POST" for item in calls)
 
