@@ -341,6 +341,20 @@ def test_github_write_intent_requires_a_direct_affirmative_action():
     assert not github_write_matches_task(
         "Explain how to make a commit to a repository.", "push"
     )
+    multistep_main_branch_commit = (
+        'On the main branch of "https://github.com/LeDinhCuong-lady/test": '
+        '1. Verify the connected GitHub identity. '
+        '2. Create a new README.md file. '
+        '3. Put this content in it: # Test Repository This is a test commit. '
+        '4. Commit with the message: "Add README.md test file". '
+        'Do not modify any other files.'
+    )
+    assert github_write_matches_task(multistep_main_branch_commit, "commit_file")
+    assert not github_write_matches_task(
+        'On the main branch of "https://github.com/LeDinhCuong-lady/test": '
+        'Do not create README.md or commit any changes.',
+        "commit_file",
+    )
     assert not github_write_matches_task(
         "Please make a commit to this local file.", "push"
     )
