@@ -835,7 +835,7 @@ def test_commit_github_file_creates_missing_file_on_generated_review_branch(monk
         "github-secret-token",
         repository="acme/widget",
         path="README.md",
-        append_text="# Test Repository\\n\\nCreated by AI Ecosystem.",
+        append_text="# Test Repository\n\nCreated by AI Ecosystem.",
         commit_message="Add README.md test file",
         run_id="run-87654321",
     ))
@@ -857,7 +857,7 @@ def test_commit_github_file_creates_missing_file_on_generated_review_branch(monk
     assert put_file["payload"]["branch"] == result["branch"]
     assert "sha" not in put_file["payload"]
     assert base64.b64decode(put_file["payload"]["content"]).decode() == (
-        "# Test Repository\\n\\nCreated by AI Ecosystem.\\n"
+        "# Test Repository\n\nCreated by AI Ecosystem.\n"
     )
     assert not any(
         item["method"] in {"PATCH", "PUT"} and item["path"].endswith("/refs/heads/main")
