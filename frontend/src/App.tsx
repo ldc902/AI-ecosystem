@@ -3781,22 +3781,18 @@ function IntegrationPermissionEditor ({
   access?: IntegrationAccess
   onSaved: () => Promise<void>
 }) {
-  const [enabled, setEnabled] = useState(access?.enabled ?? true)
   const [allowedOperations, setAllowedOperations] = useState<string[]>(
     access?.allowed_operations ?? integration.operation_ids
   )
   const [allowedWriteOperations, setAllowedWriteOperations] = useState<string[]>(
     access?.allow_write ? ['*'] : (access?.allowed_write_operations ?? [])
   )
-  const [requireApproval, setRequireApproval] = useState(access?.require_approval ?? true)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
 
   useEffect(() => {
-    setEnabled(access?.enabled ?? true)
     setAllowedOperations(access?.allowed_operations ?? integration.operation_ids)
     setAllowedWriteOperations(access?.allow_write ? ['*'] : (access?.allowed_write_operations ?? []))
-    setRequireApproval(access?.require_approval ?? true)
   }, [access, integration.operation_ids, integration.id])
 
   const writeSet = new Set(integration.write_operation_ids || [])
@@ -3815,8 +3811,6 @@ function IntegrationPermissionEditor ({
         allowed_operations: allowedOperations,
         allowed_write_operations: allowedWriteOperations,
         allow_write: false,
-        require_approval: requireApproval,
-        enabled
       })
       await onSaved()
     } catch (issue) {
@@ -3830,13 +3824,9 @@ function IntegrationPermissionEditor ({
     <details className='integration-agent-permissions'>
       <summary>
         <span>{agent.name}</span>
-        <small>{enabled ? 'Enabled' : 'Disabled'} · {allowedWriteOperations.includes('*') ? writeOperations.length : allowedWriteOperations.length} saved write grants</small>
+        <small>{allowedWriteOperations.includes('*') ? writeOperations.length : allowedWriteOperations.length} saved write grants</small>
       </summary>
       <form onSubmit={save}>
-        <label className='integration-permission-toggle'>
-          <input type='checkbox' checked={enabled} onChange={event => setEnabled(event.target.checked)} />
-          <span>Allow this agent to use the plugin</span>
-        </label>
         <div className='integration-permission-group'>
           <strong>Basic permissions</strong>
           <small>Read and lookup operations are enabled by default.</small>
@@ -3872,10 +3862,6 @@ function IntegrationPermissionEditor ({
               <code>{operation}</code>
             </label>
           )) : <small>No write operations were identified for this service.</small>}
-          <label className='integration-permission-toggle'>
-            <input type='checkbox' checked={requireApproval} onChange={event => setRequireApproval(event.target.checked)} />
-            <span>Require owner approval for every granted write</span>
-          </label>
         </div>
         {error && <div className='inline-error'>{error}</div>}
         <div className='integration-permission-footer'>
@@ -3961,7 +3947,7 @@ function ToolPermissionRequestModal ({
         <p className='tool-permission-explanation'>
           {needsPermission
             ? 'This operation can change data in the connected service. It has not been executed. Approve this request once or save a permission for future runs.'
-            : 'This operation has a saved write permission but is configured to require owner approval for each execution.'}
+            : 'This previously queued write action is awaiting an owner decision.'}
         </p>
         {needsPermission && (
           <div className='tool-permission-options'>
@@ -3972,7 +3958,7 @@ function ToolPermissionRequestModal ({
                 disabled={grantAll}
                 onChange={event => setPersistOperation(event.target.checked)}
               />
-              <span>Remember this operation permission for this agent on this plugin. Future uses will not request this permission again; per-action approval settings still apply.</span>
+              <span>Remember this operation permission for this agent on this plugin. Future uses will not request this permission again.</span>
             </label>
             <label>
               <input
@@ -3981,7 +3967,7 @@ function ToolPermissionRequestModal ({
                 disabled={persistOperation}
                 onChange={event => setGrantAll(event.target.checked)}
               />
-              <span>Grant this agent all write operations on this plugin. Existing per-action approval settings still apply.</span>
+              <span>Grant this agent all write operations on this plugin. </span>
             </label>
           </div>
         )}
