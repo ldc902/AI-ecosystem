@@ -3784,8 +3784,10 @@ function IntegrationPermissionEditor ({
   const operationIds = integration.operation_ids ?? []
   const writeSet = new Set(integration.write_operation_ids || [])
   const writeOperations = operationIds.filter(operation => writeSet.has(operation))
+  // The saved access row is the source of truth. A missing row means there
+  // are no current grants; available operations are shown separately below.
   const [allowedOperations, setAllowedOperations] = useState<string[]>(
-    access?.allowed_operations ?? operationIds
+    access?.allowed_operations ?? []
   )
   const [allowedWriteOperations, setAllowedWriteOperations] = useState<string[]>(
     access?.allow_write ? ['*'] : (access?.allowed_write_operations ?? [])
@@ -3794,7 +3796,7 @@ function IntegrationPermissionEditor ({
   const [error, setError] = useState('')
 
   useEffect(() => {
-    setAllowedOperations(access?.allowed_operations ?? operationIds)
+    setAllowedOperations(access?.allowed_operations ?? [])
     setAllowedWriteOperations(access?.allow_write ? ['*'] : (access?.allowed_write_operations ?? []))
   }, [access, integration.operation_ids, integration.id])
 
@@ -3811,8 +3813,7 @@ function IntegrationPermissionEditor ({
       return operationIds.filter(item => next.has(item))
     })
 
-    // A disabled operation must not retain a saved write grant. Expand a
-    // wildcard before removing one item so the remaining grants are preserved.
+    // Revoking an operation also revokes its saved write pre-approval.
     if (!enabled && writeSet.has(operation)) {
       setAllowedWriteOperations(current => {
         const next = new Set(current.includes('*') ? writeOperations : current)
@@ -3830,7 +3831,7 @@ function IntegrationPermissionEditor ({
       return writeOperations.filter(item => next.has(item))
     })
 
-    // A write cannot be pre-approved unless the underlying operation is enabled.
+    // A write cannot be pre-approved unless the operation itself is enabled.
     if (enabled) {
       setAllowedOperations(current => {
         const next = new Set(current.includes('*') ? operationIds : current)
@@ -3840,7 +3841,8 @@ function IntegrationPermissionEditor ({
     }
   }
 
-  const enabledOperationCount = operationIds.filter(operationIsEnabled).length
+  const grantedOperations = operationIds.filter(operationIsEnabled)
+  const ungrantedOperations = operationIds.filter(operation => !operationIsEnabled(operation))
   const preapprovedWriteCount = writeOperations.filter(writeIsPreapproved).length
 
   const save = async (event: FormEvent) => {
@@ -3866,7 +3868,7 @@ function IntegrationPermissionEditor ({
       <summary>
         <span>{agent.name}</span>
         <small>
-          {enabledOperationCount}/{operationIds.length} operations enabled
+          {grantedOperations.length}/{operationIds.length} permissions granted
           {' · '}
           {preapprovedWriteCount}/{writeOperations.length} writes pre-approved
         </small>
@@ -3874,29 +3876,51 @@ function IntegrationPermissionEditor ({
       <form onSubmit={save}>
         {error && <div className='inline-error'>{error}</div>}
         <div className='integration-permission-group'>
-          <strong>Available operations</strong>
-          <small>Choose which individual operations this agent can access on this plugin.</small>
-          {operationIds.length ? operationIds.map(operation => (
+          <strong>Permissions currently granted to {agent.name}</strong>
+          <small>
+            These operation permissions are saved for this agent on this plugin.
+            Uncheck one to revoke it.
+          </small>
+          {grantedOperations.length ? grantedOperations.map(operation => (
             <label className='integration-permission-toggle' key={operation}>
               <input
                 type='checkbox'
-                checked={operationIsEnabled(operation)}
+                checked
                 onChange={event => toggleOperation(operation, event.target.checked)}
-                aria-label={`Enable ${operation} for ${agent.name}`}
+                aria-label={`Revoke ${operation} permission from ${agent.name}`}
               />
               <code>{operation}</code>
-              <small>{writeSet.has(operation) ? 'Sensitive write' : 'Read / lookup'}</small>
+              <small>{writeSet.has(operation) ? 'Sensitive write · approval may be required' : 'Read / lookup'}</small>
             </label>
           )) : (
-            <small>No operations are currently available for this plugin.</small>
+            <small>No operation permissions are currently granted to this agent.</small>
           )}
         </div>
+        {ungrantedOperations.length > 0 && (
+          <div className='integration-permission-group'>
+            <strong>Permissions not currently granted</strong>
+            <small>Check an operation to grant this agent access to it.</small>
+            {ungrantedOperations.map(operation => (
+              <label className='integration-permission-toggle' key={operation}>
+                <input
+                  type='checkbox'
+                  checked={false}
+                  onChange={event => toggleOperation(operation, event.target.checked)}
+                  aria-label={`Grant ${operation} permission to ${agent.name}`}
+                />
+                <code>{operation}</code>
+                <small>{writeSet.has(operation) ? 'Sensitive write' : 'Read / lookup'}</small>
+              </label>
+            ))}
+          </div>
+        )}
         {writeOperations.length > 0 && (
           <div className='integration-permission-group integration-sensitive-group'>
-            <strong>Saved write permissions</strong>
+            <strong>Saved sensitive-write permissions</strong>
             <small>
-              Pre-approve individual writes so they can run without a separate owner
-              approval each time. An enabled write without this grant still requires approval.
+              These are separate from operation access. Check a write to let this
+              agent run it without a separate owner approval each time. Otherwise,
+              the agent may request approval when it needs to perform the write.
             </small>
             {writeOperations.map(operation => (
               <label className='integration-permission-toggle' key={operation}>
@@ -3907,13 +3931,13 @@ function IntegrationPermissionEditor ({
                   aria-label={`Allow ${agent.name} to run ${operation} without approval`}
                 />
                 <code>{operation}</code>
-                <small>Allow without approval</small>
+                <small>{writeIsPreapproved(operation) ? 'Pre-approved' : 'Owner approval required'}</small>
               </label>
             ))}
           </div>
         )}
         <div className='integration-permission-footer'>
-          <small>Permissions apply only to {agent.name} and this plugin.</small>
+          <small>Changes apply only to {agent.name} and this plugin.</small>
           <button type='submit' className='button button-primary button-small' disabled={saving}>
             {saving ? 'Saving…' : 'Save permissions'}
           </button>
