@@ -33,6 +33,11 @@ from app.models import (
     WorkspaceProduct, WorkspaceRepository, WorkspaceRepositoryFile, WorkspaceOAuthAccount,
 )
 from app.orchestrator import AgentOrchestrator
+from app.integration_permissions import (
+    ensure_workspace_agent_accesses,
+    integration_operation_ids,
+    integration_write_operation_ids,
+)
 from app.schemas import (
     AgentAutonomyScheduleCreate,
     AgentAutonomyScheduleOut,
@@ -86,7 +91,14 @@ from app.google_workspace import (
     GoogleWorkspaceError, GoogleReauthorizationRequired,
     execute_google_workspace_operation, download_google_drive_file, google_drive_import_format,
 )
-from app.tooling import execute_openapi_operation, fetch_openapi_document, validate_openapi_spec
+from app.tooling import (
+    execute_openapi_operation,
+    fetch_openapi_document,
+    has_integration_write_permission,
+    mcp_tool_is_read_only,
+    validate_openapi_spec,
+)
+from app.mcp_registry import call_mcp_tool
 from app.products import (
     BINARY_PRODUCT_FILE_PREFIX,
     MAX_PRODUCT_FILES,
@@ -1213,6 +1225,11 @@ async def create_agent(payload: AgentCreate, session: AsyncSession = Depends(get
     session.add(agent)
     await session.flush()
     await get_or_create_agent_private_repository(session, agent_id=agent.id)
+    integrations = list((await session.scalars(
+        select(IntegrationConnection).where(IntegrationConnection.enabled.is_(True))
+    )).all())
+    for integration in integrations:
+        await ensure_workspace_agent_accesses(session, integration)
     try:
         await session.commit()
     except IntegrityError as exc:
@@ -3214,6 +3231,7 @@ def integration_output(
             "agent_id": access.agent_id,
             "agent_name": (agent_names or {}).get(access.agent_id, "Unknown agent"),
             "allowed_operations": access.allowed_operations or [],
+            "allowed_write_operations": access.allowed_write_operations or [],
             "allow_write": access.allow_write,
             "require_approval": access.require_approval,
             "enabled": access.enabled,
@@ -3245,6 +3263,7 @@ def integration_output(
         enabled=integration.enabled,
         has_credential=bool(integration.credential_encrypted),
         operation_ids=operation_ids,
+        write_operation_ids=integration_write_operation_ids(integration),
         read_operations=(
             [
                 {
@@ -3272,6 +3291,10 @@ async def list_integrations(session: AsyncSession = Depends(get_session)):
     )
     if not integrations:
         return []
+    for integration in integrations:
+        if integration.enabled:
+            await ensure_workspace_agent_accesses(session, integration)
+    await session.commit()
     integration_ids = [item.id for item in integrations]
     accesses = list(
         (await session.scalars(
@@ -3321,19 +3344,40 @@ async def create_integration(
         except RuntimeError as exc:
             raise HTTPException(status_code=503, detail=str(exc)) from exc
 
-    integration = IntegrationConnection(
-        id=str(uuid4()),
-        name=payload.name,
-        base_url=payload.base_url,
-        openapi_spec=openapi_spec,
+    integration = await session.scalar(
+        select(IntegrationConnection).where(
+            IntegrationConnection.connector_type == "openapi",
+            func.lower(IntegrationConnection.base_url) == payload.base_url.lower(),
+        )
+    )
+    if integration is not None:
+        integration.name = payload.name
+        integration.openapi_spec = openapi_spec
+        integration.auth_type = payload.auth_type
+        integration.credential_encrypted = encrypted
+        integration.credential_header = payload.credential_header
+        integration.credential_prefix = payload.credential_prefix
+        integration.allow_private_network = payload.allow_private_network
+        integration.enabled = payload.enabled
+        integration.connection_status = "connected"
+        integration.last_connected_at = datetime.now(timezone.utc)
+        integration.updated_at = datetime.now(timezone.utc)
+    else:
+        integration = IntegrationConnection(
+            id=str(uuid4()),
+            name=payload.name,
+            base_url=payload.base_url,
+            openapi_spec=openapi_spec,
         auth_type=payload.auth_type,
         credential_encrypted=encrypted,
         credential_header=payload.credential_header,
         credential_prefix=payload.credential_prefix,
         allow_private_network=payload.allow_private_network,
-        enabled=payload.enabled,
-    )
-    session.add(integration)
+            enabled=payload.enabled,
+        )
+        session.add(integration)
+    await session.flush()
+    await ensure_workspace_agent_accesses(session, integration)
     await session.commit()
     await session.refresh(integration)
     return integration_output(integration)
