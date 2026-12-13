@@ -135,6 +135,16 @@ button:disabled { opacity: .6; cursor: not-allowed; }
 .legend { display: flex; gap: 8px; }
 .provider-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 13px; }
 .provider-card { min-width: 0; padding: 16px; }
+.provider-card-embedded {
+  margin-top: 16px;
+  padding: 16px 0 0;
+  border: 0;
+  border-top: 1px solid var(--line);
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+.provider-card-embedded .provider-head { margin-bottom: 12px; }
 .provider-head { display: flex; align-items: center; gap: 10px; margin-bottom: 16px; }
 .provider-mark { width: 36px; height: 36px; display: grid; place-items: center; color: #9fb5ff; border: 1px solid rgba(124,151,239,.18); border-radius: 10px; background: rgba(102,130,216,.1); }
 .provider-identity { min-width: 0; flex: 1; display: grid; gap: 3px; }
@@ -3475,6 +3485,14 @@ input::placeholder, textarea::placeholder { color: #586881; }
 .manual-quick-connect-card {
   min-width: 0;
   padding: 18px;
+}
+.github-quick-connect-card .provider-actions {
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+.github-quick-connect-card .github-reconnect-help {
+  margin-top: 0;
 }
 .manual-quick-connect-card > p {
   margin: 10px 0 15px;
