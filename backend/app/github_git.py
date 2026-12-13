@@ -1168,6 +1168,38 @@ def github_write_matches_task(query: str, operation: str) -> bool:
     task = " ".join(str(query or "").lower().split())
     if not task:
         return False
+    if operation == "commit_file":
+        # Numbered, multi-step user requests are still explicit authorization.
+        # Small local models often fail to emit tool calls for these prompts.
+        has_named_repository = bool(re.search(
+            r"https?://(?:www\.)?github\.com/[a-z0-9_.-]{1,100}/[a-z0-9_.-]{1,100}\b"
+            r"|(?<![a-z0-9_.-])[a-z0-9_.-]{1,100}/[a-z0-9_.-]{1,100}(?![a-z0-9_.-])",
+            task,
+        ))
+        has_named_file = bool(re.search(
+            r"(?<![a-z0-9_./-])[a-z0-9_.-]+(?:/[a-z0-9_.-]+)*\."
+            r"(?:md|markdown|rst|txt|json|ya?ml|toml|ini|cfg|csv|ts|tsx|js|jsx|py|go|rs|java|sh|html|css|xml)\b",
+            task,
+        ))
+        creates_named_file = bool(re.search(
+            r"\b(?:create|add|write)\b.{0,100}\b[a-z0-9_.-]+\."
+            r"(?:md|markdown|rst|txt|json|ya?ml|toml|ini|cfg|csv|ts|tsx|js|jsx|py|go|rs|java|sh|html|css|xml)\b",
+            task,
+        ))
+        commits_file = bool(re.search(r"\b(?:commit|push|publish)\b", task))
+        explicitly_denied = bool(re.search(
+            r"\b(?:don't|do not|never|avoid|must not|should not)\b"
+            r"[^.!?;]{0,120}\b(?:create|add|write|commit|push|publish)\b",
+            task,
+        ))
+        if (
+            has_named_repository
+            and has_named_file
+            and creates_named_file
+            and commits_file
+            and not explicitly_denied
+        ):
+            return True
     forbidden = re.compile(
         r"\b(?:don't|do not|never|avoid|without|must not|should not)\b[^.!?;]{0,120}$"
     )
