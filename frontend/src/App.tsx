@@ -1393,6 +1393,7 @@ function ProvidersPage ({
   const [base, setBase] = useState('')
   const [adding, setAdding] = useState(false)
   const [error, setError] = useState('')
+  const modelProviders = providers.filter(provider => provider.provider_type !== 'github')
   const submit = async (event: FormEvent) => {
     event.preventDefault()
     setAdding(true)
@@ -1420,11 +1421,11 @@ function ProvidersPage ({
       <PageTitle
         eyebrow='MODEL CONNECTIVITY'
         title='Providers'
-        description='Manage language-model providers and service credentials used by agents for GitHub publishing, email, and media generation. Service-only credentials are not offered as language models.'
+        description='Manage language-model providers and service credentials for email and media generation. GitHub sign-in is managed separately in Tools using OAuth account selection.'
       />
       <div className='section-intro'>
         <div>
-          <strong>{providers.length} provider adapters</strong>
+          <strong>{modelProviders.length} provider adapters</strong>
           <span>
             Choose a provider in the Agent workflow builder; provider prefixes
             are added automatically.
@@ -1435,9 +1436,9 @@ function ProvidersPage ({
           <Status good={false}>Needs setup</Status>
         </div>
       </div>
-      {providers.length ? (
+      {modelProviders.length ? (
         <div className='provider-grid'>
-          {providers.map(provider => (
+          {modelProviders.map(provider => (
             <ProviderCard
               key={provider.id}
               provider={provider}
@@ -1450,7 +1451,7 @@ function ProvidersPage ({
         <Empty
           icon={<Boxes size={24} />}
           title='No providers yet'
-          detail='Add a provider endpoint to give agents access to a model.'
+          detail='Add a model provider here. Connect GitHub separately from Tools using the GitHub account chooser.'
         />
       )}
       <form className='panel add-provider' onSubmit={submit}>
@@ -1462,9 +1463,9 @@ function ProvidersPage ({
           <Plus size={19} />
         </div>
         <p className='panel-description'>
-          Connect a provider by entering its display name, API key, and optional
-          API base URL. The provider prefix is generated from the display name.
-          You can manage saved credentials in API keys.
+          Connect a model provider by entering its display name, API key, and
+          optional API base URL. GitHub is not added here: connect one GitHub
+          account from Tools so the system can use OAuth account selection.
         </p>
         <div className='form-grid three'>
           <div>
@@ -3699,25 +3700,68 @@ function GoogleWorkspaceAccountCard ({ onRefresh }: { onRefresh: () => Promise<v
   )
 }
 
-function GitHubAccountCard ({ provider }: { provider?: Provider }) {
+function GitHubAccountCard ({
+  provider,
+  onRefresh
+}: {
+  provider?: Provider
+  onRefresh: () => Promise<void>
+}) {
   const connected = Boolean(provider?.enabled && provider.has_api_key)
+  const accountLabel = provider?.name.replace('GitHub account', '').trim()
+  const [disconnecting, setDisconnecting] = useState(false)
+  const [error, setError] = useState('')
+
+  const disconnect = async () => {
+    if (!window.confirm(
+      'Disconnect the one GitHub account used by this workspace? All agents will lose GitHub access until an account is connected again.'
+    )) return
+    setDisconnecting(true)
+    setError('')
+    try {
+      await api.disconnectGitHubOAuth()
+      await onRefresh()
+    } catch (issue) {
+      setError(issue instanceof Error ? issue.message : 'Could not disconnect GitHub.')
+    } finally {
+      setDisconnecting(false)
+    }
+  }
 
   return (
     <div className='tool-oauth-account-controls'>
       <div className='panel-heading'>
         <div>
-          <div className='eyebrow'>QUICK CONNECT</div>
+          <div className='eyebrow'>WORKSPACE ACCOUNT</div>
           <h2>GitHub</h2>
         </div>
         <Status good={connected}>{connected ? 'connected' : 'not connected'}</Status>
       </div>
-      <p>Authorize GitHub repository access for this workspace.</p>
+      <p>
+        {connected
+          ? 'Connected account: ' + (accountLabel || 'GitHub account') + '. This is the only GitHub account used by the workspace.'
+          : 'No GitHub account is connected. Connect one account for repository access and publishing.'}
+      </p>
       <div className='provider-actions'>
         <a className='button button-primary' href='/api/v1/auth/github/start'>
-          <LogIn size={14} /> {connected ? 'Reconnect GitHub' : 'Connect GitHub'}
+          <LogIn size={14} /> {connected ? 'Change GitHub account' : 'Connect GitHub'}
         </a>
-        {connected && <small className='field-help'>To remove the saved connection, remove the GitHub account provider under Providers.</small>}
+        {connected && (
+          <button
+            type='button'
+            className='button button-secondary'
+            disabled={disconnecting}
+            onClick={() => void disconnect()}
+          >
+            {disconnecting ? <LoaderCircle size={14} className='spin' /> : null}
+            Disconnect
+          </button>
+        )}
       </div>
+      <small className='field-help'>
+        GitHub asks you to choose an account each time you connect or switch accounts. Choosing another account replaces the current connection for every agent.
+      </small>
+      {error && <p className='form-error' role='status'>{error}</p>}
       <details className='tool-provider-config'>
         <summary>Server configuration</summary>
         <small>Requires GITHUB_OAUTH_CLIENT_ID, GITHUB_OAUTH_CLIENT_SECRET, and GITHUB_OAUTH_REDIRECT_URI.</small>
