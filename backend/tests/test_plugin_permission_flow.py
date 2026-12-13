@@ -131,5 +131,5 @@ def test_owner_can_save_one_openapi_operation_grant_for_one_agent(monkeypatch):
     assert called == [("sendMessage", {"title": "test"})]
     assert access.allowed_write_operations == ["sendMessage"]
     assert access.allow_write is False
-    assert access.require_approval is False
+    assert access.require_approval is True
     session.commit.assert_awaited_once()
