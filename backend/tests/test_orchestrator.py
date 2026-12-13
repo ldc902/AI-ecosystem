@@ -5199,7 +5199,7 @@ def test_explicit_multistep_github_main_branch_commit_is_routed_and_keeps_prompt
             }]
             assert "Authenticated GitHub account: @LeDinhCuong-lady." in run.result
             assert "explicitly requested default branch was updated" in run.result
-            assert "Add README.md test file" not in run.result or "commit" in run.result.lower()
+            assert "https://github.com/LeDinhCuong-lady/test/commit/" in run.result
 
             action = await session.scalar(
                 select(AgentToolAction).where(
