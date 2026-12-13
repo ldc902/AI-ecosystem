@@ -667,16 +667,17 @@ async def commit_github_file(
     append_text: str,
     commit_message: str,
     run_id: str,
+    target_branch: str | None = None,
 ) -> dict[str, Any]:
-    """Create a missing file or append text to an existing file on a review branch."""
+    """Create a missing file or append to an existing file on an explicitly selected branch."""
     owner, repo = _validate_repository(repository)
-    selected_path = str(path or "").strip().replace("\\", "/")
+    selected_path = str(path or "").strip().replace("\\\\", "/")
     path_parts = selected_path.split("/")
     if (
         not selected_path
         or selected_path.startswith("/")
         or any(part in {"", ".", ".."} for part in path_parts)
-        or "\x00" in selected_path
+        or "\\x00" in selected_path
         or len(selected_path) > 500
     ):
         raise ValueError("Provide a safe relative repository file path.")
@@ -687,9 +688,14 @@ async def commit_github_file(
     if not clean_message or len(clean_message) > 500:
         raise ValueError("Commit messages must contain 1 to 500 characters.")
 
-    branch = autonomous_git_branch_name(f"{repo}-test-commit", run_id)
+    selected_branch = _validate_branch_component(target_branch) if target_branch else None
     prefix = _repo_path(owner, repo)
     async with _client() as client:
+        profile = await _request(client, "GET", "/user", token=token)
+        authenticated_login = str(profile.get("login") or "").strip() if isinstance(profile, dict) else ""
+        if not authenticated_login:
+            raise RuntimeError("GitHub did not return the connected account identity.")
+
         info = _require_repo_document(await _request(client, "GET", prefix, token=token))
         permissions = info.get("permissions")
         if isinstance(permissions, dict) and permissions.get("push") is False:
@@ -699,25 +705,34 @@ async def commit_github_file(
         if not default_branch:
             raise RuntimeError("GitHub did not return a default branch.")
 
-        _, _, source_branch, base_sha = await _repository_and_branch(
-            client, token, repository, default_branch
-        )
-        created = await _request(
-            client,
-            "POST",
-            prefix + "/git/refs",
-            token=token,
-            payload={"ref": "refs/heads/" + branch, "sha": base_sha},
-            accepted_statuses={201},
-        )
-        if str(created.get("ref") or "") != "refs/heads/" + branch:
-            raise RuntimeError("GitHub returned a different review branch than requested.")
+        if selected_branch:
+            # Honor an explicitly named branch, including the default branch.
+            # The dispatcher only passes this value when the original user task names it.
+            _, _, source_branch, base_sha = await _repository_and_branch(
+                client, token, repository, selected_branch
+            )
+        else:
+            # Keep the safe review-branch default when the user did not name a branch.
+            selected_branch = autonomous_git_branch_name(f"{repo}-test-commit", run_id)
+            _, _, source_branch, base_sha = await _repository_and_branch(
+                client, token, repository, default_branch
+            )
+            created = await _request(
+                client,
+                "POST",
+                prefix + "/git/refs",
+                token=token,
+                payload={"ref": "refs/heads/" + selected_branch, "sha": base_sha},
+                accepted_statuses={201},
+            )
+            if str(created.get("ref") or "") != "refs/heads/" + selected_branch:
+                raise RuntimeError("GitHub returned a different review branch than requested.")
 
         contents_path = prefix + "/contents/" + quote(selected_path, safe="/")
         file_document = await _request(
             client,
             "GET",
-            contents_path + "?ref=" + quote(branch, safe=""),
+            contents_path + "?ref=" + quote(selected_branch, safe=""),
             token=token,
             accepted_statuses={200, 404},
         )
@@ -729,7 +744,7 @@ async def commit_github_file(
         if file_missing:
             # The Contents API creates a new file when sha is omitted.
             # This is expected for first-time files such as a missing README.md.
-            updated_content = addition.rstrip("\r\n") + "\n"
+            updated_content = addition.rstrip("\\r\\n") + "\\n"
             file_action = "created"
         else:
             if not isinstance(file_document, dict) or file_document.get("type") != "file":
@@ -747,8 +762,8 @@ async def commit_github_file(
             except (ValueError, UnicodeDecodeError) as exc:
                 raise RuntimeError("The selected file is not valid UTF-8 text.") from exc
 
-            separator = "" if not original or original.endswith("\n") else "\n"
-            updated_content = original + separator + "\n" + addition + "\n"
+            separator = "" if not original or original.endswith("\\n") else "\\n"
+            updated_content = original + separator + "\\n" + addition + "\\n"
             file_action = "appended"
 
         if len(updated_content.encode("utf-8")) > MAX_REMOTE_FILE_BYTES:
@@ -756,7 +771,7 @@ async def commit_github_file(
         update_payload = {
             "message": clean_message,
             "content": base64.b64encode(updated_content.encode("utf-8")).decode("ascii"),
-            "branch": branch,
+            "branch": selected_branch,
         }
         if file_sha:
             update_payload["sha"] = file_sha
@@ -773,21 +788,29 @@ async def commit_github_file(
     commit_sha = str((commit or {}).get("sha") or "")
     if not re.fullmatch(r"[0-9a-fA-F]{40}", commit_sha):
         raise RuntimeError("GitHub did not return a valid commit SHA after updating the file.")
+    default_branch_modified = selected_branch == default_branch
     return {
         "repository": f"{owner}/{repo}",
         "path": selected_path,
-        "branch": branch,
+        "branch": selected_branch,
         "source_branch": source_branch,
+        "default_branch": default_branch,
+        "default_branch_modified": default_branch_modified,
+        "authenticated_login": authenticated_login,
         "commit_sha": commit_sha,
         "commit_url": str((commit or {}).get("html_url") or f"https://github.com/{owner}/{repo}/commit/{commit_sha}"),
-        "branch_url": f"https://github.com/{owner}/{repo}/tree/{quote(branch, safe='/')}",
+        "branch_url": f"https://github.com/{owner}/{repo}/tree/{quote(selected_branch, safe='/')}",
         "status": "committed",
         "file_action": file_action,
         "message": (
-            f"Created {selected_path} and committed it on {branch}."
+            f"Created {selected_path} and committed it on {selected_branch}."
             if file_action == "created"
-            else f"Appended the requested text to {selected_path} and committed it on {branch}."
-        ) + " The repository default branch was not changed.",
+            else f"Appended the requested text to {selected_path} and committed it on {selected_branch}."
+        ) + (
+            " The explicitly requested default branch was updated."
+            if default_branch_modified
+            else " The repository default branch was not changed."
+        ),
     }
 
 
