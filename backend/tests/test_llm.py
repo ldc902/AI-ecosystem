@@ -125,7 +125,8 @@ def test_git_workflow_knowledge_is_injected_for_every_agent():
         assert "git pull --ff-only" in system_message
         assert "git merge --abort" in system_message
         assert "Never infer remote-write permission from a generic coding or inspection request." in system_message
-        assert "make a commit on the repository” counts" in system_message
+        assert "commit a specifically named file in an explicitly named GitHub repository" in system_message
+        assert "includes main/default only when the user directly names it" in system_message
         assert "do not ask for a second confirmation" in system_message
         assert "do not misstate this as missing user authorization" in system_message
         assert "list_workspace_products" in system_message
