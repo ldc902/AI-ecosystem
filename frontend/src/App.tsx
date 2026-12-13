@@ -4089,7 +4089,7 @@ function IntegrationsPage ({
             return (
               <article className='panel autonomous-service-card tool-service-card' key={integration.id}>
                 {oauthService === 'github' ? (
-                  <GitHubAccountCard provider={githubProvider} />
+                  <GitHubAccountCard provider={githubProvider} onRefresh={onRefresh} />
                 ) : oauthService === 'google' ? (
                   <GoogleWorkspaceAccountCard onRefresh={onRefresh} />
                 ) : (
@@ -4152,7 +4152,7 @@ function IntegrationsPage ({
 
           {!hasGitHubIntegration && (
             <article className='panel autonomous-service-card tool-service-card'>
-              <GitHubAccountCard provider={githubProvider} />
+              <GitHubAccountCard provider={githubProvider} onRefresh={onRefresh} />
             </article>
           )}
           {!hasGoogleIntegration && (
