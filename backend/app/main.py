@@ -3655,13 +3655,11 @@ async def decide_tool_action(
         if payload.grant_all_write_operations:
             access.allowed_write_operations = ["*"]
             access.allow_write = False
-            access.require_approval = False
         elif payload.persist_operation_permission:
             granted = set(access.allowed_write_operations or [])
             granted.add(action.operation_id)
             access.allowed_write_operations = sorted(granted)
             access.allow_write = False
-            access.require_approval = False
         access.updated_at = datetime.now(timezone.utc)
 
     try:
