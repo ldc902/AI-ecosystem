@@ -16,7 +16,7 @@ from app.schemas import (
 
 
 def test_reveal_provider_api_key_decrypts_saved_credential(monkeypatch):
-    provider = SimpleNamespace(api_key_encrypted="encrypted-token")
+    provider = SimpleNamespace(provider_type="openai", api_key_encrypted="encrypted-token")
     session = SimpleNamespace(get=AsyncMock(return_value=provider))
     monkeypatch.setattr(main, "decrypt_secret", lambda ciphertext: "plain-token")
 
@@ -27,7 +27,7 @@ def test_reveal_provider_api_key_decrypts_saved_credential(monkeypatch):
 
 
 def test_reveal_provider_api_key_returns_not_found_when_no_key():
-    provider = SimpleNamespace(api_key_encrypted=None)
+    provider = SimpleNamespace(provider_type="openai", api_key_encrypted=None)
     session = SimpleNamespace(get=AsyncMock(return_value=provider))
 
     with pytest.raises(HTTPException) as error:
@@ -36,6 +36,20 @@ def test_reveal_provider_api_key_returns_not_found_when_no_key():
     assert error.value.status_code == 404
     assert error.value.detail == "No API key is saved for this provider."
 
+
+
+def test_reveal_provider_api_key_never_exposes_github_oauth_credentials():
+    provider = SimpleNamespace(
+        provider_type="github",
+        api_key_encrypted="encrypted-oauth-token",
+    )
+    session = SimpleNamespace(get=AsyncMock(return_value=provider))
+
+    with pytest.raises(HTTPException) as error:
+        asyncio.run(main.reveal_provider_api_key("github-provider", session))
+
+    assert error.value.status_code == 409
+    assert "cannot be revealed" in error.value.detail.lower()
 
 
 def test_get_workflow_diagram_returns_empty_state_when_not_saved():
