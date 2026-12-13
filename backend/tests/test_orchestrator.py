@@ -3642,6 +3642,9 @@ def test_agent_can_commit_one_explicitly_named_github_file_without_product_grant
             )
             assert "commit_file" in github_tool["function"]["parameters"]["properties"]["operation"]["enum"]
             assert "append_text" in github_tool["function"]["parameters"]["properties"]
+            append_text_schema = github_tool["function"]["parameters"]["properties"]["append_text"]
+            assert "initial file contents when the path does not exist" in append_text_schema["description"]
+            assert "if the file is missing, it creates the file with that text" in github_tool["function"]["description"]
             action = await session.scalar(
                 select(AgentToolAction).where(
                     AgentToolAction.run_id == run.id,
