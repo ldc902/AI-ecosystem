@@ -762,6 +762,7 @@ def test_commit_github_file_appends_on_generated_review_branch_without_touching_
     ))
 
     assert result["status"] == "committed"
+    assert result["file_action"] == "appended"
     assert result["commit_sha"] == NEW_COMMIT_SHA
     assert result["branch"] == "ai-ecosystem/widget-test-commit-12345678"
     assert result["path"] == "README.md"
@@ -775,6 +776,88 @@ def test_commit_github_file_appends_on_generated_review_branch_without_touching_
     assert put_file["payload"]["sha"] == file_sha
     assert base64.b64decode(put_file["payload"]["content"]).decode() == (
         "# Widget\n\n## Test commit\nCreated by AI Ecosystem.\n"
+    )
+    assert not any(
+        item["method"] in {"PATCH", "PUT"} and item["path"].endswith("/refs/heads/main")
+        for item in calls
+    )
+
+def test_commit_github_file_creates_missing_file_on_generated_review_branch(monkeypatch):
+    calls = []
+
+    class FakeClient:
+        def __init__(self, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+    async def fake_request(client, method, path, *, token, payload=None, accepted_statuses=None):
+        calls.append({
+            "method": method,
+            "path": path,
+            "payload": payload,
+            "accepted_statuses": accepted_statuses,
+        })
+        if method == "GET" and path == "/repos/acme/widget":
+            return {
+                "default_branch": "main",
+                "archived": False,
+                "permissions": {"push": True},
+            }
+        if method == "GET" and path == "/repos/acme/widget/git/ref/heads/main":
+            return {"object": {"sha": BASE_SHA}}
+        if method == "POST" and path == "/repos/acme/widget/git/refs":
+            return {"ref": "refs/heads/ai-ecosystem/widget-test-commit-87654321"}
+        if method == "GET" and path == (
+            "/repos/acme/widget/contents/README.md?ref=ai-ecosystem%2Fwidget-test-commit-87654321"
+        ):
+            assert accepted_statuses == {200, 404}
+            return {"message": "Not Found", "documentation_url": "https://docs.github.com/rest"}
+        if method == "PUT" and path == "/repos/acme/widget/contents/README.md":
+            assert accepted_statuses == {200, 201}
+            return {
+                "content": {"path": "README.md", "sha": "f" * 40},
+                "commit": {
+                    "sha": NEW_COMMIT_SHA,
+                    "html_url": "https://github.com/acme/widget/commit/" + NEW_COMMIT_SHA,
+                },
+            }
+        raise AssertionError("Unexpected GitHub request: " + method + " " + path)
+
+    monkeypatch.setattr("app.github_git.httpx.AsyncClient", FakeClient)
+    monkeypatch.setattr("app.github_git._request", fake_request)
+
+    result = asyncio.run(commit_github_file(
+        "github-secret-token",
+        repository="acme/widget",
+        path="README.md",
+        append_text="# Test Repository\\n\\nCreated by AI Ecosystem.",
+        commit_message="Add README.md test file",
+        run_id="run-87654321",
+    ))
+
+    assert result["status"] == "committed"
+    assert result["file_action"] == "created"
+    assert result["path"] == "README.md"
+    assert result["commit_sha"] == NEW_COMMIT_SHA
+    assert result["branch"] == "ai-ecosystem/widget-test-commit-87654321"
+
+    get_file = next(
+        item for item in calls
+        if item["method"] == "GET" and "/contents/README.md?" in item["path"]
+    )
+    assert get_file["accepted_statuses"] == {200, 404}
+
+    put_file = next(item for item in calls if item["method"] == "PUT")
+    assert put_file["accepted_statuses"] == {200, 201}
+    assert put_file["payload"]["branch"] == result["branch"]
+    assert "sha" not in put_file["payload"]
+    assert base64.b64decode(put_file["payload"]["content"]).decode() == (
+        "# Test Repository\\n\\nCreated by AI Ecosystem.\\n"
     )
     assert not any(
         item["method"] in {"PATCH", "PUT"} and item["path"].endswith("/refs/heads/main")
