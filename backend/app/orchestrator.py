@@ -35,8 +35,10 @@ from app.agent_core import (
 from app.security import decrypt_secret
 from app.tooling import (
     build_agent_tool_catalog, execute_openapi_operation,
+    has_integration_write_permission,
     mcp_tool_is_read_only, mcp_write_matches_task, validate_openapi_spec,
 )
+from app.integration_permissions import ensure_workspace_agent_accesses
 from app.media_assets import extract_mcp_media_assets, download_mcp_media_assets
 from app.openai_media import (
     DEFAULT_IMAGE_MODEL, IMAGE_MODELS, generate_openai_images,
@@ -1368,6 +1370,8 @@ class AgentOrchestrator:
                         IntegrationConnection.enabled.is_(True),
                     )
                 )).all())
+                for connected_integration in enabled_integrations:
+                    await ensure_workspace_agent_accesses(session, connected_integration)
                 existing_accesses = list((await session.scalars(
                     select(AgentIntegrationAccess).where(
                         AgentIntegrationAccess.agent_id == agent.id,
@@ -1407,6 +1411,7 @@ class AgentOrchestrator:
                             integration_id=integration.id,
                             agent_id=agent.id,
                             allowed_operations=operation_names,
+                            allowed_write_operations=[],
                             allow_write=False,
                             require_approval=True,
                             enabled=True,
@@ -2608,6 +2613,7 @@ class AgentOrchestrator:
                         integration.enabled = True
                         integration.last_connected_at = datetime.now(timezone.utc)
 
+                    await ensure_workspace_agent_accesses(session, integration)
                     access = await session.scalar(
                         select(AgentIntegrationAccess).where(
                             AgentIntegrationAccess.integration_id == integration.id,
@@ -2621,6 +2627,7 @@ class AgentOrchestrator:
                             integration_id=integration.id,
                             agent_id=agent.id,
                             allowed_operations=operation_names,
+                            allowed_write_operations=[],
                             allow_write=False,
                             require_approval=True,
                             enabled=True,
@@ -2687,6 +2694,7 @@ class AgentOrchestrator:
                         integration.enabled = True
                         integration.last_connected_at = datetime.now(timezone.utc)
 
+                    await ensure_workspace_agent_accesses(session, integration)
                     access = await session.scalar(
                         select(AgentIntegrationAccess).where(
                             AgentIntegrationAccess.integration_id == integration.id,
@@ -2702,6 +2710,7 @@ class AgentOrchestrator:
                             integration_id=integration.id,
                             agent_id=agent.id,
                             allowed_operations=operation_names,
+                            allowed_write_operations=[],
                             allow_write=False,
                             require_approval=True,
                             enabled=True,
@@ -6116,21 +6125,24 @@ class AgentOrchestrator:
                                                 session.add(action)
                                                 await session.flush()
 
-                                                if is_write and not access.allow_write:
-                                                    action.status = "blocked"
-                                                    action.error = (
-                                                        "This agent does not have a saved write grant for the connected service."
-                                                    )
-                                                    action.result = "Blocked by the per-agent integration permission."
+                                                if is_write and not has_integration_write_permission(
+                                                    access,
+                                                    str(operation.get("name") or operation.get("operation_id") or ""),
+                                                ):
+                                                    action.status = "pending_permission"
+                                                    action.result = "Waiting for workspace owner permission."
                                                     tool_result = {
-                                                        "blocked": True,
+                                                        "status": "permission_required",
+                                                        "action_id": action.id,
+                                                        "integration_id": integration.id,
+                                                        "operation_id": str(operation.get("name") or operation.get("operation_id") or ""),
                                                         "message": (
-                                                            "The agent's saved integration permissions do not grant this write operation. "
-                                                            "Do not attempt an equivalent side effect through another tool."
+                                                            "This action needs authorization from the workspace owner. "
+                                                            "The action has not been executed. Wait for the permission decision."
                                                         ),
                                                     }
                                                     research_notes.append(
-                                                        f"Blocked write action {integration.name}.{operation.get('name') or operation.get('operation_id')} because the agent has no write grant."
+                                                        f"Write action {integration.name}.{operation.get('name') or operation.get('operation_id')} is awaiting permission."
                                                     )
                                                 elif is_write and access.require_approval:
                                                     action.status = "pending_approval"
