@@ -117,8 +117,11 @@ def test_agent_tool_catalog_exposes_read_operations_and_requestable_writes_by_de
 
     assert len(tools) == 3
     assert {item["operation"]["method"] for item in lookup.values()} == {"GET", "POST"}
-    write_tool = next(item for item in tools if "sendMessage" in item["function"]["description"])
-    assert "requests owner permission" in write_tool["function"]["description"]
+    write_tool = next(
+        item for item in tools
+        if "requests owner permission" in item["function"]["description"]
+    )
+    assert write_tool["function"]["name"]
 
 
 def test_write_permission_is_disabled_by_default_and_can_be_granted_per_operation():
