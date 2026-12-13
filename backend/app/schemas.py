@@ -613,9 +613,6 @@ class AgentIntegrationAccessUpsert(BaseModel):
     allowed_operations: list[str] = Field(default_factory=list, max_length=200)
     allowed_write_operations: list[str] = Field(default_factory=list, max_length=200)
     allow_write: bool = False
-    require_approval: bool = True
-    enabled: bool = True
-
     @field_validator("allowed_write_operations")
     @classmethod
     def write_operation_ids_unique_and_safe(cls, value: list[str]) -> list[str]:
@@ -644,8 +641,6 @@ class AgentIntegrationAccessOut(BaseModel):
     allowed_operations: list[str]
     allowed_write_operations: list[str] = Field(default_factory=list)
     allow_write: bool
-    require_approval: bool
-    enabled: bool
     model_config = ConfigDict(from_attributes=True)
 
 

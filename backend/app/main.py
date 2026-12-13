@@ -3275,8 +3275,6 @@ def integration_output(
             "allowed_operations": access.allowed_operations or [],
             "allowed_write_operations": access.allowed_write_operations or [],
             "allow_write": access.allow_write,
-            "require_approval": access.require_approval,
-            "enabled": access.enabled,
         })
     if integration.connector_type == "mcp":
         operation_ids = [
@@ -3548,16 +3546,12 @@ async def set_agent_integration_access(
             allowed_operations=payload.allowed_operations,
             allowed_write_operations=payload.allowed_write_operations,
             allow_write=payload.allow_write,
-            require_approval=payload.require_approval,
-            enabled=payload.enabled,
         )
         session.add(access)
     else:
         access.allowed_operations = payload.allowed_operations
         access.allowed_write_operations = payload.allowed_write_operations
         access.allow_write = payload.allow_write
-        access.require_approval = payload.require_approval
-        access.enabled = payload.enabled
         access.updated_at = datetime.now(timezone.utc)
 
     allowed_operations = set(payload.allowed_operations)
@@ -3579,10 +3573,7 @@ async def set_agent_integration_access(
             or "*" in allowed_write_operations
             or action.operation_id in allowed_write_operations
         )
-        still_requires_approval = (
-            action.status == "pending_permission" or payload.require_approval
-        )
-        if not (payload.enabled and operation_allowed and write_allowed and still_requires_approval):
+        if not (operation_allowed and write_allowed):
             action.status = "revoked"
             action.error = "Agent integration permissions changed before approval."
             action.completed_at = datetime.now(timezone.utc)
@@ -3657,7 +3648,7 @@ async def decide_tool_action(
     )
     if integration is None or not integration.enabled:
         return await revoke_pending_action("Integration is no longer enabled.")
-    if access is None or not access.enabled:
+    if access is None:
         return await revoke_pending_action("The agent's integration access has been revoked.")
 
     if integration.connector_type == "mcp":
@@ -3690,8 +3681,6 @@ async def decide_tool_action(
     has_saved_write_permission = has_integration_write_permission(access, action.operation_id)
     if is_write and not permission_request and not has_saved_write_permission:
         return await revoke_pending_action("The agent's write permission has been revoked.")
-    if is_write and not permission_request and not access.require_approval:
-        return await revoke_pending_action("The per-action approval request is no longer required.")
 
     if permission_request and is_write:
         if payload.grant_all_write_operations:

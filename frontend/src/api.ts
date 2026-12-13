@@ -16,8 +16,6 @@ export type IntegrationAccess = {
   allowed_operations: string[];
   allowed_write_operations: string[];
   allow_write: boolean;
-  require_approval: boolean;
-  enabled: boolean;
 };
 
 export type IntegrationConnection = {
@@ -374,8 +372,6 @@ export const api = {
     allowed_operations: string[];
     allowed_write_operations: string[];
     allow_write: boolean;
-    require_approval: boolean;
-    enabled: boolean;
   }) => request<IntegrationAccess>("/integrations/" + integrationId + "/agents/" + agentId, { method: "PUT", body: JSON.stringify(body) }),
   pendingToolActions: () => request<ToolAction[]>("/tool-actions/pending"),
   serviceNotifications: () => request<ServiceNotification[]>("/service-notifications"),

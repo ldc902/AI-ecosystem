@@ -166,8 +166,6 @@ class AgentIntegrationAccess(Base):
     allowed_operations: Mapped[list] = mapped_column(JSON, default=list, nullable=False)
     allowed_write_operations: Mapped[list] = mapped_column(JSON, default=list, nullable=False)
     allow_write: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
-    require_approval: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
-    enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
 

@@ -67,11 +67,9 @@ def test_shared_integration_is_provisioned_for_all_agents_with_safe_defaults():
                 accesses = await ensure_workspace_agent_accesses(session, integration)
                 assert {access.agent_id for access in accesses} == {"agent-a", "agent-b"}
                 for access in accesses:
-                    assert access.enabled is True
                     assert access.allowed_operations == ["listMessages", "sendMessage"]
                     assert access.allowed_write_operations == []
                     assert access.allow_write is False
-                    assert access.require_approval is True
                 session.add(Agent(
                     id="agent-c",
                     name="Agent C",
@@ -119,8 +117,6 @@ def test_shared_access_reconciliation_preserves_per_agent_choices_and_prunes_rem
                     allowed_operations=["listMessages", "sendMessage"],
                     allowed_write_operations=["sendMessage"],
                     allow_write=False,
-                    require_approval=False,
-                    enabled=False,
                 )
                 session.add_all([agent, integration, access])
                 await session.flush()
@@ -134,8 +130,6 @@ def test_shared_access_reconciliation_preserves_per_agent_choices_and_prunes_rem
 
                 assert saved.allowed_operations == ["listMessages"]
                 assert saved.allowed_write_operations == []
-                assert saved.require_approval is False
-                assert saved.enabled is False
         finally:
             await engine.dispose()
 

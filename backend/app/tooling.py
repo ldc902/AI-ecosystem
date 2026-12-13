@@ -307,7 +307,7 @@ def build_agent_tool_catalog(
     tools: list[dict[str, Any]] = []
     lookup: dict[str, dict[str, Any]] = {}
     allowed = set(access.allowed_operations or [])
-    if not access.enabled or not integration.enabled or not allowed:
+    if not integration.enabled or not allowed:
         return tools, lookup
 
     if getattr(integration, "connector_type", "openapi") == "mcp":
