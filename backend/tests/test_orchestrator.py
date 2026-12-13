@@ -3636,6 +3636,7 @@ def test_agent_can_commit_one_explicitly_named_github_file_without_product_grant
                 "append_text": "## Test commit\nCreated by the AI Ecosystem test.",
                 "commit_message": "Test commit: update README.md",
                 "run_id": run.id,
+                "target_branch": None,
             }]
             github_tool = next(
                 item for item in llm.tools
@@ -5192,7 +5193,7 @@ def test_explicit_multistep_github_main_branch_commit_is_routed_and_keeps_prompt
             assert commit_calls == [{
                 "repository": "LeDinhCuong-lady/test",
                 "path": "README.md",
-                "append_text": "# Test Repository\\n\\nThis is a test commit created by AI Ecosystem.",
+                "append_text": "# Test Repository\n\nThis is a test commit created by AI Ecosystem.",
                 "commit_message": "Add README.md test file",
                 "run_id": run.id,
                 "target_branch": "main",
