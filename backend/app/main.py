@@ -3550,7 +3550,7 @@ async def list_pending_tool_actions(
 ):
     actions = list((await session.scalars(
         select(AgentToolAction)
-        .where(AgentToolAction.status == "pending_approval")
+        .where(AgentToolAction.status.in_(["pending_permission", "pending_approval"]))
         .order_by(AgentToolAction.created_at.asc())
         .limit(100)
     )).all())
@@ -3579,14 +3579,15 @@ async def decide_tool_action(
     action = await session.get(AgentToolAction, action_id)
     if action is None:
         raise HTTPException(status_code=404, detail="Tool action not found.")
-    if action.status != "pending_approval":
-        raise HTTPException(status_code=409, detail="This tool action is no longer awaiting approval.")
+    if action.status not in {"pending_permission", "pending_approval"}:
+        raise HTTPException(status_code=409, detail="This tool action is no longer awaiting authorization.")
 
+    permission_request = action.status == "pending_permission"
     action.approval_note = payload.note.strip() or None
     if not payload.approved:
         action.status = "denied"
         action.completed_at = datetime.now(timezone.utc)
-        action.result = "The workspace administrator denied this action."
+        action.result = "The workspace owner denied this action."
         await session.commit()
         await session.refresh(action)
         return action
@@ -3608,40 +3609,95 @@ async def decide_tool_action(
     )
     if integration is None or not integration.enabled:
         return await revoke_pending_action("Integration is no longer enabled.")
-    if access is None or not access.enabled or not access.allow_write:
-        return await revoke_pending_action("The agent's write access has been revoked.")
-    if not access.require_approval:
-        return await revoke_pending_action("The integration approval policy changed after this action was requested.")
+    if access is None or not access.enabled:
+        return await revoke_pending_action("The agent's integration access has been revoked.")
 
-    operation = next(
-        (
-            item for item in validate_openapi_spec(integration.openapi_spec)
-            if item["operation_id"] == action.operation_id
-            and item["method"] == action.http_method
-            and item["path"] == action.path
-        ),
-        None,
-    )
+    if integration.connector_type == "mcp":
+        operation = next(
+            (
+                item for item in (integration.mcp_tools or [])
+                if isinstance(item, dict) and item.get("name") == action.operation_id
+            ),
+            None,
+        )
+        is_write = operation is not None and not mcp_tool_is_read_only(operation)
+    else:
+        operation = next(
+            (
+                item for item in validate_openapi_spec(integration.openapi_spec or {})
+                if item["operation_id"] == action.operation_id
+                and item["method"] == action.http_method
+                and item["path"] == action.path
+            ),
+            None,
+        )
+        is_write = operation is not None and operation["method"].lower() not in {"get", "head", "options"}
+
     if operation is None:
-        return await revoke_pending_action("The API operation changed after this action was requested.")
-    allowed = set(access.allowed_operations or [])
-    if "*" not in allowed and action.operation_id not in allowed:
-        return await revoke_pending_action("This operation is no longer authorized for the agent.")
+        return await revoke_pending_action("The service operation changed after this action was requested.")
+    allowed_operations = set(access.allowed_operations or [])
+    if "*" not in allowed_operations and action.operation_id not in allowed_operations:
+        return await revoke_pending_action("This operation is no longer enabled for the agent.")
+
+    has_saved_write_permission = has_integration_write_permission(access, action.operation_id)
+    if is_write and not permission_request and not has_saved_write_permission:
+        return await revoke_pending_action("The agent's write permission has been revoked.")
+    if is_write and not permission_request and not access.allow_write and access.require_approval:
+        return await revoke_pending_action("The per-action approval policy changed before execution.")
+
+    if permission_request and is_write:
+        if payload.grant_all_write_operations:
+            access.allowed_write_operations = ["*"]
+            access.allow_write = False
+            access.require_approval = False
+        elif payload.persist_operation_permission:
+            granted = set(access.allowed_write_operations or [])
+            granted.add(action.operation_id)
+            access.allowed_write_operations = sorted(granted)
+            access.allow_write = False
+            access.require_approval = False
+        access.updated_at = datetime.now(timezone.utc)
 
     try:
-        credential = decrypt_secret(integration.credential_encrypted)
-        result = await execute_openapi_operation(
-            integration,
-            operation,
-            action.arguments,
-            credential,
-        )
-        import json
-        action.result = json.dumps(result, ensure_ascii=False, default=str)[:48_000]
-        status_code = int(result.get("status_code", 0) or 0)
-        action.status = "executed" if 200 <= status_code < 300 else "failed"
-        if action.status == "failed":
-            action.error = f"External API returned HTTP {status_code}."
+        if integration.connector_type == "mcp":
+            credential_headers = {
+                name: value
+                for name, value in ((integration.remote_config or {}).get("headers") or {}).items()
+            }
+            if integration.credential_encrypted:
+                credential_headers[integration.credential_header] = (
+                    str(integration.credential_prefix or "")
+                    + str(decrypt_secret(integration.credential_encrypted))
+                )
+            result = await call_mcp_tool(
+                str(integration.remote_url or integration.base_url),
+                action.operation_id,
+                action.arguments,
+                credential_headers,
+                protocol_version=str(
+                    (integration.remote_config or {}).get("protocol_version") or "2025-11-25"
+                ),
+                input_schema=operation.get("input_schema"),
+            )
+            import json
+            action.result = json.dumps(result, ensure_ascii=False, default=str)[:48_000]
+            action.status = "failed" if result.get("isError") else "executed"
+            if action.status == "failed":
+                action.error = "The MCP service reported an error while executing the tool."
+        else:
+            credential = decrypt_secret(integration.credential_encrypted)
+            result = await execute_openapi_operation(
+                integration,
+                operation,
+                action.arguments,
+                credential,
+            )
+            import json
+            action.result = json.dumps(result, ensure_ascii=False, default=str)[:48_000]
+            status_code = int(result.get("status_code", 0) or 0)
+            action.status = "executed" if 200 <= status_code < 300 else "failed"
+            if action.status == "failed":
+                action.error = f"External API returned HTTP {status_code}."
     except Exception as exc:
         action.error = str(exc)[:1000]
         action.status = "failed"
