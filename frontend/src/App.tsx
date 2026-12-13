@@ -3742,7 +3742,7 @@ function IntegrationPermissionEditor ({
     access?.allowed_operations ?? integration.operation_ids
   )
   const [allowedWriteOperations, setAllowedWriteOperations] = useState<string[]>(
-    access?.allowed_write_operations ?? []
+    access?.allow_write ? ['*'] : (access?.allowed_write_operations ?? [])
   )
   const [requireApproval, setRequireApproval] = useState(access?.require_approval ?? true)
   const [saving, setSaving] = useState(false)
@@ -3751,7 +3751,7 @@ function IntegrationPermissionEditor ({
   useEffect(() => {
     setEnabled(access?.enabled ?? true)
     setAllowedOperations(access?.allowed_operations ?? integration.operation_ids)
-    setAllowedWriteOperations(access?.allowed_write_operations ?? [])
+    setAllowedWriteOperations(access?.allow_write ? ['*'] : (access?.allowed_write_operations ?? []))
     setRequireApproval(access?.require_approval ?? true)
   }, [access, integration.operation_ids, integration.id])
 
@@ -3786,7 +3786,7 @@ function IntegrationPermissionEditor ({
     <details className='integration-agent-permissions'>
       <summary>
         <span>{agent.name}</span>
-        <small>{enabled ? 'Enabled' : 'Disabled'} · {allowedWriteOperations.length} saved write grants</small>
+        <small>{enabled ? 'Enabled' : 'Disabled'} · {allowedWriteOperations.includes('*') ? writeOperations.length : allowedWriteOperations.length} saved write grants</small>
       </summary>
       <form onSubmit={save}>
         <label className='integration-permission-toggle'>
