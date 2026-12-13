@@ -487,7 +487,7 @@ def _explicit_github_test_file_commit_call(
         return None
 
     repository_matches = re.findall(
-        r"https?://(?:www\.)?github\.com/([^/\s?#\""'<>\)]+)/([^/\s?#\""'<>\)]+)",
+        r"https?://(?:www\.)?github\.com/([A-Za-z0-9_.-]{1,100})/([A-Za-z0-9_.-]{1,100})",
         task,
         re.IGNORECASE,
     )
