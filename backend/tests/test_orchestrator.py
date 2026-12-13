@@ -1115,8 +1115,6 @@ def test_agent_can_use_a_saved_mcp_write_grant_without_repeating_action_verbs(mo
             integration_id=integration.id,
             allowed_operations=["createRecord"],
             allow_write=True,
-            require_approval=False,
-            enabled=True,
         )
 
         executed = []
@@ -1210,7 +1208,6 @@ def test_agent_can_use_a_saved_mcp_write_grant_without_repeating_action_verbs(mo
             assert saved_access is not None
             assert saved_access.allowed_operations == ["createRecord"]
             assert saved_access.allow_write is True
-            assert saved_access.require_approval is False
 
         await engine.dispose()
 
@@ -1370,7 +1367,6 @@ def test_agent_discovers_connects_and_uses_public_openapi_api(monkeypatch):
             assert access is not None
             assert access.agent_id == "api-agent"
             assert access.allow_write is False
-            assert access.require_approval is True
             assert access.allowed_operations == ["get_current_weather"]
 
             action = await session.scalar(
