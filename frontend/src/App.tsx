@@ -3827,42 +3827,8 @@ function IntegrationPermissionEditor ({
         <small>{allowedWriteOperations.includes('*') ? writeOperations.length : allowedWriteOperations.length} saved write grants</small>
       </summary>
       <form onSubmit={save}>
-        <div className='integration-permission-group'>
-          <strong>Basic permissions</strong>
-          <small>Read and lookup operations are enabled by default.</small>
-          {basicOperations.length ? basicOperations.map(operation => (
-            <label key={operation} className='integration-permission-toggle'>
-              <input
-                type='checkbox'
-                checked={allowedOperations.includes('*') || allowedOperations.includes(operation)}
-                onChange={event => setAllowedOperations(current => toggle(
-                  current.includes('*') ? basicOperations.concat(writeOperations) : current,
-                  operation,
-                  event.target.checked
-                ))}
-              />
-              <code>{operation}</code>
-            </label>
-          )) : <small>No basic operations are exposed by this service.</small>}
-        </div>
-        <div className='integration-permission-group integration-sensitive-group'>
-          <strong>Sensitive permissions</strong>
-          <small>Off by default. Grant only the write operations this agent needs.</small>
-          {writeOperations.length ? writeOperations.map(operation => (
-            <label key={operation} className='integration-permission-toggle'>
-              <input
-                type='checkbox'
-                checked={allowedWriteOperations.includes('*') || allowedWriteOperations.includes(operation)}
-                onChange={event => setAllowedWriteOperations(current => toggle(
-                  current.includes('*') ? writeOperations : current,
-                  operation,
-                  event.target.checked
-                ))}
-              />
-              <code>{operation}</code>
-            </label>
-          )) : <small>No write operations were identified for this service.</small>}
-        </div>
+        
+        
         {error && <div className='inline-error'>{error}</div>}
         <div className='integration-permission-footer'>
           <small>Permissions apply only to {agent.name} and this plugin.</small>
