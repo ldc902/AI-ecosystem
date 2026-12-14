@@ -809,6 +809,81 @@ async def create_specialist_agent(
     return child, linked
 
 
+def _workflow_path_exists(connections: list[dict], *, start_id: str, target_id: str) -> bool:
+    """Return whether a directed path exists in the saved workflow graph."""
+    outgoing: dict[str, list[str]] = {}
+    for edge in connections:
+        if isinstance(edge, dict):
+            source = str(edge.get("source_id") or "")
+            target = str(edge.get("target_id") or "")
+            if source and target:
+                outgoing.setdefault(source, []).append(target)
+    pending, visited = [start_id], set()
+    while pending:
+        current = pending.pop()
+        if current == target_id:
+            return True
+        if current in visited:
+            continue
+        visited.add(current)
+        pending.extend(outgoing.get(current, []))
+    return False
+
+
+async def set_specialist_connection(
+    session: AsyncSession, *, parent_agent_id: str, child_agent_id: str, connected: bool
+) -> dict:
+    """Connect/disconnect only the current parent's direct specialist child."""
+    parent_agent_id = str(parent_agent_id or "").strip()
+    child_agent_id = str(child_agent_id or "").strip()
+    if not parent_agent_id or not child_agent_id or parent_agent_id == child_agent_id:
+        raise ValueError("A valid parent agent ID and child agent ID are required.")
+    if not isinstance(connected, bool):
+        raise ValueError("The specialist connection state must be true or false.")
+
+    # Match specialist creation's lock order: parent first, shared graph second.
+    parent = await session.scalar(_specialist_parent_lock_statement(parent_agent_id))
+    if parent is None or not parent.enabled:
+        raise ValueError("The parent agent does not exist or is disabled.")
+    child = await session.scalar(
+        select(Agent).where(Agent.id == child_agent_id).with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    if child is None or not child.enabled or child.parent_agent_id != parent_agent_id:
+        raise ValueError("Agents may manage connections only to their own enabled direct child specialists.")
+
+    diagram = await _get_or_create_locked_workflow_diagram(session)
+    node_ids = list(dict.fromkeys(
+        [str(item) for item in (diagram.node_ids or []) if str(item)]
+        + [parent_agent_id, child_agent_id]
+    ))
+    connections = [
+        {"source_id": str(edge.get("source_id") or ""), "target_id": str(edge.get("target_id") or "")}
+        for edge in (diagram.connections or [])
+        if isinstance(edge, dict) and edge.get("source_id") and edge.get("target_id")
+    ]
+    pair = (parent_agent_id, child_agent_id)
+    existing = {(edge["source_id"], edge["target_id"]) for edge in connections}
+    changed = False
+    if connected:
+        if pair not in existing:
+            if _workflow_path_exists(connections, start_id=child_agent_id, target_id=parent_agent_id):
+                raise ValueError("This specialist connection would create a workflow cycle.")
+            connections.append({"source_id": parent_agent_id, "target_id": child_agent_id})
+            changed = True
+    else:
+        filtered = [edge for edge in connections if (edge["source_id"], edge["target_id"]) != pair]
+        changed = len(filtered) != len(connections)
+        connections = filtered
+
+    diagram.node_ids = node_ids
+    diagram.connections = connections
+    diagram.updated_at = datetime.now(timezone.utc)
+    await session.flush()
+    return {"parent_agent_id": parent_agent_id, "child_agent_id": child_agent_id,
+            "connected": connected, "changed": changed}
+
+
 async def record_agent_usage(
     session: AsyncSession,
     *,

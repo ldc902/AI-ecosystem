@@ -6412,15 +6412,85 @@ def test_connected_agent_receives_source_agents_sanitized_private_working_memory
 
 
 
+def test_parent_can_establish_a_dependency_to_its_direct_child_during_a_run():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+        parent, child = _create_agents()[:2]
+        parent.query = "Coordinate the workflow and route the specialist task."
+        child.parent_agent_id = parent.id
+        child.query = "Independently research the specialist task."
+        parent.web_research_enabled = False
+        child.web_research_enabled = False
+
+        class ConnectionManagementLLM:
+            def __init__(self):
+                self.calls = []
+                self.parent_turns = 0
+            async def complete_with_tools(self, **kwargs):
+                agent = kwargs["agent"]
+                self.calls.append({
+                    "agent_id": agent.id, "agent_name": agent.name,
+                    "context": kwargs["context"], "tools": kwargs["tools"],
+                })
+                if agent.id == parent.id and self.parent_turns == 0:
+                    self.parent_turns += 1
+                    call = {
+                        "id": "connect-specialist",
+                        "name": "manage_specialist_connection",
+                        "arguments": json.dumps({"child_agent_id": child.id, "connected": True}),
+                    }
+                    return {
+                        "tool_calls": [call],
+                        "assistant_message": {
+                            "role": "assistant", "content": None,
+                            "tool_calls": [{
+                                "id": call["id"], "type": "function",
+                                "function": {"name": call["name"], "arguments": call["arguments"]},
+                            }],
+                        },
+                    }
+                answer = f"Completed by {agent.name}"
+                return {
+                    "tool_calls": [], "content": answer,
+                    "assistant_message": {"role": "assistant", "content": answer},
+                }
+
+        llm = ConnectionManagementLLM()
+        async with sessions() as session:
+            session.add_all([parent, child])
+            await session.commit()
+            request = RunCreate(
+                agent_ids=[parent.id, child.id], connections=[],
+                operating_mode="unsupervised", allow_auto_spawn=True,
+            )
+            run = await AgentOrchestrator(llm).execute(session, request)
+            assert run.status == "completed"
+            assert [call["agent_id"] for call in llm.calls] == [parent.id, parent.id, child.id]
+            child_context = llm.calls[-1]["context"]
+            assert len(child_context) == 1 and child_context[0][0] == parent.name
+            assert "Completed by Market brief" in child_context[0][1]
+            assert [(edge.source_id, edge.target_id) for edge in request.connections] == [
+                (parent.id, child.id)
+            ]
+            diagram = await session.get(WorkflowDiagram, "workspace")
+            assert diagram is not None
+            assert {"source_id": parent.id, "target_id": child.id} in diagram.connections
+        await engine.dispose()
+    asyncio.run(scenario())
+
+
 def test_workflow_child_agent_mode_removes_spawn_tool_and_enforces_server_guard():
     definitions = [
         {"type": "function", "function": {"name": "create_specialist_agent"}},
+        {"type": "function", "function": {"name": "manage_specialist_connection"}},
         {"type": "function", "function": {"name": "search_workflow_memory"}},
     ]
     enabled = _filter_child_agent_creation_tool(definitions, True)
     disabled = _filter_child_agent_creation_tool(definitions, False)
 
-    assert len(enabled) == 2
+    assert len(enabled) == 3
     assert [item["function"]["name"] for item in disabled] == ["search_workflow_memory"]
     _require_child_agent_creation_enabled(RunCreate(agent_ids=["agent-1"], allow_auto_spawn=True))
     with pytest.raises(ValueError, match="disabled for this workflow"):

@@ -18,6 +18,7 @@ from app.agent_core import (
     record_budget_expense,
     remember_agent_turn,
     search_workflow_memory,
+    set_specialist_connection,
     update_ecosystem_budget,
 )
 from app.models import (
@@ -918,5 +919,83 @@ def test_specialist_spawning_enforces_maximum_nesting_depth():
                 raise AssertionError("The maximum specialist depth must reject level five.")
             except ValueError as exc:
                 assert "limited to 4" in str(exc)
+        await engine.dispose()
+    asyncio.run(scenario())
+
+
+
+def test_parent_can_connect_and_disconnect_only_its_direct_specialist_child():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+        async with sessions() as session:
+            parent = _agent("connection-parent", "Connection parent")
+            child = _agent("connection-child", "Connection child")
+            child.parent_agent_id = parent.id
+            unrelated = _agent("connection-unrelated", "Unrelated agent")
+            session.add_all([parent, child, unrelated, WorkflowDiagram(
+                id="workspace", node_ids=[parent.id, child.id, unrelated.id],
+                positions={}, scales={},
+                connections=[{"source_id": parent.id, "target_id": child.id}],
+            )])
+            await session.commit()
+
+            result = await set_specialist_connection(
+                session, parent_agent_id=parent.id, child_agent_id=child.id, connected=False
+            )
+            assert result["changed"] is True and result["connected"] is False
+            await session.commit()
+            diagram = await session.get(WorkflowDiagram, "workspace")
+            assert {"source_id": parent.id, "target_id": child.id} not in diagram.connections
+
+            repeated = await set_specialist_connection(
+                session, parent_agent_id=parent.id, child_agent_id=child.id, connected=False
+            )
+            assert repeated["changed"] is False
+            await session.commit()
+
+            result = await set_specialist_connection(
+                session, parent_agent_id=parent.id, child_agent_id=child.id, connected=True
+            )
+            assert result["changed"] is True and result["connected"] is True
+            await session.commit()
+            diagram = await session.get(WorkflowDiagram, "workspace")
+            assert {"source_id": parent.id, "target_id": child.id} in diagram.connections
+
+            try:
+                await set_specialist_connection(
+                    session, parent_agent_id=unrelated.id, child_agent_id=child.id, connected=True
+                )
+                raise AssertionError("An unrelated agent must not manage this child connection.")
+            except ValueError as exc:
+                assert "direct child specialists" in str(exc)
+        await engine.dispose()
+    asyncio.run(scenario())
+
+
+def test_parent_cannot_connect_a_specialist_when_the_saved_edge_would_create_a_cycle():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+        async with sessions() as session:
+            parent = _agent("cycle-parent", "Cycle parent")
+            child = _agent("cycle-child", "Cycle child")
+            child.parent_agent_id = parent.id
+            session.add_all([parent, child, WorkflowDiagram(
+                id="workspace", node_ids=[parent.id, child.id], positions={}, scales={},
+                connections=[{"source_id": child.id, "target_id": parent.id}],
+            )])
+            await session.commit()
+            try:
+                await set_specialist_connection(
+                    session, parent_agent_id=parent.id, child_agent_id=child.id, connected=True
+                )
+                raise AssertionError("A connection that closes a cycle must be rejected.")
+            except ValueError as exc:
+                assert "workflow cycle" in str(exc)
+            diagram = await session.get(WorkflowDiagram, "workspace")
+            assert diagram.connections == [{"source_id": child.id, "target_id": parent.id}]
         await engine.dispose()
     asyncio.run(scenario())

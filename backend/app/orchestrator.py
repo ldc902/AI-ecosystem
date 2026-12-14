@@ -34,6 +34,7 @@ from app.schemas import MAX_WORKFLOW_AGENTS, RunCreate, WorkflowConnection
 from app.agent_core import (
     allocate_agent_budget, create_specialist_agent, ecosystem_budget_snapshot,
     load_agent_memory, load_workflow_memory, search_workflow_memory,
+    set_specialist_connection,
     record_agent_usage, record_budget_expense,
     remember_agent_turn,
 )
@@ -1114,12 +1115,13 @@ class DuplicateToolCall(RuntimeError):
 
 
 def _filter_child_agent_creation_tool(tool_definitions: list[dict], enabled: bool) -> list[dict]:
-    """Remove specialist-spawning capability when the shared workflow mode is off."""
+    """Remove specialist creation and dependency controls when child mode is off."""
     if enabled:
         return tool_definitions
+    child_tools = {"create_specialist_agent", "manage_specialist_connection"}
     return [
         definition for definition in tool_definitions
-        if str((definition.get("function") or {}).get("name") or "") != "create_specialist_agent"
+        if str((definition.get("function") or {}).get("name") or "") not in child_tools
     ]
 
 
@@ -2466,6 +2468,30 @@ class AgentOrchestrator:
                                     "system_prompt": {"type": "string", "minLength": 8, "maxLength": 12000},
                                 },
                                 "required": ["name", "query", "system_prompt"],
+                                "additionalProperties": False,
+                            },
+                        },
+                    },
+                    {
+                        "type": "function",
+                        "function": {
+                            "name": "manage_specialist_connection",
+                            "description": (
+                                "Establish or adjust the direct dependency between yourself and one of your own child "
+                                "specialists. Set connected=true when the child must receive your completed output and "
+                                "working context before it runs; set connected=false when the child should run from its "
+                                "own query without your handoff. You may only manage your own enabled direct child, and "
+                                "only before that child starts in this run. This updates both the saved workflow diagram "
+                                "and the active run. Connections that create a cycle are rejected; persistent parent "
+                                "ownership is retained when a connection is disconnected."
+                            ),
+                            "parameters": {
+                                "type": "object",
+                                "properties": {
+                                    "child_agent_id": {"type": "string", "minLength": 1, "maxLength": 36},
+                                    "connected": {"type": "boolean"},
+                                },
+                                "required": ["child_agent_id", "connected"],
                                 "additionalProperties": False,
                             },
                         },
@@ -4328,6 +4354,71 @@ class AgentOrchestrator:
                                                 "message": (
                                                     "The specialist is saved and queued to execute after "
                                                     "its parent in the active workflow run."
+                                                ),
+                                            }
+                                        elif tool_name == "manage_specialist_connection":
+                                            _require_child_agent_creation_enabled(request)
+                                            child_agent_id = str(arguments.get("child_agent_id") or "").strip()
+                                            child = by_id.get(child_agent_id)
+                                            if child is None or child.parent_agent_id != agent.id:
+                                                raise ValueError(
+                                                    "An agent may manage connections only to its own direct child in this workflow."
+                                                )
+                                            if child.id in completed_agent_ids:
+                                                raise ValueError(
+                                                    "A specialist connection cannot be changed after the child has started execution."
+                                                )
+                                            connected = arguments.get("connected")
+                                            if not isinstance(connected, bool):
+                                                raise ValueError("The connected field must be true or false.")
+                                            if connected:
+                                                # Adding parent -> child is unsafe if child already reaches parent.
+                                                pending_ids, visited_ids = [child.id], set()
+                                                while pending_ids:
+                                                    current_id = pending_ids.pop()
+                                                    if current_id == agent.id:
+                                                        raise ValueError(
+                                                            "This specialist connection would create a workflow cycle."
+                                                        )
+                                                    if current_id in visited_ids:
+                                                        continue
+                                                    visited_ids.add(current_id)
+                                                    pending_ids.extend(outgoing.get(current_id, []))
+
+                                            connection_result = await set_specialist_connection(
+                                                session,
+                                                parent_agent_id=agent.id,
+                                                child_agent_id=child.id,
+                                                connected=connected,
+                                            )
+                                            pair = (agent.id, child.id)
+                                            if connected:
+                                                if child.id not in outgoing.setdefault(agent.id, []):
+                                                    outgoing[agent.id].append(child.id)
+                                                if agent.id not in incoming.setdefault(child.id, []):
+                                                    incoming[child.id].append(agent.id)
+                                                if pair not in edge_pairs:
+                                                    edge_pairs.append(pair)
+                                            else:
+                                                outgoing[agent.id] = [
+                                                    target_id for target_id in outgoing.get(agent.id, [])
+                                                    if target_id != child.id
+                                                ]
+                                                incoming[child.id] = [
+                                                    source_id for source_id in incoming.get(child.id, [])
+                                                    if source_id != agent.id
+                                                ]
+                                                edge_pairs = [edge for edge in edge_pairs if edge != pair]
+                                            request.connections = [
+                                                WorkflowConnection(source_id=source_id, target_id=target_id)
+                                                for source_id, target_id in edge_pairs
+                                            ]
+                                            tool_result = {
+                                                **connection_result,
+                                                "message": (
+                                                    f"{child.name} will receive your completed output and context."
+                                                    if connected
+                                                    else f"{child.name} will execute without your handoff, using its own task."
                                                 ),
                                             }
                                         elif tool_name == "search_workflow_memory":
