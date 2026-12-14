@@ -1,12 +1,18 @@
 import asyncio
 from datetime import datetime, timedelta, timezone
 
+import pytest
+
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app import main
 from app.models import Base, RunRecord
-from app.orchestrator import RUN_EXECUTION_LEASE_SECONDS
+from app.orchestrator import (
+    RUN_EXECUTION_LEASE_SECONDS,
+    RunExecutionLeaseLost,
+    _assert_run_execution_lease,
+)
 
 
 def _database():
@@ -212,6 +218,52 @@ def test_lease_recovery_does_not_claim_unleased_or_non_running_records():
             queued = await session.get(RunRecord, "queued-run")
             assert paused.status == "waiting_for_connection"
             assert queued.status == "queued"
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+
+def test_revoked_lease_fences_stale_worker_from_continuing():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        async with sessions() as session:
+            session.add(
+                _run(
+                    "revoked-run",
+                    status="failed",
+                    token=None,
+                    expires_at=None,
+                )
+            )
+            session.add(
+                _run(
+                    "owned-run",
+                    status="running",
+                    token="current-worker",
+                    expires_at=datetime.now(timezone.utc) + timedelta(minutes=2),
+                )
+            )
+            await session.commit()
+
+        async with sessions() as session:
+            await _assert_run_execution_lease(
+                session,
+                "owned-run",
+                "current-worker",
+                lock=True,
+            )
+            with pytest.raises(RunExecutionLeaseLost, match="no longer owns"):
+                await _assert_run_execution_lease(
+                    session,
+                    "revoked-run",
+                    "old-worker",
+                    lock=True,
+                )
 
         await engine.dispose()
 
