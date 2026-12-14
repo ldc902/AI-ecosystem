@@ -781,12 +781,14 @@ def test_specialist_spawn_serializes_parent_cap_and_shared_diagram_updates():
 
     parent_sql = str(
         _specialist_parent_lock_statement("parent-id").compile(
-            dialect=postgresql.dialect()
+            dialect=postgresql.dialect(),
+            compile_kwargs={"literal_binds": True},
         )
     )
     diagram_sql = str(
         _workflow_diagram_lock_statement().compile(
-            dialect=postgresql.dialect()
+            dialect=postgresql.dialect(),
+            compile_kwargs={"literal_binds": True},
         )
     )
 
