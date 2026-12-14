@@ -101,7 +101,10 @@ from app.web_research import TavilyWebSearch, WebSource
 from app.google_workspace import (
     execute_google_workspace_operation, GoogleReauthorizationRequired,
 )
-from app.native_services import ensure_provider_tool_integrations
+from app.native_services import (
+    ensure_provider_tool_integrations,
+    native_service_tool_targets,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -1204,23 +1207,7 @@ class AgentOrchestrator:
                 for item in integration_operation_details(integration)
             }
 
-        builtin_tool_permission_targets = {
-            "send_workspace_email": (
-                "resend-email-sender", "send_workspace_email", "Resend email", "/emails"
-            ),
-            "generate_workspace_video": (
-                "fal-video-generator", "generate_workspace_video",
-                "fal.ai Kling 4.0 video", "/kling/v4/text-to-video"
-            ),
-            "generate_workspace_image": (
-                "openai-image-generator", "generate_workspace_image",
-                "OpenAI GPT Image", "/v1/images/generations"
-            ),
-            "generate_workspace_animation": (
-                "openai-image-generator", "generate_workspace_animation",
-                "OpenAI GPT Image", "/v1/images/generations"
-            ),
-        }
+        builtin_tool_permission_targets = native_service_tool_targets()
 
         def builtin_tool_permission_block_reason(
             agent_id: str, integration_id: str, operation_id: str

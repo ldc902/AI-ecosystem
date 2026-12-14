@@ -658,7 +658,12 @@ function App () {
     const byIdentity = new Map<string, IntegrationConnection>()
     for (const integration of integrations) {
       const endpoint = (integration.remote_url || integration.base_url || '').trim().replace(/\/+$/, '').toLowerCase()
-      const identity = endpoint || (integration.registry_name || integration.id).toLowerCase()
+      const isDedicatedService =
+        integration.connector_type === 'builtin' ||
+        integration.connector_type === 'oauth'
+      const identity = isDedicatedService
+        ? integration.connector_type + ':' + integration.id.toLowerCase()
+        : endpoint || (integration.registry_name || integration.id).toLowerCase()
       const current = byIdentity.get(identity)
       if (!current) {
         byIdentity.set(identity, integration)
@@ -4032,11 +4037,7 @@ function ToolPermissionRequestModal ({
 
 
 function getNativeServiceKind (integration: IntegrationConnection): 'github' | 'google' | 'builtin' | null {
-  if ([
-    'resend-email-sender',
-    'fal-video-generator',
-    'openai-image-generator'
-  ].includes(integration.id)) return 'builtin'
+  if (integration.connector_type === 'builtin') return 'builtin'
 
   const name = integration.name.trim().toLowerCase()
   const markers = [integration.base_url, integration.remote_url, integration.registry_name]
