@@ -5978,7 +5978,7 @@ def test_supervised_reviewer_plans_before_verdict_and_meters_review_planning():
                 )
                 if agent.id != "question-1":
                     plan += (
-                        "\\n"
+                        "\n"
                         + ("Detailed independent review rationale retained for audit. " * 30)
                         + "FULL_REVIEW_PLAN_TRACE_SENTINEL"
                     )
