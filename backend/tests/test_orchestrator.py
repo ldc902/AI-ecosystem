@@ -5145,6 +5145,19 @@ def test_linked_google_account_adds_read_only_agent_tool_and_audit(monkeypatch):
         calls = []
 
         async def fake_google_operation(session, stored_account, operation, arguments):
+            # The audit row is committed before the Google request begins, so a
+            # separate API worker can inspect it during an in-flight call.
+            async with sessions() as audit_session:
+                started_action = await audit_session.scalar(
+                    select(AgentToolAction).where(
+                        AgentToolAction.integration_id == "google-workspace-oauth",
+                        AgentToolAction.operation_id == operation,
+                    )
+                )
+                assert started_action is not None
+                assert started_action.status == "started"
+                assert started_action.completed_at is None
+
             calls.append((stored_account.account_email, operation, dict(arguments)))
             return {
                 "operation": operation,
