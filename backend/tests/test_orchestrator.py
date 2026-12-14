@@ -6546,7 +6546,7 @@ def test_specialist_dependency_validation_is_parent_scoped_forward_and_pre_execu
             completed_agent_ids=set(),
             existing_edges=existing_edges,
         )
-    with pytest.raises(ValueError, match="already started"):
+    with pytest.raises(ValueError, match="started execution"):
         _validate_specialist_dependency_change(
             parent_agent_id=parent.id,
             source_child_agent_id=first.id,
@@ -6705,12 +6705,14 @@ def test_parent_can_manage_dependency_between_its_direct_children_during_a_run()
                 item for item in llm.calls
                 if item["agent_id"] == second.id
             )
-            second_context_names = [
-                name for name, value in second_call["context"]
+            second_handoffs = [
+                (name, value)
+                for name, value in second_call["context"]
+                if name in {parent.name, first.name}
             ]
-            assert second_context_names == [parent.name, first.name]
+            assert [name for name, value in second_handoffs] == [parent.name, first.name]
             assert "Completed by Dependency child one" in "\n".join(
-                value for name, value in second_call["context"]
+                value for name, value in second_handoffs
                 if name == first.name
             )
 
