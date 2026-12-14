@@ -1417,6 +1417,7 @@ async def delete_agent_run_history(
         "waiting_for_connection",
         "waiting_for_auth",
         "awaiting_user_approval",
+        "awaiting_agent_revision",
     )
     active_runs = list(
         (
@@ -1544,6 +1545,7 @@ async def delete_all_agent_run_history(
         "waiting_for_connection",
         "waiting_for_auth",
         "awaiting_user_approval",
+        "awaiting_agent_revision",
     )
     active_run_ids = set(
         (
