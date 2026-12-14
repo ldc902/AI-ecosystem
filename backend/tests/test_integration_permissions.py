@@ -187,7 +187,7 @@ def test_mcp_operation_inventory_exposes_read_and_mutating_tool_permissions():
 
 def test_github_oauth_inventory_lists_only_native_supported_actions():
     integration = SimpleNamespace(
-        connector_type="oauth",
+        connector_type="openapi",
         name="GitHub account",
         base_url="https://api.github.com",
         remote_url=None,
@@ -228,7 +228,7 @@ def test_github_oauth_existing_empty_access_is_initialized_once_with_safe_defaul
                     id="github-oauth",
                     name="GitHub",
                     base_url="https://api.github.com",
-                    connector_type="oauth",
+                    connector_type="openapi",
                     openapi_spec=None,
                     auth_type="none",
                     credential_header="Authorization",
@@ -268,3 +268,19 @@ def test_github_oauth_existing_empty_access_is_initialized_once_with_safe_defaul
             await engine.dispose()
 
     asyncio.run(run())
+
+
+def test_github_identity_markers_work_with_legacy_openapi_connector_type():
+    integration = SimpleNamespace(
+        connector_type="openapi",
+        name="GitHub",
+        base_url="https://api.github.com",
+        remote_url=None,
+        registry_name=None,
+        openapi_spec=None,
+        mcp_tools=None,
+    )
+
+    operations = integration_operation_details(integration)
+    assert len(operations) == 19
+    assert integration_operation_ids(integration)[0] == "check_connection"
