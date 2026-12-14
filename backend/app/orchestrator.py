@@ -113,6 +113,9 @@ from app.native_services import (
 logger = logging.getLogger(__name__)
 
 
+RUN_EXECUTION_LEASE_SECONDS = 120
+
+
 def _workflow_run_lock_statement(run_id: str):
     """Lock and refresh a run before claiming it for one execution worker."""
     return (
@@ -1101,6 +1104,7 @@ class AgentOrchestrator:
         request: RunCreate,
         resume_run_id: str | None = None,
         queued_run_id: str | None = None,
+        queued_run_lease_token: str | None = None,
     ) -> RunRecord:
         if not request.agent_ids:
             raise ValueError("Add at least one agent box to the workflow.")
@@ -1275,6 +1279,12 @@ class AgentOrchestrator:
             if run.status != expected_status:
                 # A duplicate resume/queue dispatch is a harmless no-op. In
                 # particular, never reset a checkpoint owned by another worker.
+                return run
+            if (
+                resume_run_id
+                and queued_run_lease_token
+                and run.execution_lease_token != queued_run_lease_token
+            ):
                 return run
             execution_state = dict(run.execution_state or {})
             if not isinstance(execution_state.get("request"), dict):
@@ -7360,6 +7370,14 @@ class AgentOrchestrator:
                 run.status = "running"
                 run.result = None
                 run.completed_at = None
+                run.execution_lease_token = (
+                    queued_run_lease_token or str(uuid4())
+                )
+                run.execution_lease_expires_at = (
+                    datetime.now(timezone.utc)
+                    + timedelta(seconds=RUN_EXECUTION_LEASE_SECONDS)
+                )
+                run.execution_attempts = int(run.execution_attempts or 0) + 1
                 await session.commit()
 
                 # Use the checkpoint read while holding the claim lock, rather
@@ -7433,6 +7451,8 @@ class AgentOrchestrator:
                         "current_agent_state": pause.agent_state,
                     }
                     run.status = "waiting_for_connection"
+                    run.execution_lease_token = None
+                    run.execution_lease_expires_at = None
                     run.result = (
                         f"Paused while waiting for {pause.service} authentication. "
                         "The workflow will continue automatically after the service is connected."
@@ -7623,6 +7643,8 @@ class AgentOrchestrator:
                 run.status = "completed"
                 run.execution_state = None
                 run.completed_at = datetime.now(timezone.utc)
+            run.execution_lease_token = None
+            run.execution_lease_expires_at = None
             await session.commit()
         except asyncio.CancelledError:
             await self._mark_run_terminal(session, run.id, "cancelled")
@@ -7634,8 +7656,14 @@ class AgentOrchestrator:
         await session.refresh(run, attribute_names=["steps"])
         return run
 
-    async def resume_waiting_run(self, run_id: str, session_factory) -> RunRecord | None:
-        """Resume a paused workflow only after all of its requested connections are resolved."""
+    async def resume_waiting_run(
+        self,
+        run_id: str,
+        session_factory,
+        *,
+        worker_lease_token: str | None = None,
+    ) -> RunRecord | None:
+        """Resume a paused workflow only after all requested connections are resolved."""
         async with session_factory() as session:
             run = await session.scalar(
                 select(RunRecord).where(RunRecord.id == run_id).with_for_update()
@@ -7671,15 +7699,29 @@ class AgentOrchestrator:
                 run.status = "failed"
                 run.result = "The saved workflow checkpoint is incomplete and cannot be resumed."
                 run.completed_at = datetime.now(timezone.utc)
+                run.execution_lease_token = None
+                run.execution_lease_expires_at = None
                 await session.commit()
                 return run
 
             request = RunCreate.model_validate(request_payload)
+            lease_token = worker_lease_token or str(uuid4())
             run.status = "running"
             run.result = None
             run.completed_at = None
+            run.execution_lease_token = lease_token
+            run.execution_lease_expires_at = (
+                datetime.now(timezone.utc)
+                + timedelta(seconds=RUN_EXECUTION_LEASE_SECONDS)
+            )
+            run.execution_attempts = int(run.execution_attempts or 0) + 1
             await session.commit()
-            return await self.execute(session, request, resume_run_id=run_id)
+            return await self.execute(
+                session,
+                request,
+                resume_run_id=run_id,
+                queued_run_lease_token=lease_token,
+            )
 
     @staticmethod
     async def _mark_run_terminal(session: AsyncSession, run_id: str, status: str) -> None:
@@ -7689,6 +7731,8 @@ class AgentOrchestrator:
             if persisted_run is not None:
                 persisted_run.status = status
                 persisted_run.completed_at = datetime.now(timezone.utc)
+                persisted_run.execution_lease_token = None
+                persisted_run.execution_lease_expires_at = None
                 await session.commit()
         except Exception:
             await session.rollback()
