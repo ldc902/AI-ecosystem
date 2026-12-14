@@ -3325,8 +3325,11 @@ def integration_output(
 @app.get("/api/v1/integrations", response_model=list[IntegrationOut])
 async def list_integrations(session: AsyncSession = Depends(get_session)):
     google_account = await session.get(WorkspaceOAuthAccount, GOOGLE_PROVIDER)
-    if google_account is not None:
-        google_integration = await ensure_google_workspace_integration(session)
+    google_integration = await ensure_google_workspace_integration(
+        session,
+        create_if_missing=google_account is not None,
+    )
+    if google_integration is not None and google_integration.enabled:
         await ensure_workspace_agent_accesses(session, google_integration)
 
     await ensure_provider_tool_integrations(session)
