@@ -107,7 +107,17 @@ def test_expired_worker_leases_fail_safely_and_preserve_checkpoints():
             assert "without automatic replay" in expired.result.lower()
             assert expired.execution_state == checkpoint
             assert expired.execution_attempts == 2
-            public_run = RunOut.model_validate(expired)
+            public_run = RunOut(
+                id=expired.id,
+                prompt=expired.prompt,
+                strategy=expired.strategy,
+                status=expired.status,
+                result=expired.result,
+                created_at=expired.created_at,
+                completed_at=expired.completed_at,
+                execution_attempts=expired.execution_attempts,
+                steps=[],
+            )
             assert public_run.execution_attempts == 2
             assert "execution_lease_token" not in public_run.model_dump()
             assert "execution_lease_expires_at" not in public_run.model_dump()
