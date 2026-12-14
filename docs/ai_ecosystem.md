@@ -1,47 +1,32 @@
-- This is a real-world project, not a demo project; its development and deployment must receive substantial investment
+1. Project Overview
+- This is a real-world, large-scale project, not a demo project. Its development and deployment must be approached with substantial investment and resources
+- The system architecture must integrate advanced, modern, and powerful technologies
+- The system must enable the development of a self-sustaining, fully autonomous AI ecosystem that operates independently with minimal human intervention. The AI ecosystem's budget will be maintained by the agents themselves
+2. System Architecture
+2.1. Repositories
+- Each agent owns 1 private repository, which can only be accessed and used by that agent itself. Data in the repository can be contributed by agents or users
+- A shared repository for all agents: allows all agents in the workflow to share and use the data in the repository. Data in the repository can be contributed by agents or users
+- A shared repository for a group of agents in the workflow: allows a group of agents in the workflow to share and use the data in the repository. The repository can be created automatically (by an agent) or manually (by a user). Data in each repository can be contributed by agents or users
+3. Operating Principles
+- Upon initialization, each agent must remember this directive ("https://github.com/ldc902/AI-ecosystem/blob/main/docs/ai_ecosystem.md")
+- When an agent receives a query, it must first analyze, evaluate, and develop a plan, strategy, etc., for the purpose, requirements, problem, etc., of the query before proceeding with subsequent actions
+- Each agent must retain the context and query history of its own workflow and working session
+- Each agent must be capable of operating independently and proactively when receiving a query, and must be able to execute most tasks, including:
+  - Analyzing, evaluating, and developing plans and strategies
+  - Investing and building
+  - Designing and creating
+  - Writing code and integrating and connecting source code, software, and plugins
+  - Researching documentation
+  - Creating software, websites, games, services, images, films, videos, etc.
+  - ...
+- Within a workflow, the (query, context, response, memory) of an agent will be added to the context of the agent directly connected immediately after it (if any)
+- Two forms of agent operation can coexist within a workflow:
+- Agents operating independently.
+- Agents connected to one another (through 2 nodes on each agent. The left node is the input, and the right node is the output)
+- A workflow has a mode button (shared by all agents within the workflow) that allows an agent to automatically create child agents to support the parent agent's operations (such as searching, analyzing, compiling statistics, evaluating, approving, etc.). The number of child agents that can be created automatically is subject to a predefined limit. The parent agent is responsible for establishing, managing, and adjusting the connections and dependencies between itself and its child agents.
+- There are 2 operating modes within a workflow:
+- Unsupervised mode: the workflow automatically stops as soon as its execution flow ends and a result is returned
+- Supervised mode: this is the system's primary operating mode, in which agents within a workflow form an AI ecosystem. The results must be evaluated, reviewed, and approved by agents (either manually created by the user or automatically created by parent agents) before being submitted to the user for approval. If the user approves, the workflow stops. If the user does not approve, the user provides feedback, and the agent analyzes it and returns the revised result to the appropriate agent responsible for that task
+- The directives above are mandatory but do not constitute limitations. They can be extended, supplemented, or upgraded throughout the development of the AI ecosystem
 
-- The agents in one workflow form an AI ecosystem
-
-- The AI ecosystem is self-sustaining and fully autonomous, with minimal human intervention
-
-- Each agent must be capable of operating independently and proactively upon receiving a query, and must be able to perform most tasks:
-     + Be capable of planning and developing strategies
-     + Be capable of investing and building
-     + Be capable of designing and creating
-     + Be capable of writing code, linking and connecting source code, software, and plugins
-     + Be capable of researching documentation
-     + Be capable of creating software, websites, games, services, images, films, videos,...
-     + ...
-
-- Within one workflow:
-     + The (query, context, response) of one agent will be passed to the immediately following adjacent agent
-     + Each agent can automatically create a new agent (proactively or passively (by the user or the immediately preceding adjacent agent))
-     + Every agent remembers the context and conversation history of the workflow and working session
-
-- Two forms of agent operation can coexist within one workflow:
-     + One agent operating independently 
-     + Agents linked together automatically (by agents) or manually (by humans)
-
-- Each agent owns 1 private repository, which can only be accessed and used by that agent itself. The data in the repository may be contributed by agents or users
-
-- A shared repository for all agents: allows all agents in the workflow to share and use data from the repository. The data in the repository may be contributed by agents or users
-
-- A shared repository for a group of agents in the workflow: allows a group of agents in the workflow to share and use data from the repository. The repository can be created automatically (by an agent) or manually (by a user). The data in each repository may be contributed by agents or users
-
-- The AI ecosystem's budget will be maintained by the agents
-
-- The architecture of the AI ecosystem must integrate advanced, modern, and powerful technologies
-
-- The directives above are mandatory but are not limiting; they can be expanded, supplemented, or upgraded during the development of the AI ecosystem
-
-- Proposed technologies: langchain, langgraph, langsmith, OpenStack, n8n.io, cloud.dify.ai, railway.com, dify.ai, fal.ai, OpenHands, litellm.ai, claude, cloud...
-
-- Shared plugin and service access:
-     + Plugins and external services connected by users or agents belong to one workspace-wide connection inventory and are displayed together in the single Tools tab. The interface must not split the inventory into manual-connection and agent-managed sections
-     + A workspace connection is created once and is available to users and every agent. A user or agent must not need to connect the same service a second time
-     + A plugin connected by both a user and an agent is one logical connection and is counted once
-     + All agents receive basic/read capabilities by default. Sensitive or mutating operations are disabled until the workspace owner authorizes them
-     + When an agent needs an ungranted sensitive operation, the system must show the owner an authorization dialog before any external side effect. The owner can approve only that action, save the operation permission for that agent, grant all write operations for that agent on that plugin, or deny the request
-     + Plugin permissions are independently configurable for each agent. A permission granted to one agent must not silently authorize another agent
-     + Connections and credentials are shared at workspace scope; operation permissions remain scoped to the individual agent and plugin
-
+- Suggested technologies: LangChain, LangGraph, LangSmith, OpenStack, n8n.io, Railway.com, Dify.ai, fal.ai, OpenHands, LiteLLM.ai, Claude, cloud services, etc.
