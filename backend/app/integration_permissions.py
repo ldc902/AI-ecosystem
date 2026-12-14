@@ -33,10 +33,9 @@ GITHUB_NATIVE_OPERATIONS: tuple[dict[str, str], ...] = (
 
 
 def is_github_oauth_integration(integration) -> bool:
-    """Identify the native GitHub connection regardless of its legacy connector_type."""
-    # Older workspaces persisted this OAuth-backed service as an OpenAPI
-    # connection with an empty specification. The Tools UI recognizes it by
-    # these same stable identity markers, so do not require connector_type='oauth'.
+    """Identify the workspace's native GitHub OAuth connection, not arbitrary API services."""
+    if str(getattr(integration, "connector_type", "") or "").lower() != "oauth":
+        return False
     name = str(getattr(integration, "name", "") or "").strip().lower()
     markers = " ".join(
         str(getattr(integration, key, "") or "")
