@@ -3364,7 +3364,7 @@ def test_github_oauth_is_requested_only_after_agent_selects_a_repository_write()
                         "operation": "commit_file",
                         "repository": "ldc902/ai-business-ecosystem",
                         "file_path": "README.md",
-                        "append_text": "## Test commit\\nCreated by the AI Ecosystem test.",
+                        "append_text": "## Test commit\nCreated by the AI Ecosystem test.",
                         "commit_message": "Test commit: update README.md",
                     }),
                 }
@@ -5207,7 +5207,7 @@ def test_agent_can_search_older_shared_history_without_crossing_participant_boun
 
             assert run.status == "completed"
             assert "search_workflow_memory" in llm.tools_by_agent[root.id]
-            automatic_context = "\\n".join(
+            automatic_context = "\n".join(
                 value for _, value in llm.root_context
             )
             assert "paired regions and automate failover drills" not in automatic_context
@@ -5955,18 +5955,28 @@ def test_supervised_reviewer_plans_before_verdict_and_meters_review_planning():
                         "total_tokens": 18,
                     })
                 return (
-                    "Goal: Review the requested deliverable.\\n"
-                    "Acceptance criteria: Compare every material requirement.\\n"
-                    "Known constraints and context: Use the supplied trace only.\\n"
-                    "Unknowns and prerequisites: Identify unsupported claims.\\n"
-                    "Ordered strategy: Compare, verify, and record findings.\\n"
-                    "Risks, permissions and approval gates: Do not approve incomplete work.\\n"
+                    "Goal: Review the requested deliverable.\n"
+                    "Acceptance criteria: Compare every material requirement.\n"
+                    "Known constraints and context: Use the supplied trace only.\n"
+                    "Unknowns and prerequisites: Identify unsupported claims.\n"
+                    "Ordered strategy: Compare, verify, and record findings.\n"
+                    "Risks, permissions and approval gates: Do not approve incomplete work.\n"
                     "Verification and completion criteria: Issue the exact review verdict."
                 )
 
             async def complete(self, *args, **kwargs):
                 self.events.append(("complete", kwargs["agent"].id))
-                return await super().complete(*args, **kwargs)
+                result = await super().complete(*args, **kwargs)
+                usage_callback = kwargs.get("usage_callback")
+                if usage_callback is not None:
+                    usage_callback({
+                        "model": kwargs["agent"].model,
+                        "operation": "completion",
+                        "input_tokens": 23,
+                        "output_tokens": 13,
+                        "total_tokens": 36,
+                    })
+                return result
 
         llm = PlanningReviewLLM()
         async with sessions() as session:
@@ -6008,7 +6018,9 @@ def test_supervised_reviewer_plans_before_verdict_and_meters_review_planning():
             assert plan_usage[0].input_tokens == 11
             assert plan_usage[0].output_tokens == 7
             assert plan_usage[0].total_tokens == 18
-            assert len(review_usage) == 0
+            assert len(review_usage) == 1
+            assert review_usage[0].input_tokens == 23
+            assert review_usage[0].output_tokens == 13
 
         await engine.dispose()
 
@@ -6022,10 +6034,10 @@ def test_supervisor_revise_verdict_blocks_user_approval_until_agents_receive_fin
             await connection.run_sync(Base.metadata.create_all)
         llm = StubLLM(
             review_response=(
-                "Review decision: REVISE\\n"
-                "Strengths: The response is relevant.\\n"
-                "Findings and evidence gaps: It lacks verifiable source references.\\n"
-                "Required changes: Add and verify source references before submission.\\n"
+                "Review decision: REVISE\n"
+                "Strengths: The response is relevant.\n"
+                "Findings and evidence gaps: It lacks verifiable source references.\n"
+                "Required changes: Add and verify source references before submission.\n"
                 "User-facing caveats: None."
             )
         )
@@ -6105,7 +6117,7 @@ def test_missing_supervisor_verdict_fails_closed():
     assert _parse_workflow_review_decision("Review decision: REVISE\nNeeds sources.") == "REVISE"
     assert _parse_workflow_review_decision("Looks good, approved.") == "REVISE"
     assert _parse_workflow_review_decision(
-        "Here is the review.\\nReview decision: APPROVE"
+        "Here is the review.\nReview decision: APPROVE"
     ) == "REVISE"
 
 
@@ -6220,7 +6232,7 @@ def test_revision_resume_reuses_completed_upstream_and_runs_only_targeted_downst
             assert run.status == "completed"
             assert len(llm.calls) == 1
             assert llm.calls[0]["agent_id"] == "agent-1"
-            revision_context = "\\n".join(
+            revision_context = "\n".join(
                 value for _, value in llm.calls[0]["context"]
             )
             assert "Prior upstream handoff for the researcher." in revision_context
@@ -6250,8 +6262,8 @@ def test_revision_feedback_is_injected_only_into_the_selected_agent():
                 ),
             )
             assert run.status == "completed"
-            first_context = "\\n".join(value for _, value in llm.calls[0]["context"])
-            second_context = "\\n".join(value for _, value in llm.calls[1]["context"])
+            first_context = "\n".join(value for _, value in llm.calls[0]["context"])
+            second_context = "\n".join(value for _, value in llm.calls[1]["context"])
             assert "Add independently verifiable source references." not in first_context
             assert "Add independently verifiable source references." in second_context
             assert not any(
@@ -6293,7 +6305,7 @@ def test_connected_agent_receives_source_agents_sanitized_private_working_memory
                 ),
             )
             assert run.status == "completed"
-            downstream_context = "\\n".join(value for _, value in llm.calls[1]["context"])
+            downstream_context = "\n".join(value for _, value in llm.calls[1]["context"])
             assert "Bounded working memory shared by this agent" in downstream_context
             assert "Prior analysis of battery recycling suppliers" in downstream_context
             assert "Supplier Delta" in downstream_context
