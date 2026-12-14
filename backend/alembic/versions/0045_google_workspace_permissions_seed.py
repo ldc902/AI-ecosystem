@@ -1,12 +1,12 @@
 """Initialize safe read-only grants for the native Google Workspace inventory.
 
-Revision ID: 0045_google_workspace_permissions_seed
+Revision ID: 0045_google_perms_seed
 Revises: 0044_github_permissions_seed
 """
 from alembic import op
 
 
-revision = "0045_google_workspace_permissions_seed"
+revision = "0045_google_perms_seed"
 down_revision = "0044_github_permissions_seed"
 branch_labels = None
 depends_on = None
