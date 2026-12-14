@@ -96,6 +96,55 @@ def test_agent_private_repository_isolated_and_supports_write_only_workspace_own
             )
             assert read_result["status"] == "read"
             assert "Confidential brief" in read_result["content"]
+            assert read_result["complete"] is True
+
+            # Long UTF-8 text remains fully retrievable without splitting a
+            # multibyte code point at a chunk boundary.
+            large_text = ("漢字😀alpha\n" * 5000)
+            large_bytes = large_text.encode("utf-8")
+            await agent_private_repository_operation(
+                session,
+                agent_id=owner.id,
+                operation="write_file",
+                path="notes/large-unicode.txt",
+                content=large_text,
+            )
+            first_text_chunk = await agent_private_repository_operation(
+                session,
+                agent_id=owner.id,
+                operation="read_file",
+                path="notes/large-unicode.txt",
+                max_bytes=18000,
+            )
+            assert first_text_chunk["complete"] is False
+            assert first_text_chunk["truncated"] is True
+            assert first_text_chunk["bytes_returned"] <= 18000
+            assert first_text_chunk["next_offset"] is not None
+            text_chunks = [first_text_chunk["content"]]
+            next_offset = first_text_chunk["next_offset"]
+            while next_offset is not None:
+                text_chunk = await agent_private_repository_operation(
+                    session,
+                    agent_id=owner.id,
+                    operation="read_file",
+                    path="notes/large-unicode.txt",
+                    offset=next_offset,
+                    max_bytes=18000,
+                )
+                assert text_chunk["bytes_returned"] <= 18000
+                text_chunks.append(text_chunk["content"])
+                next_offset = text_chunk["next_offset"]
+            assert "".join(text_chunks) == large_text
+            assert len("".join(text_chunks).encode("utf-8")) == len(large_bytes)
+
+            with pytest.raises(ValueError, match="UTF-8 character boundary"):
+                await agent_private_repository_operation(
+                    session,
+                    agent_id=owner.id,
+                    operation="read_file",
+                    path="notes/large-unicode.txt",
+                    offset=1,
+                )
 
             binary_source = b"\x00binary private source"
             binary_result = await agent_private_repository_operation(
