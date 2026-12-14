@@ -5930,6 +5930,34 @@ class AgentOrchestrator:
                                                     "error": "This agent has reached its limit of three outbound email messages in this workflow step."
                                                 }
                                             else:
+                                                email_idempotency_key = (
+                                                    f"{run.id}:{agent.id}:"
+                                                    f"{call.get('id') or tool_call_count}"
+                                                )
+                                                email_action = AgentToolAction(
+                                                    id=str(uuid4()),
+                                                    run_id=run.id,
+                                                    agent_id=agent.id,
+                                                    agent_name=agent.name,
+                                                    integration_id="resend-email-sender",
+                                                    integration_name="Resend email",
+                                                    tool_name=tool_name,
+                                                    operation_id=tool_name,
+                                                    http_method="POST",
+                                                    path="/emails",
+                                                    arguments={
+                                                        "to": [
+                                                            address for address in requested_recipients
+                                                            if address
+                                                        ],
+                                                        "subject": str(arguments.get("subject") or "")[:200],
+                                                        "recipient_count": recipient_count,
+                                                        "idempotency_key": email_idempotency_key,
+                                                    },
+                                                    status="started",
+                                                )
+                                                session.add(email_action)
+                                                await persist_external_action_start(email_action)
                                                 try:
                                                     email_result = await send_resend_email(
                                                         str(resend_provider.api_key or ""),
@@ -5937,11 +5965,39 @@ class AgentOrchestrator:
                                                         subject=arguments.get("subject"),
                                                         text_body=arguments.get("text_body"),
                                                         html_body=arguments.get("html_body"),
-                                                        idempotency_key=(
-                                                            f"{run.id}:{agent.id}:"
-                                                            f"{call.get('id') or tool_call_count}"
-                                                        ),
+                                                        idempotency_key=email_idempotency_key,
                                                     )
+                                                except Exception as email_error:
+                                                    error_message = str(email_error)[:1000]
+                                                    definitely_not_sent = "no email was sent" in error_message.lower()
+                                                    email_action.status = (
+                                                        "failed" if definitely_not_sent else "outcome_unknown"
+                                                    )
+                                                    email_action.error = (
+                                                        error_message if definitely_not_sent else
+                                                        "Resend delivery outcome is uncertain: " + error_message
+                                                    )[:1000]
+                                                    email_action.result = json.dumps({
+                                                        "status": email_action.status,
+                                                        "message": (
+                                                            "Resend confirmed that no email was sent."
+                                                            if definitely_not_sent else
+                                                            "The request may have reached Resend. Check the provider's email logs before retrying; the same idempotency key is retained."
+                                                        ),
+                                                    }, ensure_ascii=False)
+                                                    email_action.completed_at = datetime.now(timezone.utc)
+                                                    await session.flush()
+                                                    await session.commit()
+                                                    tool_result = {
+                                                        "error": error_message,
+                                                        "status": email_action.status,
+                                                        "message": (
+                                                            "Resend confirmed that no email was sent."
+                                                            if definitely_not_sent else
+                                                            "Email delivery could not be confirmed. Resend may have accepted the request; inspect the provider's email logs before retrying."
+                                                        ),
+                                                    }
+                                                else:
                                                     sent_email_count += 1
                                                     tool_result = {
                                                         "status": "accepted",
@@ -5951,44 +6007,15 @@ class AgentOrchestrator:
                                                         ),
                                                         **email_result,
                                                     }
-                                                    await record_product_action(
-                                                        tool_name,
-                                                        tool_name,
-                                                        {
-                                                            "to": email_result["to"],
-                                                            "subject": email_result["subject"],
-                                                            "from": email_result["from"],
-                                                            "recipient_count": recipient_count,
-                                                        },
-                                                        "executed",
-                                                        json.dumps(tool_result, ensure_ascii=False),
-                                                        integration_id="resend-email-sender",
-                                                        integration_name="Resend email",
-                                                        path="/emails",
-                                                    )
+                                                    email_action.status = "executed"
+                                                    email_action.result = json.dumps(
+                                                        tool_result, ensure_ascii=False, default=str
+                                                    )[:48_000]
+                                                    email_action.completed_at = datetime.now(timezone.utc)
+                                                    await session.flush()
+                                                    await session.commit()
                                                     research_notes.append(
                                                         f"Resend accepted email {email_result['id']} for {recipient_count} recipient(s); delivery status was not independently verified."
-                                                    )
-                                                except Exception as email_error:
-                                                    error_message = str(email_error)[:1000]
-                                                    tool_result = {
-                                                        "error": error_message,
-                                                        "message": "Email delivery could not be confirmed. Search for another authorized email service if one is available; do not claim that the message was sent.",
-                                                    }
-                                                    await record_product_action(
-                                                        tool_name,
-                                                        tool_name,
-                                                        {
-                                                            "to": arguments.get("to"),
-                                                            "subject": str(arguments.get("subject") or "")[:200],
-                                                            "recipient_count": recipient_count,
-                                                        },
-                                                        "failed",
-                                                        json.dumps(tool_result, ensure_ascii=False),
-                                                        error_message,
-                                                        integration_id="resend-email-sender",
-                                                        integration_name="Resend email",
-                                                        path="/emails",
                                                     )
                                         elif tool_name == "generate_workspace_video":
                                             task_for_video = str(run.prompt or "") + "\n" + actual_prompt
