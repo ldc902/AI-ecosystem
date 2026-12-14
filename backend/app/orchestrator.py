@@ -6054,6 +6054,28 @@ class AgentOrchestrator:
                                                     "error": "This agent has reached the bounded video generation budget for this workflow step."
                                                 }
                                             else:
+                                                video_action = AgentToolAction(
+                                                    id=str(uuid4()),
+                                                    run_id=run.id,
+                                                    agent_id=agent.id,
+                                                    agent_name=agent.name,
+                                                    integration_id="fal-video-generator",
+                                                    integration_name="fal.ai Kling 4.0",
+                                                    tool_name=tool_name,
+                                                    operation_id=tool_name,
+                                                    http_method="POST",
+                                                    path="/kling/v4/text-to-video",
+                                                    arguments={
+                                                        "model": FAL_VIDEO_MODEL_PATH,
+                                                        "duration": requested_duration,
+                                                        "resolution": str(arguments.get("resolution") or "1080p"),
+                                                        "aspect_ratio": str(arguments.get("aspect_ratio") or "16:9"),
+                                                        "prompt": str(arguments.get("prompt") or "")[:1200],
+                                                    },
+                                                    status="started",
+                                                )
+                                                session.add(video_action)
+                                                await persist_external_action_start(video_action)
                                                 try:
                                                     video_result = await generate_fal_video(
                                                         str(fal_provider.api_key or ""),
@@ -6109,22 +6131,13 @@ class AgentOrchestrator:
                                                         "resolution": video_result["resolution"],
                                                         "assets": saved_assets,
                                                     }
-                                                    await record_product_action(
-                                                        tool_name,
-                                                        tool_name,
-                                                        {
-                                                            "model": FAL_VIDEO_MODEL_PATH,
-                                                            "duration": requested_duration,
-                                                            "resolution": video_result["resolution"],
-                                                            "aspect_ratio": str(arguments.get("aspect_ratio") or "16:9"),
-                                                            "prompt": str(arguments.get("prompt") or "")[:1200],
-                                                        },
-                                                        "executed",
-                                                        json.dumps(tool_result, ensure_ascii=False),
-                                                        integration_id="fal-video-generator",
-                                                        integration_name="fal.ai Kling 4.0",
-                                                        path="/kling/v4/text-to-video",
-                                                    )
+                                                    video_action.status = "executed"
+                                                    video_action.result = json.dumps(
+                                                        tool_result, ensure_ascii=False, default=str
+                                                    )[:48_000]
+                                                    video_action.completed_at = datetime.now(timezone.utc)
+                                                    await session.flush()
+                                                    await session.commit()
                                                     research_notes.append(
                                                         f"Generated and saved an MP4 video using fal.ai Kling 4.0 ({requested_duration}s, {video_result['resolution']})."
                                                     )
@@ -6134,20 +6147,22 @@ class AgentOrchestrator:
                                                         "error": error_message,
                                                         "message": "MP4 generation or asset import failed. Try another suitable video provider from MCP or public API discovery; do not claim the video was saved.",
                                                     }
-                                                    await record_product_action(
-                                                        tool_name,
-                                                        tool_name,
-                                                        {
-                                                            "model": FAL_VIDEO_MODEL_PATH,
-                                                            "duration": requested_duration,
-                                                            "prompt": str(arguments.get("prompt") or "")[:1200],
-                                                        },
-                                                        "failed",
-                                                        json.dumps(tool_result, ensure_ascii=False),
-                                                        error_message,
-                                                        integration_id="fal-video-generator",
-                                                        integration_name="fal.ai Kling 4.0",
-                                                        path="/kling/v4/text-to-video",
+                                                    video_action.status = "outcome_unknown"
+                                                    video_action.error = (
+                                                        "The fal.ai request or asset import failed after dispatch; the provider may have generated a video. "
+                                                        "Inspect provider job history before retrying. " + error_message
+                                                    )[:1000]
+                                                    video_action.result = json.dumps({
+                                                        "status": "outcome_unknown",
+                                                        "message": tool_result["message"],
+                                                    }, ensure_ascii=False)
+                                                    video_action.completed_at = datetime.now(timezone.utc)
+                                                    await session.flush()
+                                                    await session.commit()
+                                                    tool_result["status"] = "outcome_unknown"
+                                                    tool_result["message"] = (
+                                                        "The fal.ai request may have been accepted. Inspect provider job history before retrying; "
+                                                        "the runtime did not automatically repeat it."
                                                     )
                                         elif tool_name in {"generate_workspace_image", "generate_workspace_animation"}:
                                             is_animation_tool = tool_name == "generate_workspace_animation"
@@ -6208,6 +6223,25 @@ class AgentOrchestrator:
                                                 if is_animation_tool:
                                                     image_arguments["frame_count"] = int(arguments.get("frame_count", 9))
                                                     image_arguments["frame_duration_ms"] = int(arguments.get("frame_duration_ms", 200))
+                                                image_action = AgentToolAction(
+                                                    id=str(uuid4()),
+                                                    run_id=run.id,
+                                                    agent_id=agent.id,
+                                                    agent_name=agent.name,
+                                                    integration_id="openai-image-generator",
+                                                    integration_name="OpenAI GPT Image",
+                                                    tool_name=tool_name,
+                                                    operation_id=tool_name,
+                                                    http_method="POST",
+                                                    path="/v1/images/generations",
+                                                    arguments={
+                                                        **image_arguments,
+                                                        "prompt": str(arguments.get("prompt") or "")[:1200],
+                                                    },
+                                                    status="started",
+                                                )
+                                                session.add(image_action)
+                                                await persist_external_action_start(image_action)
                                                 try:
                                                     generated_assets = await generate_openai_images(
                                                         str(image_provider.api_key or ""),
@@ -6254,19 +6288,13 @@ class AgentOrchestrator:
                                                         "model": image_arguments["model"],
                                                         "assets": saved_assets,
                                                     }
-                                                    await record_product_action(
-                                                        tool_name,
-                                                        tool_name,
-                                                        {
-                                                            **image_arguments,
-                                                            "prompt": str(arguments.get("prompt") or "")[:1200],
-                                                        },
-                                                        "executed",
-                                                        json.dumps(tool_result, ensure_ascii=False, default=str),
-                                                        integration_id="openai-image-generator",
-                                                        integration_name="OpenAI GPT Image",
-                                                        path="/v1/images/generations",
-                                                    )
+                                                    image_action.status = "executed"
+                                                    image_action.result = json.dumps(
+                                                        tool_result, ensure_ascii=False, default=str
+                                                    )[:48_000]
+                                                    image_action.completed_at = datetime.now(timezone.utc)
+                                                    await session.flush()
+                                                    await session.commit()
                                                     research_notes.append(
                                                         f"Generated and saved {len(saved_assets)} image asset(s) with {image_arguments['model']}."
                                                     )
@@ -6276,19 +6304,22 @@ class AgentOrchestrator:
                                                         "error": error_message,
                                                         "message": "OpenAI image generation failed. You may search the MCP Registry for another suitable image-generation service; do not claim an image was created.",
                                                     }
-                                                    await record_product_action(
-                                                        tool_name,
-                                                        "generate_workspace_image",
-                                                        {
-                                                            **image_arguments,
-                                                            "prompt": str(arguments.get("prompt") or "")[:1200],
-                                                        },
-                                                        "failed",
-                                                        json.dumps(tool_result, ensure_ascii=False),
-                                                        error_message,
-                                                        integration_id="openai-image-generator",
-                                                        integration_name="OpenAI GPT Image",
-                                                        path="/v1/images/generations",
+                                                    image_action.status = "outcome_unknown"
+                                                    image_action.error = (
+                                                        "The OpenAI image request or asset import failed after dispatch; generated assets may exist. "
+                                                        "Inspect provider request history before retrying. " + error_message
+                                                    )[:1000]
+                                                    image_action.result = json.dumps({
+                                                        "status": "outcome_unknown",
+                                                        "message": tool_result["message"],
+                                                    }, ensure_ascii=False)
+                                                    image_action.completed_at = datetime.now(timezone.utc)
+                                                    await session.flush()
+                                                    await session.commit()
+                                                    tool_result["status"] = "outcome_unknown"
+                                                    tool_result["message"] = (
+                                                        "The image request may have been accepted. Inspect provider history before retrying; "
+                                                        "the runtime did not automatically repeat it."
                                                     )
                                         elif tool_name == "discover_mcp_servers":
                                             registry_results = await search_mcp_registry(
