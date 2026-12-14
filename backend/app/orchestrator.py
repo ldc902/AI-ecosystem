@@ -35,6 +35,7 @@ from app.agent_core import (
     allocate_agent_budget, create_specialist_agent, ecosystem_budget_snapshot,
     load_agent_memory, load_workflow_memory, search_workflow_memory,
     set_specialist_connection,
+    set_specialist_dependency,
     record_agent_usage, record_budget_expense,
     remember_agent_turn,
 )
@@ -1118,12 +1119,70 @@ def _filter_child_agent_creation_tool(tool_definitions: list[dict], enabled: boo
     """Remove specialist creation and dependency controls when child mode is off."""
     if enabled:
         return tool_definitions
-    child_tools = {"create_specialist_agent", "manage_specialist_connection"}
+    child_tools = {"create_specialist_agent", "manage_specialist_connection", "manage_specialist_dependency"}
     return [
         definition for definition in tool_definitions
         if str((definition.get("function") or {}).get("name") or "") not in child_tools
     ]
 
+
+
+def _validate_specialist_dependency_change(
+    *,
+    parent_agent_id: str,
+    source_child_agent_id: str,
+    target_child_agent_id: str,
+    connected: bool,
+    workflow_agents: list[Agent],
+    completed_agent_ids: set[str],
+    existing_edges: list[tuple[str, str]],
+) -> tuple[str, str]:
+    """Validate sibling-edge edits without changing the active topological order."""
+    if not isinstance(connected, bool):
+        raise ValueError("The connected field must be true or false.")
+    source_id = str(source_child_agent_id or "").strip()
+    target_id = str(target_child_agent_id or "").strip()
+    if not source_id or not target_id or source_id == target_id:
+        raise ValueError("Choose two different direct child agents for this dependency.")
+
+    by_id = {item.id: item for item in workflow_agents}
+    source = by_id.get(source_id)
+    target = by_id.get(target_id)
+    if (
+        source is None
+        or target is None
+        or source.parent_agent_id != parent_agent_id
+        or target.parent_agent_id != parent_agent_id
+    ):
+        raise ValueError(
+            "A parent may manage dependencies only between its own direct children in this active workflow."
+        )
+    if source_id in completed_agent_ids or target_id in completed_agent_ids:
+        raise ValueError(
+            "A specialist dependency cannot be changed after either child has started execution."
+        )
+
+    pair = (source_id, target_id)
+    if connected and pair not in set(existing_edges):
+        order = {item.id: index for index, item in enumerate(workflow_agents)}
+        if order[source_id] >= order[target_id]:
+            raise ValueError(
+                "A new specialist dependency must point forward in the active workflow execution order."
+            )
+        outgoing: dict[str, list[str]] = {}
+        for edge_source, edge_target in existing_edges:
+            outgoing.setdefault(edge_source, []).append(edge_target)
+        pending = [target_id]
+        visited: set[str] = set()
+        while pending:
+            current_id = pending.pop()
+            if current_id == source_id:
+                raise ValueError("This specialist dependency would create a workflow cycle.")
+            if current_id in visited:
+                continue
+            visited.add(current_id)
+            pending.extend(outgoing.get(current_id, []))
+    return pair
 
 def _require_workflow_agent_capacity(current_agent_count: int) -> None:
     """Enforce one hard ceiling across initial and recursively spawned workflow agents."""
@@ -2491,6 +2550,34 @@ class AgentOrchestrator:
                                     "connected": {"type": "boolean"},
                                 },
                                 "required": ["child_agent_id", "connected"],
+                                "additionalProperties": False,
+                            },
+                        },
+                    },
+                    {
+                        "type": "function",
+                        "function": {
+                            "name": "manage_specialist_dependency",
+                            "description": (
+                                "Connect or disconnect a directed dependency between two of your own direct child "
+                                "specialists in this active workflow. A connected target waits for the source child's "
+                                "completed result and working context. Both children must belong to you, be in this run, "
+                                "and not have started. New links must point forward in the current execution order; "
+                                "cycles and cross-team links are rejected. This updates both the saved workflow diagram "
+                                "and active run while preserving your existing parent/child ownership links."
+                            ),
+                            "parameters": {
+                                "type": "object",
+                                "properties": {
+                                    "source_child_agent_id": {"type": "string", "minLength": 1, "maxLength": 36},
+                                    "target_child_agent_id": {"type": "string", "minLength": 1, "maxLength": 36},
+                                    "connected": {"type": "boolean"},
+                                },
+                                "required": [
+                                    "source_child_agent_id",
+                                    "target_child_agent_id",
+                                    "connected",
+                                ],
                                 "additionalProperties": False,
                             },
                         },
@@ -4418,6 +4505,69 @@ class AgentOrchestrator:
                                                     f"{child.name} will receive your completed output and context."
                                                     if connected
                                                     else f"{child.name} will execute without your handoff, using its own task."
+                                                ),
+                                            }
+                                        elif tool_name == "manage_specialist_dependency":
+                                            _require_child_agent_creation_enabled(request)
+                                            source_child_agent_id = str(
+                                                arguments.get("source_child_agent_id") or ""
+                                            ).strip()
+                                            target_child_agent_id = str(
+                                                arguments.get("target_child_agent_id") or ""
+                                            ).strip()
+                                            connected = arguments.get("connected")
+                                            pair = _validate_specialist_dependency_change(
+                                                parent_agent_id=agent.id,
+                                                source_child_agent_id=source_child_agent_id,
+                                                target_child_agent_id=target_child_agent_id,
+                                                connected=connected,
+                                                workflow_agents=agents,
+                                                completed_agent_ids=completed_agent_ids,
+                                                existing_edges=edge_pairs,
+                                            )
+                                            dependency_result = await set_specialist_dependency(
+                                                session,
+                                                parent_agent_id=agent.id,
+                                                source_child_agent_id=source_child_agent_id,
+                                                target_child_agent_id=target_child_agent_id,
+                                                connected=connected,
+                                            )
+                                            if connected:
+                                                if pair not in edge_pairs:
+                                                    edge_pairs.append(pair)
+                                                if pair[1] not in outgoing.setdefault(pair[0], []):
+                                                    outgoing[pair[0]].append(pair[1])
+                                                if pair[0] not in incoming.setdefault(pair[1], []):
+                                                    incoming[pair[1]].append(pair[0])
+                                            else:
+                                                edge_pairs = [
+                                                    edge for edge in edge_pairs if edge != pair
+                                                ]
+                                                outgoing[pair[0]] = [
+                                                    target_id
+                                                    for target_id in outgoing.get(pair[0], [])
+                                                    if target_id != pair[1]
+                                                ]
+                                                incoming[pair[1]] = [
+                                                    source_id
+                                                    for source_id in incoming.get(pair[1], [])
+                                                    if source_id != pair[0]
+                                                ]
+                                            request.connections = [
+                                                WorkflowConnection(
+                                                    source_id=source_id,
+                                                    target_id=target_id,
+                                                )
+                                                for source_id, target_id in edge_pairs
+                                            ]
+                                            tool_result = {
+                                                **dependency_result,
+                                                "message": (
+                                                    f"{by_id[pair[1]].name} will receive "
+                                                    f"{by_id[pair[0]].name}'s completed result and context."
+                                                    if connected
+                                                    else f"The dependency from {by_id[pair[0]].name} "
+                                                    f"to {by_id[pair[1]].name} has been removed."
                                                 ),
                                             }
                                         elif tool_name == "search_workflow_memory":

@@ -884,6 +884,114 @@ async def set_specialist_connection(
             "connected": connected, "changed": changed}
 
 
+async def set_specialist_dependency(
+    session: AsyncSession,
+    *,
+    parent_agent_id: str,
+    source_child_agent_id: str,
+    target_child_agent_id: str,
+    connected: bool,
+) -> dict:
+    """Connect/disconnect one directed edge between the caller's own direct children."""
+    parent_agent_id = str(parent_agent_id or "").strip()
+    source_child_agent_id = str(source_child_agent_id or "").strip()
+    target_child_agent_id = str(target_child_agent_id or "").strip()
+    if (
+        not parent_agent_id
+        or not source_child_agent_id
+        or not target_child_agent_id
+        or source_child_agent_id == target_child_agent_id
+    ):
+        raise ValueError("A valid parent ID and two different child agent IDs are required.")
+    if not isinstance(connected, bool):
+        raise ValueError("The specialist dependency state must be true or false.")
+
+    # Use the same lock order as child creation and parent/child edge changes:
+    # parent -> child rows (stable ID order) -> shared diagram.
+    parent = await session.scalar(_specialist_parent_lock_statement(parent_agent_id))
+    if parent is None or not parent.enabled:
+        raise ValueError("The dependency manager does not exist or is disabled.")
+
+    child_ids = sorted({source_child_agent_id, target_child_agent_id})
+    children = list((await session.scalars(
+        select(Agent)
+        .where(Agent.id.in_(child_ids))
+        .order_by(Agent.id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )).all())
+    children_by_id = {child.id: child for child in children}
+    source = children_by_id.get(source_child_agent_id)
+    target = children_by_id.get(target_child_agent_id)
+    if (
+        source is None
+        or target is None
+        or not source.enabled
+        or not target.enabled
+        or source.parent_agent_id != parent_agent_id
+        or target.parent_agent_id != parent_agent_id
+    ):
+        raise ValueError(
+            "Agents may manage dependencies only between their own enabled direct child specialists."
+        )
+
+    diagram = await _get_or_create_locked_workflow_diagram(session)
+    node_ids = list(dict.fromkeys(
+        [str(item) for item in (diagram.node_ids or []) if str(item)]
+        + [parent_agent_id, source_child_agent_id, target_child_agent_id]
+    ))
+    connections = [
+        {
+            "source_id": str(edge.get("source_id") or ""),
+            "target_id": str(edge.get("target_id") or ""),
+        }
+        for edge in (diagram.connections or [])
+        if (
+            isinstance(edge, dict)
+            and edge.get("source_id")
+            and edge.get("target_id")
+        )
+    ]
+    pair = (source_child_agent_id, target_child_agent_id)
+    existing = {
+        (edge["source_id"], edge["target_id"])
+        for edge in connections
+    }
+    changed = False
+    if connected:
+        if pair not in existing:
+            if _workflow_path_exists(
+                connections,
+                start_id=target_child_agent_id,
+                target_id=source_child_agent_id,
+            ):
+                raise ValueError("This specialist dependency would create a workflow cycle.")
+            connections.append({
+                "source_id": source_child_agent_id,
+                "target_id": target_child_agent_id,
+            })
+            changed = True
+    else:
+        filtered = [
+            edge for edge in connections
+            if (edge["source_id"], edge["target_id"]) != pair
+        ]
+        changed = len(filtered) != len(connections)
+        connections = filtered
+
+    diagram.node_ids = node_ids
+    diagram.connections = connections
+    diagram.updated_at = datetime.now(timezone.utc)
+    await session.flush()
+    return {
+        "parent_agent_id": parent_agent_id,
+        "source_child_agent_id": source_child_agent_id,
+        "target_child_agent_id": target_child_agent_id,
+        "connected": connected,
+        "changed": changed,
+    }
+
+
 async def record_agent_usage(
     session: AsyncSession,
     *,

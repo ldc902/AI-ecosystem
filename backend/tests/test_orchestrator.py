@@ -22,6 +22,7 @@ from app.orchestrator import (
     _filter_child_agent_creation_tool,
     _require_child_agent_creation_enabled,
     _require_workflow_agent_capacity,
+    _validate_specialist_dependency_change,
     _tool_results_for_handoff,
     _workflow_run_lock_statement,
 )
@@ -6484,16 +6485,258 @@ def test_parent_can_establish_a_dependency_to_its_direct_child_during_a_run():
     asyncio.run(scenario())
 
 
+def test_specialist_dependency_validation_is_parent_scoped_forward_and_pre_execution():
+    parent = Agent(
+        id="dep-parent",
+        name="Dependency parent",
+        model="stub/model",
+        system_prompt="Coordinate the workflow.",
+    )
+    first = Agent(
+        id="dep-child-1",
+        parent_agent_id=parent.id,
+        name="First specialist",
+        model="stub/model",
+        system_prompt="Perform the first task.",
+    )
+    second = Agent(
+        id="dep-child-2",
+        parent_agent_id=parent.id,
+        name="Second specialist",
+        model="stub/model",
+        system_prompt="Perform the second task.",
+    )
+    foreign = Agent(
+        id="foreign-child",
+        parent_agent_id="another-parent",
+        name="Foreign specialist",
+        model="stub/model",
+        system_prompt="Perform unrelated work.",
+    )
+    ordered = [parent, first, second, foreign]
+    existing_edges = [(parent.id, first.id), (parent.id, second.id)]
+
+    assert _validate_specialist_dependency_change(
+        parent_agent_id=parent.id,
+        source_child_agent_id=first.id,
+        target_child_agent_id=second.id,
+        connected=True,
+        workflow_agents=ordered,
+        completed_agent_ids=set(),
+        existing_edges=existing_edges,
+    ) == (first.id, second.id)
+
+    with pytest.raises(ValueError, match="own direct children"):
+        _validate_specialist_dependency_change(
+            parent_agent_id=parent.id,
+            source_child_agent_id=first.id,
+            target_child_agent_id=foreign.id,
+            connected=True,
+            workflow_agents=ordered,
+            completed_agent_ids=set(),
+            existing_edges=existing_edges,
+        )
+    with pytest.raises(ValueError, match="forward"):
+        _validate_specialist_dependency_change(
+            parent_agent_id=parent.id,
+            source_child_agent_id=second.id,
+            target_child_agent_id=first.id,
+            connected=True,
+            workflow_agents=ordered,
+            completed_agent_ids=set(),
+            existing_edges=existing_edges,
+        )
+    with pytest.raises(ValueError, match="already started"):
+        _validate_specialist_dependency_change(
+            parent_agent_id=parent.id,
+            source_child_agent_id=first.id,
+            target_child_agent_id=second.id,
+            connected=True,
+            workflow_agents=ordered,
+            completed_agent_ids={second.id},
+            existing_edges=existing_edges,
+        )
+    with pytest.raises(ValueError, match="different direct child"):
+        _validate_specialist_dependency_change(
+            parent_agent_id=parent.id,
+            source_child_agent_id=first.id,
+            target_child_agent_id=first.id,
+            connected=True,
+            workflow_agents=ordered,
+            completed_agent_ids=set(),
+            existing_edges=existing_edges,
+        )
+    with pytest.raises(ValueError, match="cycle"):
+        _validate_specialist_dependency_change(
+            parent_agent_id=parent.id,
+            source_child_agent_id=first.id,
+            target_child_agent_id=second.id,
+            connected=True,
+            workflow_agents=ordered,
+            completed_agent_ids=set(),
+            existing_edges=[
+                *existing_edges,
+                (second.id, first.id),
+            ],
+        )
+
+
+def test_parent_can_manage_dependency_between_its_direct_children_during_a_run():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        parent = Agent(
+            id="sibling-dependency-parent",
+            name="Dependency parent",
+            query="Coordinate both specialists and set their execution dependencies.",
+            model="stub/dependency-model",
+            system_prompt="You coordinate a specialist team.",
+            web_research_enabled=False,
+            research_instructions="",
+        )
+        first = Agent(
+            id="sibling-dependency-first",
+            parent_agent_id=parent.id,
+            name="Dependency child one",
+            query="Produce the first independent analysis.",
+            model="stub/dependency-model",
+            system_prompt="You are the first focused specialist.",
+            web_research_enabled=False,
+            research_instructions="",
+        )
+        second = Agent(
+            id="sibling-dependency-second",
+            parent_agent_id=parent.id,
+            name="Dependency child two",
+            query="Produce the second-stage synthesis.",
+            model="stub/dependency-model",
+            system_prompt="You are the second-stage specialist.",
+            web_research_enabled=False,
+            research_instructions="",
+        )
+
+        class DependencyManagementLLM:
+            def __init__(self):
+                self.calls = []
+                self.parent_turns = 0
+
+            async def complete_with_tools(self, **kwargs):
+                agent = kwargs["agent"]
+                self.calls.append({
+                    "agent_id": agent.id,
+                    "agent_name": agent.name,
+                    "context": kwargs.get("context") or [],
+                    "tools": kwargs.get("tools") or [],
+                    "tool_history": kwargs.get("tool_history") or [],
+                })
+                if agent.id == parent.id and self.parent_turns == 0:
+                    self.parent_turns += 1
+                    call = {
+                        "id": "manage-sibling-dependency",
+                        "name": "manage_specialist_dependency",
+                        "arguments": json.dumps({
+                            "source_child_agent_id": first.id,
+                            "target_child_agent_id": second.id,
+                            "connected": True,
+                        }),
+                    }
+                    return {
+                        "tool_calls": [call],
+                        "assistant_message": {
+                            "role": "assistant",
+                            "content": None,
+                            "tool_calls": [{
+                                "id": call["id"],
+                                "type": "function",
+                                "function": {
+                                    "name": call["name"],
+                                    "arguments": call["arguments"],
+                                },
+                            }],
+                        },
+                    }
+
+                answer = f"Completed by {agent.name}"
+                return {
+                    "tool_calls": [],
+                    "content": answer,
+                    "assistant_message": {"role": "assistant", "content": answer},
+                }
+
+        llm = DependencyManagementLLM()
+        async with sessions() as session:
+            session.add_all([parent, first, second])
+            await session.commit()
+            request = RunCreate(
+                agent_ids=[parent.id, first.id, second.id],
+                connections=[
+                    WorkflowConnection(source_id=parent.id, target_id=first.id),
+                    WorkflowConnection(source_id=parent.id, target_id=second.id),
+                ],
+                operating_mode="unsupervised",
+                allow_auto_spawn=True,
+            )
+            run = await AgentOrchestrator(llm).execute(session, request)
+
+            assert run.status == "completed"
+            assert [step.agent_name for step in run.steps] == [
+                parent.name, first.name, second.name,
+            ]
+            expected_edges = [
+                (parent.id, first.id),
+                (parent.id, second.id),
+                (first.id, second.id),
+            ]
+            assert [
+                (edge.source_id, edge.target_id)
+                for edge in request.connections
+            ] == expected_edges
+
+            diagram = await session.get(WorkflowDiagram, "workspace")
+            assert diagram is not None
+            assert {
+                (edge["source_id"], edge["target_id"])
+                for edge in diagram.connections
+            } == {(first.id, second.id)}
+
+            second_call = next(
+                item for item in llm.calls
+                if item["agent_id"] == second.id
+            )
+            second_context_names = [
+                name for name, value in second_call["context"]
+            ]
+            assert second_context_names == [parent.name, first.name]
+            assert "Completed by Dependency child one" in "\n".join(
+                value for name, value in second_call["context"]
+                if name == first.name
+            )
+
+            parent_tool_names = {
+                item["function"]["name"]
+                for item in llm.calls[0]["tools"]
+                if item.get("type") == "function"
+            }
+            assert "manage_specialist_dependency" in parent_tool_names
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
 def test_workflow_child_agent_mode_removes_spawn_tool_and_enforces_server_guard():
     definitions = [
         {"type": "function", "function": {"name": "create_specialist_agent"}},
         {"type": "function", "function": {"name": "manage_specialist_connection"}},
+        {"type": "function", "function": {"name": "manage_specialist_dependency"}},
         {"type": "function", "function": {"name": "search_workflow_memory"}},
     ]
     enabled = _filter_child_agent_creation_tool(definitions, True)
     disabled = _filter_child_agent_creation_tool(definitions, False)
 
-    assert len(enabled) == 3
+    assert len(enabled) == 4
     assert [item["function"]["name"] for item in disabled] == ["search_workflow_memory"]
     _require_child_agent_creation_enabled(RunCreate(agent_ids=["agent-1"], allow_auto_spawn=True))
     with pytest.raises(ValueError, match="disabled for this workflow"):
