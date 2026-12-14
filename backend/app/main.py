@@ -313,6 +313,25 @@ async def recover_expired_running_runs(
         )).all())
         recovered_ids: list[str] = []
         for run in expired:
+            # Connector action starts are committed before the remote call. If
+            # the worker expires before recording a result, retain an explicit
+            # uncertain outcome instead of presenting the action as a failure.
+            in_flight_actions = list((await session.scalars(
+                select(AgentToolAction)
+                .where(
+                    AgentToolAction.run_id == run.id,
+                    AgentToolAction.status == "started",
+                )
+                .with_for_update()
+            )).all())
+            for action in in_flight_actions:
+                action.status = "outcome_unknown"
+                action.error = (
+                    "The workflow worker lease expired while this action was in progress. "
+                    "The remote service may have completed it; inspect service state before retrying."
+                )
+                action.completed_at = current
+
             # The durable checkpoint is retained. We intentionally do not
             # requeue here because an external operation may have succeeded just
             # before the worker died but before its result was checkpointed.
