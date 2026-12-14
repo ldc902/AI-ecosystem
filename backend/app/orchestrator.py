@@ -7658,17 +7658,22 @@ class AgentOrchestrator:
                     model=agent.model,
                     phase="work",
                     status="partial" if tool_execution_failed else "completed",
-                    input_summary=summarize_input(
-                        actual_prompt,
-                        context,
-                        web_evidence,
-                        web_search_status,
-                        web_queries,
-                        research_notes,
-                        agent,
-                    ) + (
-                        f"\nExternal tool calls: {tool_call_count}"
-                        if tool_call_count else ""
+                    input_summary=(
+                        summarize_input(
+                            actual_prompt,
+                            context,
+                            web_evidence,
+                            web_search_status,
+                            web_queries,
+                            research_notes,
+                            agent,
+                        )
+                        + (
+                            f"\nExternal tool calls: {tool_call_count}"
+                            if tool_call_count else ""
+                        )
+                        + "\n\nMandatory pre-action analysis and execution plan:\n"
+                        + str(task_plan or "")
                     ),
                     output=output,
                     duration_ms=int((time.perf_counter() - started) * 1000),
@@ -7717,14 +7722,18 @@ class AgentOrchestrator:
                     model=agent.model,
                     phase="work",
                     status="failed",
-                    input_summary=summarize_input(
-                        actual_prompt,
-                        context,
-                        web_evidence,
-                        web_search_status,
-                        web_queries,
-                        research_notes,
-                        agent,
+                    input_summary=(
+                        summarize_input(
+                            actual_prompt,
+                            context,
+                            web_evidence,
+                            web_search_status,
+                            web_queries,
+                            research_notes,
+                            agent,
+                        )
+                        + "\n\nMandatory pre-action analysis and execution plan:\n"
+                        + str(locals().get("task_plan") or "")
                     ),
                     error=str(exc)[:500],
                     output=failure_output,
@@ -8080,10 +8089,10 @@ class AgentOrchestrator:
                         phase="review",
                         status="completed",
                         input_summary=(
-                            "Independent agent supervisor review. No tools or external side effects were available. "
-                            "Completed a mandatory no-tools review plan before issuing a verdict. "
-                            f"Plan excerpt: {review_plan[:1000]} "
-                            f"Reviewed {len(steps)} execution trace step(s) against the original task."
+                            "Independent agent supervisor review. No tools or external side effects were available.\n\n"
+                            "Mandatory independent review analysis and plan:\n"
+                            + str(review_plan or "")
+                            + f"\n\nReviewed {len(steps)} execution trace step(s) against the original task."
                         ),
                         output=str(review_output or "").strip()[:12000],
                         duration_ms=int((time.perf_counter() - review_started) * 1000),
@@ -8138,7 +8147,11 @@ class AgentOrchestrator:
                         model=reviewer_agent.model,
                         phase="review",
                         status="failed",
-                        input_summary="Independent workflow review could not be completed.",
+                        input_summary=(
+                            "Independent workflow review could not be completed.\n\n"
+                            "Mandatory independent review analysis and plan:\n"
+                            + str(locals().get("review_plan") or "")
+                        ),
                         error=str(review_error)[:1000],
                         duration_ms=int((time.perf_counter() - review_started) * 1000),
                     )
