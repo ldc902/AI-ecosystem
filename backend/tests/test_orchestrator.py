@@ -1290,6 +1290,19 @@ def test_agent_can_use_a_saved_mcp_write_grant_without_repeating_action_verbs(mo
         executed = []
 
         async def fake_execute(integration_arg, operation, arguments, credential):
+            # The action journal must already be committed and visible from an
+            # independent connection before any remote side effect is dispatched.
+            async with sessions() as audit_session:
+                started_action = await audit_session.scalar(
+                    select(AgentToolAction).where(
+                        AgentToolAction.integration_id == integration.id,
+                        AgentToolAction.operation_id == "createRecord",
+                    )
+                )
+                assert started_action is not None
+                assert started_action.status == "started"
+                assert started_action.completed_at is None
+
             executed.append({
                 "integration": integration_arg.name,
                 "operation": operation["operation_id"],
