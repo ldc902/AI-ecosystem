@@ -112,9 +112,26 @@ def _currency(value: str) -> str:
 async def ensure_ecosystem_budget(session: AsyncSession) -> EcosystemBudget:
     budget = await session.get(EcosystemBudget, "workspace")
     if budget is None:
-        budget = EcosystemBudget(id="workspace", currency="USD", total_limit=None)
-        session.add(budget)
-        await session.flush()
+        candidate = EcosystemBudget(id="workspace", currency="USD", total_limit=None)
+        try:
+            # The workspace budget is a singleton. Concurrent first access from
+            # separate API requests or agents can both observe it as missing.
+            # Isolate the insert so a unique-key loser can recover without
+            # leaving the caller's outer transaction in a failed state.
+            async with session.begin_nested():
+                session.add(candidate)
+                await session.flush()
+            budget = candidate
+        except IntegrityError:
+            # Another transaction created the singleton first. Reload it rather
+            # than leaking a primary-key race into an otherwise valid workflow.
+            budget = await session.scalar(
+                select(EcosystemBudget)
+                .where(EcosystemBudget.id == "workspace")
+                .execution_options(populate_existing=True)
+            )
+            if budget is None:
+                raise
     return budget
 
 
