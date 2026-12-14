@@ -523,9 +523,18 @@ def test_private_repository_tool_results_are_not_forwarded_to_adjacent_agents():
         },
     ]
 
+    # Raw tool transcripts stay within the originating agent, even when a
+    # tool result came from a shared repository. Successors receive the agent's
+    # distilled response and sanitized workflow memory instead.
     handoff_results = _tool_results_for_handoff(history)
-    assert handoff_results == ["SHARED_SENTINEL: subgroup/README.md"]
+    assert handoff_results == []
     assert private_content not in "\\n".join(handoff_results)
+    assert "SHARED_SENTINEL: subgroup/README.md" not in "\\n".join(handoff_results)
 
-    # Private results remain available in the originating agent's own history.
+    # Both private and shared raw results remain available in the originating
+    # agent's own history and are not copied into an adjacent agent's context.
     assert any(message.get("content") == private_content for message in history)
+    assert any(
+        message.get("content") == "SHARED_SENTINEL: subgroup/README.md"
+        for message in history
+    )
