@@ -168,6 +168,7 @@ async def _execute_queued_run(run_id: str, payload: RunCreate) -> None:
             await orchestrator.execute(session, payload, queued_run_id=run_id)
         except Exception as exc:
             logger.exception("Could not execute queued workflow %s", run_id)
+            await session.rollback()
             run = await session.scalar(
                 select(RunRecord)
                 .where(RunRecord.id == run_id)
