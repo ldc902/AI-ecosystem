@@ -116,6 +116,7 @@ function formatRunStatus (status: string) {
   if (status === 'waiting_for_connection' || status === 'waiting_for_auth')
     return 'Waiting for service connection'
   if (status === 'awaiting_user_approval') return 'Awaiting your approval'
+  if (status === 'awaiting_agent_revision') return 'Reviewer requested revisions'
   if (status === 'review_failed') return 'Review failed'
   return status.replace(/_/g, ' ')
 }
@@ -7086,7 +7087,8 @@ function RunsPage ({
 
   const submitRunDecision = async (approved: boolean) => {
     if (!current || decisionBusy) return
-    if (!approved && !decisionFeedback.trim()) {
+    const reviewerRequestedRevision = current.status === 'awaiting_agent_revision'
+    if (!approved && !decisionFeedback.trim() && !reviewerRequestedRevision) {
       setDecisionError('Add specific feedback before requesting a revision.')
       return
     }
@@ -7095,7 +7097,9 @@ function RunsPage ({
     try {
       await onDecideRun(current.id, {
         approved,
-        ...(approved ? {} : { feedback: decisionFeedback.trim() })
+        ...(approved ? {} : {
+          feedback: decisionFeedback.trim() || 'Please address the independent reviewer findings and revise the deliverable.'
+        })
       })
       setDecisionFeedback('')
     } catch (issue) {
@@ -7245,6 +7249,29 @@ function RunsPage ({
                 <span>ORIGINAL TASK</span>
                 <p>{current.prompt}</p>
               </div>
+              {current.status === 'awaiting_agent_revision' && (
+                <section className='run-approval-panel' aria-labelledby='run-review-revision-title'>
+                  <div className='eyebrow'>AGENT REVIEW GATE</div>
+                  <h3 id='run-review-revision-title'>The independent reviewer requested changes</h3>
+                  <p>The workflow is not eligible for approval yet. The reviewer’s findings will be sent to the workflow agents so they can revise the result and submit it for another independent review.</p>
+                  <label htmlFor='run-review-revision-feedback'>Additional guidance (optional)</label>
+                  <textarea
+                    id='run-review-revision-feedback'
+                    value={decisionFeedback}
+                    onChange={event => setDecisionFeedback(event.target.value)}
+                    rows={3}
+                    maxLength={4000}
+                    placeholder='Add any extra direction for the revision…'
+                    disabled={decisionBusy}
+                  />
+                  {decisionError && <div className='inline-error'>{decisionError}</div>}
+                  <div className='run-approval-actions'>
+                    <button type='button' className='button button-primary' disabled={decisionBusy} onClick={() => void submitRunDecision(false)}>
+                      {decisionBusy ? 'Submitting…' : 'Send findings to agents and rerun'}
+                    </button>
+                  </div>
+                </section>
+              )}
               {current.status === 'awaiting_user_approval' && (
                 <section className='run-approval-panel' aria-labelledby='run-approval-title'>
                   <div className='eyebrow'>SUPERVISED WORKFLOW</div>

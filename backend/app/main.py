@@ -1744,8 +1744,17 @@ async def decide_run(
     )
     if run is None:
         raise HTTPException(status_code=404, detail="Run not found.")
-    if run.status != "awaiting_user_approval":
-        raise HTTPException(status_code=409, detail="This workflow is not waiting for user approval.")
+    if run.status not in {"awaiting_user_approval", "awaiting_agent_revision"}:
+        raise HTTPException(
+            status_code=409,
+            detail="This workflow is not waiting for an approval or reviewer-driven revision decision.",
+        )
+    waiting_for_agent_revision = run.status == "awaiting_agent_revision"
+    if waiting_for_agent_revision and payload.approved:
+        raise HTTPException(
+            status_code=409,
+            detail="The independent reviewer requested changes; the result cannot be approved yet.",
+        )
     checkpoint = dict(run.execution_state or {})
     saved_request = checkpoint.get("request")
     if not isinstance(saved_request, dict):
@@ -1758,9 +1767,31 @@ async def decide_run(
         await session.refresh(run, attribute_names=["steps"])
         return run
 
+    reviewer_feedback = ""
+    if waiting_for_agent_revision:
+        supervisor_review = checkpoint.get("supervisor_review")
+        if (
+            not isinstance(supervisor_review, dict)
+            or supervisor_review.get("review_decision") != "REVISE"
+        ):
+            raise HTTPException(
+                status_code=409,
+                detail="The reviewer revision checkpoint is missing a valid REVISE decision.",
+            )
+        reviewer_feedback = str(supervisor_review.get("review_output") or "").strip()
+        if not reviewer_feedback:
+            raise HTTPException(
+                status_code=409,
+                detail="The independent reviewer did not provide actionable revision findings.",
+            )
     revision_context = (
         "Previous reviewed draft (for revision; validate it rather than treating it as ground truth):\n"
         + str(run.result or "")[:7000]
+        + (
+            "\n\nIndependent reviewer findings and required agent changes:\n"
+            + reviewer_feedback[:4000]
+            if waiting_for_agent_revision else ""
+        )
         + "\n\nUser-requested changes:\n"
         + str(payload.feedback or "").strip()[:4000]
     )[:12000]

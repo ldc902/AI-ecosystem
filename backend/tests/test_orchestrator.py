@@ -25,8 +25,15 @@ from app.web_research import WebResearchResult, WebSource
 
 
 class StubLLM:
-    def __init__(self):
+    def __init__(self, review_response=None):
         self.calls = []
+        self.review_response = review_response or (
+            "Review decision: APPROVE\n"
+            "Strengths: The requested task was completed.\n"
+            "Findings and evidence gaps: None material.\n"
+            "Required changes: None.\n"
+            "User-facing caveats: The owner retains final approval."
+        )
 
     async def complete(
         self,
@@ -51,6 +58,8 @@ class StubLLM:
                 "web_search_status": web_search_status,
             }
         )
+        if agent.name == "Ecosystem Workflow Reviewer":
+            return self.review_response
         return f"Answer from {agent.name}"
 
 
@@ -5491,10 +5500,51 @@ def test_supervised_workflow_runs_independent_review_and_waits_for_user_approval
             assert [step.phase for step in run.steps] == ["work", "review"]
             assert run.steps[-1].status == "completed"
             assert "Independent agent review" in run.result
-            assert llm.calls[-1]["agent"].endswith("Independent reviewer")
+            assert llm.calls[-1]["agent"] == "Ecosystem Workflow Reviewer"
+            reviewer = await session.get(Agent, run.steps[-1].agent_id)
+            assert reviewer is not None
+            assert reviewer.id != "question-1"
+            assert reviewer.config["ecosystem_system_agent"] == "workflow_reviewer"
         await engine.dispose()
     asyncio.run(scenario())
 
+
+
+def test_supervisor_revise_verdict_blocks_user_approval_until_agents_receive_findings():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+        llm = StubLLM(
+            review_response=(
+                "Review decision: REVISE\\n"
+                "Strengths: The response is relevant.\\n"
+                "Findings and evidence gaps: It lacks verifiable source references.\\n"
+                "Required changes: Add and verify source references before submission.\\n"
+                "User-facing caveats: None."
+            )
+        )
+        async with sessions() as session:
+            session.add(_create_agents()[0])
+            await session.commit()
+            run = await AgentOrchestrator(llm).execute(
+                session,
+                RunCreate(agent_ids=["question-1"], operating_mode="supervised"),
+            )
+            assert run.status == "awaiting_agent_revision"
+            assert run.execution_state["supervisor_review"]["review_decision"] == "REVISE"
+            assert "cannot be approved yet" in run.result
+            assert run.execution_state["supervisor_review"]["reviewer_agent_id"] != "question-1"
+        await engine.dispose()
+    asyncio.run(scenario())
+
+
+def test_missing_supervisor_verdict_fails_closed():
+    from app.orchestrator import _parse_workflow_review_decision
+
+    assert _parse_workflow_review_decision("Review decision: APPROVE\\nLooks good.") == "APPROVE"
+    assert _parse_workflow_review_decision("Review decision: REVISE\\nNeeds sources.") == "REVISE"
+    assert _parse_workflow_review_decision("Looks good, approved.") == "REVISE"
 
 
 def test_run_revision_decision_requires_actionable_feedback():

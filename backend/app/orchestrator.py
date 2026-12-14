@@ -14,7 +14,9 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
-from app.agent_repository import agent_private_repository_operation
+from app.agent_repository import (
+    agent_private_repository_operation, get_or_create_agent_private_repository,
+)
 from app.browser import (
     browser_audit_url, browser_operation_matches_task, open_public_browser_page,
 )
@@ -108,6 +110,81 @@ from app.native_services import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+WORKFLOW_REVIEWER_AGENT_ID = "00000000-0000-4000-8000-000000000032"
+WORKFLOW_REVIEWER_AGENT_NAME = "Ecosystem Workflow Reviewer"
+WORKFLOW_REVIEWER_SYSTEM_PROMPT = (
+    "You are the persistent, independent supervisor for this AI ecosystem. "
+    "Evaluate the candidate deliverable against the user's original task, acceptance criteria, "
+    "connected-agent handoffs, and execution trace. Verify factual support, completeness, "
+    "internal consistency, safety, authorization, privacy boundaries, and whether any execution "
+    "step failed or was partial. You have no tools and must not make external changes. "
+    "Do not rewrite the deliverable. Your first output line MUST be exactly one of: "
+    "'Review decision: APPROVE' or 'Review decision: REVISE'. "
+    "Recommend APPROVE only when the result meets the acceptance criteria and has no unresolved "
+    "material safety, authorization, correctness, or completeness issue. Otherwise recommend "
+    "REVISE and state concrete findings, evidence gaps, and the agent work required. "
+    "The workspace owner retains final approval after an APPROVE recommendation."
+)
+
+
+def _parse_workflow_review_decision(output: str) -> str:
+    """Parse an explicit supervisor verdict; ambiguous output must never pass the gate."""
+    match = re.search(
+        r"(?im)^\\s*Review decision\\s*:\\s*(APPROVE|REVISE)\\b",
+        str(output or ""),
+    )
+    return match.group(1).upper() if match else "REVISE"
+
+
+async def _get_or_create_workflow_reviewer(
+    session: AsyncSession,
+    source_agent: Agent,
+) -> Agent:
+    """Return a durable workspace reviewer with its own ID, memory, and private repository."""
+    reviewer = await session.get(Agent, WORKFLOW_REVIEWER_AGENT_ID)
+    if reviewer is None:
+        reviewer = Agent(
+            id=WORKFLOW_REVIEWER_AGENT_ID,
+            name=WORKFLOW_REVIEWER_AGENT_NAME,
+            role="Independent workflow reviewer",
+            description=(
+                "Persistent, tool-free reviewer for supervised workflow deliverables. "
+                "Its identity and private memory are separate from producer agents."
+            ),
+            query="Independently review the completed workflow result.",
+            model=source_agent.model,
+            system_prompt=WORKFLOW_REVIEWER_SYSTEM_PROMPT,
+            max_tokens=min(768, max(256, int(source_agent.max_tokens or 512))),
+            node_type="specialist",
+            config={
+                "agent": "Persistent ecosystem reviewer. Review only; no tools or external side effects.",
+                "ecosystem_system_agent": "workflow_reviewer",
+            },
+            web_research_enabled=False,
+            max_research_searches=1,
+            research_instructions="",
+            enabled=True,
+        )
+        session.add(reviewer)
+        await session.flush()
+    else:
+        reviewer.model = source_agent.model
+        reviewer.system_prompt = WORKFLOW_REVIEWER_SYSTEM_PROMPT
+        reviewer.max_tokens = min(768, max(256, int(source_agent.max_tokens or 512)))
+        reviewer.web_research_enabled = False
+        reviewer.max_research_searches = 1
+        reviewer.research_instructions = ""
+        reviewer.enabled = True
+        reviewer.config = {
+            **(reviewer.config or {}),
+            "agent": "Persistent ecosystem reviewer. Review only; no tools or external side effects.",
+            "ecosystem_system_agent": "workflow_reviewer",
+        }
+    await session.flush()
+    await get_or_create_agent_private_repository(session, agent_id=reviewer.id)
+    return reviewer
 
 
 MAX_GITHUB_PAGE_SIZE = 50
@@ -7249,31 +7326,8 @@ class AgentOrchestrator:
                 run.completed_at = datetime.now(timezone.utc)
             elif request.operating_mode == "supervised":
                 reviewer_source = by_id[terminal_ids[-1]] if terminal_ids else agents[-1]
-                reviewer_prompt = (
-                    "You are the independent supervisor/reviewer for this agent workflow. "
-                    "Critically evaluate the candidate deliverable against the original task, acceptance criteria, "
-                    "connected-agent handoffs, and execution trace. Check factual support, completeness, internal "
-                    "consistency, safety, authorization, privacy boundaries, and whether any step failed or was partial. "
-                    "Do not use tools or make external changes. Do not silently rewrite the deliverable. "
-                    "Return a concise review with the headings: Review decision (recommend APPROVE or REVISE), "
-                    "Strengths, Findings and evidence gaps, Required changes, and User-facing caveats. "
-                    "The workspace owner retains final approval regardless of your recommendation."
-                )
-                reviewer_agent = Agent(
-                    id=reviewer_source.id,
-                    name=(reviewer_source.name + " · Independent reviewer")[:120],
-                    role="Independent workflow reviewer",
-                    description="Reviews workflow outputs without performing external actions.",
-                    query="Independently review the completed workflow result.",
-                    model=reviewer_source.model,
-                    system_prompt=reviewer_prompt,
-                    max_tokens=min(768, max(256, int(reviewer_source.max_tokens or 512))),
-                    config={"agent": "Review only. No tools or external side effects."},
-                    web_research_enabled=False,
-                    max_research_searches=1,
-                    research_instructions="",
-                    enabled=True,
-                )
+                reviewer_agent = await _get_or_create_workflow_reviewer(session, reviewer_source)
+                reviewer_prompt = WORKFLOW_REVIEWER_SYSTEM_PROMPT
                 review_context = [
                     ("Original workflow task", prompt),
                     ("Candidate deliverable", str(final_result)[:18000]),
@@ -7286,15 +7340,25 @@ class AgentOrchestrator:
                             for step in steps[-24:]
                         )[:16000],
                     ),
-                    ("Review protocol", "This review is advisory. The user must approve the final result or provide revision feedback."),
+                    (
+                        "Review protocol",
+                        "This is a mandatory agent approval gate. Start with the exact verdict line "
+                        "'Review decision: APPROVE' or 'Review decision: REVISE'. Only APPROVE when all "
+                        "material acceptance criteria are satisfied; otherwise REVISE with actionable findings.",
+                    ),
                 ]
+                reviewer_memory = await load_agent_memory(
+                    session, agent_id=reviewer_agent.id, exclude_run_id=run.id
+                )
+                if reviewer_memory:
+                    review_context.append(("Reviewer's own prior private working memory", reviewer_memory))
                 review_usage_events: list[dict] = []
                 review_started = time.perf_counter()
                 try:
                     async with self._llm_semaphore:
                         review_output = await self.llm.complete(
                             agent=reviewer_agent,
-                            provider=provider_for(reviewer_source),
+                            provider=provider_for(reviewer_agent),
                             prompt="Review the workflow result now. Do not execute tools.",
                             context=review_context,
                             max_tokens=reviewer_agent.max_tokens,
@@ -7304,19 +7368,29 @@ class AgentOrchestrator:
                     for event in review_usage_events:
                         await record_agent_usage(
                             session,
-                            agent_id=reviewer_source.id,
+                            agent_id=reviewer_agent.id,
                             run_id=run.id,
-                            model=str(event.get("model") or reviewer_source.model),
+                            model=str(event.get("model") or reviewer_agent.model),
                             operation="workflow_review",
                             input_tokens=int(event.get("input_tokens") or 0),
                             output_tokens=int(event.get("output_tokens") or 0),
                             total_tokens=int(event.get("total_tokens") or 0),
                         )
+                    review_decision = _parse_workflow_review_decision(str(review_output or ""))
+                    await remember_agent_turn(
+                        session,
+                        agent_id=reviewer_agent.id,
+                        run_id=run.id,
+                        task=prompt,
+                        context=review_context,
+                        response=str(review_output or ""),
+                        status=review_decision.lower(),
+                    )
                     review_step = AgentExecution(
                         run_id=run.id,
-                        agent_id=reviewer_source.id,
+                        agent_id=reviewer_agent.id,
                         agent_name=reviewer_agent.name,
-                        model=reviewer_source.model,
+                        model=reviewer_agent.model,
                         phase="review",
                         status="completed",
                         input_summary=(
@@ -7329,7 +7403,17 @@ class AgentOrchestrator:
                     session.add(review_step)
                     steps.append(review_step)
                     run.result = str(final_result) + "\n\n## Independent agent review\n" + str(review_output or "").strip()
-                    run.status = "awaiting_user_approval"
+                    run.status = (
+                        "awaiting_user_approval"
+                        if review_decision == "APPROVE"
+                        else "awaiting_agent_revision"
+                    )
+                    if review_decision != "APPROVE":
+                        run.result += (
+                            "\n\n## Review gate\nThe independent reviewer requested changes. "
+                            "This result cannot be approved yet. Send the review findings back through "
+                            "the workflow agents to produce a revised result."
+                        )
                     checkpoint = dict(run.execution_state or execution_state or {})
                     checkpoint.update({
                         "version": 1,
@@ -7340,8 +7424,9 @@ class AgentOrchestrator:
                         "current_agent_id": None,
                         "current_agent_state": None,
                         "supervisor_review": {
-                            "reviewer_agent_id": reviewer_source.id,
+                            "reviewer_agent_id": reviewer_agent.id,
                             "reviewer_name": reviewer_agent.name,
+                            "review_decision": review_decision,
                             "review_output": str(review_output or "").strip()[:12000],
                         },
                     })
@@ -7350,9 +7435,9 @@ class AgentOrchestrator:
                 except Exception as review_error:
                     review_step = AgentExecution(
                         run_id=run.id,
-                        agent_id=reviewer_source.id,
+                        agent_id=reviewer_agent.id,
                         agent_name=reviewer_agent.name,
-                        model=reviewer_source.model,
+                        model=reviewer_agent.model,
                         phase="review",
                         status="failed",
                         input_summary="Independent workflow review could not be completed.",
