@@ -1127,7 +1127,8 @@ def _require_workflow_agent_capacity(current_agent_count: int) -> None:
     """Enforce one hard ceiling across initial and recursively spawned workflow agents."""
     if current_agent_count >= MAX_WORKFLOW_AGENTS:
         raise ValueError(
-            f"A workflow may contain at most {MAX_WORKFLOW_AGENTS} agents, including all automatically spawned specialists."
+            f"A workflow may contain at most {MAX_WORKFLOW_AGENTS} agents, "
+            "including all automatically spawned specialists."
         )
 
 

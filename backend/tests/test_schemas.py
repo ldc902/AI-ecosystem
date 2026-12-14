@@ -1,7 +1,19 @@
 import pytest
 from pydantic import ValidationError
 
-from app.schemas import AgentCreate, AgentUpdate, IntegrationCreate, ProviderCreate, ProviderUpdate, RunCreate, WorkflowConnection, WorkflowDiagramOut, WorkflowDiagramUpdate, WorkspaceProductGitAutomationUpdate, MAX_WORKFLOW_AGENTS
+from app.schemas import (
+    MAX_WORKFLOW_AGENTS,
+    AgentCreate,
+    AgentUpdate,
+    IntegrationCreate,
+    ProviderCreate,
+    ProviderUpdate,
+    RunCreate,
+    WorkflowConnection,
+    WorkflowDiagramOut,
+    WorkflowDiagramUpdate,
+    WorkspaceProductGitAutomationUpdate,
+)
 
 
 def test_agent_requires_provider_prefixed_model():
