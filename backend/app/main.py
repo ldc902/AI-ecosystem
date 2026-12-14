@@ -34,6 +34,7 @@ from app.models import (
 )
 from app.orchestrator import AgentOrchestrator
 from app.integration_permissions import (
+    ensure_google_workspace_integration,
     ensure_workspace_agent_accesses,
     integration_operation_details,
     integration_operation_ids,
@@ -854,9 +855,6 @@ async def google_oauth_callback(
             existing.token_expires_at = now + timedelta(seconds=expires_in)
             existing.connected_at = now
             existing.updated_at = now
-
-        google_integration = await ensure_google_workspace_integration(session)
-        await ensure_workspace_agent_accesses(session, google_integration)
 
         notifications = list((await session.scalars(select(ServiceNotification).where(
             ServiceNotification.service == "google",
@@ -3322,40 +3320,6 @@ def integration_output(
         created_at=integration.created_at,
         last_connected_at=integration.last_connected_at,
     )
-
-
-async def ensure_google_workspace_integration(
-    session: AsyncSession,
-) -> IntegrationConnection:
-    """Register the built-in Google Workspace OAuth service in the shared Tools inventory."""
-    existing_integrations = list(
-        (await session.scalars(select(IntegrationConnection))).all()
-    )
-    integration = next(
-        (
-            item for item in existing_integrations
-            if is_google_workspace_oauth_integration(item)
-        ),
-        None,
-    )
-    if integration is not None:
-        return integration
-
-    integration = IntegrationConnection(
-        id="google-workspace-oauth",
-        name="Google Workspace",
-        base_url="https://www.googleapis.com",
-        connector_type="oauth",
-        openapi_spec=None,
-        auth_type="none",
-        credential_header="Authorization",
-        credential_prefix="Bearer ",
-        allow_private_network=False,
-        enabled=True,
-    )
-    session.add(integration)
-    await session.flush()
-    return integration
 
 
 @app.get("/api/v1/integrations", response_model=list[IntegrationOut])

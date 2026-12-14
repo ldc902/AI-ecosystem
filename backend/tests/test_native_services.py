@@ -5,7 +5,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 import app.native_services as native_services
-from app.models import Base, IntegrationConnection
+from app.models import Base, IntegrationConnection, Provider
 from app.native_services import (
     NativeServiceDefinition,
     discover_native_services,
@@ -105,6 +105,30 @@ def test_provider_backed_services_are_listed_even_before_credentials_are_configu
                 await connection.run_sync(Base.metadata.create_all)
             sessions = async_sessionmaker(engine, expire_on_commit=False)
             async with sessions() as session:
+                session.add_all([
+                    Provider(
+                        id="openai-provider",
+                        provider_type="openai",
+                        name="OpenAI",
+                        api_base="https://api.openai.com/v1",
+                        enabled=True,
+                    ),
+                    Provider(
+                        id="fal-provider",
+                        provider_type="fal",
+                        name="fal.ai",
+                        api_base="https://queue.fal.run",
+                        enabled=True,
+                    ),
+                    Provider(
+                        id="resend-provider",
+                        provider_type="resend",
+                        name="Resend",
+                        api_base="https://api.resend.com",
+                        enabled=True,
+                    ),
+                ])
+                await session.flush()
                 active = await ensure_provider_tool_integrations(session)
                 assert active == []
 

@@ -4,7 +4,7 @@ import re
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models import Agent, AgentIntegrationAccess
+from app.models import Agent, AgentIntegrationAccess, IntegrationConnection
 from app.native_services import builtin_service_operations
 from app.tooling import mcp_tool_is_read_only, validate_openapi_spec
 
@@ -73,6 +73,40 @@ def is_github_oauth_integration(integration) -> bool:
         name in {"github", "github account", "github repository publishing"}
         or "oauth:github" in markers
     )
+
+
+async def ensure_google_workspace_integration(
+    session: AsyncSession,
+) -> IntegrationConnection:
+    """Create the shared Tools record for an already-linked Google OAuth account."""
+    integrations = list(
+        (await session.scalars(select(IntegrationConnection))).all()
+    )
+    integration = next(
+        (
+            item for item in integrations
+            if is_google_workspace_oauth_integration(item)
+        ),
+        None,
+    )
+    if integration is not None:
+        return integration
+
+    integration = IntegrationConnection(
+        id="google-workspace-oauth",
+        name="Google Workspace",
+        base_url="https://www.googleapis.com",
+        connector_type="oauth",
+        openapi_spec=None,
+        auth_type="none",
+        credential_header="Authorization",
+        credential_prefix="Bearer ",
+        allow_private_network=False,
+        enabled=True,
+    )
+    session.add(integration)
+    await session.flush()
+    return integration
 
 
 def integration_operation_ids(integration) -> list[str]:

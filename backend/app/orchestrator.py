@@ -39,6 +39,7 @@ from app.tooling import (
     mcp_tool_is_read_only, mcp_write_matches_task, validate_openapi_spec,
 )
 from app.integration_permissions import (
+    ensure_google_workspace_integration,
     ensure_workspace_agent_accesses,
     integration_operation_details,
     is_github_oauth_integration,
@@ -1152,13 +1153,11 @@ class AgentOrchestrator:
                 return f"GitHub {permission} permission for '{operation_id}' is disabled for this agent."
             return None
 
-        google_workspace_oauth_integration = next(
-            (
-                item
-                for item in (await session.scalars(select(IntegrationConnection))).all()
-                if item.enabled and is_google_workspace_oauth_integration(item)
-            ),
-            None,
+        google_workspace_account = await session.get(WorkspaceOAuthAccount, "google")
+        google_workspace_oauth_integration = (
+            await ensure_google_workspace_integration(session)
+            if google_workspace_account is not None
+            else None
         )
         google_workspace_access_by_agent = {}
         google_workspace_operation_permissions = {}
@@ -1192,7 +1191,14 @@ class AgentOrchestrator:
                 return f"Google Workspace {permission} permission for '{operation_id}' is disabled for this agent."
             return None
 
-        provider_tool_integrations = await ensure_provider_tool_integrations(session)
+        provider_tool_integrations = (
+            await ensure_provider_tool_integrations(
+                session,
+                provider_overrides=providers,
+            )
+            if github_remote_enabled
+            else []
+        )
         provider_tool_integrations_by_id = {
             item.id: item for item in provider_tool_integrations
         }
@@ -1418,7 +1424,6 @@ class AgentOrchestrator:
             private_memory = await load_agent_memory(
                 session, agent_id=agent.id, exclude_run_id=run.id
             )
-            google_workspace_account = await session.get(WorkspaceOAuthAccount, "google")
             if private_memory:
                 model_context.append(("Private working memory from your own prior sessions", private_memory))
             agent_task_text = "\n".join(

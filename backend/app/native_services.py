@@ -144,6 +144,7 @@ def native_service_tool_targets() -> dict[str, tuple[str, str, str, str]]:
 
 async def ensure_provider_tool_integrations(
     session: AsyncSession,
+    provider_overrides: dict[str, Any] | None = None,
 ) -> list[IntegrationConnection]:
     """Synchronize every auto-discovered provider plugin into the Tools inventory.
 
@@ -167,28 +168,45 @@ async def ensure_provider_tool_integrations(
             ),
             None,
         )
+        integration = await session.get(
+            IntegrationConnection, service.integration_id
+        )
+        # Do not create provider-backed cards in isolated workflows or empty
+        # installations where neither the provider nor a prior service card exists.
+        if provider is None and integration is None:
+            continue
+
         eligible = False
-        if provider is not None and provider.enabled and provider.api_key_encrypted:
-            try:
-                api_key = decrypt_secret(provider.api_key_encrypted)
-            except (RuntimeError, ValueError, TypeError):
-                api_key = None
-            if api_key:
-                runtime_provider = SimpleNamespace(
-                    provider_type=provider.provider_type,
-                    name=provider.name,
-                    api_base=provider.api_base,
-                    api_key=api_key,
-                    enabled=provider.enabled,
+        if provider is not None and provider.enabled:
+            runtime_provider = None
+            if provider_overrides is not None:
+                runtime_provider = next(
+                    (
+                        provider_overrides.get(provider_type.lower())
+                        for provider_type in service.provider_types
+                        if provider_overrides.get(provider_type.lower()) is not None
+                    ),
+                    None,
                 )
+            elif provider.api_key_encrypted:
+                try:
+                    api_key = decrypt_secret(provider.api_key_encrypted)
+                except (RuntimeError, ValueError, TypeError):
+                    api_key = None
+                if api_key:
+                    runtime_provider = SimpleNamespace(
+                        provider_type=provider.provider_type,
+                        name=provider.name,
+                        api_base=provider.api_base,
+                        api_key=api_key,
+                        enabled=provider.enabled,
+                    )
+            if runtime_provider is not None:
                 try:
                     eligible = bool(service.supports(runtime_provider))
                 except (ValueError, TypeError, RuntimeError):
                     eligible = False
 
-        integration = await session.get(
-            IntegrationConnection, service.integration_id
-        )
         if integration is None:
             integration = IntegrationConnection(
                 id=service.integration_id,
