@@ -272,7 +272,7 @@ async def recover_expired_running_runs(
     now: datetime | None = None,
     limit: int = _RUN_EXECUTION_RECOVERY_BATCH_SIZE,
 ) -> list[str]:
-    """Fail expired worker leases without replaying uncertain external actions."""
+    """Fail expired or long-abandoned legacy workers without replaying external actions."""
     factory = session_factory or SessionLocal
     current = _as_utc(now or datetime.now(timezone.utc))
     async with factory() as session:
@@ -280,11 +280,25 @@ async def recover_expired_running_runs(
             select(RunRecord)
             .where(
                 RunRecord.status == "running",
-                RunRecord.execution_lease_token.is_not(None),
-                RunRecord.execution_lease_expires_at.is_not(None),
-                RunRecord.execution_lease_expires_at <= current,
+                or_(
+                    and_(
+                        RunRecord.execution_lease_token.is_not(None),
+                        RunRecord.execution_lease_expires_at.is_not(None),
+                        RunRecord.execution_lease_expires_at <= current,
+                    ),
+                    and_(
+                        RunRecord.execution_lease_token.is_(None),
+                        RunRecord.created_at <= current - timedelta(hours=6),
+                    ),
+                ),
             )
-            .order_by(RunRecord.execution_lease_expires_at.asc(), RunRecord.id.asc())
+            .order_by(
+                func.coalesce(
+                    RunRecord.execution_lease_expires_at,
+                    RunRecord.created_at,
+                ).asc(),
+                RunRecord.id.asc(),
+            )
             .limit(max(1, min(int(limit), 200)))
             .with_for_update(skip_locked=True)
         )).all())
