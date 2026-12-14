@@ -113,6 +113,16 @@ from app.native_services import (
 logger = logging.getLogger(__name__)
 
 
+def _workflow_run_lock_statement(run_id: str):
+    """Lock and refresh a run before claiming it for one execution worker."""
+    return (
+        select(RunRecord)
+        .where(RunRecord.id == run_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+
+
 LEGACY_WORKFLOW_REVIEWER_AGENT_ID = "00000000-0000-4000-8000-000000000032"
 WORKFLOW_REVIEWER_NAME_PREFIX = "Ecosystem Reviewer"
 WORKFLOW_REVIEWER_SYSTEM_PROMPT = (
@@ -1261,6 +1271,11 @@ class AgentOrchestrator:
                     if resume_run_id
                     else "The queued workflow run no longer exists."
                 )
+            expected_status = "running" if resume_run_id else "queued"
+            if run.status != expected_status:
+                # A duplicate resume/queue dispatch is a harmless no-op. In
+                # particular, never reset a checkpoint owned by another worker.
+                return run
             execution_state = dict(run.execution_state or {})
             if not isinstance(execution_state.get("request"), dict):
                 raise ValueError(
@@ -1268,10 +1283,6 @@ class AgentOrchestrator:
                     if resume_run_id
                     else "The queued workflow is missing its saved execution request."
                 )
-            run.status = "running"
-            run.result = None
-            run.completed_at = None
-            await session.commit()
         else:
             execution_state = {
                 "version": 1,
@@ -7329,6 +7340,38 @@ class AgentOrchestrator:
         current_agent_id = saved_state.get("current_agent_id")
         current_agent_state = saved_state.get("current_agent_state")
         try:
+            if queued_run_id:
+                # Startup recovery may dispatch the same durable queue row from
+                # multiple API replicas. Claim it only after setup has succeeded,
+                # with a transactional row lock immediately before agent work.
+                claimed_run = await session.scalar(
+                    _workflow_run_lock_statement(run.id)
+                )
+                if claimed_run is None:
+                    raise ValueError("The queued workflow run no longer exists.")
+                if claimed_run.status != "queued":
+                    return claimed_run
+                claimed_state = dict(claimed_run.execution_state or {})
+                if not isinstance(claimed_state.get("request"), dict):
+                    raise ValueError(
+                        "The queued workflow is missing its saved execution request."
+                    )
+                run = claimed_run
+                run.status = "running"
+                run.result = None
+                run.completed_at = None
+                await session.commit()
+
+                # Use the checkpoint read while holding the claim lock, rather
+                # than any state that may have been loaded before another worker
+                # claimed the run.
+                saved_state = claimed_state
+                completed_agent_ids = set(saved_state.get("completed_agent_ids") or [])
+                handoffs = dict(saved_state.get("handoffs") or {})
+                outputs = dict(saved_state.get("outputs") or {})
+                current_agent_id = saved_state.get("current_agent_id")
+                current_agent_state = saved_state.get("current_agent_state")
+
             for agent in agents:
                 if agent.id in completed_agent_ids:
                     continue
