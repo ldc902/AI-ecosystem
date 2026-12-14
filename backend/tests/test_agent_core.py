@@ -772,6 +772,29 @@ def test_agent_usage_meter_aggregates_only_provider_reported_tokens():
     asyncio.run(scenario())
 
 
+def test_specialist_spawn_serializes_parent_cap_and_shared_diagram_updates():
+    from sqlalchemy.dialects import postgresql
+    from app.agent_core import (
+        _specialist_parent_lock_statement,
+        _workflow_diagram_lock_statement,
+    )
+
+    parent_sql = str(
+        _specialist_parent_lock_statement("parent-id").compile(
+            dialect=postgresql.dialect()
+        )
+    )
+    diagram_sql = str(
+        _workflow_diagram_lock_statement().compile(
+            dialect=postgresql.dialect()
+        )
+    )
+
+    assert "FOR UPDATE" in parent_sql.upper()
+    assert "FOR UPDATE" in diagram_sql.upper()
+    assert "parent-id" in parent_sql
+
+
 def test_specialist_spawning_enforces_direct_child_cap():
     async def scenario():
         engine, sessions = _database()
