@@ -3660,6 +3660,30 @@ input::placeholder, textarea::placeholder { color: #586881; }
   gap: 5px;
   margin: 9px 0;
 }
+.tool-service-card .tool-agent-access > summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  cursor: pointer;
+  list-style: none;
+}
+.tool-service-card .tool-agent-access > summary::-webkit-details-marker {
+  display: none;
+}
+.tool-service-card .tool-agent-access > summary > small {
+  color: #8fa2bf;
+  font-size: 9px;
+  text-transform: uppercase;
+  letter-spacing: .7px;
+}
+.tool-service-card .tool-agent-access > summary::after {
+  content: "＋";
+  color: var(--cyan);
+  font-size: 15px;
+}
+.tool-service-card .tool-agent-access[open] > summary::after {
+  content: "−";
+}
 .tool-service-card .integration-operations { padding: 8px 10px; }
 .autonomous-capabilities-policy {
   margin-top: 16px;
