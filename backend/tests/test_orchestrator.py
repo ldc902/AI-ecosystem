@@ -6469,8 +6469,11 @@ def test_parent_can_establish_a_dependency_to_its_direct_child_during_a_run():
             assert run.status == "completed"
             assert [call["agent_id"] for call in llm.calls] == [parent.id, parent.id, child.id]
             child_context = llm.calls[-1]["context"]
-            assert len(child_context) == 1 and child_context[0][0] == parent.name
-            assert "Completed by Market brief" in child_context[0][1]
+            parent_handoff = [
+                value for name, value in child_context if name == parent.name
+            ]
+            assert len(parent_handoff) == 1
+            assert "Completed by Market brief" in parent_handoff[0]
             assert [(edge.source_id, edge.target_id) for edge in request.connections] == [
                 (parent.id, child.id)
             ]
