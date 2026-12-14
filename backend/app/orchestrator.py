@@ -7712,10 +7712,20 @@ class AgentOrchestrator:
             await session.rollback()
             raise
         except asyncio.CancelledError:
-            await self._mark_run_terminal(session, run.id, "cancelled")
+            await self._mark_run_terminal(
+                session,
+                run.id,
+                "cancelled",
+                expected_lease_token=execution_lease_token,
+            )
             raise
         except Exception:
-            await self._mark_run_terminal(session, run.id, "failed")
+            await self._mark_run_terminal(
+                session,
+                run.id,
+                "failed",
+                expected_lease_token=execution_lease_token,
+            )
             raise
 
         await session.refresh(run, attribute_names=["steps"])
@@ -7789,11 +7799,28 @@ class AgentOrchestrator:
             )
 
     @staticmethod
-    async def _mark_run_terminal(session: AsyncSession, run_id: str, status: str) -> None:
+    async def _mark_run_terminal(
+        session: AsyncSession,
+        run_id: str,
+        status: str,
+        *,
+        expected_lease_token: str | None = None,
+    ) -> None:
         try:
             await session.rollback()
-            persisted_run = await session.get(RunRecord, run_id)
-            if persisted_run is not None:
+            persisted_run = await session.scalar(
+                select(RunRecord)
+                .where(RunRecord.id == run_id)
+                .with_for_update()
+                .execution_options(populate_existing=True)
+            )
+            if (
+                persisted_run is not None
+                and (
+                    expected_lease_token is None
+                    or persisted_run.execution_lease_token == expected_lease_token
+                )
+            ):
                 persisted_run.status = status
                 persisted_run.completed_at = datetime.now(timezone.utc)
                 persisted_run.execution_lease_token = None
