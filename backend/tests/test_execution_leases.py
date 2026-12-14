@@ -465,3 +465,56 @@ def test_worker_failure_cleanup_only_finalizes_the_current_owner_or_unclaimed_qu
         await engine.dispose()
 
     asyncio.run(scenario())
+
+
+
+def test_terminal_worker_cleanup_marks_in_flight_connector_actions_unknown():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        async with sessions() as session:
+            session.add(_run(
+                "stopped-run",
+                token="stopped-worker",
+                expires_at=datetime.now(timezone.utc) + timedelta(minutes=2),
+            ))
+            session.add(AgentToolAction(
+                id="stopped-in-flight-action",
+                run_id="stopped-run",
+                agent_id="agent-a",
+                agent_name="Research agent",
+                integration_id="external-api",
+                integration_name="External API",
+                tool_name="create_record",
+                operation_id="createRecord",
+                http_method="POST",
+                path="/records",
+                arguments={"name": "Possibly created"},
+                status="started",
+            ))
+            await session.commit()
+
+        async with sessions() as session:
+            await AgentOrchestrator._mark_run_terminal(
+                session,
+                "stopped-run",
+                "cancelled",
+                expected_lease_token="stopped-worker",
+            )
+
+        async with sessions() as session:
+            run = await session.get(RunRecord, "stopped-run")
+            action = await session.get(
+                AgentToolAction, "stopped-in-flight-action"
+            )
+            assert run.status == "cancelled"
+            assert run.execution_lease_token is None
+            assert action.status == "outcome_unknown"
+            assert "inspect service state before retrying" in action.error.lower()
+            assert main._as_utc(action.completed_at) <= datetime.now(timezone.utc)
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
