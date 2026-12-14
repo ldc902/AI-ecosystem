@@ -206,6 +206,9 @@ def test_queued_run_executes_against_its_precreated_record():
             assert run.status == "completed"
             assert run.result == "Answer from Market brief"
             assert run.execution_state is None
+            assert run.execution_attempts == 1
+            assert run.execution_lease_token is None
+            assert run.execution_lease_expires_at is None
 
         await engine.dispose()
 
@@ -3882,8 +3885,13 @@ def test_resume_waiting_run_requires_latest_notification_for_each_service():
         orchestrator = AgentOrchestrator(StubLLM())
         resumed_calls = []
 
-        async def record_resume(session, request, resume_run_id=None):
-            resumed_calls.append((request.agent_ids, resume_run_id))
+        async def record_resume(
+            session,
+            request,
+            resume_run_id=None,
+            queued_run_lease_token=None,
+        ):
+            resumed_calls.append((request.agent_ids, resume_run_id, queued_run_lease_token))
             return await session.get(RunRecord, resume_run_id)
 
         orchestrator.execute = record_resume
@@ -3914,7 +3922,12 @@ def test_resume_waiting_run_requires_latest_notification_for_each_service():
         assert resumed is not None
         assert resumed.id == run_id
         assert resumed.status == "running"
-        assert resumed_calls == [(["question-1"], run_id)]
+        assert resumed.execution_lease_token
+        assert resumed.execution_lease_expires_at is not None
+        assert resumed.execution_attempts == 1
+        assert len(resumed_calls) == 1
+        assert resumed_calls[0][:2] == (["question-1"], run_id)
+        assert resumed_calls[0][2]
 
         await engine.dispose()
 
