@@ -132,6 +132,11 @@ def test_worker_heartbeat_renews_only_the_current_lease_owner():
                 _run(
                     "owned-run",
                     token="current-worker",
+                    expires_at=now + timedelta(seconds=30),
+                ),
+                _run(
+                    "expired-owner-run",
+                    token="expired-worker",
                     expires_at=now - timedelta(seconds=10),
                 ),
                 _run(
@@ -154,6 +159,12 @@ def test_worker_heartbeat_renews_only_the_current_lease_owner():
             sessions,
             now=now,
         )
+        expired_owner = await main._renew_execution_lease_once(
+            "expired-owner-run",
+            "expired-worker",
+            sessions,
+            now=now,
+        )
         wrong_owner = await main._renew_execution_lease_once(
             "other-worker-run",
             "stale-worker",
@@ -167,15 +178,20 @@ def test_worker_heartbeat_renews_only_the_current_lease_owner():
             now=now,
         )
         assert renewed is True
+        assert expired_owner is False
         assert wrong_owner is False
         assert waiting_for_claim is True
 
         async with sessions() as session:
             owned = await session.get(RunRecord, "owned-run")
+            expired = await session.get(RunRecord, "expired-owner-run")
             other = await session.get(RunRecord, "other-worker-run")
             queued = await session.get(RunRecord, "queued-run")
             assert main._as_utc(owned.execution_lease_expires_at) == (
                 now + timedelta(seconds=RUN_EXECUTION_LEASE_SECONDS)
+            )
+            assert main._as_utc(expired.execution_lease_expires_at) == (
+                now - timedelta(seconds=10)
             )
             assert main._as_utc(other.execution_lease_expires_at) == (
                 now + timedelta(seconds=30)
