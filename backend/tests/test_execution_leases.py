@@ -427,6 +427,20 @@ def test_worker_failure_cleanup_only_finalizes_the_current_owner_or_unclaimed_qu
                     token=None,
                     expires_at=None,
                 ),
+                AgentToolAction(
+                    id="failed-worker-in-flight-action",
+                    run_id="claimed-run",
+                    agent_id="agent-a",
+                    agent_name="Research agent",
+                    integration_id="external-api",
+                    integration_name="External API",
+                    tool_name="create_record",
+                    operation_id="createRecord",
+                    http_method="POST",
+                    path="/records",
+                    arguments={"name": "Possibly created"},
+                    status="started",
+                ),
             ])
             await session.commit()
 
@@ -456,9 +470,14 @@ def test_worker_failure_cleanup_only_finalizes_the_current_owner_or_unclaimed_qu
         async with sessions() as session:
             claimed = await session.get(RunRecord, "claimed-run")
             unclaimed = await session.get(RunRecord, "unclaimed-run")
+            action = await session.get(
+                AgentToolAction, "failed-worker-in-flight-action"
+            )
             assert claimed.status == "failed"
             assert "current worker failed" in claimed.result
             assert claimed.execution_lease_token is None
+            assert action.status == "outcome_unknown"
+            assert "inspect service state before retrying" in action.error.lower()
             assert unclaimed.status == "failed"
             assert unclaimed.execution_state == _checkpoint()
 
