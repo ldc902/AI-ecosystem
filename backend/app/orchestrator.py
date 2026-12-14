@@ -2323,7 +2323,8 @@ class AgentOrchestrator:
                                 "Manage files in your own durable private repository. Your repository is isolated from every other agent: "
                                 "the tool does not accept another agent ID or a repository ID, so you can only list, read, write, or delete files "
                                 "owned by the agent currently executing this workflow. The workspace owner can upload files to this repository "
-                                "through the agent's private repository page. Use create or list to initialize/discover your private files."
+                                "through the agent's private repository page. Binary reads are returned to you only as bounded Base64 chunks; "
+                                "use next_offset until complete is true. Use create or list to initialize/discover your private files."
                             ),
                             "parameters": {
                                 "type": "object",
@@ -2334,6 +2335,8 @@ class AgentOrchestrator:
                                     },
                                     "path": {"type": "string", "maxLength": 240},
                                     "content": {"type": "string", "maxLength": 400000},
+                                    "offset": {"type": "integer", "minimum": 0, "maximum": 300000},
+                                    "max_bytes": {"type": "integer", "minimum": 1, "maximum": 24000},
                                 },
                                 "required": ["operation"],
                                 "additionalProperties": False,
@@ -4713,6 +4716,8 @@ class AgentOrchestrator:
                                                 operation=str(arguments.get("operation") or ""),
                                                 path=arguments.get("path"),
                                                 content=arguments.get("content"),
+                                                offset=arguments.get("offset", 0),
+                                                max_bytes=arguments.get("max_bytes", 12000),
                                             )
                                         elif tool_name == "workspace_group_repository_operation":
                                             operation = str(arguments.get("operation") or "").strip().lower()
