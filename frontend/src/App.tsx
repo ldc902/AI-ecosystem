@@ -49,6 +49,7 @@ import {
   FileCode,
   Images,
   FolderGit2,
+  FolderOpen,
   FileText,
   Image as ImageIcon,
   Film,
@@ -5251,9 +5252,13 @@ function ProductsPage ({
   const [agentPrivateRepository, setAgentPrivateRepository] = useState<WorkspaceRepositorySummary | null>(null)
   const [loadingAgentPrivateRepository, setLoadingAgentPrivateRepository] = useState(false)
   const [agentPrivateRepositoryFiles, setAgentPrivateRepositoryFiles] = useState<File[]>([])
+  const [privateRepositoryDescription, setPrivateRepositoryDescription] = useState('')
   const [uploadingAgentPrivateRepository, setUploadingAgentPrivateRepository] = useState(false)
   const [downloadingAgentPrivateFilePath, setDownloadingAgentPrivateFilePath] = useState('')
   const agentPrivateRepositoryFileInputRef = useRef<HTMLInputElement | null>(null)
+  const agentPrivateRepositoryFolderInputRef = useRef<HTMLInputElement | null>(null)
+  const privateRepositoryDescriptionChanged =
+    privateRepositoryDescription !== (agentPrivateRepository?.description ?? '')
 
   const workflowAgentOptions = useMemo(
     () => agents.filter(agent => workflowAgentIds.includes(agent.id) && agent.enabled),
@@ -5292,7 +5297,9 @@ function ProductsPage ({
     }
     setLoadingAgentPrivateRepository(true)
     try {
-      setAgentPrivateRepository(await api.agentPrivateRepository(privateRepositoryAgentId))
+      const repository = await api.agentPrivateRepository(privateRepositoryAgentId)
+      setAgentPrivateRepository(repository)
+      setPrivateRepositoryDescription(repository.description || '')
     } catch (issue) {
       setError(issue instanceof Error ? issue.message : 'Could not load the agent private repository.')
     } finally {
@@ -5599,24 +5606,29 @@ function ProductsPage ({
     }
   }
 
-  const readSharedRepositoryUploadFiles = async (files: File[]) => {
+  const readSharedRepositoryUploadFiles = async (
+    files: File[],
+    preserveRelativePaths = false
+  ) => {
     if (files.length > REPOSITORY_UPLOAD_MAX_FILES) {
       throw new Error('A shared repository can contain at most ' + REPOSITORY_UPLOAD_MAX_FILES + ' files per upload.')
     }
     const contents: Record<string, string> = {}
     let totalBytes = 0
     for (const file of files) {
+      const relativePath = (file as File & { webkitRelativePath?: string }).webkitRelativePath
+      const path = preserveRelativePaths && relativePath ? relativePath : file.name
       if (file.size > REPOSITORY_UPLOAD_MAX_FILE_BYTES) {
-        throw new Error(file.name + ' exceeds the 300 KB per-file upload limit.')
+        throw new Error(path + ' exceeds the 300 KB per-file upload limit.')
       }
       totalBytes += file.size
       if (totalBytes > REPOSITORY_UPLOAD_MAX_TOTAL_BYTES) {
         throw new Error('The selected files exceed the 3 MB total upload limit.')
       }
-      if (Object.prototype.hasOwnProperty.call(contents, file.name)) {
-        throw new Error('Two selected files have the same name: ' + file.name + '. Rename one before uploading.')
+      if (Object.prototype.hasOwnProperty.call(contents, path)) {
+        throw new Error('Two selected files have the same path: ' + path + '. Remove the duplicate before uploading.')
       }
-      contents[file.name] = uploadedFileContent(file, await file.arrayBuffer())
+      contents[path] = uploadedFileContent(file, await file.arrayBuffer())
     }
     return contents
   }
@@ -5626,27 +5638,39 @@ function ProductsPage ({
       setError('Choose the agent whose private repository should receive these files.')
       return
     }
-    if (!agentPrivateRepositoryFiles.length) {
-      setError('Choose one or more files to upload.')
+    if (!agentPrivateRepositoryFiles.length && !privateRepositoryDescriptionChanged) {
+      setError('Choose files or change the optional repository description.')
       return
     }
     setUploadingAgentPrivateRepository(true)
     setError('')
     setResourceNotice('')
     try {
-      const contents = await readSharedRepositoryUploadFiles(agentPrivateRepositoryFiles)
-      const updated = await api.uploadAgentPrivateRepositoryFiles(privateRepositoryAgentId, contents)
+      const contents = agentPrivateRepositoryFiles.length
+        ? await readSharedRepositoryUploadFiles(agentPrivateRepositoryFiles, true)
+        : {}
+      const updated = await api.uploadAgentPrivateRepositoryFiles(
+        privateRepositoryAgentId,
+        contents,
+        privateRepositoryDescription
+      )
       setAgentPrivateRepository(updated)
+      setPrivateRepositoryDescription(updated.description || '')
       setAgentPrivateRepositoryFiles([])
       if (agentPrivateRepositoryFileInputRef.current) agentPrivateRepositoryFileInputRef.current.value = ''
-      setResourceNotice(
-        'Uploaded ' + agentPrivateRepositoryFiles.length + ' file' +
-        (agentPrivateRepositoryFiles.length === 1 ? '' : 's') +
-        ' to ' + (agents.find(agent => agent.id === privateRepositoryAgentId)?.name || 'the selected agent') +
-        '’s private repository. Other agents cannot access these files.'
-      )
+      if (agentPrivateRepositoryFolderInputRef.current) agentPrivateRepositoryFolderInputRef.current.value = ''
+      if (agentPrivateRepositoryFiles.length) {
+        setResourceNotice(
+          'Uploaded ' + agentPrivateRepositoryFiles.length + ' file' +
+          (agentPrivateRepositoryFiles.length === 1 ? '' : 's') +
+          ' to ' + (agents.find(agent => agent.id === privateRepositoryAgentId)?.name || 'the selected agent') +
+          '’s private repository. Folder structure was preserved, and other agents cannot access these files.'
+        )
+      } else {
+        setResourceNotice('Updated the description of the selected agent’s private repository.')
+      }
     } catch (issue) {
-      setError(issue instanceof Error ? issue.message : 'Could not upload files to the agent private repository.')
+      setError(issue instanceof Error ? issue.message : 'Could not update the agent private repository.')
     } finally {
       setUploadingAgentPrivateRepository(false)
     }
@@ -5886,8 +5910,10 @@ function ProductsPage ({
               onChange={event => {
                 setPrivateRepositoryAgentId(event.target.value)
                 setAgentPrivateRepository(null)
+                setPrivateRepositoryDescription('')
                 setAgentPrivateRepositoryFiles([])
                 if (agentPrivateRepositoryFileInputRef.current) agentPrivateRepositoryFileInputRef.current.value = ''
+                if (agentPrivateRepositoryFolderInputRef.current) agentPrivateRepositoryFolderInputRef.current.value = ''
               }}
               disabled={!agents.length || uploadingAgentPrivateRepository}
             >
@@ -5900,35 +5926,76 @@ function ProductsPage ({
             {loadingAgentPrivateRepository ? 'Loading private repository' : 'Single-agent access'}
           </Status>
         </div>
-        <div className='repository-upload-file-row'>
+        <label className='repository-upload-field repository-private-description'>
+          <span>Description <small>(optional)</small></span>
+          <textarea
+            value={privateRepositoryDescription}
+            onChange={event => setPrivateRepositoryDescription(event.target.value)}
+            placeholder='Describe what this agent repository contains and how the agent should use these reference files.'
+            maxLength={2000}
+            rows={2}
+            disabled={!privateRepositoryAgentId || uploadingAgentPrivateRepository}
+          />
+        </label>
+        <div className='repository-upload-file-row repository-private-upload-file-row'>
           <label className='repository-upload-file-picker'>
             <Upload size={15} />
-            <span>{agentPrivateRepositoryFiles.length ? 'Change selected files' : 'Choose files to upload'}</span>
+            <span>{agentPrivateRepositoryFiles.length ? 'Change selected files' : 'Choose files'}</span>
             <input
               ref={agentPrivateRepositoryFileInputRef}
               type='file'
               multiple
-              onChange={event => setAgentPrivateRepositoryFiles(Array.from(event.target.files ?? []))}
+              onChange={event => {
+                setAgentPrivateRepositoryFiles(Array.from(event.target.files ?? []))
+                if (agentPrivateRepositoryFolderInputRef.current) agentPrivateRepositoryFolderInputRef.current.value = ''
+              }}
               disabled={!privateRepositoryAgentId || uploadingAgentPrivateRepository}
             />
           </label>
-          <span className='repository-upload-limit'>Any file type · 100 files max · 300 KB each · 3 MB total · credential and private-key files blocked</span>
+          <label className='repository-upload-file-picker'>
+            <FolderOpen size={15} />
+            <span>Choose folder</span>
+            <input
+              ref={agentPrivateRepositoryFolderInputRef}
+              type='file'
+              multiple
+              webkitdirectory
+              onChange={event => {
+                setAgentPrivateRepositoryFiles(Array.from(event.target.files ?? []))
+                if (agentPrivateRepositoryFileInputRef.current) agentPrivateRepositoryFileInputRef.current.value = ''
+              }}
+              disabled={!privateRepositoryAgentId || uploadingAgentPrivateRepository}
+            />
+          </label>
+          <span className='repository-upload-limit'>Files or one folder · 100 files max · 300 KB each · 3 MB total · folder structure preserved · credential and private-key files blocked</span>
           <button
             type='button'
             className='button button-primary'
             onClick={() => void uploadFilesToAgentPrivateRepository()}
-            disabled={!privateRepositoryAgentId || !agentPrivateRepositoryFiles.length || uploadingAgentPrivateRepository}
+            disabled={
+              !privateRepositoryAgentId ||
+              (!agentPrivateRepositoryFiles.length && !privateRepositoryDescriptionChanged) ||
+              uploadingAgentPrivateRepository
+            }
           >
             {uploadingAgentPrivateRepository ? <LoaderCircle size={14} className='spin' /> : <Upload size={14} />}
-            {uploadingAgentPrivateRepository ? 'Uploading…' : 'Upload to this agent'}
+            {uploadingAgentPrivateRepository
+              ? 'Saving…'
+              : agentPrivateRepositoryFiles.length
+                ? 'Upload to this agent'
+                : 'Save description'}
           </button>
         </div>
         {agentPrivateRepositoryFiles.length > 0 && (
           <div className='repository-upload-selected' aria-live='polite'>
             <strong>{agentPrivateRepositoryFiles.length} selected</strong>
-            {agentPrivateRepositoryFiles.map((file, index) => (
-              <span key={file.name + ':' + index}>{file.name} · {(file.size / 1024).toFixed(1)} KB</span>
-            ))}
+            {agentPrivateRepositoryFiles.map((file, index) => {
+              const relativePath = (file as File & { webkitRelativePath?: string }).webkitRelativePath
+              const displayPath = relativePath || file.name
+              return (
+                <span key={displayPath + ':' + index}>{displayPath} · {(file.size / 1024).toFixed(1)} KB</span>
+              )
+            })}
           </div>
         )}
         <div className='repository-shared-list-heading'>

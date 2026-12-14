@@ -3011,8 +3011,12 @@ async def upload_agent_private_repository_files(
 ):
     """Allow the workspace owner to upload source material for exactly one agent."""
     try:
-        safe_files = validate_product_files(payload.files)
+        safe_files = validate_product_files(payload.files) if payload.files else {}
+        if not safe_files and payload.description is None:
+            raise ValueError("Choose files or enter a repository description to save.")
         repository = await get_or_create_agent_private_repository(session, agent_id=agent_id)
+        if payload.description is not None:
+            repository.description = payload.description
         for path, content in safe_files.items():
             await _upsert_workspace_repository_file(
                 session,
