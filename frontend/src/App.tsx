@@ -799,7 +799,7 @@ function App () {
     { id: 'overview' as const, label: 'Overview', icon: LayoutDashboard },
     {
       id: 'providers' as const,
-      label: 'Providers',
+      label: 'Agent providers',
       icon: Boxes,
       count: providers.filter(provider => !SERVICE_ONLY_PROVIDER_TYPES.has(provider.provider_type)).length
     },
@@ -1427,7 +1427,7 @@ function ProvidersPage ({
     <>
       <PageTitle
         eyebrow='MODEL CONNECTIVITY'
-        title='Providers'
+        title='Agent providers'
         description='Manage API connections for language-model providers only. Service integrations and tool credentials are managed separately in Tools.'
       />
       <div className='section-intro'>
@@ -2575,7 +2575,7 @@ function WorkflowPage ({
             </div>
             <p className='panel-description'>
               Save a key for {keyDialogProvider.name}. It will be encrypted and
-              available from the Providers section.{' '}
+              available from the Agent providers section.{' '}
               {keyDialogProvider.has_api_key
                 ? 'Saving will replace the current key.'
                 : 'You can skip this and add a key later.'}
