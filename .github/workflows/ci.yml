@@ -7,6 +7,12 @@ on:
   pull_request:
     branches: [main]
 
+# Only the newest commit on one branch needs a full validation run. Keep
+# independent branch and pull-request checks isolated from one another.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 
