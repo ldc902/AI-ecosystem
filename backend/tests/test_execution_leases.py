@@ -257,14 +257,20 @@ def test_revoked_lease_fences_stale_worker_from_continuing():
                     expires_at=None,
                 )
             )
-            session.add(
+            session.add_all([
                 _run(
                     "owned-run",
                     status="running",
                     token="current-worker",
                     expires_at=datetime.now(timezone.utc) + timedelta(minutes=2),
-                )
-            )
+                ),
+                _run(
+                    "expired-but-not-reaped-run",
+                    status="running",
+                    token="expired-worker-token",
+                    expires_at=datetime.now(timezone.utc) - timedelta(seconds=1),
+                ),
+            ])
             await session.commit()
 
         async with sessions() as session:
@@ -279,6 +285,13 @@ def test_revoked_lease_fences_stale_worker_from_continuing():
                     session,
                     "revoked-run",
                     "old-worker",
+                    lock=True,
+                )
+            with pytest.raises(RunExecutionLeaseLost, match="unexpired"):
+                await _assert_run_execution_lease(
+                    session,
+                    "expired-but-not-reaped-run",
+                    "expired-worker-token",
                     lock=True,
                 )
 
