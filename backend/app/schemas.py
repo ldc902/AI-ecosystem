@@ -6,6 +6,8 @@ from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from app.currency import normalize_currency_code
+
 
 PROVIDER_PREFIX_PATTERN = re.compile(r"^[a-z][a-z0-9_]{1,79}$")
 
@@ -935,10 +937,7 @@ class EcosystemBudgetUpdate(BaseModel):
     @field_validator("currency")
     @classmethod
     def validate_budget_currency(cls, value: str) -> str:
-        normalized = value.strip().upper()
-        if len(normalized) != 3 or not normalized.isalpha():
-            raise ValueError("Currency must be a three-letter ISO currency code.")
-        return normalized
+        return normalize_currency_code(value)
 
 
 class AgentBudgetLineOut(BaseModel):

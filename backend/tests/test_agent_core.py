@@ -475,10 +475,11 @@ def test_shared_workflow_memory_search_recovers_older_participant_history():
     asyncio.run(scenario())
 
 
-def test_budget_currency_codes_are_ascii_iso_4217_letters():
+def test_budget_currency_codes_must_exist_in_iso_4217():
     assert _currency("usd") == "USD"
-    for invalid in ("ÅBC", "US1", "US", "USDD"):
-        with pytest.raises(ValueError, match="ASCII ISO 4217"):
+    assert _currency("eur") == "EUR"
+    for invalid in ("ÅBC", "US1", "US", "USDD", "ZZZ"):
+        with pytest.raises(ValueError, match="ISO 4217"):
             _currency(invalid)
 
 

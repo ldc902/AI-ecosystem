@@ -14,7 +14,7 @@ Existing orchestration continues to provide graph execution, per-agent research 
 
 ## Budget operations
 
-The workspace budget is a singleton ledger row. First access uses a nested transaction/savepoint for creation; if concurrent requests or agents race to initialize it, the losing insert reloads the winning row without invalidating the caller's outer transaction. Budget allocations and expenses continue to serialize against the locked workspace ledger, and expense retries re-check idempotency after acquiring that lock.
+The workspace budget is a singleton ledger row. First access uses a nested transaction/savepoint for creation; if concurrent requests or agents race to initialize it, the losing insert reloads the winning row without invalidating the caller's outer transaction. Budget allocations and expenses continue to serialize against the locked workspace ledger, and expense retries re-check idempotency after acquiring that lock. Currency input is normalized and checked against the ISO 4217 registry in one shared validator used by both the API schema and agent-kernel budget operations.
 
 GET /api/v1/budget returns the current ledger snapshot. PUT /api/v1/budget configures or changes the global ceiling (send total_limit: null for an unlimited ledger). GET /api/v1/budget/transactions lists recorded expenses. GET /api/v1/usage reports provider-reported input/output token totals by agent. All endpoints use the existing application authentication middleware.
 

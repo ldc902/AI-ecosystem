@@ -5,6 +5,7 @@ from app.schemas import (
     MAX_WORKFLOW_AGENTS,
     AgentCreate,
     AgentUpdate,
+    EcosystemBudgetUpdate,
     IntegrationCreate,
     ProviderCreate,
     ProviderUpdate,
@@ -14,6 +15,15 @@ from app.schemas import (
     WorkflowDiagramUpdate,
     WorkspaceProductGitAutomationUpdate,
 )
+
+
+def test_ecosystem_budget_requires_a_real_iso_4217_currency_code():
+    assert EcosystemBudgetUpdate(total_limit="100", currency="usd").currency == "USD"
+    assert EcosystemBudgetUpdate(total_limit="100", currency="eur").currency == "EUR"
+
+    for invalid in ("ÅBC", "US1", "US", "USDD", "ZZZ"):
+        with pytest.raises(ValidationError):
+            EcosystemBudgetUpdate(total_limit="100", currency=invalid)
 
 
 def test_agent_requires_provider_prefixed_model():

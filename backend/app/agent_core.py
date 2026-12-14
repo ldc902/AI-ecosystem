@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.exc import IntegrityError
 
 from app.agent_repository import get_or_create_agent_private_repository
+from app.currency import normalize_currency_code
 from app.models import (
     Agent, AgentBudgetAllocation, AgentMemoryEntry, AgentUsageRecord, BudgetTransaction,
     EcosystemBudget, WorkflowDiagram, WorkflowMemoryEntry,
@@ -103,10 +104,7 @@ def _decimal(value, field: str = "amount") -> Decimal:
 
 
 def _currency(value: str) -> str:
-    normalized = str(value or "").strip().upper()
-    if len(normalized) != 3 or any(char < "A" or char > "Z" for char in normalized):
-        raise ValueError("Currency must be a three-letter ASCII ISO 4217 currency code.")
-    return normalized
+    return normalize_currency_code(value)
 
 
 async def ensure_ecosystem_budget(session: AsyncSession) -> EcosystemBudget:
