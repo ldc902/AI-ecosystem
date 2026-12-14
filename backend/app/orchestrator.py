@@ -126,6 +126,33 @@ def _workflow_run_lock_statement(run_id: str):
     )
 
 
+class RunExecutionLeaseLost(RuntimeError):
+    """Raised when a worker attempts to continue after losing its run lease."""
+
+
+async def _assert_run_execution_lease(
+    session: AsyncSession,
+    run_id: str,
+    lease_token: str | None,
+    *,
+    lock: bool = False,
+) -> None:
+    """Fence stale workers before tool dispatch or durable checkpoint commits."""
+    if not lease_token:
+        return
+    statement = select(
+        RunRecord.status,
+        RunRecord.execution_lease_token,
+    ).where(RunRecord.id == run_id)
+    if lock:
+        statement = statement.with_for_update()
+    current = (await session.execute(statement)).one_or_none()
+    if current is None or current.status != "running" or current.execution_lease_token != lease_token:
+        raise RunExecutionLeaseLost(
+            "This workflow worker no longer owns the execution lease; execution was stopped."
+        )
+
+
 LEGACY_WORKFLOW_REVIEWER_AGENT_ID = "00000000-0000-4000-8000-000000000032"
 WORKFLOW_REVIEWER_NAME_PREFIX = "Ecosystem Reviewer"
 WORKFLOW_REVIEWER_SYSTEM_PROMPT = (
@@ -1266,6 +1293,7 @@ class AgentOrchestrator:
                 enabled=row.enabled,
             )
 
+        execution_lease_token = queued_run_lease_token
         if resume_run_id or queued_run_id:
             existing_run_id = resume_run_id or queued_run_id
             run = await session.get(RunRecord, existing_run_id)
@@ -4016,6 +4044,11 @@ class AgentOrchestrator:
                                 tool_history.append(turn["assistant_message"])
 
                             for call_index, call in enumerate(calls):
+                                await _assert_run_execution_lease(
+                                    session,
+                                    run.id,
+                                    execution_lease_token,
+                                )
                                 if call_index >= already_counted_calls:
                                     tool_call_count += 1
                                 tool_name = str(call.get("name") or "")
@@ -7000,6 +7033,8 @@ class AgentOrchestrator:
                                                         )
                                                 action.completed_at = datetime.now(timezone.utc)
                                                 await session.flush()
+                                    except RunExecutionLeaseLost:
+                                        raise
                                     except DuplicateToolCall as repeated_tool_call:
                                         duplicate_tool_call_detected = True
                                         duplicate_tool_call_summary = (
@@ -7370,9 +7405,8 @@ class AgentOrchestrator:
                 run.status = "running"
                 run.result = None
                 run.completed_at = None
-                run.execution_lease_token = (
-                    queued_run_lease_token or str(uuid4())
-                )
+                execution_lease_token = queued_run_lease_token or str(uuid4())
+                run.execution_lease_token = execution_lease_token
                 run.execution_lease_expires_at = (
                     datetime.now(timezone.utc)
                     + timedelta(seconds=RUN_EXECUTION_LEASE_SECONDS)
@@ -7418,6 +7452,9 @@ class AgentOrchestrator:
                     await session.flush()
                     steps.append(step)
                     completed_agent_ids.add(agent.id)
+                    await _assert_run_execution_lease(
+                        session, run.id, execution_lease_token, lock=True
+                    )
                     run.execution_state = {
                         "version": 1,
                         "request": request.model_dump(mode="json"),
@@ -7441,6 +7478,9 @@ class AgentOrchestrator:
                         current_agent_state if agent.id == current_agent_id else None,
                     )
                 except ServiceAuthPause as pause:
+                    await _assert_run_execution_lease(
+                        session, run.id, execution_lease_token, lock=True
+                    )
                     run.execution_state = {
                         "version": 1,
                         "request": request.model_dump(mode="json"),
@@ -7462,6 +7502,9 @@ class AgentOrchestrator:
                     await session.refresh(run, attribute_names=["steps"])
                     return run
 
+                await _assert_run_execution_lease(
+                    session, run.id, execution_lease_token, lock=True
+                )
                 steps.append(step)
                 session.add(step)
                 if output and next_handoff is not None:
@@ -7499,8 +7542,11 @@ class AgentOrchestrator:
             else:
                 final_result = None
 
-            run.result = final_result
             if not final_result:
+                await _assert_run_execution_lease(
+                    session, run.id, execution_lease_token, lock=True
+                )
+                run.result = final_result
                 run.status = "failed"
                 run.execution_state = None
                 run.completed_at = datetime.now(timezone.utc)
@@ -7566,6 +7612,9 @@ class AgentOrchestrator:
                         response=str(review_output or ""),
                         status=review_decision.lower(),
                     )
+                    await _assert_run_execution_lease(
+                        session, run.id, execution_lease_token, lock=True
+                    )
                     review_step = AgentExecution(
                         run_id=run.id,
                         agent_id=reviewer_agent.id,
@@ -7617,7 +7666,12 @@ class AgentOrchestrator:
                     })
                     run.execution_state = checkpoint
                     run.completed_at = None
+                except RunExecutionLeaseLost:
+                    raise
                 except Exception as review_error:
+                    await _assert_run_execution_lease(
+                        session, run.id, execution_lease_token, lock=True
+                    )
                     review_step = AgentExecution(
                         run_id=run.id,
                         agent_id=reviewer_agent.id,
@@ -7636,16 +7690,27 @@ class AgentOrchestrator:
                     run.execution_state = dict(run.execution_state or execution_state or {})
                     run.completed_at = datetime.now(timezone.utc)
             elif any(step.status in {"failed", "partial"} for step in steps):
+                await _assert_run_execution_lease(
+                    session, run.id, execution_lease_token, lock=True
+                )
                 run.status = "partial"
                 run.execution_state = None
                 run.completed_at = datetime.now(timezone.utc)
             else:
+                await _assert_run_execution_lease(
+                    session, run.id, execution_lease_token, lock=True
+                )
                 run.status = "completed"
                 run.execution_state = None
                 run.completed_at = datetime.now(timezone.utc)
             run.execution_lease_token = None
             run.execution_lease_expires_at = None
             await session.commit()
+        except RunExecutionLeaseLost:
+            # The reaper or another lifecycle transition has already revoked
+            # this worker. Do not overwrite that authoritative run state.
+            await session.rollback()
+            raise
         except asyncio.CancelledError:
             await self._mark_run_terminal(session, run.id, "cancelled")
             raise
