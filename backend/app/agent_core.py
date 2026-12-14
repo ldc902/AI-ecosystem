@@ -655,9 +655,13 @@ async def create_specialist_agent(
     )
     if existing is not None:
         raise ValueError("An agent with this name already exists.")
-    child_count = int(await session.scalar(
-        select(func.count()).select_from(Agent).where(Agent.parent_agent_id == parent.id)
-    ) or 0)
+    existing_children = list((await session.scalars(
+        select(Agent).where(Agent.parent_agent_id == parent.id)
+    )).all())
+    child_count = sum(
+        1 for child_agent in existing_children
+        if (child_agent.config or {}).get("ecosystem_system_agent") != "workflow_reviewer"
+    )
     if child_count >= MAX_SPECIALISTS_PER_AGENT:
         raise ValueError(
             f"An agent may create at most {MAX_SPECIALISTS_PER_AGENT} direct specialist children."

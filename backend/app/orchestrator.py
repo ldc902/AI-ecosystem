@@ -8,10 +8,11 @@ import time
 from typing import Any
 from email.utils import parseaddr
 from datetime import datetime, timedelta, timezone
-from uuid import uuid4
+from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.exc import IntegrityError
 
 from app.config import settings
 from app.agent_repository import (
@@ -112,8 +113,8 @@ from app.native_services import (
 logger = logging.getLogger(__name__)
 
 
-WORKFLOW_REVIEWER_AGENT_ID = "00000000-0000-4000-8000-000000000032"
-WORKFLOW_REVIEWER_AGENT_NAME = "Ecosystem Workflow Reviewer"
+LEGACY_WORKFLOW_REVIEWER_AGENT_ID = "00000000-0000-4000-8000-000000000032"
+WORKFLOW_REVIEWER_NAME_PREFIX = "Ecosystem Reviewer"
 WORKFLOW_REVIEWER_SYSTEM_PROMPT = (
     "You are the persistent, independent supervisor for this AI ecosystem. "
     "Evaluate the candidate deliverable against the user's original task, acceptance criteria, "
@@ -132,7 +133,7 @@ WORKFLOW_REVIEWER_SYSTEM_PROMPT = (
 def _parse_workflow_review_decision(output: str) -> str:
     """Parse an explicit supervisor verdict; ambiguous output must never pass the gate."""
     match = re.search(
-        r"(?im)^\\s*Review decision\\s*:\\s*(APPROVE|REVISE)\\b",
+        r"(?im)^\s*Review decision\s*:\s*(APPROVE|REVISE)\b",
         str(output or ""),
     )
     return match.group(1).upper() if match else "REVISE"
@@ -143,47 +144,76 @@ async def _get_or_create_workflow_reviewer(
     source_agent: Agent,
 ) -> Agent:
     """Return a durable workspace reviewer with its own ID, memory, and private repository."""
-    reviewer = await session.get(Agent, WORKFLOW_REVIEWER_AGENT_ID)
+    # A reviewer belongs to exactly one producer agent. This isolates private
+    # memory/repository data and gives the reviewer a durable parent relationship.
+    reviewer_id = str(uuid5(
+        NAMESPACE_URL,
+        f"ai-ecosystem/workflow-reviewer/{source_agent.id}",
+    ))
+    identity_suffix = hashlib.sha256(source_agent.id.encode("utf-8")).hexdigest()[:12]
+    reviewer_name = f"{WORKFLOW_REVIEWER_NAME_PREFIX} {identity_suffix}"
+    reviewer_config = {
+        "agent": (
+            f"Persistent reviewer child managed by {source_agent.name}. "
+            "Review only; no tools or external side effects."
+        ),
+        "ecosystem_system_agent": "workflow_reviewer",
+        "review_parent_agent_id": source_agent.id,
+    }
+    reviewer = await session.get(Agent, reviewer_id)
     if reviewer is None:
-        reviewer = Agent(
-            id=WORKFLOW_REVIEWER_AGENT_ID,
-            name=WORKFLOW_REVIEWER_AGENT_NAME,
+        candidate = Agent(
+            id=reviewer_id,
+            parent_agent_id=source_agent.id,
+            name=reviewer_name,
             role="Independent workflow reviewer",
             description=(
-                "Persistent, tool-free reviewer for supervised workflow deliverables. "
-                "Its identity and private memory are separate from producer agents."
-            ),
+                f"Persistent, tool-free reviewer child of {source_agent.name}. "
+                "Has isolated private memory and a dedicated private repository."
+            )[:500],
             query="Independently review the completed workflow result.",
             model=source_agent.model,
             system_prompt=WORKFLOW_REVIEWER_SYSTEM_PROMPT,
             max_tokens=min(768, max(256, int(source_agent.max_tokens or 512))),
             node_type="specialist",
-            config={
-                "agent": "Persistent ecosystem reviewer. Review only; no tools or external side effects.",
-                "ecosystem_system_agent": "workflow_reviewer",
-            },
+            config=reviewer_config,
             web_research_enabled=False,
             max_research_searches=1,
             research_instructions="",
             enabled=True,
         )
-        session.add(reviewer)
-        await session.flush()
-    else:
-        reviewer.model = source_agent.model
-        reviewer.system_prompt = WORKFLOW_REVIEWER_SYSTEM_PROMPT
-        reviewer.max_tokens = min(768, max(256, int(source_agent.max_tokens or 512)))
-        reviewer.web_research_enabled = False
-        reviewer.max_research_searches = 1
-        reviewer.research_instructions = ""
-        reviewer.enabled = True
-        reviewer.config = {
-            **(reviewer.config or {}),
-            "agent": "Persistent ecosystem reviewer. Review only; no tools or external side effects.",
-            "ecosystem_system_agent": "workflow_reviewer",
-        }
+        try:
+            async with session.begin_nested():
+                session.add(candidate)
+                await session.flush()
+            reviewer = candidate
+        except IntegrityError:
+            reviewer = await session.get(Agent, reviewer_id)
+            if reviewer is None:
+                raise
+    reviewer.parent_agent_id = source_agent.id
+    reviewer.model = source_agent.model
+    reviewer.name = reviewer_name
+    reviewer.system_prompt = WORKFLOW_REVIEWER_SYSTEM_PROMPT
+    reviewer.max_tokens = min(768, max(256, int(source_agent.max_tokens or 512)))
+    reviewer.web_research_enabled = False
+    reviewer.max_research_searches = 1
+    reviewer.research_instructions = ""
+    reviewer.enabled = True
+    reviewer.config = reviewer_config
     await session.flush()
     await get_or_create_agent_private_repository(session, agent_id=reviewer.id)
+
+    # Retire the pre-upgrade singleton reviewer, if it was created by an older
+    # release. Existing traces/memory remain available for audit, but new work
+    # can no longer share one review identity across unrelated producer agents.
+    legacy_reviewer = await session.get(Agent, LEGACY_WORKFLOW_REVIEWER_AGENT_ID)
+    if legacy_reviewer is not None and legacy_reviewer.id != reviewer.id:
+        legacy_reviewer.enabled = False
+        legacy_reviewer.config = {
+            **(legacy_reviewer.config or {}),
+            "ecosystem_system_agent": "legacy_workspace_reviewer",
+        }
     return reviewer
 
 

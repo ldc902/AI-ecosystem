@@ -50,6 +50,8 @@ class StubLLM:
         self.calls.append(
             {
                 "agent": agent.name,
+                "agent_id": agent.id,
+                "parent_agent_id": agent.parent_agent_id,
                 "common_agent_configuration": getattr(agent, "common_agent_configuration", ""),
                 "max_tokens": max_tokens,
                 "context": context or [],
@@ -58,7 +60,7 @@ class StubLLM:
                 "web_search_status": web_search_status,
             }
         )
-        if agent.name == "Ecosystem Workflow Reviewer":
+        if (agent.config or {}).get("ecosystem_system_agent") == "workflow_reviewer":
             return self.review_response
         return f"Answer from {agent.name}"
 
@@ -5500,11 +5502,12 @@ def test_supervised_workflow_runs_independent_review_and_waits_for_user_approval
             assert [step.phase for step in run.steps] == ["work", "review"]
             assert run.steps[-1].status == "completed"
             assert "Independent agent review" in run.result
-            assert llm.calls[-1]["agent"] == "Ecosystem Workflow Reviewer"
             reviewer = await session.get(Agent, run.steps[-1].agent_id)
             assert reviewer is not None
+            assert reviewer.parent_agent_id == "question-1"
             assert reviewer.id != "question-1"
             assert reviewer.config["ecosystem_system_agent"] == "workflow_reviewer"
+            assert llm.calls[-1]["agent_id"] == reviewer.id
         await engine.dispose()
     asyncio.run(scenario())
 
@@ -5535,6 +5538,45 @@ def test_supervisor_revise_verdict_blocks_user_approval_until_agents_receive_fin
             assert run.execution_state["supervisor_review"]["review_decision"] == "REVISE"
             assert "cannot be approved yet" in run.result
             assert run.execution_state["supervisor_review"]["reviewer_agent_id"] != "question-1"
+        await engine.dispose()
+    asyncio.run(scenario())
+
+
+def test_workflow_reviewers_are_durable_children_scoped_to_their_parent_agents():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+        llm = StubLLM()
+        async with sessions() as session:
+            first, second = _create_agents()
+            first.id = "producer-1"
+            second.id = "producer-2"
+            first.name = "Producer One"
+            second.name = "Producer Two"
+            session.add_all([first, second])
+            await session.commit()
+
+            first_run = await AgentOrchestrator(llm).execute(
+                session,
+                RunCreate(agent_ids=["producer-1"], operating_mode="supervised"),
+            )
+            second_run = await AgentOrchestrator(llm).execute(
+                session,
+                RunCreate(agent_ids=["producer-2"], operating_mode="supervised"),
+            )
+            first_reviewer = await session.get(Agent, first_run.steps[-1].agent_id)
+            second_reviewer = await session.get(Agent, second_run.steps[-1].agent_id)
+
+            assert first_reviewer is not None and second_reviewer is not None
+            assert first_reviewer.id != second_reviewer.id
+            assert first_reviewer.parent_agent_id == first.id
+            assert second_reviewer.parent_agent_id == second.id
+            assert first_reviewer.id == llm.calls[1]["agent_id"]
+            assert second_reviewer.id == llm.calls[3]["agent_id"]
+            assert first_reviewer.name != second_reviewer.name
+            assert first_reviewer.id not in (await session.get(WorkflowDiagram, "workspace")).node_ids
+            assert second_reviewer.id not in (await session.get(WorkflowDiagram, "workspace")).node_ids
         await engine.dispose()
     asyncio.run(scenario())
 
