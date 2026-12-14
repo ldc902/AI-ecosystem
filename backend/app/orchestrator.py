@@ -1605,6 +1605,7 @@ class AgentOrchestrator:
         ) -> tuple[AgentExecution, str | None, str | None]:
             started = time.perf_counter()
             usage_events: list[dict] = []
+            research_notes: list[str] = []
 
             async def persist_usage_events() -> None:
                 while usage_events:
@@ -1669,7 +1670,6 @@ class AgentOrchestrator:
             explicit_local_git_pdf_task = _explicit_local_git_pdf_task(agent_task_text)
             web_evidence: list[WebSource] = []
             web_queries: list[str] = []
-            research_notes: list[str] = []
             web_search_status: str | None = None
 
             # Every agent task begins with a no-tools planning phase. The plan is
