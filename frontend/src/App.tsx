@@ -4073,9 +4073,8 @@ function IntegrationsPage ({
   onDeleteProvider: (id: string) => Promise<void>
 }) {
   const githubProvider = providers.find(item => item.provider_type === 'github')
-  const serviceProviders = providers.filter(
-    item => SERVICE_ONLY_PROVIDER_TYPES.has(item.provider_type) && item.provider_type !== 'github'
-  )
+  const falProvider = providers.find(item => ['fal', 'fal_ai', 'falai'].includes(item.provider_type))
+  const resendProvider = providers.find(item => item.provider_type === 'resend')
   const hasGitHubIntegration = integrations.some(item => getNativeServiceKind(item) === 'github')
   const hasGoogleIntegration = integrations.some(item => getNativeServiceKind(item) === 'google')
   const [refreshing, setRefreshing] = useState(false)
@@ -4134,12 +4133,24 @@ function IntegrationsPage ({
         <div className='integration-grid tool-service-grid'>
           {integrations.map(integration => {
             const oauthService = getNativeServiceKind(integration)
+            const serviceProvider =
+              integration.id === 'fal-video-generator'
+                ? falProvider
+                : integration.id === 'resend-email-sender'
+                  ? resendProvider
+                  : undefined
             return (
               <article className='panel autonomous-service-card tool-service-card' key={integration.id}>
                 {oauthService === 'github' ? (
                   <GitHubAccountCard provider={githubProvider} onRefresh={onRefresh} />
                 ) : oauthService === 'google' ? (
                   <GoogleWorkspaceAccountCard onRefresh={onRefresh} />
+                ) : serviceProvider ? (
+                  <ProviderCard
+                    provider={serviceProvider}
+                    onSave={onSaveProvider}
+                    onDelete={onDeleteProvider}
+                  />
                 ) : (
                   <div className='autonomous-service-heading'>
                     <div>
@@ -4229,29 +4240,6 @@ function IntegrationsPage ({
             </article>
           )}
         </div>
-
-        {serviceProviders.length > 0 && (
-          <section className='integration-section tool-connections-section'>
-            <div className='panel-heading'>
-              <div>
-                <div className='eyebrow'>SERVICE CREDENTIALS</div>
-                <h2>Standalone tool services</h2>
-                <p>Manage each service API independently from language-model providers.</p>
-              </div>
-              <span className='count-bubble'>{serviceProviders.length}</span>
-            </div>
-            <div className='provider-grid tool-service-grid'>
-              {serviceProviders.map(provider => (
-                <ProviderCard
-                  key={provider.id}
-                  provider={provider}
-                  onSave={onSaveProvider}
-                  onDelete={onDeleteProvider}
-                />
-              ))}
-            </div>
-          </section>
-        )}
 
         {!integrations.length && (
           <Empty
