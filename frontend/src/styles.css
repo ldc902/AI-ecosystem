@@ -2373,16 +2373,6 @@ input::placeholder, textarea::placeholder { color: #586881; }
 }
 
 
-/* Upload user-provided text data into a selected agent's private repository. */
-.repository-upload-panel {
-  display: grid;
-  gap: 14px;
-  margin: 0 0 17px;
-  padding: 17px;
-  border: 1px solid rgba(132,157,204,.17);
-  border-radius: 13px;
-  background: linear-gradient(135deg, rgba(20,34,58,.56), rgba(8,16,29,.7));
-}
 .repository-upload-icon {
   display: grid;
   place-items: center;
@@ -2393,10 +2383,6 @@ input::placeholder, textarea::placeholder { color: #586881; }
   border-radius: 10px;
   color: #a9c4f2;
   background: rgba(74,111,169,.14);
-}
-.repository-upload-form {
-  display: grid;
-  gap: 12px;
 }
 .repository-upload-fields {
   display: grid;
@@ -2502,7 +2488,6 @@ input::placeholder, textarea::placeholder { color: #586881; }
 }
 .repository-upload-submit-row > span { max-width: 470px; }
 @media (max-width: 760px) {
-  .repository-upload-panel { padding: 12px; gap: 12px; }
   .repository-upload-fields { grid-template-columns: minmax(0, 1fr); }
   .repository-upload-submit-row { align-items: flex-start; }
 }
