@@ -381,6 +381,9 @@ class RunCreate(BaseModel):
     operating_mode: Literal["supervised", "unsupervised"] = "unsupervised"
     allow_auto_spawn: bool = True
     user_feedback: str | None = Field(default=None, max_length=12000)
+    # Only direct recipients see the feedback; downstream agents receive their
+    # updated handoffs through the ordinary workflow graph.
+    user_feedback_target_agent_ids: list[str] = Field(default_factory=list, max_length=64)
 
     @field_validator("agent_ids")
     @classmethod
@@ -393,9 +396,16 @@ class RunCreate(BaseModel):
 
     @model_validator(mode="after")
     def validate_workflow_connections(self):
+        allowed = set(self.agent_ids)
+        targets = self.user_feedback_target_agent_ids
+        if any(not str(item).strip() for item in targets):
+            raise ValueError("Revision feedback target agent IDs cannot be blank.")
+        if len(set(targets)) != len(targets):
+            raise ValueError("Revision feedback target agent IDs must be unique.")
+        if not set(targets).issubset(allowed):
+            raise ValueError("Revision feedback can only target agents in this workflow.")
         if self.connections is None:
             return self
-        allowed = set(self.agent_ids)
         seen: set[tuple[str, str]] = set()
         for connection in self.connections:
             pair = (connection.source_id, connection.target_id)

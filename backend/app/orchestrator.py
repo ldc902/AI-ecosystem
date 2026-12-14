@@ -126,8 +126,86 @@ WORKFLOW_REVIEWER_SYSTEM_PROMPT = (
     "Recommend APPROVE only when the result meets the acceptance criteria and has no unresolved "
     "material safety, authorization, correctness, or completeness issue. Otherwise recommend "
     "REVISE and state concrete findings, evidence gaps, and the agent work required. "
-    "The workspace owner retains final approval after an APPROVE recommendation."
+    "The workspace owner retains final approval after an APPROVE recommendation. "
+    "Include a final line 'Responsible agents: <exact agent names from the execution trace>' "
+    "for REVISE decisions; list only agents that must change their own output. "
+    "Use 'Responsible agents: None' when no specific producer can be identified."
 )
+
+
+def _parse_workflow_review_target_agent_ids(
+    output: str,
+    workflow_agents: list[Agent],
+) -> list[str]:
+    """Resolve reviewer ownership suggestions only to exact agent names in this run."""
+    match = re.search(
+        r"(?im)^\s*Responsible agents?\s*:\s*(.*?)\s*$",
+        str(output or ""),
+    )
+    if match is None:
+        return []
+    value = match.group(1).strip()
+    if not value or value.casefold() in {"none", "n/a", "not applicable", "no one"}:
+        return []
+    requested_names = {
+        item.strip().strip("\"'").casefold()
+        for item in re.split(r"\s*(?:,|;|\band\b)\s*", value)
+        if item.strip()
+    }
+    name_to_id = {
+        " ".join(str(agent.name or "").split()).casefold(): agent.id
+        for agent in workflow_agents
+    }
+    return [
+        name_to_id[name]
+        for name in name_to_id
+        if name in requested_names
+    ]
+
+
+def _workflow_revision_scope(
+    agent_ids: list[str],
+    connections: list[dict] | None,
+    preferred_target_ids: list[str] | None = None,
+) -> tuple[list[str], list[str]]:
+    """Return direct feedback recipients and all downstream agents to recompute."""
+    ordered_ids = list(dict.fromkeys(str(item) for item in agent_ids if str(item)))
+    if not ordered_ids:
+        return [], []
+    allowed = set(ordered_ids)
+    outgoing: dict[str, list[str]] = {agent_id: [] for agent_id in ordered_ids}
+    if connections is None:
+        edges = list(zip(ordered_ids, ordered_ids[1:]))
+    else:
+        edges = [
+            (
+                str(edge.get("source_id") or ""),
+                str(edge.get("target_id") or ""),
+            )
+            for edge in connections
+            if isinstance(edge, dict)
+        ]
+    for source_id, target_id in edges:
+        if source_id in allowed and target_id in allowed and target_id not in outgoing[source_id]:
+            outgoing[source_id].append(target_id)
+
+    direct_targets = list(dict.fromkeys(
+        str(item) for item in (preferred_target_ids or []) if str(item) in allowed
+    ))
+    if not direct_targets:
+        direct_targets = [
+            agent_id for agent_id in ordered_ids if not outgoing[agent_id]
+        ] or [ordered_ids[-1]]
+
+    recompute = set(direct_targets)
+    pending = list(direct_targets)
+    while pending:
+        current = pending.pop()
+        for downstream_id in outgoing[current]:
+            if downstream_id not in recompute:
+                recompute.add(downstream_id)
+                pending.append(downstream_id)
+    return direct_targets, [agent_id for agent_id in ordered_ids if agent_id in recompute]
 
 
 def _parse_workflow_review_decision(output: str) -> str:
@@ -1562,9 +1640,13 @@ class AgentOrchestrator:
                 + ("enabled; specialist fan-out remains bounded." if request.allow_auto_spawn
                    else "disabled; only existing workflow agents may be used.")
             )
-            if str(request.user_feedback or "").strip():
+            feedback_targets = set(request.user_feedback_target_agent_ids or [])
+            if (
+                str(request.user_feedback or "").strip()
+                and (not feedback_targets or agent.id in feedback_targets)
+            ):
                 model_context.append((
-                    "User feedback for this revision",
+                    "User feedback for this revision (address this before continuing)",
                     str(request.user_feedback).strip()[:12000],
                 ))
             agent_task_text = "\n".join(
@@ -7433,6 +7515,10 @@ class AgentOrchestrator:
                     session.add(review_step)
                     steps.append(review_step)
                     run.result = str(final_result) + "\n\n## Independent agent review\n" + str(review_output or "").strip()
+                    review_target_agent_ids = _parse_workflow_review_target_agent_ids(
+                        str(review_output or ""),
+                        agents,
+                    )
                     run.status = (
                         "awaiting_user_approval"
                         if review_decision == "APPROVE"
@@ -7457,6 +7543,7 @@ class AgentOrchestrator:
                             "reviewer_agent_id": reviewer_agent.id,
                             "reviewer_name": reviewer_agent.name,
                             "review_decision": review_decision,
+                            "target_agent_ids": review_target_agent_ids,
                             "review_output": str(review_output or "").strip()[:12000],
                         },
                     })

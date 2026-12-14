@@ -5603,6 +5603,60 @@ def test_missing_supervisor_verdict_fails_closed():
     assert _parse_workflow_review_decision("Looks good, approved.") == "REVISE"
 
 
+def test_review_target_parser_only_accepts_exact_agent_names_from_the_workflow():
+    from app.orchestrator import _parse_workflow_review_target_agent_ids
+
+    agents = _create_agents()
+    assert _parse_workflow_review_target_agent_ids(
+        "Review decision: REVISE\nResponsible agents: Researcher, Reviewer",
+        agents,
+    ) == ["agent-1", "agent-2"]
+    assert _parse_workflow_review_target_agent_ids(
+        "Responsible agents: Outside consultant",
+        agents,
+    ) == []
+    assert _parse_workflow_review_target_agent_ids(
+        "Responsible agents: None",
+        agents,
+    ) == []
+
+
+def test_revision_scope_recomputes_only_targets_and_their_downstream_dependents():
+    from app.orchestrator import _workflow_revision_scope
+
+    agent_ids = ["research", "analysis", "writer", "publisher"]
+    connections = [
+        {"source_id": "research", "target_id": "analysis"},
+        {"source_id": "analysis", "target_id": "writer"},
+        {"source_id": "writer", "target_id": "publisher"},
+    ]
+    direct, scope = _workflow_revision_scope(agent_ids, connections, ["analysis"])
+    assert direct == ["analysis"]
+    assert scope == ["analysis", "writer", "publisher"]
+    direct, scope = _workflow_revision_scope(agent_ids, connections, [])
+    assert direct == ["publisher"]
+    assert scope == ["publisher"]
+
+
+def test_revision_feedback_targets_must_belong_to_the_requested_workflow():
+    from pydantic import ValidationError
+
+    RunCreate(
+        agent_ids=["agent-1", "agent-2"],
+        user_feedback="Fix the source references.",
+        user_feedback_target_agent_ids=["agent-2"],
+    )
+    try:
+        RunCreate(
+            agent_ids=["agent-1"],
+            user_feedback="Fix the source references.",
+            user_feedback_target_agent_ids=["agent-2"],
+        )
+        raise AssertionError("An external agent must not receive workflow revision feedback.")
+    except ValidationError:
+        pass
+
+
 def test_run_revision_decision_requires_actionable_feedback():
     from pydantic import ValidationError
     from app.schemas import RunDecision

@@ -32,7 +32,7 @@ from app.models import (
     ServiceNotification, WorkflowDiagram, WorkspaceAgentConfiguration, WorkspaceAsset,
     WorkspaceProduct, WorkspaceRepository, WorkspaceRepositoryFile, WorkspaceOAuthAccount,
 )
-from app.orchestrator import AgentOrchestrator
+from app.orchestrator import AgentOrchestrator, _workflow_revision_scope
 from app.integration_permissions import (
     ensure_google_workspace_integration,
     ensure_workspace_agent_accesses,
@@ -1769,9 +1769,9 @@ async def decide_run(
         await session.refresh(run, attribute_names=["steps"])
         return run
 
+    supervisor_review = checkpoint.get("supervisor_review")
     reviewer_feedback = ""
     if waiting_for_agent_revision:
-        supervisor_review = checkpoint.get("supervisor_review")
         if (
             not isinstance(supervisor_review, dict)
             or supervisor_review.get("review_decision") != "REVISE"
@@ -1799,13 +1799,33 @@ async def decide_run(
     )[:12000]
     request_data = dict(saved_request)
     request_data["user_feedback"] = revision_context
+    requested_targets = (
+        supervisor_review.get("target_agent_ids", [])
+        if isinstance(supervisor_review, dict) else []
+    )
+    direct_targets, recompute_scope = _workflow_revision_scope(
+        list(request_data.get("agent_ids") or []),
+        request_data.get("connections"),
+        requested_targets if isinstance(requested_targets, list) else [],
+    )
+    request_data["user_feedback_target_agent_ids"] = direct_targets
     revised_request = RunCreate.model_validate(request_data)
+
+    completed_agent_ids = set(checkpoint.get("completed_agent_ids") or [])
+    completed_agent_ids.difference_update(recompute_scope)
+    outputs = dict(checkpoint.get("outputs") or {})
+    handoffs = dict(checkpoint.get("handoffs") or {})
+    for target_agent_id in recompute_scope:
+        outputs.pop(target_agent_id, None)
+        handoffs.pop(target_agent_id, None)
     checkpoint.update({
         "version": 1,
         "request": revised_request.model_dump(mode="json"),
-        "completed_agent_ids": [],
-        "outputs": {},
-        "handoffs": {},
+        "completed_agent_ids": sorted(completed_agent_ids),
+        "outputs": outputs,
+        "handoffs": handoffs,
+        "revision_target_agent_ids": direct_targets,
+        "revision_scope_agent_ids": recompute_scope,
         "current_agent_id": None,
         "current_agent_state": None,
     })
