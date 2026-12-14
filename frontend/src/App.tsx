@@ -4036,7 +4036,7 @@ function ToolPermissionRequestModal ({
 }
 
 
-function getNativeServiceKind (integration: IntegrationConnection): 'github' | 'google' | 'builtin' | null {
+function getNativeServiceKind (integration: IntegrationConnection): 'github' | 'google' | 'builtin' | 'oauth' | null {
   if (integration.connector_type === 'builtin') return 'builtin'
 
   const name = integration.name.trim().toLowerCase()
@@ -4049,6 +4049,7 @@ function getNativeServiceKind (integration: IntegrationConnection): 'github' | '
     return 'github'
   if (markers.includes('oauth:google') || name === 'google workspace')
     return 'google'
+  if (integration.connector_type === 'oauth') return 'oauth'
   return null
 }
 
@@ -4149,7 +4150,9 @@ function IntegrationsPage ({
                         ? 'Google Workspace'
                         : oauthService === 'builtin'
                           ? 'Built-in plugin'
-                          : integration.connector_type === 'mcp' ? 'MCP service' : 'OpenAPI service'}
+                          : oauthService === 'oauth'
+                            ? 'OAuth service'
+                            : integration.connector_type === 'mcp' ? 'MCP service' : 'OpenAPI service'}
                   </span>
                   <span>{integration.operation_ids.length} capabilities</span>
                   <span>{(integration.write_operation_ids || []).length} sensitive</span>
@@ -4196,7 +4199,9 @@ function IntegrationsPage ({
                         ? 'Google Workspace'
                         : oauthService === 'builtin'
                           ? 'Built-in service'
-                          : integration.connector_type === 'mcp' ? 'Remote MCP' : 'HTTP API'}
+                          : oauthService === 'oauth'
+                            ? 'OAuth service'
+                            : integration.connector_type === 'mcp' ? 'Remote MCP' : 'HTTP API'}
                   </span>
                 </div>
                 {!oauthService && <IntegrationReconnectForm integration={integration} onRefresh={onRefresh} />}
