@@ -22,6 +22,7 @@ MAX_SPECIALISTS_PER_AGENT = 8
 MAX_SPECIALIST_DEPTH = 4
 WORKFLOW_MEMORY_ENTRY_LIMIT = 200
 WORKFLOW_MEMORY_RECALL_LIMIT = 8
+MAX_BUDGET_IDEMPOTENCY_KEY_LENGTH = 180
 _PRIVATE_TOOL_HISTORY_MARKER = "Prior tool conversation:\n"
 ZERO = Decimal("0")
 
@@ -103,8 +104,8 @@ def _decimal(value, field: str = "amount") -> Decimal:
 
 def _currency(value: str) -> str:
     normalized = str(value or "").strip().upper()
-    if len(normalized) != 3 or not normalized.isalpha():
-        raise ValueError("Currency must be a three-letter ISO currency code.")
+    if len(normalized) != 3 or any(char < "A" or char > "Z" for char in normalized):
+        raise ValueError("Currency must be a three-letter ASCII ISO 4217 currency code.")
     return normalized
 
 
@@ -209,6 +210,28 @@ async def allocate_agent_budget(
     return allocation
 
 
+def _validate_expense_retry(
+    existing: BudgetTransaction,
+    *,
+    agent_id: str,
+    run_id: str | None,
+    amount: Decimal,
+    category: str,
+) -> None:
+    """Reject reuse of one expense key for a different ledger identity.
+
+    Notes are intentionally not compared: a retry may carry a refreshed
+    explanation, while the first committed note remains the audit record.
+    """
+    if (
+        existing.agent_id != agent_id
+        or existing.run_id != run_id
+        or _decimal(existing.amount) != amount
+        or existing.category != category
+    ):
+        raise ValueError("The expense idempotency key was already used for a different expense.")
+
+
 async def record_budget_expense(
     session: AsyncSession, *, agent_id: str, run_id: str | None,
     amount, category: str, note: str, idempotency_key: str,
@@ -218,15 +241,24 @@ async def record_budget_expense(
         raise ValueError("Expense must be greater than zero.")
     category = " ".join(str(category or "").split())[:80]
     note = str(note or "").strip()[:2000]
-    idempotency_key = str(idempotency_key or "").strip()[:180]
+    idempotency_key = str(idempotency_key or "").strip()
     if not category or not note or not idempotency_key:
         raise ValueError("An expense category, explanatory note, and idempotency key are required.")
+    if len(idempotency_key) > MAX_BUDGET_IDEMPOTENCY_KEY_LENGTH:
+        raise ValueError(
+            f"Expense idempotency keys cannot exceed {MAX_BUDGET_IDEMPOTENCY_KEY_LENGTH} characters."
+        )
     existing = await session.scalar(
         select(BudgetTransaction).where(BudgetTransaction.idempotency_key == idempotency_key)
     )
     if existing is not None:
-        if existing.agent_id != agent_id or _decimal(existing.amount) != amount:
-            raise ValueError("The expense idempotency key was already used for a different expense.")
+        _validate_expense_retry(
+            existing,
+            agent_id=agent_id,
+            run_id=run_id,
+            amount=amount,
+            category=category,
+        )
         return existing
     budget = await ensure_ecosystem_budget(session)
     budget = await session.scalar(
@@ -244,8 +276,13 @@ async def record_budget_expense(
         select(BudgetTransaction).where(BudgetTransaction.idempotency_key == idempotency_key)
     )
     if existing is not None:
-        if existing.agent_id != agent_id or _decimal(existing.amount) != amount:
-            raise ValueError("The expense idempotency key was already used for a different expense.")
+        _validate_expense_retry(
+            existing,
+            agent_id=agent_id,
+            run_id=run_id,
+            amount=amount,
+            category=category,
+        )
         return existing
 
     agent = await session.get(Agent, agent_id)

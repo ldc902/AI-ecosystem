@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.agent_core import (
     allocate_agent_budget,
+    _currency,
     create_specialist_agent,
     ecosystem_budget_snapshot,
     ecosystem_usage_snapshot,
@@ -472,6 +473,13 @@ def test_shared_workflow_memory_search_recovers_older_participant_history():
     asyncio.run(scenario())
 
 
+def test_budget_currency_codes_are_ascii_iso_4217_letters():
+    assert _currency("usd") == "USD"
+    for invalid in ("ÅBC", "US1", "US", "USDD"):
+        with pytest.raises(ValueError, match="ASCII ISO 4217"):
+            _currency(invalid)
+
+
 def test_budget_allocations_expenses_and_idempotency_are_enforced():
     async def scenario():
         engine, sessions = _database()
@@ -520,6 +528,38 @@ def test_budget_allocations_expenses_and_idempotency_are_enforced():
                 idempotency_key="run-1:agent-a:research",
             )
             assert first.id == repeated.id
+            # A retry may refresh its explanatory note, but it must not move
+            # the same idempotency key to another run or expense category.
+            with pytest.raises(ValueError, match="different expense"):
+                await record_budget_expense(
+                    session,
+                    agent_id="agent-a",
+                    run_id="run-2",
+                    amount="20.50",
+                    category="research",
+                    note="Misattributed retry.",
+                    idempotency_key="run-1:agent-a:research",
+                )
+            with pytest.raises(ValueError, match="different expense"):
+                await record_budget_expense(
+                    session,
+                    agent_id="agent-a",
+                    run_id="run-1",
+                    amount="20.50",
+                    category="build",
+                    note="Reclassified retry.",
+                    idempotency_key="run-1:agent-a:research",
+                )
+            with pytest.raises(ValueError, match="180 characters"):
+                await record_budget_expense(
+                    session,
+                    agent_id="agent-a",
+                    run_id="run-1",
+                    amount="1.00",
+                    category="research",
+                    note="Oversized key should not be truncated.",
+                    idempotency_key="x" * 181,
+                )
             with pytest.raises(ValueError, match="remaining allocation"):
                 await record_budget_expense(
                     session,
