@@ -30,7 +30,7 @@ export type IntegrationConnection = {
   id: string;
   name: string;
   base_url: string;
-  connector_type: "openapi" | "mcp";
+  connector_type: "openapi" | "mcp" | "builtin" | "oauth";
   remote_url: string | null;
   registry_name: string | null;
   registry_version: string | null;
