@@ -1143,6 +1143,7 @@ class AgentOrchestrator:
         queued_run_id: str | None = None,
         queued_run_lease_token: str | None = None,
         worker_lease_token: str | None = None,
+        preallocated_run_id: str | None = None,
     ) -> RunRecord:
         if not request.agent_ids:
             raise ValueError("Add at least one agent box to the workflow.")
@@ -1343,6 +1344,7 @@ class AgentOrchestrator:
                 "current_agent_state": None,
             }
             run = RunRecord(
+                id=preallocated_run_id or str(uuid4()),
                 prompt=prompt,
                 strategy="workflow",
                 status="running",
