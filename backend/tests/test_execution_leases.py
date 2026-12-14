@@ -32,6 +32,7 @@ def _run(
     status: str = "running",
     token: str | None = "worker-token",
     expires_at: datetime | None = None,
+    created_at: datetime | None = None,
 ):
     return RunRecord(
         id=run_id,
@@ -42,6 +43,7 @@ def _run(
         execution_lease_token=token,
         execution_lease_expires_at=expires_at,
         execution_attempts=2,
+        created_at=created_at or datetime.now(timezone.utc),
     )
 
 
@@ -69,6 +71,13 @@ def test_expired_worker_leases_fail_safely_and_preserve_checkpoints():
                     "legacy-running-run",
                     token=None,
                     expires_at=None,
+                    created_at=now - timedelta(hours=1),
+                ),
+                _run(
+                    "stale-legacy-run",
+                    token=None,
+                    expires_at=None,
+                    created_at=now - timedelta(hours=7),
                 ),
             ])
             await session.commit()
@@ -77,12 +86,13 @@ def test_expired_worker_leases_fail_safely_and_preserve_checkpoints():
             sessions,
             now=now,
         )
-        assert recovered == ["expired-run"]
+        assert set(recovered) == {"expired-run", "stale-legacy-run"}
 
         async with sessions() as session:
             expired = await session.get(RunRecord, "expired-run")
             active = await session.get(RunRecord, "active-run")
             legacy = await session.get(RunRecord, "legacy-running-run")
+            stale_legacy = await session.get(RunRecord, "stale-legacy-run")
             assert expired is not None
             assert expired.status == "failed"
             assert "lease expired" in expired.result.lower()
@@ -93,6 +103,8 @@ def test_expired_worker_leases_fail_safely_and_preserve_checkpoints():
             assert expired.execution_lease_expires_at is None
             assert active is not None and active.status == "running"
             assert legacy is not None and legacy.status == "running"
+            assert stale_legacy is not None and stale_legacy.status == "failed"
+            assert stale_legacy.execution_state == checkpoint
 
         # Repeated watchdog iterations are idempotent.
         assert await main.recover_expired_running_runs(sessions, now=now) == []
