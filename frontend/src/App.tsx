@@ -749,7 +749,7 @@ function App () {
   const deleteProvider = async (id: string) => {
     if (
       !window.confirm(
-        'Remove this provider configuration? Agents using it will no longer be able to run.'
+        'Remove this provider configuration? Agents may lose access to models or service tools that depend on it.'
       )
     )
       return
@@ -801,7 +801,7 @@ function App () {
       id: 'providers' as const,
       label: 'Providers',
       icon: Boxes,
-      count: providers.length
+      count: providers.filter(provider => !SERVICE_ONLY_PROVIDER_TYPES.has(provider.provider_type)).length
     },
     {
       id: 'integrations' as const,
@@ -1107,6 +1107,8 @@ function App () {
                   providers={providers}
                   agents={agents}
                   pendingActions={pendingToolActions}
+                  onSaveProvider={saveProvider}
+                  onDeleteProvider={deleteProvider}
                   onRefresh={async () => {
                     await load(true)
                     await refreshLiveState()
@@ -1398,7 +1400,7 @@ function ProvidersPage ({
   const [base, setBase] = useState('')
   const [adding, setAdding] = useState(false)
   const [error, setError] = useState('')
-  const modelProviders = providers.filter(provider => provider.provider_type !== 'github')
+  const modelProviders = providers.filter(provider => !SERVICE_ONLY_PROVIDER_TYPES.has(provider.provider_type))
   const submit = async (event: FormEvent) => {
     event.preventDefault()
     setAdding(true)
@@ -1426,7 +1428,7 @@ function ProvidersPage ({
       <PageTitle
         eyebrow='MODEL CONNECTIVITY'
         title='Providers'
-        description='Manage language-model providers and service credentials for email and media generation. GitHub sign-in is managed separately in Tools using OAuth account selection.'
+        description='Manage API connections for language-model providers only. Service integrations and tool credentials are managed separately in Tools.'
       />
       <div className='section-intro'>
         <div>
@@ -1456,7 +1458,7 @@ function ProvidersPage ({
         <Empty
           icon={<Boxes size={24} />}
           title='No providers yet'
-          detail='Add a model provider here. Connect GitHub separately from Tools using the GitHub account chooser.'
+          detail='Add a language-model provider here. Configure service credentials such as fal.ai and Resend in Tools.'
         />
       )}
       <form className='panel add-provider' onSubmit={submit}>
@@ -1468,9 +1470,9 @@ function ProvidersPage ({
           <Plus size={19} />
         </div>
         <p className='panel-description'>
-          Connect a model provider by entering its display name, API key, and
-          optional API base URL. GitHub is not added here: connect one GitHub
-          account from Tools so the system can use OAuth account selection.
+          Connect a language-model provider by entering its display name, API key, and
+          optional API base URL. Tool-service credentials, including fal.ai and Resend,
+          are managed separately in Tools.
         </p>
         <div className='form-grid three'>
           <div>
@@ -4058,15 +4060,22 @@ function IntegrationsPage ({
   providers,
   agents,
   pendingActions,
-  onRefresh
+  onRefresh,
+  onSaveProvider,
+  onDeleteProvider
 }: {
   integrations: IntegrationConnection[]
   providers: Provider[]
   agents: Agent[]
   pendingActions: ToolAction[]
   onRefresh: () => Promise<void>
+  onSaveProvider: (id: string, body: { api_base: string | null; api_key?: string; enabled: boolean }) => Promise<void>
+  onDeleteProvider: (id: string) => Promise<void>
 }) {
   const githubProvider = providers.find(item => item.provider_type === 'github')
+  const serviceProviders = providers.filter(
+    item => SERVICE_ONLY_PROVIDER_TYPES.has(item.provider_type) && item.provider_type !== 'github'
+  )
   const hasGitHubIntegration = integrations.some(item => getNativeServiceKind(item) === 'github')
   const hasGoogleIntegration = integrations.some(item => getNativeServiceKind(item) === 'google')
   const [refreshing, setRefreshing] = useState(false)
@@ -4077,7 +4086,7 @@ function IntegrationsPage ({
       <PageTitle
         eyebrow='WORKSPACE PLUGINS'
         title='Tools'
-        description='One shared inventory for every service connected by a user or discovered by an agent. A connection is available workspace-wide; sensitive actions remain permission-gated.'
+        description='Manage connected services and standalone tool credentials. Each service is listed separately; sensitive actions remain permission-gated.'
         action={
           <button
             type='button'
@@ -4220,6 +4229,29 @@ function IntegrationsPage ({
             </article>
           )}
         </div>
+
+        {serviceProviders.length > 0 && (
+          <section className='integration-section tool-connections-section'>
+            <div className='panel-heading'>
+              <div>
+                <div className='eyebrow'>SERVICE CREDENTIALS</div>
+                <h2>Standalone tool services</h2>
+                <p>Manage each service API independently from language-model providers.</p>
+              </div>
+              <span className='count-bubble'>{serviceProviders.length}</span>
+            </div>
+            <div className='provider-grid tool-service-grid'>
+              {serviceProviders.map(provider => (
+                <ProviderCard
+                  key={provider.id}
+                  provider={provider}
+                  onSave={onSaveProvider}
+                  onDelete={onDeleteProvider}
+                />
+              ))}
+            </div>
+          </section>
+        )}
 
         {!integrations.length && (
           <Empty
