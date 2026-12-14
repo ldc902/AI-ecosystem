@@ -69,12 +69,18 @@ Index(
 
 class RunRecord(Base):
     __tablename__ = "runs"
-    __table_args__ = (Index("ix_runs_created_at", "created_at"),)
+    __table_args__ = (
+        Index("ix_runs_created_at", "created_at"),
+        Index("ix_runs_status_lease_expiry", "status", "execution_lease_expires_at"),
+    )
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
     prompt: Mapped[str] = mapped_column(Text)
     strategy: Mapped[str] = mapped_column(String(30))
     status: Mapped[str] = mapped_column(String(30), default="queued")
     execution_state: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    execution_lease_token: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    execution_lease_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    execution_attempts: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
     result: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
