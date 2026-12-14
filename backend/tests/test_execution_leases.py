@@ -322,3 +322,63 @@ def test_stale_worker_terminal_cleanup_cannot_overwrite_reaper_decision():
         await engine.dispose()
 
     asyncio.run(scenario())
+
+
+
+def test_worker_failure_cleanup_only_finalizes_the_current_owner_or_unclaimed_queue(monkeypatch):
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        async with sessions() as session:
+            session.add_all([
+                _run(
+                    "claimed-run",
+                    token="new-worker-token",
+                    expires_at=datetime.now(timezone.utc) + timedelta(minutes=2),
+                ),
+                _run(
+                    "unclaimed-run",
+                    status="queued",
+                    token=None,
+                    expires_at=None,
+                ),
+            ])
+            await session.commit()
+
+        monkeypatch.setattr(main, "SessionLocal", sessions)
+        await main._fail_owned_run(
+            "claimed-run",
+            "stale-worker-token",
+            "late failure from a previous worker",
+        )
+        async with sessions() as session:
+            still_owned = await session.get(RunRecord, "claimed-run")
+            assert still_owned.status == "running"
+            assert still_owned.execution_lease_token == "new-worker-token"
+
+        await main._fail_owned_run(
+            "claimed-run",
+            "new-worker-token",
+            "current worker failed",
+        )
+        await main._fail_owned_run(
+            "unclaimed-run",
+            "new-queue-worker",
+            "worker failed before claim",
+            allow_queued=True,
+        )
+
+        async with sessions() as session:
+            claimed = await session.get(RunRecord, "claimed-run")
+            unclaimed = await session.get(RunRecord, "unclaimed-run")
+            assert claimed.status == "failed"
+            assert "current worker failed" in claimed.result
+            assert claimed.execution_lease_token is None
+            assert unclaimed.status == "failed"
+            assert unclaimed.execution_state == _checkpoint()
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
