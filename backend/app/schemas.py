@@ -826,7 +826,16 @@ class WorkspaceRepositoryCreate(BaseModel):
 
 
 class WorkspaceRepositoryFilesUpload(BaseModel):
-    files: dict[str, str] = Field(min_length=1)
+    # Folder uploads preserve nested relative paths in this mapping.
+    files: dict[str, str] = Field(default_factory=dict)
+    # Optional metadata update for an agent-owned repository. None means
+    # "leave the existing description unchanged"; an empty string clears it.
+    description: str | None = Field(default=None, max_length=2_000)
+
+    @field_validator("description")
+    @classmethod
+    def trim_repository_description(cls, value: str | None) -> str | None:
+        return value.strip() if value is not None else None
 
 
 class WorkspaceGoogleDriveImport(BaseModel):

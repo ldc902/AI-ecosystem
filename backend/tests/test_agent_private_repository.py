@@ -48,19 +48,29 @@ def test_agent_private_repository_isolated_and_supports_workspace_owner_uploads(
 
             # The workspace owner can upload initial source files into an agent's
             # private repository without granting other agents access.
-            payload = WorkspaceRepositoryFilesUpload(files={
-                "briefs/owner-upload.md": "# Confidential brief\nOwner-provided context.",
-                "binary/reference.bin": (
-                    BINARY_PRODUCT_FILE_PREFIX
-                    + base64.b64encode(b"\x00binary private source").decode("ascii")
-                ),
-            })
+            payload = WorkspaceRepositoryFilesUpload(
+                description="Reference materials for this agent's private research.",
+                files={
+                    "briefs/owner-upload.md": "# Confidential brief\nOwner-provided context.",
+                    "binary/reference.bin": (
+                        BINARY_PRODUCT_FILE_PREFIX
+                        + base64.b64encode(b"\x00binary private source").decode("ascii")
+                    ),
+                    "handbook/team/README.md": "# Team handbook\nTeam guidance.",
+                    "handbook/project/README.md": "# Project handbook\nProject guidance.",
+                },
+            )
             summary = await main.upload_agent_private_repository_files(
                 owner.id, payload, session
             )
             assert summary.scope == "agent"
             assert summary.agent_ids == [owner.id]
-            assert summary.file_count == 2
+            assert summary.file_count == 4
+            assert summary.description == "Reference materials for this agent's private research."
+            assert {item.path for item in summary.files} >= {
+                "handbook/team/README.md",
+                "handbook/project/README.md",
+            }
 
             owner_repository = await get_or_create_agent_private_repository(
                 session, agent_id=owner.id
@@ -137,6 +147,79 @@ def test_agent_private_repository_isolated_and_supports_workspace_owner_uploads(
                 item.source_type == "upload" and item.uploader_name == "Workspace user"
                 for item in files
             )
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_agent_private_repository_description_can_be_updated_without_uploading_files():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        owner = _agent("description-owner")
+        async with sessions() as session:
+            session.add(owner)
+            await session.commit()
+
+            initial = await main.upload_agent_private_repository_files(
+                owner.id,
+                WorkspaceRepositoryFilesUpload(
+                    files={"references/guide.md": "Keep this file."},
+                    description="Initial description.",
+                ),
+                session,
+            )
+            assert initial.description == "Initial description."
+            assert initial.file_count == 1
+
+            updated = await main.upload_agent_private_repository_files(
+                owner.id,
+                WorkspaceRepositoryFilesUpload(
+                    description="Updated description for the same private repository."
+                ),
+                session,
+            )
+            assert updated.description == "Updated description for the same private repository."
+            assert updated.file_count == 1
+            assert updated.files[0].path == "references/guide.md"
+
+            # Older clients that omit description leave the saved value unchanged.
+            unchanged = await main.upload_agent_private_repository_files(
+                owner.id,
+                WorkspaceRepositoryFilesUpload(
+                    files={"references/extra.md": "Another reference."}
+                ),
+                session,
+            )
+            assert unchanged.description == updated.description
+            assert unchanged.file_count == 2
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_agent_private_repository_rejects_empty_upload_without_description():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        owner = _agent("empty-upload-owner")
+        async with sessions() as session:
+            session.add(owner)
+            await session.commit()
+
+            with pytest.raises(main.HTTPException) as issue:
+                await main.upload_agent_private_repository_files(
+                    owner.id,
+                    WorkspaceRepositoryFilesUpload(),
+                    session,
+                )
+            assert issue.value.status_code == 422
 
         await engine.dispose()
 

@@ -506,23 +506,18 @@ export const api = {
     }
     return response.blob();
   },
-  createProduct: (body: {
-    name: string;
-    description: string;
-    agent_id: string;
-    files: Record<string, string>;
-  }) => request<WorkspaceProductSummary>("/products", {
-    method: "POST",
-    body: JSON.stringify(body)
-  }),
   agentPrivateRepository: (agentId: string) =>
     request<WorkspaceRepositorySummary>(
       "/agents/" + encodeURIComponent(agentId) + "/private-repository"
     ),
-  uploadAgentPrivateRepositoryFiles: (agentId: string, files: Record<string, string>) =>
+  uploadAgentPrivateRepositoryFiles: (
+    agentId: string,
+    files: Record<string, string>,
+    description?: string
+  ) =>
     request<WorkspaceRepositorySummary>(
       "/agents/" + encodeURIComponent(agentId) + "/private-repository/files",
-      { method: "POST", body: JSON.stringify({ files }) }
+      { method: "POST", body: JSON.stringify({ files, description }) }
     ),
   downloadAgentPrivateRepositoryFile: async (agentId: string, path: string): Promise<Blob> => {
     const headers = new Headers();
