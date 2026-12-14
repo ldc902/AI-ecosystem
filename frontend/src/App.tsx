@@ -115,6 +115,8 @@ function Status ({ good, children }: { good: boolean; children: ReactNode }) {
 function formatRunStatus (status: string) {
   if (status === 'waiting_for_connection' || status === 'waiting_for_auth')
     return 'Waiting for service connection'
+  if (status === 'awaiting_user_approval') return 'Awaiting your approval'
+  if (status === 'review_failed') return 'Review failed'
   return status.replace(/_/g, ' ')
 }
 function PageTitle ({
@@ -1160,7 +1162,21 @@ function App () {
                   onChanged={async () => { await load(true) }}
                 />
               )}
-              {tab === 'runs' && <RunsPage runs={runs} agents={agents} onDeleteAgentHistory={clearAgentHistory} onDeleteAllHistory={clearAllAgentHistory} />}
+              {tab === 'runs' && (
+                <RunsPage
+                  runs={runs}
+                  agents={agents}
+                  onDeleteAgentHistory={clearAgentHistory}
+                  onDeleteAllHistory={clearAllAgentHistory}
+                  onDecideRun={async (runId, decision) => {
+                    const updated = await api.decideRun(runId, decision)
+                    await load(true)
+                    flash(updated.status === 'queued'
+                      ? 'Revision queued for the workflow agents.'
+                      : 'Workflow result approved and released.')
+                  }}
+                />
+              )}
             </>
           )}
         </div>
@@ -1554,6 +1570,7 @@ function WorkflowPage ({
   onRun: (body: {
     agent_ids: string[]
     connections: WorkflowConnection[]
+    operating_mode: 'supervised' | 'unsupervised'
   }) => Promise<void>
 }) {
   const [commonAgentConfigurationDraft, setCommonAgentConfigurationDraft] = useState(commonAgentConfiguration)
@@ -1578,6 +1595,7 @@ function WorkflowPage ({
   const [researchInstructions, setResearchInstructions] = useState('')
   const [creating, setCreating] = useState(false)
   const [running, setRunning] = useState(false)
+  const [workflowMode, setWorkflowMode] = useState<'supervised' | 'unsupervised'>('supervised')
   const [error, setError] = useState('')
   const [canvasError, setCanvasError] = useState('')
   const [keyDialogProvider, setKeyDialogProvider] = useState<Provider | null>(
@@ -2470,7 +2488,8 @@ function WorkflowPage ({
     try {
       await onRun({
         agent_ids: workflowIds,
-        connections: workflowConnections
+        connections: workflowConnections,
+        operating_mode: workflowMode
       })
     } catch (issue) {
       setCanvasError(
@@ -3193,6 +3212,21 @@ function WorkflowPage ({
                   ' · drag a right output dot to any left input, or click an arrow to remove it'}
           </small>
           <div className='workflow-run-footer'>
+            <div className='workflow-mode-control'>
+              <label htmlFor='workflow-operating-mode'>WORKFLOW MODE</label>
+              <select
+                id='workflow-operating-mode'
+                value={workflowMode}
+                onChange={event => setWorkflowMode(event.target.value as 'supervised' | 'unsupervised')}
+                disabled={running}
+              >
+                <option value='supervised'>Supervised · agent review + your approval</option>
+                <option value='unsupervised'>Unsupervised · return agent result</option>
+              </select>
+              <small>{workflowMode === 'supervised'
+                ? 'An independent agent reviews the result; it waits here for your approval or revision feedback.'
+                : 'The workflow returns when its connected agents finish.'}</small>
+            </div>
             <small>Each box uses its own saved maximum output-token setting.</small>
             <button
               type='button'
@@ -6938,12 +6972,14 @@ function RunsPage ({
   runs,
   agents,
   onDeleteAgentHistory,
-  onDeleteAllHistory
+  onDeleteAllHistory,
+  onDecideRun
 }: {
   runs: Run[]
   agents: Agent[]
   onDeleteAgentHistory: (agentId: string) => Promise<AgentRunHistoryDeleteResult>
   onDeleteAllHistory: () => Promise<void>
+  onDecideRun: (runId: string, decision: { approved: boolean; feedback?: string }) => Promise<void>
 }) {
   const [selectedId, setSelectedId] = useState(runs[0]?.id ?? '')
   const [selectedAgentId, setSelectedAgentId] = useState('all')
@@ -6951,6 +6987,9 @@ function RunsPage ({
   const [toolActionError, setToolActionError] = useState('')
   const [deleteError, setDeleteError] = useState('')
   const [deletingHistory, setDeletingHistory] = useState(false)
+  const [decisionFeedback, setDecisionFeedback] = useState('')
+  const [decisionError, setDecisionError] = useState('')
+  const [decisionBusy, setDecisionBusy] = useState(false)
   const selectedAgent = agents.find(agent => agent.id === selectedAgentId)
   const filteredRuns = useMemo(
     () => selectedAgent
@@ -7015,6 +7054,27 @@ function RunsPage ({
       )
     } finally {
       setDeletingHistory(false)
+    }
+  }
+
+  const submitRunDecision = async (approved: boolean) => {
+    if (!current || decisionBusy) return
+    if (!approved && !decisionFeedback.trim()) {
+      setDecisionError('Add specific feedback before requesting a revision.')
+      return
+    }
+    setDecisionBusy(true)
+    setDecisionError('')
+    try {
+      await onDecideRun(current.id, {
+        approved,
+        ...(approved ? {} : { feedback: decisionFeedback.trim() })
+      })
+      setDecisionFeedback('')
+    } catch (issue) {
+      setDecisionError(issue instanceof Error ? issue.message : 'Could not submit your workflow decision.')
+    } finally {
+      setDecisionBusy(false)
     }
   }
 
@@ -7158,6 +7218,32 @@ function RunsPage ({
                 <span>ORIGINAL TASK</span>
                 <p>{current.prompt}</p>
               </div>
+              {current.status === 'awaiting_user_approval' && (
+                <section className='run-approval-panel' aria-labelledby='run-approval-title'>
+                  <div className='eyebrow'>SUPERVISED WORKFLOW</div>
+                  <h3 id='run-approval-title'>Independent review complete · your decision is required</h3>
+                  <p>Review the agent trace and reviewer findings below. Approving releases the result as complete; requesting a revision sends your feedback back through the workflow agents.</p>
+                  <label htmlFor='run-approval-feedback'>Revision feedback (required only when requesting changes)</label>
+                  <textarea
+                    id='run-approval-feedback'
+                    value={decisionFeedback}
+                    onChange={event => setDecisionFeedback(event.target.value)}
+                    rows={4}
+                    maxLength={4000}
+                    placeholder='Describe what is missing, incorrect, or needs to change…'
+                    disabled={decisionBusy}
+                  />
+                  {decisionError && <div className='inline-error'>{decisionError}</div>}
+                  <div className='run-approval-actions'>
+                    <button type='button' className='button button-secondary' disabled={decisionBusy} onClick={() => void submitRunDecision(true)}>
+                      {decisionBusy ? 'Submitting…' : 'Approve result'}
+                    </button>
+                    <button type='button' className='button button-primary' disabled={decisionBusy || !decisionFeedback.trim()} onClick={() => void submitRunDecision(false)}>
+                      Request revision
+                    </button>
+                  </div>
+                </section>
+              )}
               <div className='run-detail-meta'>
                 <span>
                   <Workflow size={14} />{' '}

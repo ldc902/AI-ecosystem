@@ -375,6 +375,9 @@ class RunCreate(BaseModel):
     connections: list[WorkflowConnection] | None = Field(default=None)
     # Accepted for older clients; current workflow execution uses each Agent.max_tokens.
     max_tokens: int = Field(default=1200, ge=64, le=4096)
+    # API/scheduled-workflow compatibility defaults to unsupervised; the primary UI defaults to supervised.
+    operating_mode: Literal["supervised", "unsupervised"] = "unsupervised"
+    user_feedback: str | None = Field(default=None, max_length=12000)
 
     @field_validator("agent_ids")
     @classmethod
@@ -400,6 +403,17 @@ class RunCreate(BaseModel):
             if pair in seen:
                 raise ValueError("Duplicate arrows are not allowed.")
             seen.add(pair)
+        return self
+
+
+class RunDecision(BaseModel):
+    approved: bool
+    feedback: str | None = Field(default=None, max_length=4000)
+
+    @model_validator(mode="after")
+    def revision_requires_feedback(self):
+        if not self.approved and not str(self.feedback or "").strip():
+            raise ValueError("Provide actionable feedback when requesting a revision.")
         return self
 
 

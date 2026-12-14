@@ -5423,3 +5423,84 @@ def test_explicit_github_repository_diagnostic_router_rejects_ambiguous_or_write
         "Do not create a branch, commit, pull request, or modify any files.",
         available_tools,
     ) is None
+
+
+
+def test_mandatory_pre_action_plan_is_passed_into_agent_execution():
+    class PlannedLLM(StubLLM):
+        def __init__(self):
+            super().__init__()
+            self.events = []
+
+        async def plan_task(self, agent, provider, prompt, context=None, max_tokens=512, usage_callback=None):
+            self.events.append("plan")
+            return (
+                "Goal: fulfil the request.\nAcceptance criteria: verify the output.\n"
+                "Ordered strategy: inspect, execute, and validate.\n"
+                "Risks: preserve permissions and user scope."
+            )
+
+        async def complete(self, *args, **kwargs):
+            self.events.append("work")
+            return await super().complete(*args, **kwargs)
+
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+        llm = PlannedLLM()
+        async with sessions() as session:
+            session.add(_create_agents()[0])
+            await session.commit()
+            run = await AgentOrchestrator(llm).execute(
+                session, RunCreate(agent_ids=["question-1"])
+            )
+            assert run.status == "completed"
+            assert llm.events[:2] == ["plan", "work"]
+            assert any(
+                name == "Mandatory pre-action analysis and execution plan"
+                and "Ordered strategy" in value
+                for name, value in llm.calls[0]["context"]
+            )
+            assert "mandatory pre-action analysis" in run.steps[0].input_summary.lower()
+        await engine.dispose()
+    asyncio.run(scenario())
+
+
+def test_supervised_workflow_runs_independent_review_and_waits_for_user_approval():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+        llm = StubLLM()
+        async with sessions() as session:
+            session.add(_create_agents()[0])
+            await session.commit()
+            run = await AgentOrchestrator(llm).execute(
+                session,
+                RunCreate(agent_ids=["question-1"], operating_mode="supervised"),
+            )
+            assert run.status == "awaiting_user_approval"
+            assert run.completed_at is None
+            assert isinstance(run.execution_state, dict)
+            assert run.execution_state["request"]["operating_mode"] == "supervised"
+            assert [step.phase for step in run.steps] == ["work", "review"]
+            assert run.steps[-1].status == "completed"
+            assert "Independent agent review" in run.result
+            assert llm.calls[-1]["agent"].endswith("Independent reviewer")
+        await engine.dispose()
+    asyncio.run(scenario())
+
+
+
+def test_run_revision_decision_requires_actionable_feedback():
+    from pydantic import ValidationError
+    from app.schemas import RunDecision
+
+    assert RunDecision(approved=True).approved is True
+    try:
+        RunDecision(approved=False)
+        raise AssertionError('A revision request without feedback must be rejected.')
+    except ValidationError:
+        pass
+    assert RunDecision(approved=False, feedback='Add source references.').feedback == 'Add source references.'

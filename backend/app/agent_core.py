@@ -17,6 +17,8 @@ from app.models import (
 
 MEMORY_ENTRY_LIMIT = 12
 MEMORY_RECALL_LIMIT = 6
+MAX_SPECIALISTS_PER_AGENT = 8
+MAX_SPECIALIST_DEPTH = 4
 WORKFLOW_MEMORY_ENTRY_LIMIT = 200
 WORKFLOW_MEMORY_RECALL_LIMIT = 8
 _PRIVATE_TOOL_HISTORY_MARKER = "Prior tool conversation:\n"
@@ -656,6 +658,19 @@ async def create_specialist_agent(
     child_count = int(await session.scalar(
         select(func.count()).select_from(Agent).where(Agent.parent_agent_id == parent.id)
     ) or 0)
+    if child_count >= MAX_SPECIALISTS_PER_AGENT:
+        raise ValueError(
+            f"An agent may create at most {MAX_SPECIALISTS_PER_AGENT} direct specialist children."
+        )
+    depth = 0
+    ancestor = parent
+    while ancestor is not None and ancestor.parent_agent_id:
+        depth += 1
+        ancestor = await session.get(Agent, ancestor.parent_agent_id)
+    if depth >= MAX_SPECIALIST_DEPTH:
+        raise ValueError(
+            f"Specialist nesting is limited to {MAX_SPECIALIST_DEPTH} child levels."
+        )
     diagram = await session.get(WorkflowDiagram, "workspace")
     if diagram is None:
         diagram = WorkflowDiagram(

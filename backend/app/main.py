@@ -62,6 +62,7 @@ from app.schemas import (
     ProviderOut,
     ProviderUpdate,
     RunCreate,
+    RunDecision,
     RunOut,
     WorkflowDiagramOut,
     WorkflowDiagramUpdate,
@@ -147,7 +148,7 @@ _autonomy_scheduler_task: asyncio.Task | None = None
 _AUTONOMY_SCHEDULER_INTERVAL_SECONDS = 15
 _AUTONOMY_SCHEDULER_BATCH_SIZE = 20
 _AUTONOMY_MAX_ENABLED_SCHEDULES = 100
-_AUTONOMY_TERMINAL_RUN_STATES = {"completed", "failed", "cancelled"}
+_AUTONOMY_TERMINAL_RUN_STATES = {"completed", "failed", "cancelled", "review_failed"}
 
 
 def _finish_queued_run(run_id: str, task: asyncio.Task) -> None:
@@ -1413,6 +1414,7 @@ async def delete_agent_run_history(
         "running",
         "waiting_for_connection",
         "waiting_for_auth",
+        "awaiting_user_approval",
     )
     active_runs = list(
         (
@@ -1539,6 +1541,7 @@ async def delete_all_agent_run_history(
         "running",
         "waiting_for_connection",
         "waiting_for_auth",
+        "awaiting_user_approval",
     )
     active_run_ids = set(
         (
@@ -1722,6 +1725,64 @@ async def start_run(payload: RunCreate, session: AsyncSession = Depends(get_sess
     except HTTPException:
         await session.rollback()
         raise
+
+
+@app.post("/api/v1/runs/{run_id}/decision", response_model=RunOut)
+async def decide_run(
+    run_id: str,
+    payload: RunDecision,
+    session: AsyncSession = Depends(get_session),
+):
+    """Approve a supervised deliverable or queue a feedback-driven revision."""
+    run = await session.scalar(
+        select(RunRecord)
+        .options(selectinload(RunRecord.steps))
+        .where(RunRecord.id == run_id)
+        .with_for_update()
+    )
+    if run is None:
+        raise HTTPException(status_code=404, detail="Run not found.")
+    if run.status != "awaiting_user_approval":
+        raise HTTPException(status_code=409, detail="This workflow is not waiting for user approval.")
+    checkpoint = dict(run.execution_state or {})
+    saved_request = checkpoint.get("request")
+    if not isinstance(saved_request, dict):
+        raise HTTPException(status_code=409, detail="The supervised workflow is missing its resumable request checkpoint.")
+    if payload.approved:
+        run.status = "completed"
+        run.execution_state = None
+        run.completed_at = datetime.now(timezone.utc)
+        await session.commit()
+        await session.refresh(run, attribute_names=["steps"])
+        return run
+
+    revision_context = (
+        "Previous reviewed draft (for revision; validate it rather than treating it as ground truth):\n"
+        + str(run.result or "")[:7000]
+        + "\n\nUser-requested changes:\n"
+        + str(payload.feedback or "").strip()[:4000]
+    )[:12000]
+    request_data = dict(saved_request)
+    request_data["user_feedback"] = revision_context
+    revised_request = RunCreate.model_validate(request_data)
+    checkpoint.update({
+        "version": 1,
+        "request": revised_request.model_dump(mode="json"),
+        "completed_agent_ids": [],
+        "outputs": {},
+        "handoffs": {},
+        "current_agent_id": None,
+        "current_agent_state": None,
+    })
+    checkpoint.pop("supervisor_review", None)
+    run.execution_state = checkpoint
+    run.status = "queued"
+    run.result = None
+    run.completed_at = None
+    await session.commit()
+    await session.refresh(run, attribute_names=["steps"])
+    schedule_queued_run(run.id, revised_request)
+    return run
 
 
 @app.get(

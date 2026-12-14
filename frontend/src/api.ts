@@ -277,6 +277,11 @@ export type Run = {
   steps: AgentExecution[];
 };
 
+export type RunDecision = {
+  approved: boolean;
+  feedback?: string;
+};
+
 export type Capabilities = {
   web_search_configured: boolean;
   web_search_provider: string;
@@ -617,6 +622,14 @@ export const api = {
     }
     return response.blob();
   },
-  run: (body: { agent_ids: string[]; connections: WorkflowConnection[] }) =>
-    request<Run>("/runs/start", { method: "POST", body: JSON.stringify(body) })
+  run: (body: {
+    agent_ids: string[];
+    connections: WorkflowConnection[];
+    operating_mode?: "supervised" | "unsupervised";
+  }) => request<Run>("/runs/start", { method: "POST", body: JSON.stringify(body) }),
+  decideRun: (id: string, body: RunDecision) =>
+    request<Run>("/runs/" + encodeURIComponent(id) + "/decision", {
+      method: "POST",
+      body: JSON.stringify(body)
+    })
 };

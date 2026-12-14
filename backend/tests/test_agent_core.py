@@ -772,7 +772,7 @@ def test_agent_usage_meter_aggregates_only_provider_reported_tokens():
     asyncio.run(scenario())
 
 
-def test_specialist_spawning_has_no_parent_or_workflow_agent_count_cap():
+def test_specialist_spawning_enforces_direct_child_cap():
     async def scenario():
         engine, sessions = _database()
         async with engine.begin() as connection:
@@ -789,7 +789,7 @@ def test_specialist_spawning_has_no_parent_or_workflow_agent_count_cap():
             ))
             await session.commit()
 
-            for index in range(14):
+            for index in range(8):
                 child, linked = await create_specialist_agent(
                     session,
                     parent=parent,
@@ -800,12 +800,58 @@ def test_specialist_spawning_has_no_parent_or_workflow_agent_count_cap():
                 assert child.parent_agent_id == parent.id
                 assert linked is True
 
+            try:
+                await create_specialist_agent(
+                    session,
+                    parent=parent,
+                    name="Ninth specialist",
+                    query="Handle one more task.",
+                    system_prompt="You are a focused project specialist.",
+                )
+                raise AssertionError("The direct-child cap must reject a ninth specialist.")
+            except ValueError as exc:
+                assert "at most 8" in str(exc)
+
             await session.commit()
             diagram = await session.get(WorkflowDiagram, "workspace")
             stored_agents = list((await session.scalars(select(Agent))).all())
-            assert len(stored_agents) == 15
-            assert len(diagram.node_ids) == 15
-            assert len(diagram.connections) == 14
-            assert len(set(diagram.node_ids)) == 15
+            assert len(stored_agents) == 9
+            assert len(diagram.node_ids) == 9
+            assert len(diagram.connections) == 8
+            assert len(set(diagram.node_ids)) == 9
+        await engine.dispose()
+    asyncio.run(scenario())
+
+
+
+def test_specialist_spawning_enforces_maximum_nesting_depth():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+        async with sessions() as session:
+            parent = _agent("depth-root", "Depth root")
+            session.add(parent)
+            await session.commit()
+            current = parent
+            for index in range(4):
+                current, _ = await create_specialist_agent(
+                    session,
+                    parent=current,
+                    name=f"Depth specialist {index + 1}",
+                    query=f"Nested task {index + 1}.",
+                    system_prompt="You are a focused project specialist.",
+                )
+            try:
+                await create_specialist_agent(
+                    session,
+                    parent=current,
+                    name="Depth specialist five",
+                    query="One level too deep.",
+                    system_prompt="You are a focused project specialist.",
+                )
+                raise AssertionError("The maximum specialist depth must reject level five.")
+            except ValueError as exc:
+                assert "limited to 4" in str(exc)
         await engine.dispose()
     asyncio.run(scenario())
