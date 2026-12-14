@@ -15,6 +15,29 @@ A self-hosted multi-agent workspace for configuring model providers, agent panel
 4. Open http://localhost:8080.
 
 
+## Troubleshooting Docker Compose startup
+
+If Compose reports that `ai-ecosystem-backend-1` is unhealthy, collect the backend and database startup logs before deleting or recreating any volumes:
+
+```powershell
+docker compose ps -a
+docker compose logs --tail=200 backend
+docker compose logs --tail=100 db
+```
+
+The backend applies Alembic migrations before starting its HTTP server. Its health endpoint also checks PostgreSQL, so the backend is not ready until migrations have completed and a database query succeeds. The backend health check allows a 240-second startup grace period for a fresh database; this does not hide a persistent database or migration failure.
+
+Check the root `.env` file against `.env.example`. In particular, `DATABASE_URL` must use the Compose service hostname `db` (not `localhost`), and its database, username, and password must match `POSTGRES_DB`, `POSTGRES_USER`, and `POSTGRES_PASSWORD`. Do not paste secrets into issue reports or chat.
+
+After correcting the environment or a confirmed configuration issue, rebuild and restart only the application services:
+
+```powershell
+docker compose up -d --build backend frontend
+docker compose ps
+```
+
+If the backend log shows an Alembic revision or SQL error, keep the existing `postgres_data` volume and provide the complete traceback. Do not run `docker compose down -v` as a troubleshooting shortcut; that deletes the database volume and its stored workspace data.
+
 ## Autonomous external tools and integrations
 
 The **Autonomous tools** workspace is a read-only inventory. Agents are responsible for discovering and connecting external capabilities in response to their existing workflow queries; users do not need to create a connector or grant it to each agent.
