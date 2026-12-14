@@ -97,14 +97,42 @@ def test_agent_private_repository_isolated_and_supports_write_only_workspace_own
             assert read_result["status"] == "read"
             assert "Confidential brief" in read_result["content"]
 
+            binary_source = b"\x00binary private source"
             binary_result = await agent_private_repository_operation(
                 session,
                 agent_id=owner.id,
                 operation="read_file",
                 path="binary/reference.bin",
+                max_bytes=4,
             )
-            assert binary_result["status"] == "binary"
-            assert binary_result["size_bytes"] == len(b"\x00binary private source")
+            assert binary_result["status"] == "binary_chunk"
+            assert binary_result["encoding"] == "base64"
+            assert binary_result["size_bytes"] == len(binary_source)
+            assert base64.b64decode(binary_result["content_base64"]) == binary_source[:4]
+            assert binary_result["bytes_returned"] == 4
+            assert binary_result["next_offset"] == 4
+            assert binary_result["complete"] is False
+
+            binary_result_tail = await agent_private_repository_operation(
+                session,
+                agent_id=owner.id,
+                operation="read_file",
+                path="binary/reference.bin",
+                offset=binary_result["next_offset"],
+                max_bytes=100,
+            )
+            assert base64.b64decode(binary_result_tail["content_base64"]) == binary_source[4:]
+            assert binary_result_tail["complete"] is True
+            assert binary_result_tail["next_offset"] is None
+
+            with pytest.raises(ValueError, match="offset"):
+                await agent_private_repository_operation(
+                    session,
+                    agent_id=owner.id,
+                    operation="read_file",
+                    path="binary/reference.bin",
+                    offset=len(binary_source) + 1,
+                )
 
             # A second agent gets its own empty repository and cannot discover or
             # read the first agent's file by guessing its path.
