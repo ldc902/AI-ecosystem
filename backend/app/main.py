@@ -18,7 +18,7 @@ import httpx
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, RedirectResponse, StreamingResponse
-from sqlalchemy import and_, delete, func, or_, select, text
+from sqlalchemy import and_, delete, func, or_, select, text, update
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -32,7 +32,11 @@ from app.models import (
     ServiceNotification, WorkflowDiagram, WorkspaceAgentConfiguration, WorkspaceAsset,
     WorkspaceProduct, WorkspaceRepository, WorkspaceRepositoryFile, WorkspaceOAuthAccount,
 )
-from app.orchestrator import AgentOrchestrator, _workflow_revision_scope
+from app.orchestrator import (
+    AgentOrchestrator,
+    RUN_EXECUTION_LEASE_SECONDS,
+    _workflow_revision_scope,
+)
 from app.integration_permissions import (
     ensure_google_workspace_integration,
     ensure_workspace_agent_accesses,
@@ -149,6 +153,139 @@ _AUTONOMY_SCHEDULER_INTERVAL_SECONDS = 15
 _AUTONOMY_SCHEDULER_BATCH_SIZE = 20
 _AUTONOMY_MAX_ENABLED_SCHEDULES = 100
 _AUTONOMY_TERMINAL_RUN_STATES = {"completed", "failed", "cancelled", "review_failed"}
+_RUN_EXECUTION_LEASE_HEARTBEAT_SECONDS = 20
+_RUN_EXECUTION_RECOVERY_BATCH_SIZE = 50
+
+
+async def _renew_execution_lease_once(
+    run_id: str,
+    lease_token: str,
+    session_factory=None,
+    *,
+    now: datetime | None = None,
+) -> bool:
+    """Extend a lease only while this worker still owns a running record."""
+    factory = session_factory or SessionLocal
+    current = _as_utc(now or datetime.now(timezone.utc))
+    async with factory() as session:
+        result = await session.execute(
+            update(RunRecord)
+            .where(
+                RunRecord.id == run_id,
+                RunRecord.status == "running",
+                RunRecord.execution_lease_token == lease_token,
+            )
+            .values(
+                execution_lease_expires_at=current
+                + timedelta(seconds=RUN_EXECUTION_LEASE_SECONDS)
+            )
+        )
+        await session.commit()
+        return result.rowcount == 1
+
+
+async def _execution_lease_heartbeat(
+    run_id: str,
+    lease_token: str,
+    session_factory=None,
+) -> None:
+    """Keep an owned run alive using an independent, short database transaction."""
+    while True:
+        await asyncio.sleep(_RUN_EXECUTION_LEASE_HEARTBEAT_SECONDS)
+        try:
+            still_owned = await _renew_execution_lease_once(
+                run_id,
+                lease_token,
+                session_factory,
+            )
+            if not still_owned:
+                return
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            # A transient heartbeat failure should be retried; the expiry
+            # watchdog remains the fail-safe if the database stays unavailable.
+            logger.exception("Could not renew workflow execution lease for %s", run_id)
+
+
+async def _fail_owned_run(
+    run_id: str,
+    lease_token: str,
+    error: Exception | str,
+    *,
+    allow_queued: bool = False,
+) -> None:
+    """Finalize a failed worker without overwriting another worker's claim."""
+    async with SessionLocal() as session:
+        run = await session.scalar(
+            select(RunRecord)
+            .where(RunRecord.id == run_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+        owns_running_run = (
+            run is not None
+            and run.status == "running"
+            and run.execution_lease_token == lease_token
+        )
+        unclaimed_queue = (
+            run is not None
+            and allow_queued
+            and run.status == "queued"
+            and run.execution_lease_token is None
+        )
+        if owns_running_run or unclaimed_queue:
+            run.status = "failed"
+            run.result = "Workflow execution failed: " + str(error)[:1800]
+            run.completed_at = datetime.now(timezone.utc)
+            run.execution_lease_token = None
+            run.execution_lease_expires_at = None
+            # Keep the saved request/checkpoint for diagnosis; never erase the
+            # only durable recovery evidence when a worker fails.
+            await session.commit()
+
+
+async def recover_expired_running_runs(
+    session_factory=None,
+    *,
+    now: datetime | None = None,
+    limit: int = _RUN_EXECUTION_RECOVERY_BATCH_SIZE,
+) -> list[str]:
+    """Fail expired worker leases without replaying uncertain external actions."""
+    factory = session_factory or SessionLocal
+    current = _as_utc(now or datetime.now(timezone.utc))
+    async with factory() as session:
+        expired = list((await session.scalars(
+            select(RunRecord)
+            .where(
+                RunRecord.status == "running",
+                RunRecord.execution_lease_token.is_not(None),
+                RunRecord.execution_lease_expires_at.is_not(None),
+                RunRecord.execution_lease_expires_at <= current,
+            )
+            .order_by(RunRecord.execution_lease_expires_at.asc(), RunRecord.id.asc())
+            .limit(max(1, min(int(limit), 200)))
+            .with_for_update(skip_locked=True)
+        )).all())
+        recovered_ids: list[str] = []
+        for run in expired:
+            # The durable checkpoint is retained. We intentionally do not
+            # requeue here because an external operation may have succeeded just
+            # before the worker died but before its result was checkpointed.
+            run.status = "failed"
+            run.result = (
+                "The workflow worker lease expired. Execution was stopped without "
+                "automatic replay because the outcome of the last external action "
+                "may be uncertain. The checkpoint and execution trace were retained; "
+                "inspect external service state before submitting a replacement run."
+            )
+            run.completed_at = current
+            run.execution_lease_token = None
+            run.execution_lease_expires_at = None
+            recovered_ids.append(run.id)
+        if recovered_ids:
+            await session.commit()
+        return recovered_ids
 
 
 def _finish_queued_run(run_id: str, task: asyncio.Task) -> None:
@@ -163,27 +300,53 @@ def _finish_queued_run(run_id: str, task: asyncio.Task) -> None:
 
 
 async def _execute_queued_run(run_id: str, payload: RunCreate) -> None:
-    async with SessionLocal() as session:
+    lease_token = str(uuid4())
+    heartbeat = asyncio.create_task(
+        _execution_lease_heartbeat(run_id, lease_token),
+        name=f"workflow-lease-heartbeat-{run_id}",
+    )
+    try:
+        async with SessionLocal() as session:
+            try:
+                await orchestrator.execute(
+                    session,
+                    payload,
+                    queued_run_id=run_id,
+                    queued_run_lease_token=lease_token,
+                )
+            except Exception as exc:
+                logger.exception("Could not execute queued workflow %s", run_id)
+                await session.rollback()
+                await _fail_owned_run(
+                    run_id,
+                    lease_token,
+                    exc,
+                    allow_queued=True,
+                )
+    finally:
+        heartbeat.cancel()
+        await asyncio.gather(heartbeat, return_exceptions=True)
+
+
+async def _resume_paused_run(run_id: str) -> None:
+    lease_token = str(uuid4())
+    heartbeat = asyncio.create_task(
+        _execution_lease_heartbeat(run_id, lease_token),
+        name=f"workflow-resume-lease-heartbeat-{run_id}",
+    )
+    try:
         try:
-            await orchestrator.execute(session, payload, queued_run_id=run_id)
-        except Exception as exc:
-            logger.exception("Could not execute queued workflow %s", run_id)
-            await session.rollback()
-            run = await session.scalar(
-                select(RunRecord)
-                .where(RunRecord.id == run_id)
-                .with_for_update()
-                .execution_options(populate_existing=True)
+            await orchestrator.resume_waiting_run(
+                run_id,
+                SessionLocal,
+                worker_lease_token=lease_token,
             )
-            # A worker that failed during setup may fail an unclaimed queue
-            # entry. It must not mark another replica's already-claimed run as
-            # failed; errors after claiming are finalized by AgentOrchestrator.
-            if run is not None and run.status == "queued":
-                run.status = "failed"
-                run.result = "Workflow execution failed: " + str(exc)[:1800]
-                run.execution_state = None
-                run.completed_at = datetime.now(timezone.utc)
-                await session.commit()
+        except Exception as exc:
+            logger.exception("Automatic resume failed for paused workflow %s", run_id)
+            await _fail_owned_run(run_id, lease_token, exc)
+    finally:
+        heartbeat.cancel()
+        await asyncio.gather(heartbeat, return_exceptions=True)
 
 
 def schedule_queued_run(run_id: str, payload: RunCreate) -> None:
@@ -248,7 +411,7 @@ def schedule_paused_run_resume(run_id: str | None) -> None:
     if existing is not None and not existing.done():
         return
     task = asyncio.create_task(
-        orchestrator.resume_waiting_run(run_id, SessionLocal),
+        _resume_paused_run(run_id),
         name=f"resume-paused-run-{run_id}",
     )
     _paused_run_resume_tasks[run_id] = task
@@ -407,9 +570,10 @@ async def process_due_autonomy_schedules(
 
 
 async def _autonomy_scheduler_loop() -> None:
-    """Poll durable schedules; database state, not this task, is the source of truth."""
+    """Poll durable schedules and reap abandoned execution leases."""
     while True:
         try:
+            await recover_expired_running_runs()
             await process_due_autonomy_schedules()
         except asyncio.CancelledError:
             raise
@@ -468,6 +632,7 @@ async def lifespan(_: FastAPI):
         async with engine.begin() as connection:
             await connection.run_sync(Base.metadata.create_all)
     await seed_providers()
+    await recover_expired_running_runs()
     asyncio.create_task(resume_ready_waiting_runs())
     await resume_queued_runs()
     _autonomy_scheduler_task = asyncio.create_task(
