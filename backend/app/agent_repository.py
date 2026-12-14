@@ -1,6 +1,7 @@
 """Agent-owned private repositories with strict single-agent access boundaries."""
 from __future__ import annotations
 
+import base64
 import mimetypes
 from datetime import datetime, timezone
 from uuid import uuid4
@@ -111,6 +112,8 @@ async def agent_private_repository_operation(
     operation: str,
     path: str | None = None,
     content: str | None = None,
+    offset: int = 0,
+    max_bytes: int = 12000,
 ) -> dict:
     """List, read, write, or delete files in the caller's own private repository.
 
@@ -179,12 +182,33 @@ async def agent_private_repository_operation(
                 "source_type": existing.source_type,
             }
         except UnicodeDecodeError:
+            # Binary content is returned only to the owning agent runtime. Bound
+            # each response so large files do not overwhelm model context windows.
+            if type(offset) is not int or offset < 0 or offset > len(existing.data):
+                raise ValueError(
+                    f"Binary read offset must be an integer between 0 and {len(existing.data)}."
+                )
+            if type(max_bytes) is not int or not 1 <= max_bytes <= 24000:
+                raise ValueError("Binary read max_bytes must be an integer from 1 to 24000.")
+            chunk = existing.data[offset:offset + max_bytes]
+            next_offset = offset + len(chunk)
+            complete = next_offset >= len(existing.data)
             return {
-                "status": "binary",
+                "status": "binary_chunk",
                 "path": existing.path,
                 "mime_type": existing.mime_type,
-                "size_bytes": existing.size_bytes,
-                "message": "Binary file retained in the private repository; retrieve it through the workspace-owner download endpoint.",
+                "size_bytes": len(existing.data),
+                "encoding": "base64",
+                "offset": offset,
+                "bytes_returned": len(chunk),
+                "content_base64": base64.b64encode(chunk).decode("ascii"),
+                "next_offset": None if complete else next_offset,
+                "complete": complete,
+                "message": (
+                    "Binary content is available only to this owning agent. "
+                    "Decode content_base64 and request read_file again with next_offset "
+                    "until complete is true."
+                ),
             }
 
     if normalized == "delete_file":
