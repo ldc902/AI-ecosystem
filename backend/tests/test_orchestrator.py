@@ -5872,7 +5872,9 @@ def test_mandatory_pre_action_plan_is_passed_into_agent_execution():
             return (
                 "Goal: fulfil the request.\nAcceptance criteria: verify the output.\n"
                 "Ordered strategy: inspect, execute, and validate.\n"
-                "Risks: preserve permissions and user scope."
+                "Risks: preserve permissions and user scope.\n"
+                + ("Detailed planning rationale retained for audit. " * 30)
+                + "FULL_WORK_PLAN_TRACE_SENTINEL"
             )
 
         async def complete(self, *args, **kwargs):
@@ -5899,6 +5901,7 @@ def test_mandatory_pre_action_plan_is_passed_into_agent_execution():
             )
             assert "mandatory pre-action analysis" in run.steps[0].input_summary.lower()
             assert "workflow automatic child-agent creation mode" in run.steps[0].input_summary.lower()
+            assert "FULL_WORK_PLAN_TRACE_SENTINEL" in run.steps[0].input_summary
         await engine.dispose()
     asyncio.run(scenario())
 
@@ -5964,7 +5967,7 @@ def test_supervised_reviewer_plans_before_verdict_and_meters_review_planning():
                         "output_tokens": 7,
                         "total_tokens": 18,
                     })
-                return (
+                plan = (
                     "Goal: Review the requested deliverable.\n"
                     "Acceptance criteria: Compare every material requirement.\n"
                     "Known constraints and context: Use the supplied trace only.\n"
@@ -5973,6 +5976,13 @@ def test_supervised_reviewer_plans_before_verdict_and_meters_review_planning():
                     "Risks, permissions and approval gates: Do not approve incomplete work.\n"
                     "Verification and completion criteria: Issue the exact review verdict."
                 )
+                if agent.id != "question-1":
+                    plan += (
+                        "\\n"
+                        + ("Detailed independent review rationale retained for audit. " * 30)
+                        + "FULL_REVIEW_PLAN_TRACE_SENTINEL"
+                    )
+                return plan
 
             async def complete(self, *args, **kwargs):
                 self.events.append(("complete", kwargs["agent"].id))
@@ -6015,6 +6025,7 @@ def test_supervised_reviewer_plans_before_verdict_and_meters_review_planning():
             assert len(review_plan_context) == 1
             assert "Acceptance criteria" in review_plan_context[0]
             assert "no-tools review plan" in run.steps[-1].input_summary.lower()
+            assert "FULL_REVIEW_PLAN_TRACE_SENTINEL" in run.steps[-1].input_summary
 
             usage = list((await session.scalars(
                 select(AgentUsageRecord).where(
