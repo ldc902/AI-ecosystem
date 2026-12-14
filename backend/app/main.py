@@ -24,7 +24,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.config import settings
-from app.agent_repository import get_or_create_agent_private_repository
+from app.agent_repository import (
+    get_or_create_agent_private_repository,
+    lock_agent_private_repository,
+    workspace_repository_lock_statement,
+)
 from app.database import SessionLocal, engine, get_session
 from app.models import (
     Agent, AgentAutonomySchedule, AgentBudgetAllocation, AgentExecution, AgentIntegrationAccess, AgentToolAction,
@@ -2931,6 +2935,12 @@ async def _upsert_workspace_repository_file(
         if is_binary_product_file(safe_content)
         else safe_content.encode("utf-8")
     )
+    locked_repository = await session.scalar(
+        workspace_repository_lock_statement(repository.id)
+    )
+    if locked_repository is None:
+        raise HTTPException(status_code=404, detail="The target repository no longer exists.")
+    repository = locked_repository
     rows = await _shared_repository_files(session, repository.id)
     by_path = {item.path: item for item in rows}
     existing = by_path.get(safe_path)
@@ -2998,6 +3008,11 @@ async def upload_workspace_shared_repository_files(
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     repository = await _get_or_create_workspace_shared_repository(session)
+    repository = await session.scalar(
+        workspace_repository_lock_statement(repository.id)
+    )
+    if repository is None or repository.scope != "workspace":
+        raise HTTPException(status_code=404, detail="Workspace shared repository not found.")
     existing = await _shared_repository_files(session, repository.id)
     existing_by_path = {item.path: item for item in existing}
     new_paths = set(safe_files).difference(existing_by_path)
@@ -3363,6 +3378,10 @@ async def upload_agent_private_repository_files(
         if not safe_files and payload.description is None:
             raise ValueError("Choose files or enter a repository description to save.")
         repository = await get_or_create_agent_private_repository(session, agent_id=agent_id)
+        repository = await lock_agent_private_repository(
+            session,
+            repository_id=repository.id,
+        )
         if payload.description is not None:
             repository.description = payload.description
         for path, content in safe_files.items():
@@ -3520,8 +3539,12 @@ async def upload_shared_group_repository_files(
     payload: WorkspaceRepositoryFilesUpload,
     session: AsyncSession = Depends(get_session),
 ):
-    repository = await session.get(WorkspaceRepository, repository_id)
-    if repository is None or repository.scope != "group":
+    repository = await session.scalar(
+        workspace_repository_lock_statement(repository_id).where(
+            WorkspaceRepository.scope == "group"
+        )
+    )
+    if repository is None:
         raise HTTPException(status_code=404, detail="Shared group repository not found.")
     try:
         safe_files = validate_product_files(payload.files)
