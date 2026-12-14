@@ -5671,6 +5671,37 @@ def test_run_revision_decision_requires_actionable_feedback():
 
 
 
+def test_revision_feedback_is_injected_only_into_the_selected_agent():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+        llm = StubLLM()
+        async with sessions() as session:
+            session.add_all(_create_agents()[:2])
+            await session.commit()
+            run = await AgentOrchestrator(llm).execute(
+                session,
+                RunCreate(
+                    agent_ids=["question-1", "agent-1"],
+                    connections=[
+                        WorkflowConnection(source_id="question-1", target_id="agent-1")
+                    ],
+                    user_feedback="Add independently verifiable source references.",
+                    user_feedback_target_agent_ids=["agent-1"],
+                ),
+            )
+            assert run.status == "completed"
+            first_context = "\\n".join(value for _, value in llm.calls[0]["context"])
+            second_context = "\\n".join(value for _, value in llm.calls[1]["context"])
+            assert "Add independently verifiable source references." not in first_context
+            assert "Add independently verifiable source references." in second_context
+            assert "User feedback for this revision" not in first_context
+            assert "User feedback for this revision" in second_context
+        await engine.dispose()
+    asyncio.run(scenario())
+
+
 def test_connected_agent_receives_source_agents_sanitized_private_working_memory():
     async def scenario():
         engine, sessions = _database()

@@ -149,7 +149,7 @@ def _parse_workflow_review_target_agent_ids(
         return []
     requested_names = {
         item.strip().strip("\"'").casefold()
-        for item in re.split(r"\s*(?:,|;|\band\b)\s*", value)
+        for item in re.split(r"\s*[,;]\s*", value)
         if item.strip()
     }
     name_to_id = {
