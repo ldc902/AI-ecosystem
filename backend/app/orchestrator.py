@@ -16,7 +16,9 @@ from sqlalchemy.exc import IntegrityError
 
 from app.config import settings
 from app.agent_repository import (
-    agent_private_repository_operation, get_or_create_agent_private_repository,
+    agent_private_repository_operation,
+    get_or_create_agent_private_repository,
+    workspace_repository_lock_statement,
 )
 from app.browser import (
     browser_audit_url, browser_operation_matches_task, open_public_browser_page,
@@ -4577,6 +4579,12 @@ class AgentOrchestrator:
                                                 ) if saved_workflow else set()
                                                 if repository is None:
                                                     raise ValueError("The shared repository does not exist or is not available to this agent.")
+                                                if operation in {"write_file", "share_product_file", "share_asset"}:
+                                                    repository = await session.scalar(
+                                                        workspace_repository_lock_statement(repository.id)
+                                                    )
+                                                    if repository is None:
+                                                        raise ValueError("The shared repository no longer exists.")
                                                 if repository.scope == "group":
                                                     is_repository_member = agent.id in (repository.agent_ids or [])
                                                 elif repository.scope == "workspace":
