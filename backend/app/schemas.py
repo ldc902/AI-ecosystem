@@ -518,6 +518,7 @@ class RunOut(BaseModel):
     result: str | None
     created_at: datetime
     completed_at: datetime | None
+    execution_attempts: int = 0
     steps: list[AgentExecutionOut] = Field(default_factory=list)
     model_config = ConfigDict(from_attributes=True)
 
