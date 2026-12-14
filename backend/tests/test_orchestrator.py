@@ -5549,7 +5549,7 @@ def test_workflow_reviewers_are_durable_children_scoped_to_their_parent_agents()
             await connection.run_sync(Base.metadata.create_all)
         llm = StubLLM()
         async with sessions() as session:
-            first, second = _create_agents()
+            first, second = _create_agents()[:2]
             first.id = "producer-1"
             second.id = "producer-2"
             first.name = "Producer One"
@@ -5598,8 +5598,8 @@ def test_workflow_reviewers_are_durable_children_scoped_to_their_parent_agents()
 def test_missing_supervisor_verdict_fails_closed():
     from app.orchestrator import _parse_workflow_review_decision
 
-    assert _parse_workflow_review_decision("Review decision: APPROVE\\nLooks good.") == "APPROVE"
-    assert _parse_workflow_review_decision("Review decision: REVISE\\nNeeds sources.") == "REVISE"
+    assert _parse_workflow_review_decision("Review decision: APPROVE\nLooks good.") == "APPROVE"
+    assert _parse_workflow_review_decision("Review decision: REVISE\nNeeds sources.") == "REVISE"
     assert _parse_workflow_review_decision("Looks good, approved.") == "REVISE"
 
 
