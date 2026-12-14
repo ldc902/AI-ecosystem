@@ -3366,6 +3366,27 @@ class AgentOrchestrator:
                     session.add(action)
                     await session.flush()
 
+                async def persist_external_action_start(action: AgentToolAction) -> None:
+                    """Durably mark a connector call before dispatching its side effect."""
+                    await _assert_run_execution_lease(
+                        session, run.id, execution_lease_token, lock=True
+                    )
+                    await session.commit()
+                    # The commit releases the run-row lock. Recheck immediately
+                    # before the network call so a revoked worker does not dispatch.
+                    try:
+                        await _assert_run_execution_lease(
+                            session, run.id, execution_lease_token
+                        )
+                    except RunExecutionLeaseLost:
+                        action.status = "not_dispatched"
+                        action.error = (
+                            "The worker lost its execution lease before sending the external request."
+                        )
+                        action.completed_at = datetime.now(timezone.utc)
+                        await session.commit()
+                        raise
+
                 async def notify_service_auth_required(service: str, title: str, message: str, login_path: str) -> None:
                     existing = await session.scalar(select(ServiceNotification).where(
                         ServiceNotification.service == service, ServiceNotification.run_id == run.id,
@@ -6880,6 +6901,7 @@ class AgentOrchestrator:
                                                         f"Write action {integration.name}.{operation.get('name') or operation.get('operation_id')} is awaiting permission."
                                                     )
                                                 else:
+                                                    await persist_external_action_start(action)
                                                     try:
                                                         if is_mcp:
                                                             result = await call_mcp_tool(
@@ -6942,6 +6964,7 @@ class AgentOrchestrator:
                                                                     "Reconnect " + integration.name,
                                                                     integration.name + " needs updated credentials. Reconnect it from Autonomous tools; this workflow will continue automatically.",
                                                                     "/?tab=integrations")
+                                                                await session.commit()
                                                                 raise ServiceAuthPause(
                                                                     "integration:" + integration.id,
                                                                     "Reconnect " + integration.name,
@@ -7018,6 +7041,7 @@ class AgentOrchestrator:
                                                                     "Reconnect " + integration.name,
                                                                     integration.name + " needs updated credentials. Reconnect it from Autonomous tools; this workflow will continue automatically.",
                                                                     "/?tab=integrations")
+                                                                await session.commit()
                                                                 raise ServiceAuthPause(
                                                                     "integration:" + integration.id,
                                                                     "Reconnect " + integration.name,
@@ -7047,6 +7071,7 @@ class AgentOrchestrator:
                                                                 "Reconnect " + integration.name,
                                                                 integration.name + " rejected its saved authentication. Reconnect it from Autonomous tools; this workflow will continue automatically.",
                                                                 "/?tab=integrations")
+                                                            await session.commit()
                                                             raise ServiceAuthPause(
                                                                 "integration:" + integration.id,
                                                                 "Reconnect " + integration.name,
@@ -7062,6 +7087,7 @@ class AgentOrchestrator:
                                                         )
                                                 action.completed_at = datetime.now(timezone.utc)
                                                 await session.flush()
+                                                await session.commit()
                                     except RunExecutionLeaseLost:
                                         raise
                                     except DuplicateToolCall as repeated_tool_call:
