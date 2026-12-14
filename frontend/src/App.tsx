@@ -4184,14 +4184,14 @@ function IntegrationsPage ({
                     <code key={operation}>{operation}</code>
                   ))}</div>
                 </details>
-                <div className='autonomous-service-agents'>
-                  <small>Agent access</small>
+                <details className='autonomous-service-agents tool-agent-access'>
+                  <summary><small>Agent access</small></summary>
                   <div>
                     {integration.accesses.length
                       ? integration.accesses.map(access => <span key={access.agent_id}>{access.agent_name}</span>)
                       : <span>Access will be provisioned for workspace agents.</span>}
                   </div>
-                </div>
+                </details>
                 <details className='integration-agent-permissions-list'>
                   <summary>Manage individual agent permissions</summary>
                   <div className='integration-agent-permission-list'>
