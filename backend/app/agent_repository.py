@@ -21,6 +21,33 @@ from app.products import (
 )
 
 
+def _agent_private_repository_lock_statement(repository_id: str):
+    """Serialize file mutations against the repository-wide quota and path index."""
+    return (
+        select(WorkspaceRepository)
+        .where(
+            WorkspaceRepository.id == repository_id,
+            WorkspaceRepository.scope == "agent",
+        )
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+
+
+async def lock_agent_private_repository(
+    session: AsyncSession,
+    *,
+    repository_id: str,
+) -> WorkspaceRepository:
+    """Lock and refresh an agent-owned repository before mutating its contents."""
+    repository = await session.scalar(
+        _agent_private_repository_lock_statement(repository_id)
+    )
+    if repository is None:
+        raise ValueError("The agent's private repository no longer exists.")
+    return repository
+
+
 async def get_or_create_agent_private_repository(
     session: AsyncSession, *, agent_id: str
 ) -> WorkspaceRepository:
@@ -92,6 +119,10 @@ async def agent_private_repository_operation(
 
     repository = await get_or_create_agent_private_repository(
         session, agent_id=agent_id
+    )
+    repository = await lock_agent_private_repository(
+        session,
+        repository_id=repository.id,
     )
     if repository.owner_agent_id != agent_id or repository.scope != "agent":
         raise ValueError("This private repository is not owned by the calling agent.")
