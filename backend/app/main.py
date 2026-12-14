@@ -168,8 +168,16 @@ async def _execute_queued_run(run_id: str, payload: RunCreate) -> None:
             await orchestrator.execute(session, payload, queued_run_id=run_id)
         except Exception as exc:
             logger.exception("Could not execute queued workflow %s", run_id)
-            run = await session.get(RunRecord, run_id)
-            if run is not None and run.status in {"queued", "running"}:
+            run = await session.scalar(
+                select(RunRecord)
+                .where(RunRecord.id == run_id)
+                .with_for_update()
+                .execution_options(populate_existing=True)
+            )
+            # A worker that failed during setup may fail an unclaimed queue
+            # entry. It must not mark another replica's already-claimed run as
+            # failed; errors after claiming are finalized by AgentOrchestrator.
+            if run is not None and run.status == "queued":
                 run.status = "failed"
                 run.result = "Workflow execution failed: " + str(exc)[:1800]
                 run.execution_state = None
