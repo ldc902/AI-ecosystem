@@ -1,10 +1,12 @@
 import asyncio
 
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from types import SimpleNamespace
 
 from app.integration_permissions import (
+    ensure_google_workspace_integration,
     ensure_workspace_agent_accesses,
     integration_operation_details,
     integration_operation_ids,
@@ -445,6 +447,151 @@ def test_provider_backed_builtin_services_get_safe_per_agent_defaults():
                     assert saved.allowed_write_operations == []
                     assert saved.allow_write is False
                     assert saved.permissions_initialized is True
+        finally:
+            await engine.dispose()
+
+    asyncio.run(run())
+
+
+
+def test_split_google_oauth_rows_are_consolidated_without_broadening_agent_grants():
+    async def run():
+        engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+        try:
+            async with engine.begin() as connection:
+                await connection.run_sync(Base.metadata.create_all)
+            sessions = async_sessionmaker(engine, expire_on_commit=False)
+            async with sessions() as session:
+                drive_agent = Agent(
+                    id="drive-agent",
+                    name="Drive Agent",
+                    model="test-model",
+                    system_prompt="",
+                )
+                gmail_agent = Agent(
+                    id="gmail-agent",
+                    name="Gmail Agent",
+                    model="test-model",
+                    system_prompt="",
+                )
+                drive = IntegrationConnection(
+                    id="google-drive-oauth",
+                    name="Drive",
+                    base_url="https://www.googleapis.com/drive/v3",
+                    connector_type="oauth",
+                    openapi_spec=None,
+                    auth_type="none",
+                    credential_header="Authorization",
+                    credential_prefix="Bearer ",
+                    allow_private_network=False,
+                    enabled=False,
+                    connection_status="disconnected",
+                )
+                gmail = IntegrationConnection(
+                    id="google-gmail-oauth",
+                    name="Gmail",
+                    base_url="https://gmail.googleapis.com/gmail/v1",
+                    connector_type="oauth",
+                    openapi_spec=None,
+                    auth_type="none",
+                    credential_header="Authorization",
+                    credential_prefix="Bearer ",
+                    allow_private_network=False,
+                    enabled=False,
+                    connection_status="disconnected",
+                )
+                session.add_all([
+                    drive_agent,
+                    gmail_agent,
+                    drive,
+                    gmail,
+                    AgentIntegrationAccess(
+                        id="drive-agent-drive-access",
+                        agent_id=drive_agent.id,
+                        integration_id=drive.id,
+                        allowed_operations=["*"],
+                        allowed_write_operations=[],
+                        allow_write=False,
+                        permissions_initialized=True,
+                    ),
+                    AgentIntegrationAccess(
+                        id="drive-agent-gmail-access",
+                        agent_id=drive_agent.id,
+                        integration_id=gmail.id,
+                        allowed_operations=[],
+                        allowed_write_operations=[],
+                        allow_write=False,
+                        permissions_initialized=True,
+                    ),
+                    AgentIntegrationAccess(
+                        id="gmail-agent-drive-access",
+                        agent_id=gmail_agent.id,
+                        integration_id=drive.id,
+                        allowed_operations=[],
+                        allowed_write_operations=[],
+                        allow_write=False,
+                        permissions_initialized=True,
+                    ),
+                    AgentIntegrationAccess(
+                        id="gmail-agent-gmail-access",
+                        agent_id=gmail_agent.id,
+                        integration_id=gmail.id,
+                        allowed_operations=["search_gmail"],
+                        allowed_write_operations=[],
+                        allow_write=False,
+                        permissions_initialized=True,
+                    ),
+                ])
+                await session.flush()
+
+                unified = await ensure_google_workspace_integration(
+                    session,
+                    create_if_missing=False,
+                )
+                assert unified is not None
+                assert unified.id == "google-workspace-oauth"
+                assert unified.name == "Google Workspace"
+                assert unified.enabled is False
+                assert unified.connection_status == "disconnected"
+                assert await session.get(IntegrationConnection, "google-drive-oauth") is None
+                assert await session.get(IntegrationConnection, "google-gmail-oauth") is None
+
+                integrations = list(
+                    (await session.scalars(select(IntegrationConnection))).all()
+                )
+                assert [item.id for item in integrations] == ["google-workspace-oauth"]
+
+                accesses = list(
+                    (
+                        await session.scalars(
+                            select(AgentIntegrationAccess).where(
+                                AgentIntegrationAccess.integration_id == unified.id
+                            )
+                        )
+                    ).all()
+                )
+                by_agent = {item.agent_id: item for item in accesses}
+                assert by_agent[drive_agent.id].allowed_operations == [
+                    "search_drive",
+                    "read_drive_file",
+                ]
+                assert by_agent[gmail_agent.id].allowed_operations == ["search_gmail"]
+                assert all(item.allowed_write_operations == [] for item in accesses)
+                assert all(item.allow_write is False for item in accesses)
+                assert all(item.permissions_initialized is True for item in accesses)
+
+                # The consolidation is idempotent: subsequent reads do not recreate split rows.
+                again = await ensure_google_workspace_integration(
+                    session,
+                    create_if_missing=False,
+                )
+                assert again is unified
+                integrations_again = list(
+                    (await session.scalars(select(IntegrationConnection))).all()
+                )
+                assert [item.id for item in integrations_again] == [
+                    "google-workspace-oauth"
+                ]
         finally:
             await engine.dispose()
 
