@@ -181,7 +181,21 @@ async def _renew_execution_lease_once(
             )
         )
         await session.commit()
-        return result.rowcount == 1
+        if result.rowcount == 1:
+            return True
+        current_state = (
+            await session.execute(
+                select(RunRecord.status, RunRecord.execution_lease_token)
+                .where(RunRecord.id == run_id)
+            )
+        ).one_or_none()
+        if current_state is None:
+            return False
+        status, current_token = current_state
+        # Execution setup happens before the durable claim. Keep waiting while
+        # this record is still queued; stop immediately if another worker owns
+        # it or the run has moved to a different lifecycle state.
+        return status == "queued" and current_token is None
 
 
 async def _execution_lease_heartbeat(
