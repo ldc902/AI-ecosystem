@@ -4031,7 +4031,13 @@ function ToolPermissionRequestModal ({
 }
 
 
-function getOAuthServiceKind (integration: IntegrationConnection): 'github' | 'google' | null {
+function getNativeServiceKind (integration: IntegrationConnection): 'github' | 'google' | 'builtin' | null {
+  if ([
+    'resend-email-sender',
+    'fal-video-generator',
+    'openai-image-generator'
+  ].includes(integration.id)) return 'builtin'
+
   const name = integration.name.trim().toLowerCase()
   const markers = [integration.base_url, integration.remote_url, integration.registry_name]
     .filter(Boolean)
@@ -4059,8 +4065,8 @@ function IntegrationsPage ({
   onRefresh: () => Promise<void>
 }) {
   const githubProvider = providers.find(item => item.provider_type === 'github')
-  const hasGitHubIntegration = integrations.some(item => getOAuthServiceKind(item) === 'github')
-  const hasGoogleIntegration = integrations.some(item => getOAuthServiceKind(item) === 'google')
+  const hasGitHubIntegration = integrations.some(item => getNativeServiceKind(item) === 'github')
+  const hasGoogleIntegration = integrations.some(item => getNativeServiceKind(item) === 'google')
   const [refreshing, setRefreshing] = useState(false)
   const pendingCount = pendingActions.length
 
@@ -4116,7 +4122,7 @@ function IntegrationsPage ({
 
         <div className='integration-grid tool-service-grid'>
           {integrations.map(integration => {
-            const oauthService = getOAuthServiceKind(integration)
+            const oauthService = getNativeServiceKind(integration)
             return (
               <article className='panel autonomous-service-card tool-service-card' key={integration.id}>
                 {oauthService === 'github' ? (
@@ -4140,7 +4146,9 @@ function IntegrationsPage ({
                       ? 'GitHub OAuth'
                       : oauthService === 'google'
                         ? 'Google Workspace'
-                        : integration.connector_type === 'mcp' ? 'MCP service' : 'OpenAPI service'}
+                        : oauthService === 'builtin'
+                          ? 'Built-in plugin'
+                          : integration.connector_type === 'mcp' ? 'MCP service' : 'OpenAPI service'}
                   </span>
                   <span>{integration.operation_ids.length} capabilities</span>
                   <span>{(integration.write_operation_ids || []).length} sensitive</span>
@@ -4185,7 +4193,9 @@ function IntegrationsPage ({
                       ? 'GitHub OAuth'
                       : oauthService === 'google'
                         ? 'Google Workspace'
-                        : integration.connector_type === 'mcp' ? 'Remote MCP' : 'HTTP API'}
+                        : oauthService === 'builtin'
+                          ? 'Built-in service'
+                          : integration.connector_type === 'mcp' ? 'Remote MCP' : 'HTTP API'}
                   </span>
                 </div>
                 {!oauthService && <IntegrationReconnectForm integration={integration} onRefresh={onRefresh} />}

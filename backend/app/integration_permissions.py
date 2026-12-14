@@ -39,6 +39,26 @@ GOOGLE_WORKSPACE_NATIVE_OPERATIONS: tuple[dict[str, str], ...] = (
     {"operation_id": "read_drive_file", "method": "GET", "path": "/drive/v3/files/{file_id}", "summary": "Read a Google Drive file", "permission": "read"},
 )
 
+BUILTIN_PLUGIN_OPERATIONS: dict[str, tuple[dict[str, str], ...]] = {
+    "resend-email-sender": (
+        {"operation_id": "send_workspace_email", "method": "POST", "path": "/emails", "summary": "Send an email using the workspace Resend account", "permission": "write"},
+    ),
+    "fal-video-generator": (
+        {"operation_id": "generate_workspace_video", "method": "POST", "path": "/kling/v4/text-to-video", "summary": "Generate an MP4 video using fal.ai Kling", "permission": "write"},
+    ),
+    "openai-image-generator": (
+        {"operation_id": "generate_workspace_image", "method": "POST", "path": "/v1/images/generations", "summary": "Generate an image using OpenAI GPT Image", "permission": "write"},
+        {"operation_id": "generate_workspace_animation", "method": "POST", "path": "/v1/images/generations", "summary": "Generate an animated image using OpenAI GPT Image", "permission": "write"},
+    ),
+}
+
+
+def builtin_plugin_operations(integration) -> list[dict[str, str]] | None:
+    """Return a native service catalogue only for its reserved workspace service ID."""
+    service_id = str(getattr(integration, "id", "") or "")
+    operations = BUILTIN_PLUGIN_OPERATIONS.get(service_id)
+    return [dict(item) for item in operations] if operations is not None else None
+
 
 def is_google_workspace_oauth_integration(integration) -> bool:
     """Identify the native Google Workspace OAuth connection and its legacy placeholder."""
@@ -81,6 +101,9 @@ def integration_operation_ids(integration) -> list[str]:
         return [item["operation_id"] for item in GITHUB_NATIVE_OPERATIONS]
     if is_google_workspace_oauth_integration(integration):
         return [item["operation_id"] for item in GOOGLE_WORKSPACE_NATIVE_OPERATIONS]
+    builtin_operations = builtin_plugin_operations(integration)
+    if builtin_operations is not None:
+        return [item["operation_id"] for item in builtin_operations]
     if getattr(integration, "connector_type", "openapi") == "mcp":
         return [
             str(item.get("name") or "")
@@ -107,6 +130,13 @@ def integration_write_operation_ids(integration) -> list[str]:
             for item in GOOGLE_WORKSPACE_NATIVE_OPERATIONS
             if item["permission"] != "read"
         ]
+    builtin_operations = builtin_plugin_operations(integration)
+    if builtin_operations is not None:
+        return [
+            item["operation_id"]
+            for item in builtin_operations
+            if item["permission"] != "read"
+        ]
     if getattr(integration, "connector_type", "openapi") == "mcp":
         return [
             str(item.get("name") or "")
@@ -131,6 +161,9 @@ def integration_operation_details(integration) -> list[dict[str, str]]:
         return [dict(item) for item in GITHUB_NATIVE_OPERATIONS]
     if is_google_workspace_oauth_integration(integration):
         return [dict(item) for item in GOOGLE_WORKSPACE_NATIVE_OPERATIONS]
+    builtin_operations = builtin_plugin_operations(integration)
+    if builtin_operations is not None:
+        return builtin_operations
     if getattr(integration, "connector_type", "openapi") == "mcp":
         details: list[dict[str, str]] = []
         for item in (getattr(integration, "mcp_tools", None) or []):

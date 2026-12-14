@@ -370,3 +370,82 @@ def test_google_workspace_oauth_access_is_provisioned_with_read_only_defaults():
             await engine.dispose()
 
     asyncio.run(run())
+
+
+def test_provider_backed_builtin_services_expose_their_supported_actions():
+    services = {
+        "resend-email-sender": [("send_workspace_email", "write")],
+        "fal-video-generator": [("generate_workspace_video", "write")],
+        "openai-image-generator": [
+            ("generate_workspace_image", "write"),
+            ("generate_workspace_animation", "write"),
+        ],
+    }
+
+    for integration_id, expected in services.items():
+        integration = SimpleNamespace(
+            id=integration_id,
+            name=integration_id,
+            connector_type="builtin",
+            openapi_spec=None,
+            mcp_tools=None,
+        )
+        operations = integration_operation_details(integration)
+        assert [
+            (item["operation_id"], item["permission"]) for item in operations
+        ] == expected
+        assert integration_operation_ids(integration) == [
+            operation_id for operation_id, _permission in expected
+        ]
+        assert set(integration_write_operation_ids(integration)) == {
+            operation_id for operation_id, _permission in expected
+        }
+
+
+def test_provider_backed_builtin_services_get_safe_per_agent_defaults():
+    async def run():
+        engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+        try:
+            async with engine.begin() as connection:
+                await connection.run_sync(Base.metadata.create_all)
+            sessions = async_sessionmaker(engine, expire_on_commit=False)
+            async with sessions() as session:
+                agent = Agent(
+                    id="native-agent",
+                    name="Native Agent",
+                    model="test-model",
+                    system_prompt="",
+                )
+                services = [
+                    IntegrationConnection(
+                        id=integration_id,
+                        name=integration_id,
+                        base_url="https://api.example.com",
+                        connector_type="builtin",
+                        openapi_spec=None,
+                        auth_type="none",
+                        credential_header="Authorization",
+                        credential_prefix="Bearer ",
+                        allow_private_network=False,
+                        enabled=True,
+                    )
+                    for integration_id in (
+                        "resend-email-sender",
+                        "fal-video-generator",
+                        "openai-image-generator",
+                    )
+                ]
+                session.add_all([agent, *services])
+                await session.flush()
+
+                for integration in services:
+                    accesses = await ensure_workspace_agent_accesses(session, integration)
+                    saved = next(item for item in accesses if item.agent_id == agent.id)
+                    assert saved.allowed_operations == integration_operation_ids(integration)
+                    assert saved.allowed_write_operations == []
+                    assert saved.allow_write is False
+                    assert saved.permissions_initialized is True
+        finally:
+            await engine.dispose()
+
+    asyncio.run(run())

@@ -101,6 +101,7 @@ from app.tooling import (
     validate_openapi_spec,
 )
 from app.mcp_registry import call_mcp_tool
+from app.native_services import ensure_provider_tool_integrations
 from app.products import (
     BINARY_PRODUCT_FILE_PREFIX,
     MAX_PRODUCT_FILES,
@@ -3296,7 +3297,10 @@ def integration_output(
         credential_prefix=integration.credential_prefix,
         allow_private_network=integration.allow_private_network,
         enabled=integration.enabled,
-        has_credential=bool(integration.credential_encrypted),
+        has_credential=(
+            bool(integration.credential_encrypted)
+            or (integration.connector_type == "builtin" and integration.enabled)
+        ),
         operation_ids=operation_ids,
         write_operation_ids=integration_write_operation_ids(integration),
         operations=integration_operation_details(integration),
@@ -3360,6 +3364,8 @@ async def list_integrations(session: AsyncSession = Depends(get_session)):
     if google_account is not None:
         google_integration = await ensure_google_workspace_integration(session)
         await ensure_workspace_agent_accesses(session, google_integration)
+
+    await ensure_provider_tool_integrations(session)
 
     integrations = list(
         (await session.scalars(select(IntegrationConnection).order_by(IntegrationConnection.name.asc()))).all()

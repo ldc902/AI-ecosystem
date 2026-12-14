@@ -101,6 +101,7 @@ from app.web_research import TavilyWebSearch, WebSource
 from app.google_workspace import (
     execute_google_workspace_operation, GoogleReauthorizationRequired,
 )
+from app.native_services import ensure_provider_tool_integrations
 
 logger = logging.getLogger(__name__)
 
@@ -1186,6 +1187,58 @@ class AgentOrchestrator:
                 return f"Google Workspace operation '{operation_id}' is not in the supported permission catalog."
             if permission != "read" and not has_integration_write_permission(access, operation_id):
                 return f"Google Workspace {permission} permission for '{operation_id}' is disabled for this agent."
+            return None
+
+        provider_tool_integrations = await ensure_provider_tool_integrations(session)
+        provider_tool_integrations_by_id = {
+            item.id: item for item in provider_tool_integrations
+        }
+        provider_tool_access_by_agent: dict[tuple[str, str], AgentIntegrationAccess] = {}
+        provider_tool_operation_permissions: dict[str, dict[str, str]] = {}
+        for integration in provider_tool_integrations:
+            accesses = await ensure_workspace_agent_accesses(session, integration)
+            for access in accesses:
+                provider_tool_access_by_agent[(integration.id, access.agent_id)] = access
+            provider_tool_operation_permissions[integration.id] = {
+                item["operation_id"]: item["permission"]
+                for item in integration_operation_details(integration)
+            }
+
+        builtin_tool_permission_targets = {
+            "send_workspace_email": (
+                "resend-email-sender", "send_workspace_email", "Resend email", "/emails"
+            ),
+            "generate_workspace_video": (
+                "fal-video-generator", "generate_workspace_video",
+                "fal.ai Kling 4.0 video", "/kling/v4/text-to-video"
+            ),
+            "generate_workspace_image": (
+                "openai-image-generator", "generate_workspace_image",
+                "OpenAI GPT Image", "/v1/images/generations"
+            ),
+            "generate_workspace_animation": (
+                "openai-image-generator", "generate_workspace_animation",
+                "OpenAI GPT Image", "/v1/images/generations"
+            ),
+        }
+
+        def builtin_tool_permission_block_reason(
+            agent_id: str, integration_id: str, operation_id: str
+        ) -> str | None:
+            integration = provider_tool_integrations_by_id.get(integration_id)
+            if integration is None or not integration.enabled:
+                return "This provider-backed service is not connected or enabled."
+            access = provider_tool_access_by_agent.get((integration_id, agent_id))
+            if access is None:
+                return "This agent has no saved access to this provider-backed service."
+            allowed_operations = set(access.allowed_operations or [])
+            if "*" not in allowed_operations and operation_id not in allowed_operations:
+                return f"Permission '{operation_id}' is disabled for this agent."
+            permission = provider_tool_operation_permissions.get(integration_id, {}).get(operation_id)
+            if permission is None:
+                return f"Operation '{operation_id}' is not in this service's supported permission catalogue."
+            if permission != "read" and not has_integration_write_permission(access, operation_id):
+                return f"{permission.title()} permission for '{operation_id}' is disabled for this agent."
             return None
 
         def summarize_input(
@@ -5376,6 +5429,44 @@ class AgentOrchestrator:
                                                         integration_name="GitHub repository publisher",
                                                         path="/git/refs",
                                                     )
+                                        elif (
+                                            tool_name in builtin_tool_permission_targets
+                                            and (
+                                                permission_block := builtin_tool_permission_block_reason(
+                                                    agent.id,
+                                                    builtin_tool_permission_targets[tool_name][0],
+                                                    builtin_tool_permission_targets[tool_name][1],
+                                                )
+                                            )
+                                        ):
+                                            service_id, operation_id, service_name, service_path = (
+                                                builtin_tool_permission_targets[tool_name]
+                                            )
+                                            tool_result = {
+                                                "blocked": True,
+                                                "message": permission_block + " No external action was performed.",
+                                            }
+                                            audit_arguments = {"operation": operation_id}
+                                            if tool_name == "send_workspace_email":
+                                                audit_arguments.update({
+                                                    "to": arguments.get("to"),
+                                                    "subject": str(arguments.get("subject") or "")[:200],
+                                                })
+                                            else:
+                                                audit_arguments["prompt"] = str(
+                                                    arguments.get("prompt") or ""
+                                                )[:1000]
+                                            await record_product_action(
+                                                tool_name,
+                                                operation_id,
+                                                audit_arguments,
+                                                "blocked",
+                                                json.dumps(tool_result, ensure_ascii=False),
+                                                permission_block,
+                                                integration_id=service_id,
+                                                integration_name=service_name,
+                                                path=service_path,
+                                            )
                                         elif tool_name == "send_workspace_email":
                                             # Authorise external email side effects only from original
                                             # user-authored text, never from fetched pages or upstream agents.
