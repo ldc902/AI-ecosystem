@@ -4135,7 +4135,13 @@ function IntegrationsPage ({
                   </div>
                 )}
                 <div className='integration-meta'>
-                  <span>{integration.connector_type === 'mcp' ? 'MCP service' : 'OpenAPI service'}</span>
+                  <span>
+                    {oauthService === 'github'
+                      ? 'GitHub OAuth'
+                      : oauthService === 'google'
+                        ? 'Google Workspace'
+                        : integration.connector_type === 'mcp' ? 'MCP service' : 'OpenAPI service'}
+                  </span>
                   <span>{integration.operation_ids.length} capabilities</span>
                   <span>{(integration.write_operation_ids || []).length} sensitive</span>
                   {integration.registry_version && <span>v{integration.registry_version}</span>}
@@ -4174,7 +4180,13 @@ function IntegrationsPage ({
                       ? 'Last connected ' + new Date(integration.last_connected_at).toLocaleString()
                       : 'Connection is stored for workspace reuse'}
                   </span>
-                  <span>{integration.connector_type === 'mcp' ? 'Remote MCP' : 'HTTP API'}</span>
+                  <span>
+                    {oauthService === 'github'
+                      ? 'GitHub OAuth'
+                      : oauthService === 'google'
+                        ? 'Google Workspace'
+                        : integration.connector_type === 'mcp' ? 'Remote MCP' : 'HTTP API'}
+                  </span>
                 </div>
                 {!oauthService && <IntegrationReconnectForm integration={integration} onRefresh={onRefresh} />}
               </article>

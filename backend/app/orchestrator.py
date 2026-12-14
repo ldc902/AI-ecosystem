@@ -38,7 +38,11 @@ from app.tooling import (
     has_integration_write_permission,
     mcp_tool_is_read_only, mcp_write_matches_task, validate_openapi_spec,
 )
-from app.integration_permissions import ensure_workspace_agent_accesses
+from app.integration_permissions import (
+    ensure_workspace_agent_accesses,
+    integration_operation_details,
+    is_github_oauth_integration,
+)
 from app.media_assets import extract_mcp_media_assets, download_mcp_media_assets
 from app.openai_media import (
     DEFAULT_IMAGE_MODEL, IMAGE_MODELS, generate_openai_images,
@@ -1101,6 +1105,47 @@ class AgentOrchestrator:
             if github_remote_write_enabled and github_provider is not None
             else None
         )
+
+        github_oauth_integration = next(
+            (
+                item
+                for item in (await session.scalars(select(IntegrationConnection))).all()
+                if is_github_oauth_integration(item)
+            ),
+            None,
+        )
+        github_access_by_agent = {}
+        github_operation_permissions = {}
+        if github_oauth_integration is not None:
+            github_accesses = await ensure_workspace_agent_accesses(
+                session, github_oauth_integration
+            )
+            github_access_by_agent = {
+                item.agent_id: item for item in github_accesses
+            }
+            github_operation_permissions = {
+                item["operation_id"]: item["permission"]
+                for item in integration_operation_details(github_oauth_integration)
+            }
+
+        def github_permission_block_reason(agent_id: str, operation_id: str) -> str | None:
+            # Keep legacy installations working until a native GitHub Tools
+            # connection is registered. Once present, its per-agent policy is
+            # an additional hard gate before task-intent and product grants.
+            if github_oauth_integration is None:
+                return None
+            access = github_access_by_agent.get(agent_id)
+            if access is None:
+                return "This agent has no saved access to the workspace GitHub connection."
+            allowed_operations = set(access.allowed_operations or [])
+            if "*" not in allowed_operations and operation_id not in allowed_operations:
+                return f"GitHub permission '{operation_id}' is disabled for this agent."
+            permission = github_operation_permissions.get(operation_id)
+            if permission is None:
+                return f"GitHub operation '{operation_id}' is not in the supported permission catalog."
+            if permission != "read" and not has_integration_write_permission(access, operation_id):
+                return f"GitHub {permission} permission for '{operation_id}' is disabled for this agent."
+            return None
 
         def summarize_input(
             actual_prompt: str,
@@ -4408,8 +4453,10 @@ class AgentOrchestrator:
                                                 draft=auto_draft,
                                             )
 
-                                            blocked_reason = None
-                                            if read_repository_operation and not (
+                                            blocked_reason = github_permission_block_reason(
+                                                agent.id, operation
+                                            )
+                                            if blocked_reason is None and read_repository_operation and not (
                                                 github_read_matches_task(explicit_text, operation, repository)
                                                 or auto_read_authorized
                                             ):
@@ -4417,7 +4464,7 @@ class AgentOrchestrator:
                                                     "Remote repository/account data was not accessed because the original user task "
                                                     "did not explicitly request this read and no product-scoped GitHub automation grant applies."
                                                 )
-                                            elif mutating_operation and not (
+                                            elif blocked_reason is None and mutating_operation and not (
                                                 github_write_matches_task(explicit_text, operation)
                                                 or auto_write_authorized
                                                 or (operation == "pull" and auto_read_authorized)
@@ -5087,7 +5134,26 @@ class AgentOrchestrator:
                                                 and target_repository.lower() in explicit_publish_text.lower()
                                             )
                                             product_id = str(arguments.get("product_id") or "")
-                                            if not publish_intent_allowed:
+                                            publish_permission_block = github_permission_block_reason(
+                                                agent.id, "publish_workspace_product_to_github"
+                                            )
+                                            if publish_permission_block:
+                                                tool_result = {
+                                                    "blocked": True,
+                                                    "message": publish_permission_block + " No repository changes were made.",
+                                                }
+                                                await record_product_action(
+                                                    tool_name,
+                                                    tool_name,
+                                                    {"product_id": product_id, "repository": target_repository},
+                                                    "blocked",
+                                                    json.dumps(tool_result, ensure_ascii=False),
+                                                    publish_permission_block,
+                                                    integration_id="github-publisher",
+                                                    integration_name="GitHub repository publisher",
+                                                    path="/git/refs",
+                                                )
+                                            elif not publish_intent_allowed:
                                                 tool_result = {
                                                     "blocked": True,
                                                     "message": "The current user query does not explicitly request publishing or pushing a product to GitHub. No repository changes were made.",

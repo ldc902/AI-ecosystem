@@ -183,3 +183,88 @@ def test_mcp_operation_inventory_exposes_read_and_mutating_tool_permissions():
         ("delete_project", "delete"),
     ]
     assert all(item["method"] == "MCP" for item in operations)
+
+
+def test_github_oauth_inventory_lists_only_native_supported_actions():
+    integration = SimpleNamespace(
+        connector_type="oauth",
+        name="GitHub account",
+        base_url="https://api.github.com",
+        remote_url=None,
+        registry_name=None,
+        openapi_spec=None,
+        mcp_tools=None,
+    )
+
+    operations = integration_operation_details(integration)
+    operation_permissions = {
+        item["operation_id"]: item["permission"] for item in operations
+    }
+
+    assert operation_permissions["list_repositories"] == "read"
+    assert operation_permissions["inspect_pull_request"] == "read"
+    assert operation_permissions["pull"] == "update"
+    assert operation_permissions["create_branch"] == "write"
+    assert operation_permissions["publish_workspace_product_to_github"] == "write"
+    assert "delete" not in operation_permissions.values()
+    assert integration_operation_ids(integration) == list(operation_permissions)
+    assert set(integration_write_operation_ids(integration)) == {
+        operation_id
+        for operation_id, permission in operation_permissions.items()
+        if permission != "read"
+    }
+
+
+def test_github_oauth_existing_empty_access_is_initialized_once_with_safe_defaults():
+    async def run():
+        engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+        try:
+            async with engine.begin() as connection:
+                await connection.run_sync(Base.metadata.create_all)
+            sessions = async_sessionmaker(engine, expire_on_commit=False)
+            async with sessions() as session:
+                agent = Agent(id="github-agent", name="GitHub Agent", model="test-model", system_prompt="")
+                integration = IntegrationConnection(
+                    id="github-oauth",
+                    name="GitHub",
+                    base_url="https://api.github.com",
+                    connector_type="oauth",
+                    openapi_spec=None,
+                    auth_type="none",
+                    credential_header="Authorization",
+                    credential_prefix="Bearer ",
+                    allow_private_network=False,
+                    enabled=True,
+                )
+                access = AgentIntegrationAccess(
+                    id="github-access",
+                    agent_id=agent.id,
+                    integration_id=integration.id,
+                    allowed_operations=[],
+                    allowed_write_operations=[],
+                    allow_write=False,
+                    permissions_initialized=False,
+                )
+                session.add_all([agent, integration, access])
+                await session.flush()
+
+                initialized = await ensure_workspace_agent_accesses(session, integration)
+                saved = next(item for item in initialized if item.agent_id == agent.id)
+                operation_permissions = {
+                    item["operation_id"]: item["permission"]
+                    for item in integration_operation_details(integration)
+                }
+                assert saved.permissions_initialized is True
+                assert saved.allowed_operations == list(operation_permissions)
+                assert saved.allowed_write_operations == []
+                assert saved.allow_write is False
+
+                saved.allowed_operations = []
+                saved.permissions_initialized = True
+                refreshed = await ensure_workspace_agent_accesses(session, integration)
+                preserved = next(item for item in refreshed if item.agent_id == agent.id)
+                assert preserved.allowed_operations == []
+        finally:
+            await engine.dispose()
+
+    asyncio.run(run())

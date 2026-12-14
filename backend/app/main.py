@@ -3277,17 +3277,7 @@ def integration_output(
             "allowed_write_operations": access.allowed_write_operations or [],
             "allow_write": access.allow_write,
         })
-    if integration.connector_type == "mcp":
-        operation_ids = [
-            str(item.get("name") or "")
-            for item in (integration.mcp_tools or [])
-            if isinstance(item, dict) and item.get("name")
-        ]
-    else:
-        operation_ids = (
-            [item["operation_id"] for item in validate_openapi_spec(integration.openapi_spec)]
-            if integration.openapi_spec else []
-        )
+    operation_ids = integration_operation_ids(integration)
     return IntegrationOut(
         id=integration.id,
         name=integration.name,
@@ -3548,12 +3538,14 @@ async def set_agent_integration_access(
             allowed_operations=payload.allowed_operations,
             allowed_write_operations=payload.allowed_write_operations,
             allow_write=payload.allow_write,
+            permissions_initialized=True,
         )
         session.add(access)
     else:
         access.allowed_operations = payload.allowed_operations
         access.allowed_write_operations = payload.allowed_write_operations
         access.allow_write = payload.allow_write
+        access.permissions_initialized = True
         access.updated_at = datetime.now(timezone.utc)
 
     allowed_operations = set(payload.allowed_operations)
