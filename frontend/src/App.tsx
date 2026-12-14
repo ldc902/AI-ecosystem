@@ -1571,6 +1571,7 @@ function WorkflowPage ({
     agent_ids: string[]
     connections: WorkflowConnection[]
     operating_mode: 'supervised' | 'unsupervised'
+    allow_auto_spawn: boolean
   }) => Promise<void>
 }) {
   const [commonAgentConfigurationDraft, setCommonAgentConfigurationDraft] = useState(commonAgentConfiguration)
