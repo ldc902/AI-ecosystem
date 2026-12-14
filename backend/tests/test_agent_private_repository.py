@@ -34,7 +34,7 @@ def _agent(agent_id: str) -> Agent:
     )
 
 
-def test_agent_private_repository_isolated_and_supports_workspace_owner_uploads():
+def test_agent_private_repository_isolated_and_supports_write_only_workspace_owner_uploads():
     async def scenario():
         engine, sessions = _database()
         async with engine.begin() as connection:
@@ -63,14 +63,10 @@ def test_agent_private_repository_isolated_and_supports_workspace_owner_uploads(
             summary = await main.upload_agent_private_repository_files(
                 owner.id, payload, session
             )
-            assert summary.scope == "agent"
-            assert summary.agent_ids == [owner.id]
-            assert summary.file_count == 4
-            assert summary.description == "Reference materials for this agent's private research."
-            assert {item.path for item in summary.files} >= {
-                "handbook/team/README.md",
-                "handbook/project/README.md",
-            }
+            assert summary.agent_id == owner.id
+            assert summary.files_uploaded == 4
+            assert summary.description_updated is True
+            assert "Only that agent" in summary.message
 
             owner_repository = await get_or_create_agent_private_repository(
                 session, agent_id=owner.id
@@ -126,13 +122,17 @@ def test_agent_private_repository_isolated_and_supports_workspace_owner_uploads(
                     path="briefs/owner-upload.md",
                 )
 
-            # Owner downloads are served as private/no-store attachments.
-            response = await main.download_agent_private_repository_file(
-                owner.id, "briefs/owner-upload.md", session
-            )
-            body = b"".join([chunk async for chunk in response.body_iterator])
-            assert body == b"# Confidential brief\nOwner-provided context."
-            assert response.headers["Cache-Control"] == "private, no-store"
+            # Workspace users may contribute but cannot inspect or retrieve
+            # the agent-private file manifest or contents afterwards.
+            with pytest.raises(main.HTTPException) as manifest_error:
+                await main.get_agent_private_repository(owner.id)
+            assert manifest_error.value.status_code == 403
+
+            with pytest.raises(main.HTTPException) as download_error:
+                await main.download_agent_private_repository_file(
+                    owner.id, "briefs/owner-upload.md"
+                )
+            assert download_error.value.status_code == 403
 
             repositories = list((await session.scalars(
                 select(WorkspaceRepository).where(WorkspaceRepository.scope == "agent")
@@ -172,8 +172,8 @@ def test_agent_private_repository_description_can_be_updated_without_uploading_f
                 ),
                 session,
             )
-            assert initial.description == "Initial description."
-            assert initial.file_count == 1
+            assert initial.files_uploaded == 1
+            assert initial.description_updated is True
 
             updated = await main.upload_agent_private_repository_files(
                 owner.id,
@@ -182,9 +182,19 @@ def test_agent_private_repository_description_can_be_updated_without_uploading_f
                 ),
                 session,
             )
-            assert updated.description == "Updated description for the same private repository."
-            assert updated.file_count == 1
-            assert updated.files[0].path == "references/guide.md"
+            assert updated.files_uploaded == 0
+            assert updated.description_updated is True
+            repository = await get_or_create_agent_private_repository(
+                session, agent_id=owner.id
+            )
+            assert repository.description == "Updated description for the same private repository."
+            stored_files = list((await session.scalars(
+                select(WorkspaceRepositoryFile).where(
+                    WorkspaceRepositoryFile.repository_id == repository.id
+                )
+            )).all())
+            assert len(stored_files) == 1
+            assert stored_files[0].path == "references/guide.md"
 
             # Older clients that omit description leave the saved value unchanged.
             unchanged = await main.upload_agent_private_repository_files(
@@ -194,8 +204,15 @@ def test_agent_private_repository_description_can_be_updated_without_uploading_f
                 ),
                 session,
             )
-            assert unchanged.description == updated.description
-            assert unchanged.file_count == 2
+            assert unchanged.files_uploaded == 1
+            assert unchanged.description_updated is False
+            assert repository.description == "Updated description for the same private repository."
+            stored_files = list((await session.scalars(
+                select(WorkspaceRepositoryFile).where(
+                    WorkspaceRepositoryFile.repository_id == repository.id
+                )
+            )).all())
+            assert len(stored_files) == 2
 
         await engine.dispose()
 

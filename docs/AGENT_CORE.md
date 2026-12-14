@@ -24,7 +24,7 @@ Private memory is recalled automatically at the start of each agent invocation a
 
 ### Agent-private file repositories
 
-Each agent owns a persistent private file repository, separate from shared workflow and subgroup repositories. A unique owner constraint and scope check are enforced in the database. The agent tool is scoped to the executing agent and accepts neither a target agent ID nor an arbitrary repository ID. It supports initialization, listing, text reads and writes, deletion, safe paths, binary-safe storage, quotas, and provenance. Workspace-owner uploads are supported through `POST /api/v1/agents/{agent_id}/private-repository/files`; the repository manifest and downloads are available through the matching GET routes. Private files are never automatically added to shared workflow memory.
+Each agent owns a persistent private file repository, separate from shared workflow and subgroup repositories. A unique owner constraint and scope check are enforced in the database. The agent tool is scoped to the executing agent and accepts neither a target agent ID nor an arbitrary repository ID. It supports initialization, listing, text reads and writes, deletion, safe paths, binary-safe storage, quotas, and provenance. Workspace users may contribute source material through `POST /api/v1/agents/{agent_id}/private-repository/files`; the endpoint returns only a non-sensitive acknowledgement. Workspace-user manifest and download requests return `403`, so private files can be inspected or retrieved only by the owning agent runtime. Private files are never automatically added to shared workflow memory.
 
 ## GitHub pull-request merge preflight
 

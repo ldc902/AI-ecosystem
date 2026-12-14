@@ -866,6 +866,15 @@ class WorkspaceRepositoryFilesUpload(BaseModel):
         return value.strip() if value is not None else None
 
 
+class AgentPrivateRepositoryUploadOut(BaseModel):
+    """Non-sensitive acknowledgement; never returns a private repository manifest."""
+
+    agent_id: str
+    files_uploaded: int
+    description_updated: bool
+    message: str
+
+
 class WorkspaceGoogleDriveImport(BaseModel):
     file_id: str = Field(min_length=5, max_length=200)
     path: str = Field(min_length=1, max_length=240)

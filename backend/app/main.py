@@ -87,6 +87,7 @@ from app.schemas import (
     WorkspaceRepositoryCreate,
     WorkspaceRepositoryFileOut,
     WorkspaceRepositoryFilesUpload,
+    AgentPrivateRepositoryUploadOut,
     WorkspaceRepositoryImport,
     WorkspaceGoogleDriveImport,
     WorkspaceRepositorySummaryOut,
@@ -3397,28 +3398,19 @@ async def import_workspace_repository_file_from_integration(
 
 @app.get(
     "/api/v1/agents/{agent_id}/private-repository",
-    response_model=WorkspaceRepositorySummaryOut,
+    status_code=403,
 )
-async def get_agent_private_repository(
-    agent_id: str,
-    session: AsyncSession = Depends(get_session),
-):
-    """Workspace-owner view of one agent's private file repository."""
-    try:
-        repository = await get_or_create_agent_private_repository(session, agent_id=agent_id)
-    except ValueError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
-    await session.commit()
-    await session.refresh(repository)
-    return workspace_repository_output(
-        repository,
-        await _shared_repository_files(session, repository.id),
+async def get_agent_private_repository(agent_id: str):
+    """Private repository manifests are available only to the owning agent runtime."""
+    raise HTTPException(
+        status_code=403,
+        detail="Agent-private repository manifests are not available to workspace users.",
     )
 
 
 @app.post(
     "/api/v1/agents/{agent_id}/private-repository/files",
-    response_model=WorkspaceRepositorySummaryOut,
+    response_model=AgentPrivateRepositoryUploadOut,
 )
 async def upload_agent_private_repository_files(
     agent_id: str,
@@ -3455,48 +3447,23 @@ async def upload_agent_private_repository_files(
         await session.rollback()
         raise HTTPException(status_code=409, detail="A private repository file could not be saved.") from exc
     await session.refresh(repository)
-    return workspace_repository_output(
-        repository,
-        await _shared_repository_files(session, repository.id),
+    return AgentPrivateRepositoryUploadOut(
+        agent_id=agent_id,
+        files_uploaded=len(safe_files),
+        description_updated=payload.description is not None,
+        message="The files were contributed to the selected agent's private repository. Only that agent can inspect or retrieve them.",
     )
 
 
-@app.get("/api/v1/agents/{agent_id}/private-repository/files/{file_path:path}")
-async def download_agent_private_repository_file(
-    agent_id: str,
-    file_path: str,
-    session: AsyncSession = Depends(get_session),
-):
-    """Workspace-owner download endpoint; agent-to-agent reads remain tool-isolated."""
-    repository = await session.scalar(
-        select(WorkspaceRepository).where(
-            WorkspaceRepository.scope == "agent",
-            WorkspaceRepository.owner_agent_id == agent_id,
-        )
-    )
-    if repository is None:
-        raise HTTPException(status_code=404, detail="Agent private repository not found.")
-    file_row = await session.scalar(
-        select(WorkspaceRepositoryFile).where(
-            WorkspaceRepositoryFile.repository_id == repository.id,
-            WorkspaceRepositoryFile.path == file_path,
-        )
-    )
-    if file_row is None:
-        raise HTTPException(status_code=404, detail="Private repository file not found.")
-    filename = re.sub(
-        r"[^A-Za-z0-9._-]+",
-        "-",
-        file_path.rsplit("/", 1)[-1],
-    ).strip("-._") or "private-repository-file"
-    return StreamingResponse(
-        BytesIO(file_row.data),
-        media_type=file_row.mime_type or "application/octet-stream",
-        headers={
-            "Content-Disposition": f'attachment; filename="{filename[:150]}"',
-            "X-Content-Type-Options": "nosniff",
-            "Cache-Control": "private, no-store",
-        },
+@app.get(
+    "/api/v1/agents/{agent_id}/private-repository/files/{file_path:path}",
+    status_code=403,
+)
+async def download_agent_private_repository_file(agent_id: str, file_path: str):
+    """Private repository contents are available only to the owning agent runtime."""
+    raise HTTPException(
+        status_code=403,
+        detail="Agent-private repository contents are not available to workspace users.",
     )
 
 
