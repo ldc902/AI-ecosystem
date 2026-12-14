@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 import pytest
 
 from sqlalchemy import select
+from sqlalchemy.dialects import postgresql
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.llm import AUTONOMOUS_AGENT_POLICY, ResearchDecision
@@ -19,6 +20,7 @@ from app.orchestrator import (
     AgentOrchestrator,
     _filter_child_agent_creation_tool,
     _require_child_agent_creation_enabled,
+    _workflow_run_lock_statement,
 )
 from app.schemas import RunCreate, WorkflowConnection
 from app.web_research import WebResearchResult, WebSource
@@ -208,6 +210,79 @@ def test_queued_run_executes_against_its_precreated_record():
         await engine.dispose()
 
     asyncio.run(scenario())
+
+
+def test_duplicate_queued_dispatch_cannot_reclaim_a_running_or_completed_run():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        agent = _create_agents()[0]
+        payload = RunCreate(agent_ids=[agent.id], connections=[])
+        checkpoint = {
+            "version": 1,
+            "request": payload.model_dump(mode="json"),
+            "completed_agent_ids": [],
+            "outputs": {},
+            "handoffs": {},
+            "current_agent_id": None,
+            "current_agent_state": None,
+        }
+        async with sessions() as session:
+            session.add_all([
+                agent,
+                RunRecord(
+                    id="already-running-run",
+                    prompt=agent.query,
+                    strategy="workflow",
+                    status="running",
+                    execution_state=checkpoint,
+                ),
+                RunRecord(
+                    id="already-completed-run",
+                    prompt=agent.query,
+                    strategy="workflow",
+                    status="completed",
+                    execution_state=None,
+                    result="Previously completed result.",
+                ),
+            ])
+            await session.commit()
+
+        llm = StubLLM()
+        orchestrator = AgentOrchestrator(llm)
+        async with sessions() as session:
+            running = await orchestrator.execute(
+                session,
+                payload,
+                queued_run_id="already-running-run",
+            )
+            completed = await orchestrator.execute(
+                session,
+                payload,
+                queued_run_id="already-completed-run",
+            )
+            assert running.status == "running"
+            assert completed.status == "completed"
+            assert completed.result == "Previously completed result."
+            assert llm.calls == []
+            assert list((await session.scalars(select(AgentExecution))).all()) == []
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_queued_run_claim_statement_uses_a_refreshing_postgres_row_lock():
+    statement = _workflow_run_lock_statement("queued-run-id")
+    sql = str(statement.compile(
+        dialect=postgresql.dialect(),
+        compile_kwargs={"literal_binds": True},
+    ))
+    assert "FOR UPDATE" in sql
+    assert "queued-run-id" in sql
+    assert "runs.id" in sql
 
 
 def test_workflow_executes_in_arrow_order_and_passes_answer_with_working_context():
