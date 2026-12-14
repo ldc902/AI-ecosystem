@@ -10,12 +10,16 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.llm import AUTONOMOUS_AGENT_POLICY, ResearchDecision
 from app.models import (
-    Agent, AgentExecution, AgentIntegrationAccess, AgentToolAction, Base,
+    Agent, AgentExecution, AgentIntegrationAccess, AgentMemoryEntry, AgentToolAction, Base,
     IntegrationConnection, Provider, RunRecord, ServiceNotification,
     WorkspaceAgentConfiguration, WorkspaceAsset, WorkspaceProduct, WorkflowMemoryEntry,
     WorkspaceOAuthAccount,
 )
-from app.orchestrator import AgentOrchestrator
+from app.orchestrator import (
+    AgentOrchestrator,
+    _filter_child_agent_creation_tool,
+    _require_child_agent_creation_enabled,
+)
 from app.schemas import RunCreate, WorkflowConnection
 from app.web_research import WebResearchResult, WebSource
 
@@ -5504,3 +5508,57 @@ def test_run_revision_decision_requires_actionable_feedback():
     except ValidationError:
         pass
     assert RunDecision(approved=False, feedback='Add source references.').feedback == 'Add source references.'
+
+
+
+def test_connected_agent_receives_source_agents_sanitized_private_working_memory():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+        llm = StubLLM()
+        async with sessions() as session:
+            session.add_all(_create_agents())
+            session.add(AgentMemoryEntry(
+                id="source-prior-memory",
+                agent_id="question-1",
+                run_id=None,
+                task="Prior analysis of battery recycling suppliers.",
+                context_summary="The audit found two suppliers with verified certifications.",
+                response="Supplier Delta has the strongest independently verified compliance record.",
+                status="completed",
+            ))
+            await session.commit()
+            run = await AgentOrchestrator(llm).execute(
+                session,
+                RunCreate(
+                    agent_ids=["question-1", "agent-1"],
+                    connections=[WorkflowConnection(source_id="question-1", target_id="agent-1")],
+                ),
+            )
+            assert run.status == "completed"
+            downstream_context = "\\n".join(value for _, value in llm.calls[1]["context"])
+            assert "Bounded working memory shared by this agent" in downstream_context
+            assert "Prior analysis of battery recycling suppliers" in downstream_context
+            assert "Supplier Delta" in downstream_context
+            assert "private tool transcripts" in downstream_context
+        await engine.dispose()
+    asyncio.run(scenario())
+
+
+
+def test_workflow_child_agent_mode_removes_spawn_tool_and_enforces_server_guard():
+    definitions = [
+        {"type": "function", "function": {"name": "create_specialist_agent"}},
+        {"type": "function", "function": {"name": "search_workflow_memory"}},
+    ]
+    enabled = _filter_child_agent_creation_tool(definitions, True)
+    disabled = _filter_child_agent_creation_tool(definitions, False)
+
+    assert len(enabled) == 2
+    assert [item["function"]["name"] for item in disabled] == ["search_workflow_memory"]
+    _require_child_agent_creation_enabled(RunCreate(agent_ids=["agent-1"], allow_auto_spawn=True))
+    with pytest.raises(ValueError, match="disabled for this workflow"):
+        _require_child_agent_creation_enabled(
+            RunCreate(agent_ids=["agent-1"], allow_auto_spawn=False)
+        )

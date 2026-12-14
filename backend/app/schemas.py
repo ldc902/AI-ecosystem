@@ -322,6 +322,7 @@ class WorkflowDiagramUpdate(BaseModel):
     positions: dict[str, WorkflowDiagramPosition] = Field(default_factory=dict)
     scales: dict[str, float] = Field(default_factory=dict)
     connections: list[WorkflowConnection] = Field(default_factory=list)
+    auto_spawn_enabled: bool = True
 
     @field_validator("node_ids")
     @classmethod
@@ -364,6 +365,7 @@ class WorkflowDiagramOut(BaseModel):
     positions: dict[str, WorkflowDiagramPosition]
     scales: dict[str, float]
     connections: list[WorkflowConnection]
+    auto_spawn_enabled: bool = True
     updated_at: datetime | None = None
     model_config = ConfigDict(from_attributes=True)
 
@@ -377,6 +379,7 @@ class RunCreate(BaseModel):
     max_tokens: int = Field(default=1200, ge=64, le=4096)
     # API/scheduled-workflow compatibility defaults to unsupervised; the primary UI defaults to supervised.
     operating_mode: Literal["supervised", "unsupervised"] = "unsupervised"
+    allow_auto_spawn: bool = True
     user_feedback: str | None = Field(default=None, max_length=12000)
 
     @field_validator("agent_ids")

@@ -229,6 +229,10 @@ input::placeholder, textarea::placeholder { color: #586881; }
 .run-prompt p { margin: 7px 0 0; color: #d4deef; font-size: 11px; line-height: 1.55; white-space: pre-wrap; }
 .run-detail-meta { display: flex; flex-wrap: wrap; gap: 13px; margin: 12px 0 18px; color: #75859e; font-size: 9px; }
 .workflow-mode-control { display: flex; flex-direction: column; gap: 5px; min-width: min(330px, 100%); max-width: 440px; }
+.workflow-spawn-control { display: flex; flex-direction: column; gap: 5px; min-width: min(280px, 100%); max-width: 440px; }
+.workflow-spawn-toggle { display: inline-flex; align-items: center; gap: 8px; color: #d5e1f5; font: 10px "DM Mono", monospace; letter-spacing: .35px; }
+.workflow-spawn-toggle input { accent-color: #91a9e8; width: 15px; height: 15px; }
+.workflow-spawn-control small { color: #8494ad; font-size: 10px; line-height: 1.45; }
 .workflow-mode-control label, .run-approval-panel label { color: #8799b5; font: 9px "DM Mono", monospace; letter-spacing: .8px; }
 .workflow-mode-control select { min-height: 34px; border: 1px solid rgba(143,164,201,.22); border-radius: 7px; background: #0b1628; color: #e1e9f7; padding: 7px 9px; font: inherit; }
 .workflow-mode-control small { color: #8494ad; font-size: 10px; line-height: 1.45; }

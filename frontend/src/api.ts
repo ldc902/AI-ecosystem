@@ -220,6 +220,7 @@ export type WorkflowDiagram = {
   positions: Record<string, { x: number; y: number }>;
   scales: Record<string, number>;
   connections: WorkflowConnection[];
+  auto_spawn_enabled: boolean;
   updated_at: string | null;
 };
 
@@ -626,6 +627,7 @@ export const api = {
     agent_ids: string[];
     connections: WorkflowConnection[];
     operating_mode?: "supervised" | "unsupervised";
+    allow_auto_spawn?: boolean;
   }) => request<Run>("/runs/start", { method: "POST", body: JSON.stringify(body) }),
   decideRun: (id: string, body: RunDecision) =>
     request<Run>("/runs/" + encodeURIComponent(id) + "/decision", {

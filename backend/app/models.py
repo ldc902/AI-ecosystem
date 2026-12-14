@@ -1,7 +1,7 @@
 from datetime import datetime, timezone
 from decimal import Decimal
 from uuid import uuid4
-from sqlalchemy import JSON, Boolean, CheckConstraint, DateTime, ForeignKey, Index, Integer, LargeBinary, Numeric, String, Text, UniqueConstraint, false, func
+from sqlalchemy import JSON, Boolean, CheckConstraint, DateTime, ForeignKey, Index, Integer, LargeBinary, Numeric, String, Text, UniqueConstraint, false, true, func
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship, validates
 
 def utcnow() -> datetime:
@@ -111,6 +111,7 @@ class WorkflowDiagram(Base):
     positions: Mapped[dict[str, dict[str, float]]] = mapped_column(JSON, default=dict, nullable=False)
     scales: Mapped[dict[str, float]] = mapped_column(JSON, default=dict, nullable=False)
     connections: Mapped[list[dict[str, str]]] = mapped_column(JSON, default=list, nullable=False)
+    auto_spawn_enabled: Mapped[bool] = mapped_column(Boolean, default=True, server_default=true(), nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
 
 

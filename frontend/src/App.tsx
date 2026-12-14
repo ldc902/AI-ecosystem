@@ -1596,6 +1596,7 @@ function WorkflowPage ({
   const [creating, setCreating] = useState(false)
   const [running, setRunning] = useState(false)
   const [workflowMode, setWorkflowMode] = useState<'supervised' | 'unsupervised'>('supervised')
+  const [autoSpawnEnabled, setAutoSpawnEnabled] = useState(true)
   const [error, setError] = useState('')
   const [canvasError, setCanvasError] = useState('')
   const [keyDialogProvider, setKeyDialogProvider] = useState<Provider | null>(
@@ -1633,7 +1634,8 @@ function WorkflowPage ({
     node_ids: workflowIds,
     positions: {},
     scales: {},
-    connections: []
+    connections: [],
+    auto_spawn_enabled: true
   })
   const [nodeScales, setNodeScales] = useState<Record<string, number>>(() => {
     try {
@@ -1758,7 +1760,8 @@ function WorkflowPage ({
     node_ids: workflowIds,
     positions: nodePositions,
     scales: nodeScales,
-    connections: workflowConnections
+    connections: workflowConnections,
+    auto_spawn_enabled: autoSpawnEnabled
   }
   const positionFor = (agentId: string, index: number): DiagramPosition =>
     nodePositions[agentId] ?? {
@@ -1874,11 +1877,13 @@ function WorkflowPage ({
       positions: Record<string, DiagramPosition>
       scales: Record<string, number>
       connections: WorkflowConnection[]
+      auto_spawn_enabled: boolean
     }) => {
       setWorkflowIds(diagram.node_ids)
       setNodePositions(diagram.positions)
       setNodeScales(diagram.scales)
       setWorkflowConnections(diagram.connections)
+      setAutoSpawnEnabled(diagram.auto_spawn_enabled)
     }
 
     const loadSavedDiagram = async () => {
@@ -1904,7 +1909,8 @@ function WorkflowPage ({
               edge =>
                 retainedSet.has(edge.source_id) &&
                 retainedSet.has(edge.target_id)
-            )
+            ),
+            auto_spawn_enabled: saved.auto_spawn_enabled ?? true
           })
         } else {
           const retainedIds = workflowIds
@@ -1924,7 +1930,8 @@ function WorkflowPage ({
               edge =>
                 retainedSet.has(edge.source_id) &&
                 retainedSet.has(edge.target_id)
-            )
+            ),
+            auto_spawn_enabled: true
           }
           if (
             legacyDiagram.node_ids.length ||
@@ -1940,7 +1947,8 @@ function WorkflowPage ({
               node_ids: [],
               positions: {},
               scales: {},
-              connections: []
+              connections: [],
+              auto_spawn_enabled: true
             })
           }
         }
@@ -2000,7 +2008,8 @@ function WorkflowPage ({
       node_ids: workflowIds,
       positions: nodePositions,
       scales: nodeScales,
-      connections: workflowConnections
+      connections: workflowConnections,
+      auto_spawn_enabled: autoSpawnEnabled
     }
     const saveVersion = ++diagramSaveVersion.current
     setDiagramSyncState('saving')
@@ -2033,7 +2042,8 @@ function WorkflowPage ({
     workflowIds,
     nodePositions,
     nodeScales,
-    workflowConnections
+    workflowConnections,
+    autoSpawnEnabled
   ])
 
   const startNodeResize = (
@@ -2489,7 +2499,8 @@ function WorkflowPage ({
       await onRun({
         agent_ids: workflowIds,
         connections: workflowConnections,
-        operating_mode: workflowMode
+        operating_mode: workflowMode,
+        allow_auto_spawn: autoSpawnEnabled
       })
     } catch (issue) {
       setCanvasError(
@@ -3212,6 +3223,21 @@ function WorkflowPage ({
                   ' · drag a right output dot to any left input, or click an arrow to remove it'}
           </small>
           <div className='workflow-run-footer'>
+            <div className='workflow-spawn-control'>
+              <label className='workflow-spawn-toggle' htmlFor='workflow-auto-spawn'>
+                <input
+                  id='workflow-auto-spawn'
+                  type='checkbox'
+                  checked={autoSpawnEnabled}
+                  onChange={event => setAutoSpawnEnabled(event.target.checked)}
+                  disabled={running || !diagramLoaded}
+                />
+                <span>Automatic child-agent creation</span>
+              </label>
+              <small>{autoSpawnEnabled
+                ? 'Enabled for this workflow · agents may create bounded specialist children and connect them downstream.'
+                : 'Disabled for this workflow · agents cannot create child agents during this run.'}</small>
+            </div>
             <div className='workflow-mode-control'>
               <label htmlFor='workflow-operating-mode'>WORKFLOW MODE</label>
               <select

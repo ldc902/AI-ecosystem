@@ -376,3 +376,16 @@ def test_workspace_product_git_automation_requires_push_for_draft_prs():
     )
     assert enabled.git_auto_push_enabled is True
     assert enabled.git_auto_draft_pr_enabled is True
+
+
+
+def test_workflow_auto_spawn_mode_defaults_on_and_can_be_disabled():
+    diagram = WorkflowDiagramUpdate()
+    disabled_diagram = WorkflowDiagramUpdate(auto_spawn_enabled=False)
+    legacy_run = RunCreate(agent_ids=["agent-1"])
+    disabled_run = RunCreate(agent_ids=["agent-1"], allow_auto_spawn=False)
+
+    assert diagram.auto_spawn_enabled is True
+    assert disabled_diagram.auto_spawn_enabled is False
+    assert legacy_run.allow_auto_spawn is True
+    assert disabled_run.allow_auto_spawn is False

@@ -1156,6 +1156,7 @@ async def get_workflow_diagram(session: AsyncSession = Depends(get_session)):
             positions={},
             scales={},
             connections=[],
+            auto_spawn_enabled=True,
             updated_at=None,
         )
     return diagram
@@ -1215,6 +1216,7 @@ async def save_workflow_diagram(
     diagram.connections = [
         connection.model_dump() for connection in payload.connections
     ]
+    diagram.auto_spawn_enabled = payload.auto_spawn_enabled
     diagram.updated_at = datetime.now(timezone.utc)
     await session.commit()
     await session.refresh(diagram)
