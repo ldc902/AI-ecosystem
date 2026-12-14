@@ -77,11 +77,22 @@ def is_github_oauth_integration(integration) -> bool:
 
 async def ensure_google_workspace_integration(
     session: AsyncSession,
-) -> IntegrationConnection:
-    """Create the shared Tools record for an already-linked Google OAuth account."""
+    *,
+    create_if_missing: bool = True,
+) -> IntegrationConnection | None:
+    """Keep one Google Workspace integration and fold any split legacy rows into it.
+
+    A previous application version created separate Gmail and Drive rows and
+    migrated each agent's permissions into those rows. Rolling the source code
+    back does not roll back those database writes, so consolidate the rows here
+    before the integrations inventory is returned.
+    """
+    from app.models import WorkspaceOAuthAccount
+
     integrations = list(
         (await session.scalars(select(IntegrationConnection))).all()
     )
+    account = await session.get(WorkspaceOAuthAccount, "google")
     integration = next(
         (
             item for item in integrations
@@ -89,22 +100,149 @@ async def ensure_google_workspace_integration(
         ),
         None,
     )
-    if integration is not None:
-        return integration
+    split_integrations = [
+        item for item in integrations
+        if item.id in {"google-drive-oauth", "google-gmail-oauth"}
+        and str(getattr(item, "connector_type", "") or "").lower() == "oauth"
+    ]
 
-    integration = IntegrationConnection(
-        id="google-workspace-oauth",
-        name="Google Workspace",
-        base_url="https://www.googleapis.com",
-        connector_type="oauth",
-        openapi_spec=None,
-        auth_type="none",
-        credential_header="Authorization",
-        credential_prefix="Bearer ",
-        allow_private_network=False,
-        enabled=True,
-    )
-    session.add(integration)
+    if integration is None:
+        if not create_if_missing and not split_integrations:
+            return None
+        previous_last_connected = [
+            item.last_connected_at
+            for item in split_integrations
+            if item.last_connected_at is not None
+        ]
+        integration = IntegrationConnection(
+            id="google-workspace-oauth",
+            name="Google Workspace",
+            base_url="https://www.googleapis.com",
+            connector_type="oauth",
+            openapi_spec=None,
+            auth_type="none",
+            credential_header="Authorization",
+            credential_prefix="Bearer ",
+            allow_private_network=False,
+            enabled=account is not None,
+            connection_status="connected" if account is not None else "disconnected",
+            last_connected_at=(
+                account.connected_at
+                if account is not None
+                else max(previous_last_connected, default=None)
+            ),
+        )
+        session.add(integration)
+        await session.flush()
+
+    if split_integrations:
+        # Normalize the canonical row to the single-account OAuth representation.
+        previous_last_connected = [
+            item.last_connected_at
+            for item in [integration, *split_integrations]
+            if item.last_connected_at is not None
+        ]
+        integration.name = "Google Workspace"
+        integration.base_url = "https://www.googleapis.com"
+        integration.connector_type = "oauth"
+        integration.openapi_spec = None
+        integration.auth_type = "none"
+        integration.credential_header = "Authorization"
+        integration.credential_prefix = "Bearer "
+        integration.allow_private_network = False
+        integration.enabled = account is not None
+        integration.connection_status = (
+            "connected" if account is not None else "disconnected"
+        )
+        integration.last_connected_at = (
+            account.connected_at
+            if account is not None
+            else max(previous_last_connected, default=None)
+        )
+
+        drive_operations = {
+            "search_drive",
+            "read_drive_file",
+        }
+        gmail_operations = {
+            "search_gmail",
+            "read_gmail_message",
+        }
+        all_operations = {
+            item["operation_id"] for item in GOOGLE_WORKSPACE_NATIVE_OPERATIONS
+        }
+        split_ids = {item.id for item in split_integrations}
+        relevant_ids = split_ids | {integration.id}
+        accesses = list(
+            (
+                await session.scalars(
+                    select(AgentIntegrationAccess).where(
+                        AgentIntegrationAccess.integration_id.in_(relevant_ids)
+                    )
+                )
+            ).all()
+        )
+        canonical_access_by_agent = {
+            item.agent_id: item
+            for item in accesses
+            if item.integration_id == integration.id
+        }
+        grants_by_agent: dict[str, set[str]] = {}
+        initialized_by_agent: dict[str, bool] = {}
+
+        for access in accesses:
+            if access.integration_id == integration.id:
+                source_operations = all_operations
+            elif access.integration_id == "google-drive-oauth":
+                source_operations = drive_operations
+            else:
+                source_operations = gmail_operations
+
+            saved_operations = set(access.allowed_operations or [])
+            granted = (
+                set(source_operations)
+                if "*" in saved_operations
+                else saved_operations.intersection(source_operations)
+            )
+            grants_by_agent.setdefault(access.agent_id, set()).update(granted)
+            initialized_by_agent[access.agent_id] = (
+                initialized_by_agent.get(access.agent_id, False)
+                or bool(getattr(access, "permissions_initialized", False))
+            )
+
+        ordered_operations = [
+            item["operation_id"] for item in GOOGLE_WORKSPACE_NATIVE_OPERATIONS
+        ]
+        for agent_id, grants in grants_by_agent.items():
+            target = canonical_access_by_agent.get(agent_id)
+            merged_operations = [
+                operation_id
+                for operation_id in ordered_operations
+                if operation_id in grants
+            ]
+            if target is None:
+                target = AgentIntegrationAccess(
+                    integration_id=integration.id,
+                    agent_id=agent_id,
+                    allowed_operations=merged_operations,
+                    allowed_write_operations=[],
+                    allow_write=False,
+                    permissions_initialized=initialized_by_agent[agent_id],
+                )
+                session.add(target)
+            else:
+                target.allowed_operations = merged_operations
+                target.allowed_write_operations = []
+                target.allow_write = False
+                target.permissions_initialized = initialized_by_agent[agent_id]
+
+        # Remove dependent permission rows before deleting the split integrations.
+        for access in accesses:
+            if access.integration_id in split_ids:
+                await session.delete(access)
+        for split_integration in split_integrations:
+            await session.delete(split_integration)
+
     await session.flush()
     return integration
 
