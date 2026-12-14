@@ -12,7 +12,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from app.llm import AUTONOMOUS_AGENT_POLICY, ResearchDecision
 from app.agent_core import remember_agent_turn
 from app.models import (
-    Agent, AgentExecution, AgentIntegrationAccess, AgentMemoryEntry, AgentToolAction, Base,
+    Agent, AgentExecution, AgentIntegrationAccess, AgentMemoryEntry, AgentToolAction, AgentUsageRecord, Base,
     IntegrationConnection, Provider, RunRecord, ServiceNotification, WorkflowDiagram,
     WorkspaceAgentConfiguration, WorkspaceAsset, WorkspaceProduct, WorkflowMemoryEntry,
     WorkspaceOAuthAccount,
@@ -5922,6 +5922,97 @@ def test_supervised_workflow_runs_independent_review_and_waits_for_user_approval
         await engine.dispose()
     asyncio.run(scenario())
 
+
+
+def test_supervised_reviewer_plans_before_verdict_and_meters_review_planning():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        class PlanningReviewLLM(StubLLM):
+            def __init__(self):
+                super().__init__()
+                self.events = []
+                self.plans = []
+
+            async def plan_task(
+                self, agent, provider, prompt, context=None, max_tokens=512,
+                usage_callback=None,
+            ):
+                self.events.append(("plan", agent.id))
+                self.plans.append({
+                    "agent_id": agent.id,
+                    "prompt": prompt,
+                    "context": list(context or []),
+                })
+                if usage_callback is not None:
+                    usage_callback({
+                        "model": agent.model,
+                        "operation": "task_plan",
+                        "input_tokens": 11,
+                        "output_tokens": 7,
+                        "total_tokens": 18,
+                    })
+                return (
+                    "Goal: Review the requested deliverable.\\n"
+                    "Acceptance criteria: Compare every material requirement.\\n"
+                    "Known constraints and context: Use the supplied trace only.\\n"
+                    "Unknowns and prerequisites: Identify unsupported claims.\\n"
+                    "Ordered strategy: Compare, verify, and record findings.\\n"
+                    "Risks, permissions and approval gates: Do not approve incomplete work.\\n"
+                    "Verification and completion criteria: Issue the exact review verdict."
+                )
+
+            async def complete(self, *args, **kwargs):
+                self.events.append(("complete", kwargs["agent"].id))
+                return await super().complete(*args, **kwargs)
+
+        llm = PlanningReviewLLM()
+        async with sessions() as session:
+            session.add(_create_agents()[0])
+            await session.commit()
+            run = await AgentOrchestrator(llm).execute(
+                session,
+                RunCreate(agent_ids=["question-1"], operating_mode="supervised"),
+            )
+
+            assert run.status == "awaiting_user_approval"
+            reviewer_id = run.steps[-1].agent_id
+            assert llm.events == [
+                ("plan", "question-1"),
+                ("complete", "question-1"),
+                ("plan", reviewer_id),
+                ("complete", reviewer_id),
+            ]
+            reviewer_plan = next(item for item in llm.plans if item["agent_id"] == reviewer_id)
+            assert "candidate workflow deliverable" in reviewer_plan["prompt"].lower()
+            review_call = llm.calls[-1]
+            review_plan_context = [
+                value for name, value in review_call["context"]
+                if name == "Mandatory independent review analysis and plan"
+            ]
+            assert len(review_plan_context) == 1
+            assert "Acceptance criteria" in review_plan_context[0]
+            assert "no-tools review plan" in run.steps[-1].input_summary.lower()
+
+            usage = list((await session.scalars(
+                select(AgentUsageRecord).where(
+                    AgentUsageRecord.agent_id == reviewer_id,
+                    AgentUsageRecord.run_id == run.id,
+                )
+            )).all())
+            plan_usage = [item for item in usage if item.operation == "workflow_review_plan"]
+            review_usage = [item for item in usage if item.operation == "workflow_review"]
+            assert len(plan_usage) == 1
+            assert plan_usage[0].input_tokens == 11
+            assert plan_usage[0].output_tokens == 7
+            assert plan_usage[0].total_tokens == 18
+            assert len(review_usage) == 0
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
 
 
 def test_supervisor_revise_verdict_blocks_user_approval_until_agents_receive_findings():
