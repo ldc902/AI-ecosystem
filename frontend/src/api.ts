@@ -275,6 +275,7 @@ export type Run = {
   result: string | null;
   created_at: string;
   completed_at: string | null;
+  execution_attempts: number;
   steps: AgentExecution[];
 };
 
