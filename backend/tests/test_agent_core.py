@@ -11,6 +11,7 @@ from app.agent_core import (
     _currency,
     create_specialist_agent,
     ecosystem_budget_snapshot,
+    ensure_ecosystem_budget,
     ecosystem_usage_snapshot,
     load_agent_memory,
     load_workflow_memory,
@@ -999,3 +1000,67 @@ def test_parent_cannot_connect_a_specialist_when_the_saved_edge_would_create_a_c
             assert diagram.connections == [{"source_id": child.id, "target_id": parent.id}]
         await engine.dispose()
     asyncio.run(scenario())
+
+
+def test_budget_singleton_recovers_when_another_transaction_wins_first_insert():
+    from sqlalchemy.exc import IntegrityError
+
+    class Savepoint:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, traceback):
+            return False
+
+    class ConcurrentBudgetSession:
+        def __init__(self, existing_budget):
+            self.existing_budget = existing_budget
+            self.added = []
+            self.savepoints = 0
+            self.flushes = 0
+            self.reloads = 0
+
+        async def get(self, model, identity):
+            assert model is EcosystemBudget
+            assert identity == "workspace"
+            return None
+
+        def begin_nested(self):
+            self.savepoints += 1
+            return Savepoint()
+
+        def add(self, instance):
+            self.added.append(instance)
+
+        async def flush(self):
+            self.flushes += 1
+            raise IntegrityError(
+                "INSERT INTO ecosystem_budgets",
+                {"id": "workspace"},
+                RuntimeError("duplicate key: another request created the workspace budget"),
+            )
+
+        async def scalar(self, statement):
+            self.reloads += 1
+            return self.existing_budget
+
+    async def scenario():
+        winner = EcosystemBudget(
+            id="workspace",
+            currency="EUR",
+            total_limit=Decimal("250.00"),
+        )
+        session = ConcurrentBudgetSession(winner)
+
+        result = await ensure_ecosystem_budget(session)
+
+        assert result is winner
+        assert session.savepoints == 1
+        assert session.flushes == 1
+        assert session.reloads == 1
+        assert len(session.added) == 1
+        assert session.added[0].id == "workspace"
+        assert session.added[0] is not winner
+
+    asyncio.run(scenario())
+
