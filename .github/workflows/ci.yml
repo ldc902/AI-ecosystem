@@ -130,7 +130,7 @@ jobs:
                       "WHERE table_name = 'alembic_version' "
                       "AND column_name = 'version_num'"
                   )
-                  assert revision == "0046_workflow_auto_spawn_mode", revision
+                  assert revision == "0047_run_execution_leases", revision
                   assert column_length == 128, column_length
                   auto_spawn_type = await connection.fetchval(
                       "SELECT data_type FROM information_schema.columns "
