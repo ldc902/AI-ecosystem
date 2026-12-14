@@ -4366,6 +4366,7 @@ class AgentOrchestrator:
                                                 )[:48_000]
                                                 google_action.completed_at = datetime.now(timezone.utc)
                                             else:
+                                                await persist_external_action_start(google_action)
                                                 try:
                                                     tool_result = await execute_google_workspace_operation(
                                                         session,
@@ -4405,6 +4406,8 @@ class AgentOrchestrator:
                                                 finally:
                                                     if google_action.status != "waiting_for_auth":
                                                         google_action.completed_at = datetime.now(timezone.utc)
+                                                    await session.flush()
+                                                    await session.commit()
                                         elif tool_name == "get_ecosystem_budget":
                                             tool_result = await ecosystem_budget_snapshot(session)
                                         elif tool_name == "allocate_agent_budget":
