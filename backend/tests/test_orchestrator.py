@@ -5674,6 +5674,58 @@ def test_run_revision_decision_requires_actionable_feedback():
 
 
 
+def test_revision_resume_reuses_completed_upstream_and_runs_only_targeted_downstream():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+        llm = StubLLM()
+        async with sessions() as session:
+            session.add_all(_create_agents()[:2])
+            await session.commit()
+            request = RunCreate(
+                agent_ids=["question-1", "agent-1"],
+                connections=[
+                    WorkflowConnection(source_id="question-1", target_id="agent-1")
+                ],
+                user_feedback="Add independently verifiable source references.",
+                user_feedback_target_agent_ids=["agent-1"],
+            )
+            queued = RunRecord(
+                id="revision-run-0001",
+                prompt="Assess the battery recycling market.",
+                strategy="workflow",
+                status="queued",
+                execution_state={
+                    "version": 1,
+                    "request": request.model_dump(mode="json"),
+                    "completed_agent_ids": ["question-1"],
+                    "outputs": {"question-1": "Prior upstream result"},
+                    "handoffs": {"question-1": "Prior upstream handoff for the researcher."},
+                    "current_agent_id": None,
+                    "current_agent_state": None,
+                },
+            )
+            session.add(queued)
+            await session.commit()
+
+            run = await AgentOrchestrator(llm).execute(
+                session,
+                request,
+                queued_run_id=queued.id,
+            )
+            assert run.status == "completed"
+            assert len(llm.calls) == 1
+            assert llm.calls[0]["agent_id"] == "agent-1"
+            revision_context = "\\n".join(
+                value for _, value in llm.calls[0]["context"]
+            )
+            assert "Prior upstream handoff for the researcher." in revision_context
+            assert "Add independently verifiable source references." in revision_context
+        await engine.dispose()
+    asyncio.run(scenario())
+
+
 def test_revision_feedback_is_injected_only_into_the_selected_agent():
     async def scenario():
         engine, sessions = _database()
