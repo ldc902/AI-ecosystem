@@ -1859,6 +1859,124 @@ def test_agent_sends_explicitly_requested_email_with_saved_resend_key(monkeypatc
 
     asyncio.run(scenario())
 
+def test_email_timeout_is_recorded_as_outcome_unknown_without_retaining_body(monkeypatch):
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        agent = Agent(
+            id="email-ambiguous-agent",
+            name="Communications agent",
+            role="Communications specialist",
+            query="Send an email to recipient@example.net confirming the project handoff.",
+            model="stub/test-model",
+            system_prompt="You are a communications specialist.",
+            web_research_enabled=False,
+            max_research_searches=1,
+            research_instructions="",
+        )
+        resend_provider = Provider(
+            id="resend-provider",
+            provider_type="resend",
+            name="Resend",
+            api_base="https://api.resend.com",
+            api_key_encrypted="encrypted-resend-key",
+            enabled=True,
+        )
+
+        class AmbiguousEmailLLM:
+            def __init__(self):
+                self.turn = 0
+
+            async def complete_with_tools(self, **kwargs):
+                self.turn += 1
+                if self.turn == 1:
+                    call = {
+                        "id": "email-ambiguous-call",
+                        "name": "send_workspace_email",
+                        "arguments": json.dumps({
+                            "to": ["recipient@example.net"],
+                            "subject": "Project handoff confirmed",
+                            "text_body": "Private body that must not be stored in the action journal.",
+                        }),
+                    }
+                    return {
+                        "tool_calls": [call],
+                        "assistant_message": {
+                            "role": "assistant",
+                            "content": None,
+                            "tool_calls": [{
+                                "id": call["id"],
+                                "type": "function",
+                                "function": {
+                                    "name": call["name"],
+                                    "arguments": call["arguments"],
+                                },
+                            }],
+                        },
+                    }
+                return {
+                    "tool_calls": [],
+                    "content": "The provider's email request outcome is uncertain.",
+                    "assistant_message": {
+                        "role": "assistant",
+                        "content": "The provider's email request outcome is uncertain.",
+                    },
+                }
+
+        async def ambiguous_send(*args, **kwargs):
+            async with sessions() as audit_session:
+                started = await audit_session.scalar(
+                    select(AgentToolAction).where(
+                        AgentToolAction.integration_id == "resend-email-sender",
+                        AgentToolAction.operation_id == "send_workspace_email",
+                    )
+                )
+                assert started is not None
+                assert started.status == "started"
+            # The client timed out after the request may already have reached
+            # Resend; the runtime must not claim the message definitely failed.
+            raise RuntimeError("Resend email operation timed out.")
+
+        monkeypatch.setattr("app.orchestrator.decrypt_secret", lambda value: "decrypted-resend-key")
+        monkeypatch.setattr("app.orchestrator.send_resend_email", ambiguous_send)
+
+        async with sessions() as session:
+            session.add_all([agent, resend_provider])
+            _grant_native_plugin_actions(
+                session,
+                agent_id=agent.id,
+                integration_id="resend-email-sender",
+                name="Resend email",
+                base_url="https://api.resend.com",
+                operation_ids=["send_workspace_email"],
+            )
+            await session.commit()
+            run = await AgentOrchestrator(AmbiguousEmailLLM()).execute(
+                session,
+                RunCreate(agent_ids=[agent.id]),
+            )
+            assert run.status == "completed"
+
+            action = await session.scalar(
+                select(AgentToolAction).where(
+                    AgentToolAction.operation_id == "send_workspace_email",
+                    AgentToolAction.run_id == run.id,
+                )
+            )
+            assert action is not None
+            assert action.status == "outcome_unknown"
+            assert "timed out" in action.error.lower()
+            assert action.arguments["idempotency_key"]
+            assert "text_body" not in action.arguments
+            assert "Private body" not in json.dumps(action.arguments)
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
 def test_agent_cannot_send_email_to_address_only_found_in_external_context(monkeypatch):
     async def scenario():
         engine, sessions = _database()
