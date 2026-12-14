@@ -11,7 +11,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from app.llm import AUTONOMOUS_AGENT_POLICY, ResearchDecision
 from app.models import (
     Agent, AgentExecution, AgentIntegrationAccess, AgentMemoryEntry, AgentToolAction, Base,
-    IntegrationConnection, Provider, RunRecord, ServiceNotification,
+    IntegrationConnection, Provider, RunRecord, ServiceNotification, WorkflowDiagram,
     WorkspaceAgentConfiguration, WorkspaceAsset, WorkspaceProduct, WorkflowMemoryEntry,
     WorkspaceOAuthAccount,
 )
@@ -5565,18 +5565,32 @@ def test_workflow_reviewers_are_durable_children_scoped_to_their_parent_agents()
                 session,
                 RunCreate(agent_ids=["producer-2"], operating_mode="supervised"),
             )
+            repeated_first_run = await AgentOrchestrator(llm).execute(
+                session,
+                RunCreate(agent_ids=["producer-1"], operating_mode="supervised"),
+            )
             first_reviewer = await session.get(Agent, first_run.steps[-1].agent_id)
             second_reviewer = await session.get(Agent, second_run.steps[-1].agent_id)
+            repeated_first_reviewer = await session.get(
+                Agent, repeated_first_run.steps[-1].agent_id
+            )
 
             assert first_reviewer is not None and second_reviewer is not None
+            assert repeated_first_reviewer is not None
             assert first_reviewer.id != second_reviewer.id
+            assert first_reviewer.id == repeated_first_reviewer.id
             assert first_reviewer.parent_agent_id == first.id
             assert second_reviewer.parent_agent_id == second.id
+            assert first_reviewer.config["review_parent_agent_id"] == first.id
+            assert second_reviewer.config["review_parent_agent_id"] == second.id
             assert first_reviewer.id == llm.calls[1]["agent_id"]
             assert second_reviewer.id == llm.calls[3]["agent_id"]
+            assert repeated_first_reviewer.id == llm.calls[5]["agent_id"]
             assert first_reviewer.name != second_reviewer.name
-            assert first_reviewer.id not in (await session.get(WorkflowDiagram, "workspace")).node_ids
-            assert second_reviewer.id not in (await session.get(WorkflowDiagram, "workspace")).node_ids
+            diagram = await session.get(WorkflowDiagram, "workspace")
+            if diagram is not None:
+                assert first_reviewer.id not in (diagram.node_ids or [])
+                assert second_reviewer.id not in (diagram.node_ids or [])
         await engine.dispose()
     asyncio.run(scenario())
 
