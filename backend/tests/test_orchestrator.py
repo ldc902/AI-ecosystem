@@ -5478,6 +5478,7 @@ def test_mandatory_pre_action_plan_is_passed_into_agent_execution():
                 for name, value in llm.calls[0]["context"]
             )
             assert "mandatory pre-action analysis" in run.steps[0].input_summary.lower()
+            assert "workflow automatic child-agent creation mode" in run.steps[0].input_summary.lower()
         await engine.dispose()
     asyncio.run(scenario())
 
