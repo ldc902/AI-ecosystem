@@ -10,6 +10,7 @@ from sqlalchemy.dialects import postgresql
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.llm import AUTONOMOUS_AGENT_POLICY, ResearchDecision
+from app.agent_core import remember_agent_turn
 from app.models import (
     Agent, AgentExecution, AgentIntegrationAccess, AgentMemoryEntry, AgentToolAction, Base,
     IntegrationConnection, Provider, RunRecord, ServiceNotification, WorkflowDiagram,
@@ -20,6 +21,7 @@ from app.orchestrator import (
     AgentOrchestrator,
     _filter_child_agent_creation_tool,
     _require_child_agent_creation_enabled,
+    _tool_results_for_handoff,
     _workflow_run_lock_statement,
 )
 from app.schemas import RunCreate, WorkflowConnection
@@ -405,6 +407,110 @@ def test_each_box_runs_its_own_query_and_receives_parent_context():
                 "### Original query\nCompare the recycling methods and their costs."
                 in llm.calls[2]["context"][0][1]
             )
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_raw_tool_results_are_never_shared_in_downstream_handoffs():
+    history = [
+        {
+            "role": "assistant",
+            "tool_calls": [{
+                "id": "mail-read-1",
+                "function": {
+                    "name": "google_workspace_operation",
+                    "arguments": '{"operation":"read_gmail_message","message_id":"private-123"}',
+                },
+            }],
+        },
+        {
+            "role": "tool",
+            "tool_call_id": "mail-read-1",
+            "name": "google_workspace_operation",
+            "content": "PRIVATE_CURRENT_TOOL_RESULT_SENTINEL",
+        },
+        {
+            "role": "tool",
+            "tool_call_id": "api-read-1",
+            "name": "customer_records_api",
+            "content": "PRIVATE_API_RESULT_SENTINEL",
+        },
+    ]
+
+    assert _tool_results_for_handoff(history) == []
+
+
+def test_downstream_handoff_uses_sanitized_shared_memory_not_private_memory():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        source, downstream = _create_agents()[:2]
+        llm = StubLLM()
+        async with sessions() as session:
+            prior_run = RunRecord(
+                id="prior-private-memory-run",
+                prompt="Earlier mailbox research",
+                strategy="workflow",
+                status="completed",
+            )
+            session.add_all([source, downstream, prior_run])
+            await session.commit()
+
+            await remember_agent_turn(
+                session,
+                agent_id=source.id,
+                run_id=prior_run.id,
+                task="Summarize the approved project brief.",
+                context=[("Shared project context", "SAFE_SHARED_MEMORY_SENTINEL")],
+                tool_history=[
+                    {
+                        "role": "assistant",
+                        "content": "Reading a specifically requested mailbox item.",
+                        "tool_calls": [{
+                            "id": "prior-mail-read",
+                            "type": "function",
+                            "function": {
+                                "name": "google_workspace_operation",
+                                "arguments": (
+                                    '{"operation":"read_gmail_message",'
+                                    '"message_id":"private-message-123"}'
+                                ),
+                            },
+                        }],
+                    },
+                    {
+                        "role": "tool",
+                        "tool_call_id": "prior-mail-read",
+                        "name": "google_workspace_operation",
+                        "content": "PRIVATE_PRIOR_TOOL_TRANSCRIPT_SENTINEL",
+                    },
+                ],
+                response="The approved project brief confirms the delivery milestone.",
+                status="completed",
+            )
+            await session.commit()
+
+            run = await AgentOrchestrator(llm).execute(
+                session,
+                RunCreate(
+                    agent_ids=[source.id, downstream.id],
+                    connections=[
+                        WorkflowConnection(source_id=source.id, target_id=downstream.id)
+                    ],
+                ),
+            )
+
+            assert run.status == "completed"
+            assert len(llm.calls) == 2
+            handoff = llm.calls[1]["context"][0][1]
+            assert "SAFE_SHARED_MEMORY_SENTINEL" in handoff
+            assert "delivery milestone" in handoff
+            assert "PRIVATE_PRIOR_TOOL_TRANSCRIPT_SENTINEL" not in handoff
+            assert "read_gmail_message" not in handoff
+            assert "private-message-123" not in handoff
         await engine.dispose()
 
     asyncio.run(scenario())
