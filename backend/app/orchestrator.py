@@ -7878,6 +7878,22 @@ class AgentOrchestrator:
                     or persisted_run.execution_lease_token == expected_lease_token
                 )
             ):
+                if status in {"failed", "cancelled"}:
+                    in_flight_actions = list((await session.scalars(
+                        select(AgentToolAction)
+                        .where(
+                            AgentToolAction.run_id == run_id,
+                            AgentToolAction.status == "started",
+                        )
+                        .with_for_update()
+                    )).all())
+                    for action in in_flight_actions:
+                        action.status = "outcome_unknown"
+                        action.error = (
+                            "The workflow worker stopped while this action was in progress. "
+                            "The remote service may have completed it; inspect service state before retrying."
+                        )
+                        action.completed_at = datetime.now(timezone.utc)
                 persisted_run.status = status
                 persisted_run.completed_at = datetime.now(timezone.utc)
                 persisted_run.execution_lease_token = None
