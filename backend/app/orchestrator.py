@@ -1450,12 +1450,11 @@ class AgentOrchestrator:
             )
             if private_memory:
                 model_context.append(("Private working memory from your own prior sessions", private_memory))
-            model_context.append((
-                "Workflow automatic child-agent mode",
-                "Enabled: the agent may create bounded, durable downstream specialist agents."
-                if request.allow_auto_spawn
-                else "Disabled: the agent must complete the task with existing workflow agents and tools; child agents cannot be created.",
-            ))
+            research_notes.append(
+                "Workflow automatic child-agent creation mode: "
+                + ("enabled; specialist fan-out remains bounded." if request.allow_auto_spawn
+                   else "disabled; only existing workflow agents may be used.")
+            )
             if str(request.user_feedback or "").strip():
                 model_context.append((
                     "User feedback for this revision",
