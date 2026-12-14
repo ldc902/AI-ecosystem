@@ -38,7 +38,13 @@ from app.tooling import (
     has_integration_write_permission,
     mcp_tool_is_read_only, mcp_write_matches_task, validate_openapi_spec,
 )
-from app.integration_permissions import ensure_workspace_agent_accesses
+from app.integration_permissions import (
+    ensure_google_workspace_integration,
+    ensure_workspace_agent_accesses,
+    integration_operation_details,
+    is_github_oauth_integration,
+    is_google_workspace_oauth_integration,
+)
 from app.media_assets import extract_mcp_media_assets, download_mcp_media_assets
 from app.openai_media import (
     DEFAULT_IMAGE_MODEL, IMAGE_MODELS, generate_openai_images,
@@ -95,6 +101,10 @@ from app.public_api_registry import resolve_public_api_spec, search_public_apis
 from app.web_research import TavilyWebSearch, WebSource
 from app.google_workspace import (
     execute_google_workspace_operation, GoogleReauthorizationRequired,
+)
+from app.native_services import (
+    ensure_provider_tool_integrations,
+    native_service_tool_targets,
 )
 
 logger = logging.getLogger(__name__)
@@ -1102,6 +1112,128 @@ class AgentOrchestrator:
             else None
         )
 
+        github_oauth_integration = next(
+            (
+                item
+                for item in (await session.scalars(select(IntegrationConnection))).all()
+                if is_github_oauth_integration(item)
+            ),
+            None,
+        )
+        github_access_by_agent = {}
+        github_operation_permissions = {}
+        if github_oauth_integration is not None:
+            github_accesses = await ensure_workspace_agent_accesses(
+                session, github_oauth_integration
+            )
+            github_access_by_agent = {
+                item.agent_id: item for item in github_accesses
+            }
+            github_operation_permissions = {
+                item["operation_id"]: item["permission"]
+                for item in integration_operation_details(github_oauth_integration)
+            }
+
+        def github_permission_block_reason(agent_id: str, operation_id: str) -> str | None:
+            # Keep legacy installations working until a native GitHub Tools
+            # connection is registered. Once present, its per-agent policy is
+            # an additional hard gate before task-intent and product grants.
+            if github_oauth_integration is None:
+                return None
+            access = github_access_by_agent.get(agent_id)
+            if access is None:
+                return "This agent has no saved access to the workspace GitHub connection."
+            allowed_operations = set(access.allowed_operations or [])
+            if "*" not in allowed_operations and operation_id not in allowed_operations:
+                return f"GitHub permission '{operation_id}' is disabled for this agent."
+            permission = github_operation_permissions.get(operation_id)
+            if permission is None:
+                return f"GitHub operation '{operation_id}' is not in the supported permission catalog."
+            if permission != "read" and not has_integration_write_permission(access, operation_id):
+                return f"GitHub {permission} permission for '{operation_id}' is disabled for this agent."
+            return None
+
+        google_workspace_account = await session.get(WorkspaceOAuthAccount, "google")
+        google_workspace_oauth_integration = (
+            await ensure_google_workspace_integration(session)
+            if google_workspace_account is not None
+            else None
+        )
+        google_workspace_access_by_agent = {}
+        google_workspace_operation_permissions = {}
+        if google_workspace_oauth_integration is not None:
+            google_workspace_accesses = await ensure_workspace_agent_accesses(
+                session, google_workspace_oauth_integration
+            )
+            google_workspace_access_by_agent = {
+                item.agent_id: item for item in google_workspace_accesses
+            }
+            google_workspace_operation_permissions = {
+                item["operation_id"]: item["permission"]
+                for item in integration_operation_details(google_workspace_oauth_integration)
+            }
+
+        def google_workspace_permission_block_reason(
+            agent_id: str, operation_id: str
+        ) -> str | None:
+            if google_workspace_oauth_integration is None:
+                return "Google Workspace has no registered per-agent permission inventory."
+            access = google_workspace_access_by_agent.get(agent_id)
+            if access is None:
+                return "This agent has no saved access to the workspace Google connection."
+            allowed_operations = set(access.allowed_operations or [])
+            if "*" not in allowed_operations and operation_id not in allowed_operations:
+                return f"Google Workspace permission '{operation_id}' is disabled for this agent."
+            permission = google_workspace_operation_permissions.get(operation_id)
+            if permission is None:
+                return f"Google Workspace operation '{operation_id}' is not in the supported permission catalog."
+            if permission != "read" and not has_integration_write_permission(access, operation_id):
+                return f"Google Workspace {permission} permission for '{operation_id}' is disabled for this agent."
+            return None
+
+        provider_tool_integrations = (
+            await ensure_provider_tool_integrations(
+                session,
+                provider_overrides=providers,
+            )
+            if github_remote_enabled
+            else []
+        )
+        provider_tool_integrations_by_id = {
+            item.id: item for item in provider_tool_integrations
+        }
+        provider_tool_access_by_agent: dict[tuple[str, str], AgentIntegrationAccess] = {}
+        provider_tool_operation_permissions: dict[str, dict[str, str]] = {}
+        for integration in provider_tool_integrations:
+            accesses = await ensure_workspace_agent_accesses(session, integration)
+            for access in accesses:
+                provider_tool_access_by_agent[(integration.id, access.agent_id)] = access
+            provider_tool_operation_permissions[integration.id] = {
+                item["operation_id"]: item["permission"]
+                for item in integration_operation_details(integration)
+            }
+
+        builtin_tool_permission_targets = native_service_tool_targets()
+
+        def builtin_tool_permission_block_reason(
+            agent_id: str, integration_id: str, operation_id: str
+        ) -> str | None:
+            integration = provider_tool_integrations_by_id.get(integration_id)
+            if integration is None or not integration.enabled:
+                return "This provider-backed service is not connected or enabled."
+            access = provider_tool_access_by_agent.get((integration_id, agent_id))
+            if access is None:
+                return "This agent has no saved access to this provider-backed service."
+            allowed_operations = set(access.allowed_operations or [])
+            if "*" not in allowed_operations and operation_id not in allowed_operations:
+                return f"Permission '{operation_id}' is disabled for this agent."
+            permission = provider_tool_operation_permissions.get(integration_id, {}).get(operation_id)
+            if permission is None:
+                return f"Operation '{operation_id}' is not in this service's supported permission catalogue."
+            if permission != "read" and not has_integration_write_permission(access, operation_id):
+                return f"{permission.title()} permission for '{operation_id}' is disabled for this agent."
+            return None
+
         def summarize_input(
             actual_prompt: str,
             context: list[tuple[str, str]] | None,
@@ -1292,7 +1424,6 @@ class AgentOrchestrator:
             private_memory = await load_agent_memory(
                 session, agent_id=agent.id, exclude_run_id=run.id
             )
-            google_workspace_account = await session.get(WorkspaceOAuthAccount, "google")
             if private_memory:
                 model_context.append(("Private working memory from your own prior sessions", private_memory))
             agent_task_text = "\n".join(
@@ -2023,6 +2154,7 @@ class AgentOrchestrator:
                 ])
                 if (
                     google_workspace_account is not None
+                    and google_workspace_oauth_integration is not None
                     and settings.google_oauth_client_id
                     and settings.google_oauth_client_secret
                 ):
@@ -3826,8 +3958,8 @@ class AgentOrchestrator:
                                                 run_id=run.id,
                                                 agent_id=agent.id,
                                                 agent_name=agent.name,
-                                                integration_id="google-workspace-oauth",
-                                                integration_name="Google Workspace (OAuth)",
+                                                integration_id=google_workspace_oauth_integration.id,
+                                                integration_name=google_workspace_oauth_integration.name,
                                                 tool_name=tool_name,
                                                 operation_id=operation,
                                                 http_method="GET",
@@ -3841,45 +3973,60 @@ class AgentOrchestrator:
                                             )
                                             session.add(google_action)
                                             await session.flush()
-                                            try:
-                                                tool_result = await execute_google_workspace_operation(
-                                                    session,
-                                                    account,
-                                                    operation,
-                                                    arguments,
-                                                )
-                                                google_action.status = "executed"
+                                            permission_block = google_workspace_permission_block_reason(
+                                                agent.id, operation
+                                            )
+                                            if permission_block:
+                                                google_action.status = "blocked"
+                                                google_action.error = permission_block[:1000]
+                                                tool_result = {
+                                                    "blocked": True,
+                                                    "message": permission_block + " No Google data was accessed.",
+                                                }
                                                 google_action.result = json.dumps(
-                                                    tool_result, ensure_ascii=False, default=str
+                                                    tool_result, ensure_ascii=False
                                                 )[:48_000]
-                                            except GoogleReauthorizationRequired as auth_error:
-                                                google_action.status = "waiting_for_auth"
-                                                google_action.error = str(auth_error)[:1000]
-                                                google_action.completed_at = None
-                                                auth_message = (
-                                                    "The linked Google account needs renewed consent. Reconnect Google; "
-                                                    "this workflow will continue automatically."
-                                                )
-                                                await notify_service_auth_required(
-                                                    "google",
-                                                    "Reconnect Google Workspace",
-                                                    auth_message,
-                                                    "/api/v1/auth/google/start",
-                                                )
-                                                raise ServiceAuthPause(
-                                                    "google",
-                                                    "Reconnect Google Workspace",
-                                                    auth_message,
-                                                    "/api/v1/auth/google/start",
-                                                    build_pause_state(calls[call_index:]),
-                                                )
-                                            except Exception as google_error:
-                                                google_action.status = "failed"
-                                                google_action.error = str(google_error)[:1000]
-                                                tool_result = {"error": str(google_error)[:1000]}
-                                            finally:
-                                                if google_action.status != "waiting_for_auth":
-                                                    google_action.completed_at = datetime.now(timezone.utc)
+                                                google_action.completed_at = datetime.now(timezone.utc)
+                                            else:
+                                                try:
+                                                    tool_result = await execute_google_workspace_operation(
+                                                        session,
+                                                        account,
+                                                        operation,
+                                                        arguments,
+                                                    )
+                                                    google_action.status = "executed"
+                                                    google_action.result = json.dumps(
+                                                        tool_result, ensure_ascii=False, default=str
+                                                    )[:48_000]
+                                                except GoogleReauthorizationRequired as auth_error:
+                                                    google_action.status = "waiting_for_auth"
+                                                    google_action.error = str(auth_error)[:1000]
+                                                    google_action.completed_at = None
+                                                    auth_message = (
+                                                        "The linked Google account needs renewed consent. Reconnect Google; "
+                                                        "this workflow will continue automatically."
+                                                    )
+                                                    await notify_service_auth_required(
+                                                        "google",
+                                                        "Reconnect Google Workspace",
+                                                        auth_message,
+                                                        "/api/v1/auth/google/start",
+                                                    )
+                                                    raise ServiceAuthPause(
+                                                        "google",
+                                                        "Reconnect Google Workspace",
+                                                        auth_message,
+                                                        "/api/v1/auth/google/start",
+                                                        build_pause_state(calls[call_index:]),
+                                                    )
+                                                except Exception as google_error:
+                                                    google_action.status = "failed"
+                                                    google_action.error = str(google_error)[:1000]
+                                                    tool_result = {"error": str(google_error)[:1000]}
+                                                finally:
+                                                    if google_action.status != "waiting_for_auth":
+                                                        google_action.completed_at = datetime.now(timezone.utc)
                                         elif tool_name == "get_ecosystem_budget":
                                             tool_result = await ecosystem_budget_snapshot(session)
                                         elif tool_name == "allocate_agent_budget":
@@ -4408,8 +4555,10 @@ class AgentOrchestrator:
                                                 draft=auto_draft,
                                             )
 
-                                            blocked_reason = None
-                                            if read_repository_operation and not (
+                                            blocked_reason = github_permission_block_reason(
+                                                agent.id, operation
+                                            )
+                                            if blocked_reason is None and read_repository_operation and not (
                                                 github_read_matches_task(explicit_text, operation, repository)
                                                 or auto_read_authorized
                                             ):
@@ -4417,7 +4566,7 @@ class AgentOrchestrator:
                                                     "Remote repository/account data was not accessed because the original user task "
                                                     "did not explicitly request this read and no product-scoped GitHub automation grant applies."
                                                 )
-                                            elif mutating_operation and not (
+                                            elif blocked_reason is None and mutating_operation and not (
                                                 github_write_matches_task(explicit_text, operation)
                                                 or auto_write_authorized
                                                 or (operation == "pull" and auto_read_authorized)
@@ -5087,7 +5236,26 @@ class AgentOrchestrator:
                                                 and target_repository.lower() in explicit_publish_text.lower()
                                             )
                                             product_id = str(arguments.get("product_id") or "")
-                                            if not publish_intent_allowed:
+                                            publish_permission_block = github_permission_block_reason(
+                                                agent.id, "publish_workspace_product_to_github"
+                                            )
+                                            if publish_permission_block:
+                                                tool_result = {
+                                                    "blocked": True,
+                                                    "message": publish_permission_block + " No repository changes were made.",
+                                                }
+                                                await record_product_action(
+                                                    tool_name,
+                                                    tool_name,
+                                                    {"product_id": product_id, "repository": target_repository},
+                                                    "blocked",
+                                                    json.dumps(tool_result, ensure_ascii=False),
+                                                    publish_permission_block,
+                                                    integration_id="github-publisher",
+                                                    integration_name="GitHub repository publisher",
+                                                    path="/git/refs",
+                                                )
+                                            elif not publish_intent_allowed:
                                                 tool_result = {
                                                     "blocked": True,
                                                     "message": "The current user query does not explicitly request publishing or pushing a product to GitHub. No repository changes were made.",
@@ -5253,6 +5421,44 @@ class AgentOrchestrator:
                                                         integration_name="GitHub repository publisher",
                                                         path="/git/refs",
                                                     )
+                                        elif (
+                                            tool_name in builtin_tool_permission_targets
+                                            and (
+                                                permission_block := builtin_tool_permission_block_reason(
+                                                    agent.id,
+                                                    builtin_tool_permission_targets[tool_name][0],
+                                                    builtin_tool_permission_targets[tool_name][1],
+                                                )
+                                            )
+                                        ):
+                                            service_id, operation_id, service_name, service_path = (
+                                                builtin_tool_permission_targets[tool_name]
+                                            )
+                                            tool_result = {
+                                                "blocked": True,
+                                                "message": permission_block + " No external action was performed.",
+                                            }
+                                            audit_arguments = {"operation": operation_id}
+                                            if tool_name == "send_workspace_email":
+                                                audit_arguments.update({
+                                                    "to": arguments.get("to"),
+                                                    "subject": str(arguments.get("subject") or "")[:200],
+                                                })
+                                            else:
+                                                audit_arguments["prompt"] = str(
+                                                    arguments.get("prompt") or ""
+                                                )[:1000]
+                                            await record_product_action(
+                                                tool_name,
+                                                operation_id,
+                                                audit_arguments,
+                                                "blocked",
+                                                json.dumps(tool_result, ensure_ascii=False),
+                                                permission_block,
+                                                integration_id=service_id,
+                                                integration_name=service_name,
+                                                path=service_path,
+                                            )
                                         elif tool_name == "send_workspace_email":
                                             # Authorise external email side effects only from original
                                             # user-authored text, never from fetched pages or upstream agents.

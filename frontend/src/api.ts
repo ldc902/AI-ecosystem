@@ -18,11 +18,19 @@ export type IntegrationAccess = {
   allow_write: boolean;
 };
 
+export type IntegrationOperation = {
+  operation_id: string;
+  method: string;
+  path: string;
+  summary: string;
+  permission: "read" | "write" | "update" | "delete";
+};
+
 export type IntegrationConnection = {
   id: string;
   name: string;
   base_url: string;
-  connector_type: "openapi" | "mcp";
+  connector_type: "openapi" | "mcp" | "builtin" | "oauth";
   remote_url: string | null;
   registry_name: string | null;
   registry_version: string | null;
@@ -35,6 +43,7 @@ export type IntegrationConnection = {
   has_credential: boolean;
   operation_ids: string[];
   write_operation_ids: string[];
+  operations: IntegrationOperation[];
   read_operations: Array<{
     operation_id: string;
     method: string;

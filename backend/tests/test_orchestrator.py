@@ -118,6 +118,42 @@ def _database():
     return engine, async_sessionmaker(engine, expire_on_commit=False)
 
 
+def _grant_native_plugin_actions(
+    session,
+    *,
+    agent_id: str,
+    integration_id: str,
+    name: str,
+    base_url: str,
+    operation_ids: list[str],
+):
+    """Explicitly grant the billable/mutating native plugin actions in a test."""
+    session.add_all([
+        IntegrationConnection(
+            id=integration_id,
+            name=name,
+            base_url=base_url,
+            connector_type="builtin",
+            openapi_spec=None,
+            auth_type="none",
+            credential_header="Authorization",
+            credential_prefix="Bearer ",
+            allow_private_network=False,
+            enabled=True,
+            connection_status="connected",
+        ),
+        AgentIntegrationAccess(
+            id=f"access-{agent_id}-{integration_id}",
+            integration_id=integration_id,
+            agent_id=agent_id,
+            allowed_operations=list(operation_ids),
+            allowed_write_operations=list(operation_ids),
+            allow_write=False,
+            permissions_initialized=True,
+        ),
+    ])
+
+
 def test_queued_run_executes_against_its_precreated_record():
     async def scenario():
         engine, sessions = _database()
@@ -1021,6 +1057,17 @@ def test_agent_generates_image_with_workspace_openai_key_and_saves_shared_asset(
 
         async with sessions() as session:
             session.add_all([agent, openai_provider])
+            _grant_native_plugin_actions(
+                session,
+                agent_id=agent.id,
+                integration_id="openai-image-generator",
+                name="OpenAI GPT Image",
+                base_url="https://api.openai.com/v1",
+                operation_ids=[
+                    "generate_workspace_image",
+                    "generate_workspace_animation",
+                ],
+            )
             await session.commit()
             run = await AgentOrchestrator(llm).execute(
                 session,
@@ -1490,6 +1537,14 @@ def test_agent_generates_mp4_video_with_saved_fal_key_and_persists_shared_asset(
 
         async with sessions() as session:
             session.add_all([agent, fal_provider])
+            _grant_native_plugin_actions(
+                session,
+                agent_id=agent.id,
+                integration_id="fal-video-generator",
+                name="fal.ai Kling 4.0 video",
+                base_url="https://queue.fal.run",
+                operation_ids=["generate_workspace_video"],
+            )
             await session.commit()
             run = await AgentOrchestrator(llm).execute(
                 session,
@@ -1614,6 +1669,14 @@ def test_agent_sends_explicitly_requested_email_with_saved_resend_key(monkeypatc
 
         async with sessions() as session:
             session.add_all([agent, resend_provider])
+            _grant_native_plugin_actions(
+                session,
+                agent_id=agent.id,
+                integration_id="resend-email-sender",
+                name="Resend email",
+                base_url="https://api.resend.com",
+                operation_ids=["send_workspace_email"],
+            )
             await session.commit()
             run = await AgentOrchestrator(llm).execute(
                 session,
@@ -1717,6 +1780,14 @@ def test_agent_cannot_send_email_to_address_only_found_in_external_context(monke
 
         async with sessions() as session:
             session.add_all([agent, resend_provider])
+            _grant_native_plugin_actions(
+                session,
+                agent_id=agent.id,
+                integration_id="resend-email-sender",
+                name="Resend email",
+                base_url="https://api.resend.com",
+                operation_ids=["send_workspace_email"],
+            )
             await session.commit()
             run = await AgentOrchestrator(RedirectAttemptLLM()).execute(
                 session,

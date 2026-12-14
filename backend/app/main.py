@@ -34,9 +34,12 @@ from app.models import (
 )
 from app.orchestrator import AgentOrchestrator
 from app.integration_permissions import (
+    ensure_google_workspace_integration,
     ensure_workspace_agent_accesses,
+    integration_operation_details,
     integration_operation_ids,
     integration_write_operation_ids,
+    is_google_workspace_oauth_integration,
 )
 from app.schemas import (
     AgentAutonomyScheduleCreate,
@@ -99,6 +102,7 @@ from app.tooling import (
     validate_openapi_spec,
 )
 from app.mcp_registry import call_mcp_tool
+from app.native_services import ensure_provider_tool_integrations
 from app.products import (
     BINARY_PRODUCT_FILE_PREFIX,
     MAX_PRODUCT_FILES,
@@ -3276,17 +3280,7 @@ def integration_output(
             "allowed_write_operations": access.allowed_write_operations or [],
             "allow_write": access.allow_write,
         })
-    if integration.connector_type == "mcp":
-        operation_ids = [
-            str(item.get("name") or "")
-            for item in (integration.mcp_tools or [])
-            if isinstance(item, dict) and item.get("name")
-        ]
-    else:
-        operation_ids = (
-            [item["operation_id"] for item in validate_openapi_spec(integration.openapi_spec)]
-            if integration.openapi_spec else []
-        )
+    operation_ids = integration_operation_ids(integration)
     return IntegrationOut(
         id=integration.id,
         name=integration.name,
@@ -3301,9 +3295,13 @@ def integration_output(
         credential_prefix=integration.credential_prefix,
         allow_private_network=integration.allow_private_network,
         enabled=integration.enabled,
-        has_credential=bool(integration.credential_encrypted),
+        has_credential=(
+            bool(integration.credential_encrypted)
+            or (integration.connector_type == "builtin" and integration.enabled)
+        ),
         operation_ids=operation_ids,
         write_operation_ids=integration_write_operation_ids(integration),
+        operations=integration_operation_details(integration),
         read_operations=(
             [
                 {
@@ -3326,13 +3324,20 @@ def integration_output(
 
 @app.get("/api/v1/integrations", response_model=list[IntegrationOut])
 async def list_integrations(session: AsyncSession = Depends(get_session)):
+    google_account = await session.get(WorkspaceOAuthAccount, GOOGLE_PROVIDER)
+    if google_account is not None:
+        google_integration = await ensure_google_workspace_integration(session)
+        await ensure_workspace_agent_accesses(session, google_integration)
+
+    await ensure_provider_tool_integrations(session)
+
     integrations = list(
         (await session.scalars(select(IntegrationConnection).order_by(IntegrationConnection.name.asc()))).all()
     )
     if not integrations:
         return []
     for integration in integrations:
-        if integration.enabled:
+        if integration.enabled or integration.connector_type == "builtin":
             await ensure_workspace_agent_accesses(session, integration)
     await session.commit()
     integration_ids = [item.id for item in integrations]
@@ -3546,12 +3551,14 @@ async def set_agent_integration_access(
             allowed_operations=payload.allowed_operations,
             allowed_write_operations=payload.allowed_write_operations,
             allow_write=payload.allow_write,
+            permissions_initialized=True,
         )
         session.add(access)
     else:
         access.allowed_operations = payload.allowed_operations
         access.allowed_write_operations = payload.allowed_write_operations
         access.allow_write = payload.allow_write
+        access.permissions_initialized = True
         access.updated_at = datetime.now(timezone.utc)
 
     allowed_operations = set(payload.allowed_operations)

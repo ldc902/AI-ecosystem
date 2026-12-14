@@ -658,7 +658,12 @@ function App () {
     const byIdentity = new Map<string, IntegrationConnection>()
     for (const integration of integrations) {
       const endpoint = (integration.remote_url || integration.base_url || '').trim().replace(/\/+$/, '').toLowerCase()
-      const identity = endpoint || (integration.registry_name || integration.id).toLowerCase()
+      const isDedicatedService =
+        integration.connector_type === 'builtin' ||
+        integration.connector_type === 'oauth'
+      const identity = isDedicatedService
+        ? integration.connector_type + ':' + integration.id.toLowerCase()
+        : endpoint || (integration.registry_name || integration.id).toLowerCase()
       const current = byIdentity.get(identity)
       if (!current) {
         byIdentity.set(identity, integration)
@@ -3796,7 +3801,53 @@ function IntegrationPermissionEditor ({
   }, [access, integration.operation_ids, integration.id])
 
   const writeSet = new Set(integration.write_operation_ids || [])
-  const writeOperations = integration.operation_ids.filter(operation => writeSet.has(operation))
+  const writeOperations = integration.operations.filter(operation => writeSet.has(operation.operation_id))
+  const permissionGroups = [
+    { permission: 'read', label: 'Read permissions' },
+    { permission: 'write', label: 'Write permissions' },
+    { permission: 'update', label: 'Update permissions' },
+    { permission: 'delete', label: 'Delete permissions' },
+  ] as const
+
+  const isOperationEnabled = (operationId: string) => {
+    const operationAllowed =
+      allowedOperations.includes('*') || allowedOperations.includes(operationId)
+    const writeAllowed =
+      allowedWriteOperations.includes('*') || allowedWriteOperations.includes(operationId)
+    return operationAllowed && (!writeSet.has(operationId) || writeAllowed)
+  }
+
+  const toggleOperation = (operationId: string, enabled: boolean) => {
+    const isWrite = writeSet.has(operationId)
+    if (enabled) {
+      setAllowedOperations(current =>
+        current.includes('*') ? current : [...new Set([...current, operationId])]
+      )
+      if (isWrite) {
+        setAllowedWriteOperations(current =>
+          current.includes('*') ? current : [...new Set([...current, operationId])]
+        )
+      }
+      return
+    }
+
+    setAllowedOperations(current =>
+      current.includes('*')
+        ? integration.operation_ids.filter(item => item !== operationId)
+        : current.filter(item => item !== operationId)
+    )
+    if (isWrite) {
+      setAllowedWriteOperations(current =>
+        current.includes('*')
+          ? writeOperations.map(item => item.operation_id).filter(item => item !== operationId)
+          : current.filter(item => item !== operationId)
+      )
+    }
+  }
+
+  const enabledCount = integration.operations.filter(operation =>
+    isOperationEnabled(operation.operation_id)
+  ).length
 
   const save = async (event: FormEvent) => {
     event.preventDefault()
@@ -3820,12 +3871,51 @@ function IntegrationPermissionEditor ({
     <details className='integration-agent-permissions'>
       <summary>
         <span>{agent.name}</span>
-        <small>{allowedWriteOperations.includes('*') ? writeOperations.length : allowedWriteOperations.length} saved write grants</small>
+        <small>{enabledCount} / {integration.operations.length} permissions enabled</small>
       </summary>
       <form onSubmit={save}>
+        <p className='integration-permission-intro'>
+          Choose the individual actions this agent can use on {integration.name}.
+          Read access is enabled by default; write, update, and delete actions require an explicit grant.
+        </p>
+        <div className='integration-permission-groups'>
+          {permissionGroups.map(group => {
+            const groupOperations = integration.operations.filter(
+              operation => operation.permission === group.permission
+            )
+            if (!groupOperations.length) return null
+            return (
+              <section
+                className={'integration-permission-group ' + (group.permission === 'read' ? '' : 'integration-sensitive-group')}
+                key={group.permission}
+              >
+                <strong>{group.label}</strong>
+                {groupOperations.map(operation => (
+                  <label className='integration-permission-toggle' key={operation.operation_id}>
+                    <input
+                      type='checkbox'
+                      checked={isOperationEnabled(operation.operation_id)}
+                      disabled={saving}
+                      onChange={event => toggleOperation(operation.operation_id, event.target.checked)}
+                      aria-label={'Allow ' + group.permission + ' permission: ' + operation.operation_id}
+                    />
+                    <span className='integration-permission-copy'>
+                      <strong>{operation.summary || operation.operation_id}</strong>
+                      <code>{operation.operation_id}</code>
+                      <small>
+                        {[operation.method, operation.path].filter(Boolean).join(' ') ||
+                          integration.connector_type.toUpperCase() + ' tool'}
+                      </small>
+                    </span>
+                  </label>
+                ))}
+              </section>
+            )
+          })}
+        </div>
         {error && <div className='inline-error'>{error}</div>}
         <div className='integration-permission-footer'>
-          <small>Permissions apply only to {agent.name} and this plugin.</small>
+          <small>Changes apply only to {agent.name} and this service.</small>
           <button type='submit' className='button button-primary button-small' disabled={saving}>
             {saving ? 'Saving…' : 'Save permissions'}
           </button>
@@ -3946,7 +4036,9 @@ function ToolPermissionRequestModal ({
 }
 
 
-function getOAuthServiceKind (integration: IntegrationConnection): 'github' | 'google' | null {
+function getNativeServiceKind (integration: IntegrationConnection): 'github' | 'google' | 'builtin' | 'oauth' | null {
+  if (integration.connector_type === 'builtin') return 'builtin'
+
   const name = integration.name.trim().toLowerCase()
   const markers = [integration.base_url, integration.remote_url, integration.registry_name]
     .filter(Boolean)
@@ -3957,6 +4049,7 @@ function getOAuthServiceKind (integration: IntegrationConnection): 'github' | 'g
     return 'github'
   if (markers.includes('oauth:google') || name === 'google workspace')
     return 'google'
+  if (integration.connector_type === 'oauth') return 'oauth'
   return null
 }
 
@@ -3974,8 +4067,8 @@ function IntegrationsPage ({
   onRefresh: () => Promise<void>
 }) {
   const githubProvider = providers.find(item => item.provider_type === 'github')
-  const hasGitHubIntegration = integrations.some(item => getOAuthServiceKind(item) === 'github')
-  const hasGoogleIntegration = integrations.some(item => getOAuthServiceKind(item) === 'google')
+  const hasGitHubIntegration = integrations.some(item => getNativeServiceKind(item) === 'github')
+  const hasGoogleIntegration = integrations.some(item => getNativeServiceKind(item) === 'google')
   const [refreshing, setRefreshing] = useState(false)
   const pendingCount = pendingActions.length
 
@@ -4031,7 +4124,7 @@ function IntegrationsPage ({
 
         <div className='integration-grid tool-service-grid'>
           {integrations.map(integration => {
-            const oauthService = getOAuthServiceKind(integration)
+            const oauthService = getNativeServiceKind(integration)
             return (
               <article className='panel autonomous-service-card tool-service-card' key={integration.id}>
                 {oauthService === 'github' ? (
@@ -4050,7 +4143,17 @@ function IntegrationsPage ({
                   </div>
                 )}
                 <div className='integration-meta'>
-                  <span>{integration.connector_type === 'mcp' ? 'MCP service' : 'OpenAPI service'}</span>
+                  <span>
+                    {oauthService === 'github'
+                      ? 'GitHub OAuth'
+                      : oauthService === 'google'
+                        ? 'Google Workspace'
+                        : oauthService === 'builtin'
+                          ? 'Built-in plugin'
+                          : oauthService === 'oauth'
+                            ? 'OAuth service'
+                            : integration.connector_type === 'mcp' ? 'MCP service' : 'OpenAPI service'}
+                  </span>
                   <span>{integration.operation_ids.length} capabilities</span>
                   <span>{(integration.write_operation_ids || []).length} sensitive</span>
                   {integration.registry_version && <span>v{integration.registry_version}</span>}
@@ -4089,7 +4192,17 @@ function IntegrationsPage ({
                       ? 'Last connected ' + new Date(integration.last_connected_at).toLocaleString()
                       : 'Connection is stored for workspace reuse'}
                   </span>
-                  <span>{integration.connector_type === 'mcp' ? 'Remote MCP' : 'HTTP API'}</span>
+                  <span>
+                    {oauthService === 'github'
+                      ? 'GitHub OAuth'
+                      : oauthService === 'google'
+                        ? 'Google Workspace'
+                        : oauthService === 'builtin'
+                          ? 'Built-in service'
+                          : oauthService === 'oauth'
+                            ? 'OAuth service'
+                            : integration.connector_type === 'mcp' ? 'Remote MCP' : 'HTTP API'}
+                  </span>
                 </div>
                 {!oauthService && <IntegrationReconnectForm integration={integration} onRefresh={onRefresh} />}
               </article>
