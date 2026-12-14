@@ -3941,6 +3941,7 @@ class AgentOrchestrator:
                                                 google_action.result = json.dumps(
                                                     tool_result, ensure_ascii=False
                                                 )[:48_000]
+                                                google_action.completed_at = datetime.now(timezone.utc)
                                             else:
                                                 try:
                                                     tool_result = await execute_google_workspace_operation(
