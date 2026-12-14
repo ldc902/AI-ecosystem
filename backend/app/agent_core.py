@@ -8,6 +8,7 @@ from uuid import uuid4
 
 from sqlalchemy import delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.exc import IntegrityError
 
 from app.agent_repository import get_or_create_agent_private_repository
 from app.models import (
@@ -23,6 +24,53 @@ WORKFLOW_MEMORY_ENTRY_LIMIT = 200
 WORKFLOW_MEMORY_RECALL_LIMIT = 8
 _PRIVATE_TOOL_HISTORY_MARKER = "Prior tool conversation:\n"
 ZERO = Decimal("0")
+
+
+def _specialist_parent_lock_statement(parent_agent_id: str):
+    """Serialize specialist fan-out for one parent on databases with row locking."""
+    return (
+        select(Agent)
+        .where(Agent.id == parent_agent_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+
+
+def _workflow_diagram_lock_statement():
+    """Lock the shared graph before applying read-modify-write updates."""
+    return (
+        select(WorkflowDiagram)
+        .where(WorkflowDiagram.id == "workspace")
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+
+
+async def _get_or_create_locked_workflow_diagram(
+    session: AsyncSession,
+) -> WorkflowDiagram:
+    """Return the serialized workspace graph, creating its singleton safely."""
+    statement = _workflow_diagram_lock_statement()
+    diagram = await session.scalar(statement)
+    if diagram is not None:
+        return diagram
+
+    candidate = WorkflowDiagram(
+        id="workspace", node_ids=[], positions={}, scales={}, connections=[]
+    )
+    try:
+        # Two first-time spawns can observe a missing singleton concurrently.
+        # The savepoint lets the loser recover from the unique primary-key race
+        # without aborting the caller's workflow transaction.
+        async with session.begin_nested():
+            session.add(candidate)
+            await session.flush()
+        diagram = candidate
+    except IntegrityError:
+        diagram = await session.scalar(statement)
+        if diagram is None:
+            raise
+    return diagram
 
 
 def _shared_workflow_context(value: str | None) -> str:
@@ -650,6 +698,13 @@ async def create_specialist_agent(
         raise ValueError("Specialist instructions must contain 8-12,000 characters.")
     if len(description) > 500:
         raise ValueError("Agent description cannot exceed 500 characters.")
+    # Lock the parent before counting children. Without this lock, two workflow
+    # invocations can both observe seven children and create a ninth child.
+    locked_parent = await session.scalar(_specialist_parent_lock_statement(parent.id))
+    if locked_parent is None or not locked_parent.enabled:
+        raise ValueError("The parent agent does not exist or is disabled.")
+    parent = locked_parent
+
     existing = await session.scalar(
         select(Agent.id).where(func.lower(func.trim(Agent.name)) == name.casefold())
     )
@@ -675,12 +730,7 @@ async def create_specialist_agent(
         raise ValueError(
             f"Specialist nesting is limited to {MAX_SPECIALIST_DEPTH} child levels."
         )
-    diagram = await session.get(WorkflowDiagram, "workspace")
-    if diagram is None:
-        diagram = WorkflowDiagram(
-            id="workspace", node_ids=[], positions={}, scales={}, connections=[]
-        )
-        session.add(diagram)
+    diagram = await _get_or_create_locked_workflow_diagram(session)
     node_ids = list(dict.fromkeys(diagram.node_ids or []))
     if parent.id not in node_ids:
         node_ids.append(parent.id)
