@@ -160,7 +160,7 @@ def test_expired_worker_leases_fail_safely_and_preserve_checkpoints():
             assert uncertain_action is not None
             assert uncertain_action.status == "outcome_unknown"
             assert "inspect service state before retrying" in uncertain_action.error.lower()
-            assert uncertain_action.completed_at == now
+            assert main._as_utc(uncertain_action.completed_at) == now
             assert active_action is not None
             assert active_action.status == "started"
             assert active is not None and active.status == "running"
