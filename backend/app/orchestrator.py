@@ -1772,11 +1772,9 @@ class AgentOrchestrator:
             # Every agent task begins with a no-tools planning phase. The plan is
             # checkpointed so an auth pause cannot discard it or repeat it on resume.
             task_plan = str((resume_state or {}).get("task_plan") or "").strip()
-            plan_from_model = bool(task_plan)
             planner = getattr(self.llm, "plan_task", None)
-            planner_available = callable(planner)
             if not task_plan:
-                if planner_available:
+                if callable(planner):
                     try:
                         async with self._llm_semaphore:
                             task_plan = await planner(
@@ -1787,7 +1785,6 @@ class AgentOrchestrator:
                                 max_tokens=min(768, max(256, int(agent.max_tokens or 512))),
                                 usage_callback=usage_events.append,
                             )
-                        plan_from_model = bool(str(task_plan or "").strip())
                     except Exception as planning_error:
                         logger.warning(
                             "Pre-action planner failed for agent %s (%s); using bounded fallback plan",
@@ -1809,8 +1806,10 @@ class AgentOrchestrator:
                     )
                     research_notes.append("Used the deterministic kernel fallback because no usable model plan was available.")
             task_plan = str(task_plan).strip()[:7000]
-            if plan_from_model or planner_available:
-                model_context.append(("Mandatory pre-action analysis and execution plan", task_plan))
+            # Always pass the plan to the work phase. The deterministic fallback is
+            # still the kernel's mandatory analysis when an LLM adapter does not expose
+            # plan_task (or when the planning provider is temporarily unavailable).
+            model_context.append(("Mandatory pre-action analysis and execution plan", task_plan))
             research_notes.append("Completed the mandatory pre-action analysis and strategy phase before research or tools.")
             research_notes.append("Pre-action plan excerpt:\n" + task_plan[:500])
 
