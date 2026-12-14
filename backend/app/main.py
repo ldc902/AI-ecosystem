@@ -2904,16 +2904,35 @@ async def _get_or_create_workspace_shared_repository(
             raise HTTPException(status_code=409, detail="The workspace shared repository ID is already in use.")
         return repository
 
-    repository = WorkspaceRepository(
+    candidate = WorkspaceRepository(
         id=WORKSPACE_SHARED_REPOSITORY_ID,
         name="Workspace shared repository",
         description="Shared data repository available to every enabled agent in the saved workflow and the workspace user.",
         scope="workspace",
         agent_ids=[],
     )
-    session.add(repository)
-    await session.flush()
-    return repository
+    # Multiple API replicas may initialize the singleton at the same time.
+    # Keep a duplicate-key race inside a savepoint so the surrounding request
+    # transaction remains usable, then return the row created by the winner.
+    try:
+        async with session.begin_nested():
+            session.add(candidate)
+            await session.flush()
+        return candidate
+    except IntegrityError:
+        repository = await session.scalar(
+            select(WorkspaceRepository)
+            .where(WorkspaceRepository.id == WORKSPACE_SHARED_REPOSITORY_ID)
+            .execution_options(populate_existing=True)
+        )
+        if repository is None:
+            raise
+        if repository.scope != "workspace":
+            raise HTTPException(
+                status_code=409,
+                detail="The workspace shared repository ID is already in use.",
+            )
+        return repository
 
 
 async def _upsert_workspace_repository_file(
