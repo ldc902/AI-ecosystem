@@ -1153,6 +1153,21 @@ def test_agent_generates_image_with_workspace_openai_key_and_saves_shared_asset(
         gif_bytes = b"GIF89a" + b"small-test-animation"
 
         async def fake_generate(api_key, prompt, **kwargs):
+            operation_id = (
+                "generate_workspace_animation"
+                if kwargs.get("output_format") == "gif"
+                else "generate_workspace_image"
+            )
+            async with sessions() as audit_session:
+                started_action = await audit_session.scalar(
+                    select(AgentToolAction).where(
+                        AgentToolAction.integration_id == "openai-image-generator",
+                        AgentToolAction.operation_id == operation_id,
+                    )
+                )
+                assert started_action is not None
+                assert started_action.status == "started"
+                assert started_action.completed_at is None
             assert api_key == "decrypted-openai-key"
             if kwargs.get("output_format") == "gif":
                 assert "animated GIF loop" in prompt
@@ -1637,6 +1652,16 @@ def test_agent_generates_mp4_video_with_saved_fal_key_and_persists_shared_asset(
         video_bytes = b"fake-mp4-binary"
 
         async def fake_generate(api_key, prompt, **kwargs):
+            async with sessions() as audit_session:
+                started_action = await audit_session.scalar(
+                    select(AgentToolAction).where(
+                        AgentToolAction.integration_id == "fal-video-generator",
+                        AgentToolAction.operation_id == "generate_workspace_video",
+                    )
+                )
+                assert started_action is not None
+                assert started_action.status == "started"
+                assert started_action.completed_at is None
             assert api_key == "decrypted-fal-key"
             assert "electric bus" in prompt
             assert kwargs["duration"] == 5
