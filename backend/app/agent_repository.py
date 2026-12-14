@@ -21,16 +21,20 @@ from app.products import (
 )
 
 
-def _agent_private_repository_lock_statement(repository_id: str):
-    """Serialize file mutations against the repository-wide quota and path index."""
+def workspace_repository_lock_statement(repository_id: str):
+    """Serialize mutations to one repository and refresh its membership metadata."""
     return (
         select(WorkspaceRepository)
-        .where(
-            WorkspaceRepository.id == repository_id,
-            WorkspaceRepository.scope == "agent",
-        )
+        .where(WorkspaceRepository.id == repository_id)
         .with_for_update()
         .execution_options(populate_existing=True)
+    )
+
+
+def _agent_private_repository_lock_statement(repository_id: str):
+    """Lock exactly one private repository; never resolve a shared repository here."""
+    return workspace_repository_lock_statement(repository_id).where(
+        WorkspaceRepository.scope == "agent"
     )
 
 
