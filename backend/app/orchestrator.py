@@ -8089,7 +8089,8 @@ class AgentOrchestrator:
                         phase="review",
                         status="completed",
                         input_summary=(
-                            "Independent agent supervisor review. No tools or external side effects were available.\n\n"
+                            "Independent agent supervisor review. No tools or external side effects were available.\n"
+                            "Completed a mandatory no-tools review plan before issuing a verdict.\n\n"
                             "Mandatory independent review analysis and plan:\n"
                             + str(review_plan or "")
                             + f"\n\nReviewed {len(steps)} execution trace step(s) against the original task."
