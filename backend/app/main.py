@@ -265,6 +265,21 @@ async def _fail_owned_run(
             and run.execution_lease_token is None
         )
         if owns_running_run or unclaimed_queue:
+            in_flight_actions = list((await session.scalars(
+                select(AgentToolAction)
+                .where(
+                    AgentToolAction.run_id == run_id,
+                    AgentToolAction.status == "started",
+                )
+                .with_for_update()
+            )).all())
+            for action in in_flight_actions:
+                action.status = "outcome_unknown"
+                action.error = (
+                    "The workflow worker failed while this action was in progress. "
+                    "The remote service may have completed it; inspect service state before retrying."
+                )
+                action.completed_at = datetime.now(timezone.utc)
             run.status = "failed"
             run.result = "Workflow execution failed: " + str(error)[:1800]
             run.completed_at = datetime.now(timezone.utc)
