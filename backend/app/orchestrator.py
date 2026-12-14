@@ -7693,6 +7693,7 @@ class AgentOrchestrator:
                 await _assert_run_execution_lease(
                     session, run.id, execution_lease_token, lock=True
                 )
+                run.result = final_result
                 run.status = "partial"
                 run.execution_state = None
                 run.completed_at = datetime.now(timezone.utc)
@@ -7700,6 +7701,7 @@ class AgentOrchestrator:
                 await _assert_run_execution_lease(
                     session, run.id, execution_lease_token, lock=True
                 )
+                run.result = final_result
                 run.status = "completed"
                 run.execution_state = None
                 run.completed_at = datetime.now(timezone.utc)
