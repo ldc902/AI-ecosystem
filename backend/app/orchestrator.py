@@ -1142,6 +1142,7 @@ class AgentOrchestrator:
         resume_run_id: str | None = None,
         queued_run_id: str | None = None,
         queued_run_lease_token: str | None = None,
+        worker_lease_token: str | None = None,
     ) -> RunRecord:
         if not request.agent_ids:
             raise ValueError("Add at least one agent box to the workflow.")
@@ -1303,7 +1304,7 @@ class AgentOrchestrator:
                 enabled=row.enabled,
             )
 
-        execution_lease_token = queued_run_lease_token
+        execution_lease_token = worker_lease_token or queued_run_lease_token
         if resume_run_id or queued_run_id:
             existing_run_id = resume_run_id or queued_run_id
             run = await session.get(RunRecord, existing_run_id)
@@ -1346,6 +1347,14 @@ class AgentOrchestrator:
                 strategy="workflow",
                 status="running",
                 execution_state=execution_state,
+                execution_lease_token=execution_lease_token,
+                execution_lease_expires_at=(
+                    datetime.now(timezone.utc)
+                    + timedelta(seconds=RUN_EXECUTION_LEASE_SECONDS)
+                    if execution_lease_token
+                    else None
+                ),
+                execution_attempts=1 if execution_lease_token else 0,
             )
             session.add(run)
             await session.commit()
