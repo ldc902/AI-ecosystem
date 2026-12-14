@@ -5555,6 +5555,7 @@ def test_workflow_reviewers_are_durable_children_scoped_to_their_parent_agents()
             second.id = "producer-2"
             first.name = "Producer One"
             second.name = "Producer Two"
+            second.query = "Independently review the battery recycling market brief."
             session.add_all([first, second])
             await session.commit()
 
@@ -5752,8 +5753,15 @@ def test_revision_feedback_is_injected_only_into_the_selected_agent():
             second_context = "\\n".join(value for _, value in llm.calls[1]["context"])
             assert "Add independently verifiable source references." not in first_context
             assert "Add independently verifiable source references." in second_context
-            assert "User feedback for this revision" not in first_context
-            assert "User feedback for this revision" in second_context
+            assert not any(
+                name.startswith("User feedback for this revision")
+                for name, _ in llm.calls[0]["context"]
+            )
+            assert any(
+                name.startswith("User feedback for this revision")
+                and "Add independently verifiable source references." in value
+                for name, value in llm.calls[1]["context"]
+            )
         await engine.dispose()
     asyncio.run(scenario())
 
