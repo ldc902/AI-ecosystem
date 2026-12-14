@@ -506,15 +506,6 @@ export const api = {
     }
     return response.blob();
   },
-  createProduct: (body: {
-    name: string;
-    description: string;
-    agent_id: string;
-    files: Record<string, string>;
-  }) => request<WorkspaceProductSummary>("/products", {
-    method: "POST",
-    body: JSON.stringify(body)
-  }),
   agentPrivateRepository: (agentId: string) =>
     request<WorkspaceRepositorySummary>(
       "/agents/" + encodeURIComponent(agentId) + "/private-repository"
