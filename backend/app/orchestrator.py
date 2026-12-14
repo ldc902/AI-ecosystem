@@ -1790,7 +1790,7 @@ class AgentOrchestrator:
             if plan_from_model or planner_available:
                 model_context.append(("Mandatory pre-action analysis and execution plan", task_plan))
             research_notes.append("Completed the mandatory pre-action analysis and strategy phase before research or tools.")
-            research_notes.append("Pre-action plan excerpt:\\n" + task_plan[:500])
+            research_notes.append("Pre-action plan excerpt:\n" + task_plan[:500])
 
             if explicit_local_git_pdf_task is not None and resume_state is None:
                 web_search_status = (
@@ -7790,12 +7790,12 @@ class AgentOrchestrator:
                         # override a deterministic execution-integrity failure.
                         review_decision = "REVISE"
                         review_output = (
-                            "Review decision: REVISE\\n"
+                            "Review decision: REVISE\n"
                             "Deterministic execution gate: User approval is blocked because one or more "
-                            "workflow work steps did not complete successfully.\\n"
-                            "Non-completed workflow steps:\\n"
-                            + "\\n".join(f"- {item}" for item in incomplete_steps)
-                            + "\\n\\nIndependent reviewer assessment:\\n"
+                            "workflow work steps did not complete successfully.\n"
+                            "Non-completed workflow steps:\n"
+                            + "\n".join(f"- {item}" for item in incomplete_steps)
+                            + "\n\nIndependent reviewer assessment:\n"
                             + str(review_output or "").strip()[:9000]
                         )[:12000]
                     await remember_agent_turn(
