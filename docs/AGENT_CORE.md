@@ -14,6 +14,8 @@ Existing orchestration continues to provide graph execution, per-agent research 
 
 ## Budget operations
 
+The workspace budget is a singleton ledger row. First access uses a nested transaction/savepoint for creation; if concurrent requests or agents race to initialize it, the losing insert reloads the winning row without invalidating the caller's outer transaction. Budget allocations and expenses continue to serialize against the locked workspace ledger, and expense retries re-check idempotency after acquiring that lock.
+
 GET /api/v1/budget returns the current ledger snapshot. PUT /api/v1/budget configures or changes the global ceiling (send total_limit: null for an unlimited ledger). GET /api/v1/budget/transactions lists recorded expenses. GET /api/v1/usage reports provider-reported input/output token totals by agent. All endpoints use the existing application authentication middleware.
 
 Agents receive search_workflow_memory alongside get_ecosystem_budget, allocate_agent_budget, and record_budget_expense tools in their tool catalog. The memory search examines at most the 200 retained shared contributions for the workspace workflow, returns up to 10 relevance-ranked matches, excludes the active run, and searches only participants in that run; it cannot read private agent memory or private product repositories. The budget view includes per-agent and ecosystem token totals, allowing agents to compare workload and resource use. They must use verified actual charges rather than forecasts when recording expenses. A configured budget is a hard ledger limit; it does not create credentials or grant approval to spend money with an external service.
