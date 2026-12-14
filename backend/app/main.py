@@ -163,6 +163,7 @@ async def _renew_execution_lease_once(
     session_factory=None,
     *,
     now: datetime | None = None,
+    allow_unpersisted: bool = False,
 ) -> bool:
     """Extend a lease only while this worker still owns a running record."""
     factory = session_factory or SessionLocal
@@ -191,7 +192,7 @@ async def _renew_execution_lease_once(
             )
         ).one_or_none()
         if current_state is None:
-            return False
+            return allow_unpersisted
         status, current_token = current_state
         # Execution setup happens before the durable claim. Keep waiting while
         # this record is still queued; stop immediately if another worker owns
@@ -210,6 +211,8 @@ async def _execution_lease_heartbeat(
     run_id: str,
     lease_token: str,
     session_factory=None,
+    *,
+    allow_unpersisted: bool = False,
 ) -> None:
     """Keep an owned run alive using an independent, short database transaction."""
     while True:
@@ -219,6 +222,7 @@ async def _execution_lease_heartbeat(
                 run_id,
                 lease_token,
                 session_factory,
+                allow_unpersisted=allow_unpersisted,
             )
             if not still_owned:
                 return
@@ -1813,12 +1817,28 @@ async def delete_all_agent_run_history(
 
 @app.post("/api/v1/runs", response_model=RunOut, status_code=201)
 async def create_run(payload: RunCreate, session: AsyncSession = Depends(get_session)):
+    lease_token = str(uuid4())
+    heartbeat = asyncio.create_task(
+        _execution_lease_heartbeat(
+            "pending:" + lease_token,
+            lease_token,
+            allow_unpersisted=True,
+        ),
+        name=f"workflow-direct-lease-heartbeat-{lease_token}",
+    )
     try:
-        return await orchestrator.execute(session, payload)
+        return await orchestrator.execute(
+            session,
+            payload,
+            worker_lease_token=lease_token,
+        )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except RuntimeError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
+    finally:
+        heartbeat.cancel()
+        await asyncio.gather(heartbeat, return_exceptions=True)
 
 
 async def _validate_workflow_request(
