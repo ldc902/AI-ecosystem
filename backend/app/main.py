@@ -1817,20 +1817,22 @@ async def delete_all_agent_run_history(
 
 @app.post("/api/v1/runs", response_model=RunOut, status_code=201)
 async def create_run(payload: RunCreate, session: AsyncSession = Depends(get_session)):
+    run_id = str(uuid4())
     lease_token = str(uuid4())
     heartbeat = asyncio.create_task(
         _execution_lease_heartbeat(
-            "pending:" + lease_token,
+            run_id,
             lease_token,
             allow_unpersisted=True,
         ),
-        name=f"workflow-direct-lease-heartbeat-{lease_token}",
+        name=f"workflow-direct-lease-heartbeat-{run_id}",
     )
     try:
         return await orchestrator.execute(
             session,
             payload,
             worker_lease_token=lease_token,
+            preallocated_run_id=run_id,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
