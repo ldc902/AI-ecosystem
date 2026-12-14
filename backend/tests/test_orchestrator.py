@@ -1784,6 +1784,22 @@ def test_agent_sends_explicitly_requested_email_with_saved_resend_key(monkeypatc
                 }
 
         async def fake_send(api_key, **kwargs):
+            # The journal must be committed before the provider accepts the
+            # outbound message, and must not retain the email body or API key.
+            async with sessions() as audit_session:
+                started_action = await audit_session.scalar(
+                    select(AgentToolAction).where(
+                        AgentToolAction.integration_id == "resend-email-sender",
+                        AgentToolAction.operation_id == "send_workspace_email",
+                    )
+                )
+                assert started_action is not None
+                assert started_action.status == "started"
+                assert started_action.completed_at is None
+                assert started_action.arguments["idempotency_key"]
+                assert "text_body" not in started_action.arguments
+                assert "decrypted-resend-key" not in json.dumps(started_action.arguments)
+
             assert api_key == "decrypted-resend-key"
             assert kwargs["to"] == ["recipient@example.net"]
             assert kwargs["subject"] == "Project handoff confirmed"
@@ -1835,6 +1851,7 @@ def test_agent_sends_explicitly_requested_email_with_saved_resend_key(monkeypatc
             assert action.integration_name == "Resend email"
             assert action.arguments["to"] == ["recipient@example.net"]
             assert action.arguments["subject"] == "Project handoff confirmed"
+            assert action.arguments["idempotency_key"]
             assert "text_body" not in action.arguments
             assert "decrypted-resend-key" not in json.dumps(action.arguments)
 
