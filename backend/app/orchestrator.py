@@ -274,6 +274,20 @@ def _parse_workflow_review_decision(output: str) -> str:
     return match.group(1).upper() if match else "REVISE"
 
 
+def _incomplete_workflow_step_summaries(steps: list[AgentExecution]) -> list[str]:
+    """Return non-review execution steps that cannot satisfy the approval gate."""
+    summaries = []
+    for step in steps:
+        if str(getattr(step, "phase", "") or "").casefold() == "review":
+            continue
+        status = str(getattr(step, "status", "") or "unknown").casefold()
+        if status != "completed":
+            name = " ".join(str(getattr(step, "agent_name", "") or "Unnamed agent").split())[:120]
+            phase = " ".join(str(getattr(step, "phase", "") or "unknown").split())[:40]
+            summaries.append(f"{name} (phase={phase}, status={status})")
+    return summaries[:24]
+
+
 async def _get_or_create_workflow_reviewer(
     session: AsyncSession,
     source_agent: Agent,
@@ -7675,7 +7689,9 @@ class AgentOrchestrator:
                         "Review protocol",
                         "This is a mandatory agent approval gate. Start with the exact verdict line "
                         "'Review decision: APPROVE' or 'Review decision: REVISE'. Only APPROVE when all "
-                        "material acceptance criteria are satisfied; otherwise REVISE with actionable findings.",
+                        "material acceptance criteria are satisfied and every workflow work step completed "
+                        "successfully. Any failed, partial, skipped, or otherwise non-completed work step "
+                        "requires REVISE. The runtime independently enforces this execution-integrity gate.",
                     ),
                 ]
                 reviewer_memory = await load_agent_memory(
@@ -7768,6 +7784,20 @@ class AgentOrchestrator:
                             total_tokens=int(event.get("total_tokens") or 0),
                         )
                     review_decision = _parse_workflow_review_decision(str(review_output or ""))
+                    incomplete_steps = _incomplete_workflow_step_summaries(steps)
+                    if incomplete_steps:
+                        # Model review is advisory: never let an APPROVE verdict
+                        # override a deterministic execution-integrity failure.
+                        review_decision = "REVISE"
+                        review_output = (
+                            "Review decision: REVISE\\n"
+                            "Deterministic execution gate: User approval is blocked because one or more "
+                            "workflow work steps did not complete successfully.\\n"
+                            "Non-completed workflow steps:\\n"
+                            + "\\n".join(f"- {item}" for item in incomplete_steps)
+                            + "\\n\\nIndependent reviewer assessment:\\n"
+                            + str(review_output or "").strip()[:9000]
+                        )[:12000]
                     await remember_agent_turn(
                         session,
                         agent_id=reviewer_agent.id,

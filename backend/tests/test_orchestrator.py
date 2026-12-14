@@ -6027,6 +6027,64 @@ def test_supervised_reviewer_plans_before_verdict_and_meters_review_planning():
     asyncio.run(scenario())
 
 
+def test_supervisor_cannot_approve_a_workflow_with_failed_or_partial_steps():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        class ApprovingReviewerLLM(StubLLM):
+            async def complete(
+                self, agent, provider, prompt, context=None, max_tokens=1200,
+                system_prompt_override=None, web_evidence=None,
+                web_search_status=None, usage_callback=None,
+            ):
+                if agent.id == "question-1":
+                    raise RuntimeError("source step failed before completion")
+                return await super().complete(
+                    agent=agent,
+                    provider=provider,
+                    prompt=prompt,
+                    context=context,
+                    max_tokens=max_tokens,
+                    system_prompt_override=system_prompt_override,
+                    web_evidence=web_evidence,
+                    web_search_status=web_search_status,
+                    usage_callback=usage_callback,
+                )
+
+        llm = ApprovingReviewerLLM()
+        async with sessions() as session:
+            first, second = _create_agents()[:2]
+            session.add_all([first, second])
+            await session.commit()
+
+            run = await AgentOrchestrator(llm).execute(
+                session,
+                RunCreate(
+                    agent_ids=[first.id, second.id],
+                    connections=[
+                        WorkflowConnection(source_id=first.id, target_id=second.id)
+                    ],
+                    operating_mode="supervised",
+                ),
+            )
+
+            assert run.status == "awaiting_agent_revision"
+            work_steps = [step for step in run.steps if step.phase == "work"]
+            assert [step.status for step in work_steps] == ["failed", "completed"]
+            review_step = next(step for step in run.steps if step.phase == "review")
+            assert review_step.output.startswith("Review decision: REVISE")
+            assert "Deterministic execution gate" in review_step.output
+            assert "Market brief (phase=work, status=failed)" in review_step.output
+            assert run.execution_state["supervisor_review"]["review_decision"] == "REVISE"
+            assert "cannot be approved yet" in run.result
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
 def test_supervisor_revise_verdict_blocks_user_approval_until_agents_receive_findings():
     async def scenario():
         engine, sessions = _database()
