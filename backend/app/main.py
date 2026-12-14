@@ -174,6 +174,7 @@ async def _renew_execution_lease_once(
                 RunRecord.id == run_id,
                 RunRecord.status == "running",
                 RunRecord.execution_lease_token == lease_token,
+                RunRecord.execution_lease_expires_at > current,
             )
             .values(
                 execution_lease_expires_at=current
