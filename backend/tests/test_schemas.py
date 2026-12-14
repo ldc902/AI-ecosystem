@@ -1,7 +1,7 @@
 import pytest
 from pydantic import ValidationError
 
-from app.schemas import AgentCreate, AgentUpdate, IntegrationCreate, ProviderCreate, ProviderUpdate, RunCreate, WorkflowConnection, WorkflowDiagramOut, WorkflowDiagramUpdate, WorkspaceProductGitAutomationUpdate
+from app.schemas import AgentCreate, AgentUpdate, IntegrationCreate, ProviderCreate, ProviderUpdate, RunCreate, WorkflowConnection, WorkflowDiagramOut, WorkflowDiagramUpdate, WorkspaceProductGitAutomationUpdate, MAX_WORKFLOW_AGENTS
 
 
 def test_agent_requires_provider_prefixed_model():
@@ -183,6 +183,18 @@ def test_provider_api_key_can_be_cleared_but_not_updated_ambiguously():
         ProviderUpdate(api_key="new-secret", clear_api_key=True)
     with pytest.raises(ValidationError):
         ProviderUpdate(api_key="   ")
+
+
+def test_run_agent_count_has_a_hard_workflow_wide_limit():
+    accepted = RunCreate(
+        agent_ids=[f"agent-{index}" for index in range(MAX_WORKFLOW_AGENTS)]
+    )
+    assert len(accepted.agent_ids) == MAX_WORKFLOW_AGENTS
+
+    with pytest.raises(ValidationError):
+        RunCreate(
+            agent_ids=[f"agent-{index}" for index in range(MAX_WORKFLOW_AGENTS + 1)]
+        )
 
 
 def test_run_requires_an_ordered_workflow_and_defaults_output_tokens():

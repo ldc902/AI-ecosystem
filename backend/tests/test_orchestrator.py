@@ -21,6 +21,7 @@ from app.orchestrator import (
     AgentOrchestrator,
     _filter_child_agent_creation_tool,
     _require_child_agent_creation_enabled,
+    _require_workflow_agent_capacity,
     _tool_results_for_handoff,
     _workflow_run_lock_statement,
 )
@@ -5219,6 +5220,14 @@ def test_agent_can_search_older_shared_history_without_crossing_participant_boun
         await engine.dispose()
 
     asyncio.run(scenario())
+
+
+def test_workflow_wide_agent_capacity_stops_recursive_fan_out():
+    from app.schemas import MAX_WORKFLOW_AGENTS
+
+    assert _require_workflow_agent_capacity(MAX_WORKFLOW_AGENTS - 1) is None
+    with pytest.raises(ValueError, match=f"at most {MAX_WORKFLOW_AGENTS} agents"):
+        _require_workflow_agent_capacity(MAX_WORKFLOW_AGENTS)
 
 
 def test_specialists_spawned_by_agents_execute_recursively_in_the_same_run():

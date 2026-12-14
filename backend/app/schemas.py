@@ -370,8 +370,11 @@ class WorkflowDiagramOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
+MAX_WORKFLOW_AGENTS = 64
+
+
 class RunCreate(BaseModel):
-    agent_ids: list[str] = Field(min_length=1)
+    agent_ids: list[str] = Field(min_length=1, max_length=MAX_WORKFLOW_AGENTS)
     # None preserves compatibility with older clients that sent an ordered chain.
     # New diagram clients always send the explicit list, including an empty list.
     connections: list[WorkflowConnection] | None = Field(default=None)

@@ -30,7 +30,7 @@ from app.models import (
     WorkspaceAgentConfiguration, WorkspaceAsset, WorkspaceProduct, WorkflowDiagram,
     WorkspaceRepository, WorkspaceRepositoryFile, WorkspaceOAuthAccount,
 )
-from app.schemas import RunCreate, WorkflowConnection
+from app.schemas import MAX_WORKFLOW_AGENTS, RunCreate, WorkflowConnection
 from app.agent_core import (
     allocate_agent_budget, create_specialist_agent, ecosystem_budget_snapshot,
     load_agent_memory, load_workflow_memory, search_workflow_memory,
@@ -1121,6 +1121,14 @@ def _filter_child_agent_creation_tool(tool_definitions: list[dict], enabled: boo
         definition for definition in tool_definitions
         if str((definition.get("function") or {}).get("name") or "") != "create_specialist_agent"
     ]
+
+
+def _require_workflow_agent_capacity(current_agent_count: int) -> None:
+    """Enforce one hard ceiling across initial and recursively spawned workflow agents."""
+    if current_agent_count >= MAX_WORKFLOW_AGENTS:
+        raise ValueError(
+            f"A workflow may contain at most {MAX_WORKFLOW_AGENTS} agents, including all automatically spawned specialists."
+        )
 
 
 def _require_child_agent_creation_enabled(request: RunCreate) -> None:
@@ -2444,8 +2452,9 @@ class AgentOrchestrator:
                                 "and is connected immediately after this agent in the saved workflow. The child is "
                                 "also queued in the active run and will execute after this agent completes, receiving "
                                 "this agent's answer and working context. Specialist fan-out is bounded to 8 direct "
-                                "children per parent and 4 nested child levels; each new specialist is checked against "
-                                "these limits before it is created. It may create further specialists within those bounds."
+                                "children per parent and 4 nested child levels, with a hard maximum of 64 total agents "
+                                "in one workflow run across all branches and descendants. Each limit is checked before "
+                                "a specialist is created."
                             ),
                             "parameters": {
                                 "type": "object",
@@ -4279,6 +4288,7 @@ class AgentOrchestrator:
                                                 )
                                         elif tool_name == "create_specialist_agent":
                                             _require_child_agent_creation_enabled(request)
+                                            _require_workflow_agent_capacity(len(agents))
                                             child, linked = await create_specialist_agent(
                                                 session,
                                                 parent=agent,
