@@ -32,6 +32,34 @@ GITHUB_NATIVE_OPERATIONS: tuple[dict[str, str], ...] = (
 )
 
 
+GOOGLE_WORKSPACE_NATIVE_OPERATIONS: tuple[dict[str, str], ...] = (
+    {"operation_id": "search_gmail", "method": "GET", "path": "/gmail/v1/users/me/messages", "summary": "Search Gmail messages", "permission": "read"},
+    {"operation_id": "read_gmail_message", "method": "GET", "path": "/gmail/v1/users/me/messages/{message_id}", "summary": "Read a Gmail message", "permission": "read"},
+    {"operation_id": "search_drive", "method": "GET", "path": "/drive/v3/files", "summary": "Search Google Drive files", "permission": "read"},
+    {"operation_id": "read_drive_file", "method": "GET", "path": "/drive/v3/files/{file_id}", "summary": "Read a Google Drive file", "permission": "read"},
+)
+
+
+def is_google_workspace_oauth_integration(integration) -> bool:
+    """Identify the native Google Workspace OAuth connection and its legacy placeholder."""
+    connector_type = str(getattr(integration, "connector_type", "") or "").lower()
+    if connector_type not in {"oauth", "openapi"}:
+        return False
+    # Do not hijack a real, manually configured OpenAPI document just because
+    # its display name happens to contain Google Workspace.
+    if connector_type == "openapi" and getattr(integration, "openapi_spec", None):
+        return False
+    name = str(getattr(integration, "name", "") or "").strip().lower()
+    markers = " ".join(
+        str(getattr(integration, key, "") or "")
+        for key in ("base_url", "remote_url", "registry_name")
+    ).lower()
+    return (
+        name in {"google workspace", "google workspace account"}
+        or "oauth:google" in markers
+    )
+
+
 def is_github_oauth_integration(integration) -> bool:
     """Identify the workspace's native GitHub OAuth connection, not arbitrary API services."""
     if str(getattr(integration, "connector_type", "") or "").lower() != "oauth":
@@ -51,6 +79,8 @@ def integration_operation_ids(integration) -> list[str]:
     """Return stable operation names for either supported connector type."""
     if is_github_oauth_integration(integration):
         return [item["operation_id"] for item in GITHUB_NATIVE_OPERATIONS]
+    if is_google_workspace_oauth_integration(integration):
+        return [item["operation_id"] for item in GOOGLE_WORKSPACE_NATIVE_OPERATIONS]
     if getattr(integration, "connector_type", "openapi") == "mcp":
         return [
             str(item.get("name") or "")
@@ -69,6 +99,12 @@ def integration_write_operation_ids(integration) -> list[str]:
         return [
             item["operation_id"]
             for item in GITHUB_NATIVE_OPERATIONS
+            if item["permission"] != "read"
+        ]
+    if is_google_workspace_oauth_integration(integration):
+        return [
+            item["operation_id"]
+            for item in GOOGLE_WORKSPACE_NATIVE_OPERATIONS
             if item["permission"] != "read"
         ]
     if getattr(integration, "connector_type", "openapi") == "mcp":
@@ -93,6 +129,8 @@ def integration_operation_details(integration) -> list[dict[str, str]]:
     """Describe every exposed operation and the permission class that controls it."""
     if is_github_oauth_integration(integration):
         return [dict(item) for item in GITHUB_NATIVE_OPERATIONS]
+    if is_google_workspace_oauth_integration(integration):
+        return [dict(item) for item in GOOGLE_WORKSPACE_NATIVE_OPERATIONS]
     if getattr(integration, "connector_type", "openapi") == "mcp":
         details: list[dict[str, str]] = []
         for item in (getattr(integration, "mcp_tools", None) or []):

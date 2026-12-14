@@ -9,6 +9,7 @@ from app.integration_permissions import (
     integration_operation_details,
     integration_operation_ids,
     integration_write_operation_ids,
+    is_google_workspace_oauth_integration,
 )
 from app.models import Agent, AgentIntegrationAccess, Base, IntegrationConnection
 
@@ -264,6 +265,107 @@ def test_github_oauth_existing_empty_access_is_initialized_once_with_safe_defaul
                 refreshed = await ensure_workspace_agent_accesses(session, integration)
                 preserved = next(item for item in refreshed if item.agent_id == agent.id)
                 assert preserved.allowed_operations == []
+        finally:
+            await engine.dispose()
+
+    asyncio.run(run())
+
+
+def test_google_workspace_oauth_inventory_exposes_supported_read_only_actions():
+    integration = SimpleNamespace(
+        connector_type="oauth",
+        name="Google Workspace",
+        base_url="https://www.googleapis.com",
+        remote_url=None,
+        registry_name=None,
+        openapi_spec=None,
+        mcp_tools=None,
+    )
+
+    operations = integration_operation_details(integration)
+    assert [item["operation_id"] for item in operations] == [
+        "search_gmail",
+        "read_gmail_message",
+        "search_drive",
+        "read_drive_file",
+    ]
+    assert all(item["permission"] == "read" for item in operations)
+    assert all(item["method"] == "GET" and item["path"] for item in operations)
+    assert integration_operation_ids(integration) == [
+        "search_gmail",
+        "read_gmail_message",
+        "search_drive",
+        "read_drive_file",
+    ]
+    assert integration_write_operation_ids(integration) == []
+    assert is_google_workspace_oauth_integration(integration)
+
+
+def test_legacy_google_workspace_oauth_placeholder_uses_native_inventory_but_real_openapi_does_not():
+    legacy_placeholder = SimpleNamespace(
+        connector_type="openapi",
+        name="Google Workspace",
+        base_url="https://www.googleapis.com",
+        remote_url=None,
+        registry_name=None,
+        openapi_spec=None,
+    )
+    configured_openapi = SimpleNamespace(
+        connector_type="openapi",
+        name="Google Workspace",
+        base_url="https://api.example.com",
+        remote_url=None,
+        registry_name=None,
+        openapi_spec=OPENAPI,
+    )
+
+    assert is_google_workspace_oauth_integration(legacy_placeholder)
+    assert len(integration_operation_details(legacy_placeholder)) == 4
+    assert not is_google_workspace_oauth_integration(configured_openapi)
+    assert integration_operation_ids(configured_openapi) == ["listMessages", "sendMessage"]
+
+
+def test_google_workspace_oauth_access_is_provisioned_with_read_only_defaults():
+    async def run():
+        engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+        try:
+            async with engine.begin() as connection:
+                await connection.run_sync(Base.metadata.create_all)
+            sessions = async_sessionmaker(engine, expire_on_commit=False)
+            async with sessions() as session:
+                agent = Agent(
+                    id="google-agent",
+                    name="Google Agent",
+                    model="test-model",
+                    system_prompt="",
+                )
+                integration = IntegrationConnection(
+                    id="google-workspace-oauth",
+                    name="Google Workspace",
+                    base_url="https://www.googleapis.com",
+                    connector_type="oauth",
+                    openapi_spec=None,
+                    auth_type="none",
+                    credential_header="Authorization",
+                    credential_prefix="Bearer ",
+                    allow_private_network=False,
+                    enabled=True,
+                )
+                session.add_all([agent, integration])
+                await session.flush()
+
+                accesses = await ensure_workspace_agent_accesses(session, integration)
+                saved = next(item for item in accesses if item.agent_id == agent.id)
+
+                assert saved.allowed_operations == [
+                    "search_gmail",
+                    "read_gmail_message",
+                    "search_drive",
+                    "read_drive_file",
+                ]
+                assert saved.allowed_write_operations == []
+                assert saved.allow_write is False
+                assert saved.permissions_initialized is True
         finally:
             await engine.dispose()
 

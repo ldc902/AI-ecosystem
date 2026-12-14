@@ -42,6 +42,7 @@ from app.integration_permissions import (
     ensure_workspace_agent_accesses,
     integration_operation_details,
     is_github_oauth_integration,
+    is_google_workspace_oauth_integration,
 )
 from app.media_assets import extract_mcp_media_assets, download_mcp_media_assets
 from app.openai_media import (
@@ -1147,6 +1148,46 @@ class AgentOrchestrator:
                 return f"GitHub {permission} permission for '{operation_id}' is disabled for this agent."
             return None
 
+        google_workspace_oauth_integration = next(
+            (
+                item
+                for item in (await session.scalars(select(IntegrationConnection))).all()
+                if item.enabled and is_google_workspace_oauth_integration(item)
+            ),
+            None,
+        )
+        google_workspace_access_by_agent = {}
+        google_workspace_operation_permissions = {}
+        if google_workspace_oauth_integration is not None:
+            google_workspace_accesses = await ensure_workspace_agent_accesses(
+                session, google_workspace_oauth_integration
+            )
+            google_workspace_access_by_agent = {
+                item.agent_id: item for item in google_workspace_accesses
+            }
+            google_workspace_operation_permissions = {
+                item["operation_id"]: item["permission"]
+                for item in integration_operation_details(google_workspace_oauth_integration)
+            }
+
+        def google_workspace_permission_block_reason(
+            agent_id: str, operation_id: str
+        ) -> str | None:
+            if google_workspace_oauth_integration is None:
+                return "Google Workspace has no registered per-agent permission inventory."
+            access = google_workspace_access_by_agent.get(agent_id)
+            if access is None:
+                return "This agent has no saved access to the workspace Google connection."
+            allowed_operations = set(access.allowed_operations or [])
+            if "*" not in allowed_operations and operation_id not in allowed_operations:
+                return f"Google Workspace permission '{operation_id}' is disabled for this agent."
+            permission = google_workspace_operation_permissions.get(operation_id)
+            if permission is None:
+                return f"Google Workspace operation '{operation_id}' is not in the supported permission catalog."
+            if permission != "read" and not has_integration_write_permission(access, operation_id):
+                return f"Google Workspace {permission} permission for '{operation_id}' is disabled for this agent."
+            return None
+
         def summarize_input(
             actual_prompt: str,
             context: list[tuple[str, str]] | None,
@@ -2068,6 +2109,7 @@ class AgentOrchestrator:
                 ])
                 if (
                     google_workspace_account is not None
+                    and google_workspace_oauth_integration is not None
                     and settings.google_oauth_client_id
                     and settings.google_oauth_client_secret
                 ):
@@ -3871,8 +3913,8 @@ class AgentOrchestrator:
                                                 run_id=run.id,
                                                 agent_id=agent.id,
                                                 agent_name=agent.name,
-                                                integration_id="google-workspace-oauth",
-                                                integration_name="Google Workspace (OAuth)",
+                                                integration_id=google_workspace_oauth_integration.id,
+                                                integration_name=google_workspace_oauth_integration.name,
                                                 tool_name=tool_name,
                                                 operation_id=operation,
                                                 http_method="GET",
@@ -3886,45 +3928,59 @@ class AgentOrchestrator:
                                             )
                                             session.add(google_action)
                                             await session.flush()
-                                            try:
-                                                tool_result = await execute_google_workspace_operation(
-                                                    session,
-                                                    account,
-                                                    operation,
-                                                    arguments,
-                                                )
-                                                google_action.status = "executed"
+                                            permission_block = google_workspace_permission_block_reason(
+                                                agent.id, operation
+                                            )
+                                            if permission_block:
+                                                google_action.status = "blocked"
+                                                google_action.error = permission_block[:1000]
+                                                tool_result = {
+                                                    "blocked": True,
+                                                    "message": permission_block + " No Google data was accessed.",
+                                                }
                                                 google_action.result = json.dumps(
-                                                    tool_result, ensure_ascii=False, default=str
+                                                    tool_result, ensure_ascii=False
                                                 )[:48_000]
-                                            except GoogleReauthorizationRequired as auth_error:
-                                                google_action.status = "waiting_for_auth"
-                                                google_action.error = str(auth_error)[:1000]
-                                                google_action.completed_at = None
-                                                auth_message = (
-                                                    "The linked Google account needs renewed consent. Reconnect Google; "
-                                                    "this workflow will continue automatically."
-                                                )
-                                                await notify_service_auth_required(
-                                                    "google",
-                                                    "Reconnect Google Workspace",
-                                                    auth_message,
-                                                    "/api/v1/auth/google/start",
-                                                )
-                                                raise ServiceAuthPause(
-                                                    "google",
-                                                    "Reconnect Google Workspace",
-                                                    auth_message,
-                                                    "/api/v1/auth/google/start",
-                                                    build_pause_state(calls[call_index:]),
-                                                )
-                                            except Exception as google_error:
-                                                google_action.status = "failed"
-                                                google_action.error = str(google_error)[:1000]
-                                                tool_result = {"error": str(google_error)[:1000]}
-                                            finally:
-                                                if google_action.status != "waiting_for_auth":
-                                                    google_action.completed_at = datetime.now(timezone.utc)
+                                            else:
+                                                try:
+                                                    tool_result = await execute_google_workspace_operation(
+                                                        session,
+                                                        account,
+                                                        operation,
+                                                        arguments,
+                                                    )
+                                                    google_action.status = "executed"
+                                                    google_action.result = json.dumps(
+                                                        tool_result, ensure_ascii=False, default=str
+                                                    )[:48_000]
+                                                except GoogleReauthorizationRequired as auth_error:
+                                                    google_action.status = "waiting_for_auth"
+                                                    google_action.error = str(auth_error)[:1000]
+                                                    google_action.completed_at = None
+                                                    auth_message = (
+                                                        "The linked Google account needs renewed consent. Reconnect Google; "
+                                                        "this workflow will continue automatically."
+                                                    )
+                                                    await notify_service_auth_required(
+                                                        "google",
+                                                        "Reconnect Google Workspace",
+                                                        auth_message,
+                                                        "/api/v1/auth/google/start",
+                                                    )
+                                                    raise ServiceAuthPause(
+                                                        "google",
+                                                        "Reconnect Google Workspace",
+                                                        auth_message,
+                                                        "/api/v1/auth/google/start",
+                                                        build_pause_state(calls[call_index:]),
+                                                    )
+                                                except Exception as google_error:
+                                                    google_action.status = "failed"
+                                                    google_action.error = str(google_error)[:1000]
+                                                    tool_result = {"error": str(google_error)[:1000]}
+                                                finally:
+                                                    if google_action.status != "waiting_for_auth":
+                                                        google_action.completed_at = datetime.now(timezone.utc)
                                         elif tool_name == "get_ecosystem_budget":
                                             tool_result = await ecosystem_budget_snapshot(session)
                                         elif tool_name == "allocate_agent_budget":
