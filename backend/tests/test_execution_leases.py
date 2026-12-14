@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app import main
 from app.models import Base, RunRecord
+from app.schemas import RunOut
 from app.orchestrator import (
     RUN_EXECUTION_LEASE_SECONDS,
     AgentOrchestrator,
@@ -106,6 +107,10 @@ def test_expired_worker_leases_fail_safely_and_preserve_checkpoints():
             assert "without automatic replay" in expired.result.lower()
             assert expired.execution_state == checkpoint
             assert expired.execution_attempts == 2
+            public_run = RunOut.model_validate(expired)
+            assert public_run.execution_attempts == 2
+            assert "execution_lease_token" not in public_run.model_dump()
+            assert "execution_lease_expires_at" not in public_run.model_dump()
             assert expired.execution_lease_token is None
             assert expired.execution_lease_expires_at is None
             assert active is not None and active.status == "running"
