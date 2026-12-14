@@ -10,6 +10,7 @@ from app import main
 from app.models import Base, RunRecord
 from app.orchestrator import (
     RUN_EXECUTION_LEASE_SECONDS,
+    AgentOrchestrator,
     RunExecutionLeaseLost,
     _assert_run_execution_lease,
 )
@@ -264,6 +265,43 @@ def test_revoked_lease_fences_stale_worker_from_continuing():
                     "old-worker",
                     lock=True,
                 )
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+
+def test_stale_worker_terminal_cleanup_cannot_overwrite_reaper_decision():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        async with sessions() as session:
+            stale = _run(
+                "reaped-run",
+                status="failed",
+                token=None,
+                expires_at=None,
+            )
+            stale.result = "Worker lease expired; checkpoint retained."
+            session.add(stale)
+            await session.commit()
+
+        async with sessions() as session:
+            await AgentOrchestrator._mark_run_terminal(
+                session,
+                "reaped-run",
+                "cancelled",
+                expected_lease_token="old-worker-token",
+            )
+
+        async with sessions() as session:
+            persisted = await session.get(RunRecord, "reaped-run")
+            assert persisted.status == "failed"
+            assert persisted.result == "Worker lease expired; checkpoint retained."
+            assert persisted.execution_lease_token is None
 
         await engine.dispose()
 
