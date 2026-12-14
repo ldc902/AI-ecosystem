@@ -7,7 +7,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app import main
-from app.models import Base, RunRecord
+from app.models import AgentToolAction, Base, RunRecord
 from app.schemas import RunOut
 from app.orchestrator import (
     RUN_EXECUTION_LEASE_SECONDS,
@@ -70,6 +70,34 @@ def test_expired_worker_leases_fail_safely_and_preserve_checkpoints():
                     token="expired-token",
                     expires_at=now - timedelta(seconds=1),
                 ),
+                AgentToolAction(
+                    id="expired-in-flight-action",
+                    run_id="expired-run",
+                    agent_id="agent-a",
+                    agent_name="Research agent",
+                    integration_id="external-api",
+                    integration_name="External API",
+                    tool_name="create_record",
+                    operation_id="createRecord",
+                    http_method="POST",
+                    path="/records",
+                    arguments={"name": "Example"},
+                    status="started",
+                ),
+                AgentToolAction(
+                    id="active-in-flight-action",
+                    run_id="active-run",
+                    agent_id="agent-a",
+                    agent_name="Research agent",
+                    integration_id="external-api",
+                    integration_name="External API",
+                    tool_name="create_record",
+                    operation_id="createRecord",
+                    http_method="POST",
+                    path="/records",
+                    arguments={"name": "Active"},
+                    status="started",
+                ),
                 _run(
                     "active-run",
                     token="active-token",
@@ -101,6 +129,12 @@ def test_expired_worker_leases_fail_safely_and_preserve_checkpoints():
             active = await session.get(RunRecord, "active-run")
             legacy = await session.get(RunRecord, "legacy-running-run")
             stale_legacy = await session.get(RunRecord, "stale-legacy-run")
+            uncertain_action = await session.get(
+                AgentToolAction, "expired-in-flight-action"
+            )
+            active_action = await session.get(
+                AgentToolAction, "active-in-flight-action"
+            )
             assert expired is not None
             assert expired.status == "failed"
             assert "lease expired" in expired.result.lower()
@@ -123,6 +157,12 @@ def test_expired_worker_leases_fail_safely_and_preserve_checkpoints():
             assert "execution_lease_expires_at" not in public_run.model_dump()
             assert expired.execution_lease_token is None
             assert expired.execution_lease_expires_at is None
+            assert uncertain_action is not None
+            assert uncertain_action.status == "outcome_unknown"
+            assert "inspect service state before retrying" in uncertain_action.error.lower()
+            assert uncertain_action.completed_at == now
+            assert active_action is not None
+            assert active_action.status == "started"
             assert active is not None and active.status == "running"
             assert legacy is not None and legacy.status == "running"
             assert stale_legacy is not None and stale_legacy.status == "failed"
