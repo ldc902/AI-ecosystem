@@ -6027,7 +6027,37 @@ def test_supervised_reviewer_plans_before_verdict_and_meters_review_planning():
     asyncio.run(scenario())
 
 
-def test_supervisor_cannot_approve_a_workflow_with_failed_or_partial_steps():
+def test_supervisor_execution_gate_uses_latest_attempt_and_rejects_partial_or_skipped_steps():
+    from app.orchestrator import _incomplete_workflow_step_summaries
+
+    def step(agent_id, name, phase, status):
+        return AgentExecution(
+            run_id="approval-gate-test",
+            agent_id=agent_id,
+            agent_name=name,
+            model="stub/test-model",
+            phase=phase,
+            status=status,
+            input_summary="",
+            output="",
+            duration_ms=0,
+        )
+
+    summaries = _incomplete_workflow_step_summaries([
+        step("agent-a", "Retrying agent", "work", "failed"),
+        step("agent-b", "Partial agent", "work", "partial"),
+        step("agent-c", "Skipped agent", "skipped", "failed"),
+        step("reviewer", "Old reviewer", "review", "failed"),
+        step("agent-a", "Retrying agent", "work", "completed"),
+    ])
+
+    assert summaries == [
+        "Partial agent (phase=work, status=partial)",
+        "Skipped agent (phase=skipped, status=failed)",
+    ]
+
+
+def test_supervisor_cannot_approve_a_workflow_with_failed_steps():
     async def scenario():
         engine, sessions = _database()
         async with engine.begin() as connection:

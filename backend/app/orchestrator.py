@@ -275,11 +275,22 @@ def _parse_workflow_review_decision(output: str) -> str:
 
 
 def _incomplete_workflow_step_summaries(steps: list[AgentExecution]) -> list[str]:
-    """Return non-review execution steps that cannot satisfy the approval gate."""
-    summaries = []
-    for step in steps:
+    """Return latest non-review attempts that cannot satisfy the approval gate."""
+    latest_by_agent: dict[str, AgentExecution] = {}
+    for index, step in enumerate(steps):
         if str(getattr(step, "phase", "") or "").casefold() == "review":
             continue
+        key = str(
+            getattr(step, "agent_id", None)
+            or getattr(step, "agent_name", None)
+            or f"unidentified-step-{index}"
+        )
+        # Execution history is loaded oldest-first; a retry supersedes its
+        # prior attempt for approval purposes while the old row remains auditable.
+        latest_by_agent[key] = step
+
+    summaries = []
+    for step in latest_by_agent.values():
         status = str(getattr(step, "status", "") or "unknown").casefold()
         if status != "completed":
             name = " ".join(str(getattr(step, "agent_name", "") or "Unnamed agent").split())[:120]
