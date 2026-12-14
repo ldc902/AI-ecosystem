@@ -130,8 +130,14 @@ jobs:
                       "WHERE table_name = 'alembic_version' "
                       "AND column_name = 'version_num'"
                   )
-                  assert revision == "0045_google_perms_seed", revision
+                  assert revision == "0046_workflow_auto_spawn_mode", revision
                   assert column_length == 128, column_length
+                  auto_spawn_type = await connection.fetchval(
+                      "SELECT data_type FROM information_schema.columns "
+                      "WHERE table_name = 'workflow_diagrams' "
+                      "AND column_name = 'auto_spawn_enabled'"
+                  )
+                  assert auto_spawn_type == "boolean", auto_spawn_type
               finally:
                   await connection.close()
 
