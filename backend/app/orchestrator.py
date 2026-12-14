@@ -2323,8 +2323,9 @@ class AgentOrchestrator:
                                 "Manage files in your own durable private repository. Your repository is isolated from every other agent: "
                                 "the tool does not accept another agent ID or a repository ID, so you can only list, read, write, or delete files "
                                 "owned by the agent currently executing this workflow. The workspace owner can upload files to this repository "
-                                "through the agent's private repository page. Binary reads are returned to you only as bounded Base64 chunks; "
-                                "use next_offset until complete is true. Use create or list to initialize/discover your private files."
+                                "through the agent's private repository page. Large UTF-8 text reads and binary reads use bounded chunks. "
+                                "The offset is a UTF-8 byte offset; for text files it must be a character boundary. Binary chunks are Base64 encoded. "
+                                "Use next_offset until complete is true. Use create or list to initialize/discover your private files."
                             ),
                             "parameters": {
                                 "type": "object",
