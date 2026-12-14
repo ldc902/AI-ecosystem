@@ -18,6 +18,14 @@ export type IntegrationAccess = {
   allow_write: boolean;
 };
 
+export type IntegrationOperation = {
+  operation_id: string;
+  method: string;
+  path: string;
+  summary: string;
+  permission: "read" | "write" | "update" | "delete";
+};
+
 export type IntegrationConnection = {
   id: string;
   name: string;
@@ -35,6 +43,7 @@ export type IntegrationConnection = {
   has_credential: boolean;
   operation_ids: string[];
   write_operation_ids: string[];
+  operations: IntegrationOperation[];
   read_operations: Array<{
     operation_id: string;
     method: string;

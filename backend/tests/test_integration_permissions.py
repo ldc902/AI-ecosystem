@@ -6,6 +6,7 @@ from types import SimpleNamespace
 
 from app.integration_permissions import (
     ensure_workspace_agent_accesses,
+    integration_operation_details,
     integration_operation_ids,
     integration_write_operation_ids,
 )
@@ -134,3 +135,51 @@ def test_shared_access_reconciliation_preserves_per_agent_choices_and_prunes_rem
             await engine.dispose()
 
     asyncio.run(run())
+
+
+def test_openapi_operation_inventory_includes_read_write_update_and_delete_permissions():
+    integration = SimpleNamespace(
+        connector_type="openapi",
+        openapi_spec={
+            "openapi": "3.0.3",
+            "info": {"title": "Service", "version": "1.0.0"},
+            "paths": {
+                "/items": {
+                    "get": {"operationId": "listItems", "summary": "List items"},
+                    "post": {"operationId": "createItem", "summary": "Create item"},
+                    "patch": {"operationId": "updateItem", "summary": "Update item"},
+                    "delete": {"operationId": "deleteItem", "summary": "Delete item"},
+                }
+            },
+        },
+    )
+
+    operations = integration_operation_details(integration)
+    assert [(item["operation_id"], item["permission"]) for item in operations] == [
+        ("listItems", "read"),
+        ("createItem", "write"),
+        ("updateItem", "update"),
+        ("deleteItem", "delete"),
+    ]
+    assert all(item["method"] and item["path"] and item["summary"] for item in operations)
+
+
+def test_mcp_operation_inventory_exposes_read_and_mutating_tool_permissions():
+    integration = SimpleNamespace(
+        connector_type="mcp",
+        mcp_tools=[
+            {"name": "list_projects", "description": "List projects", "annotations": {"readOnlyHint": True}},
+            {"name": "create_project", "description": "Create a project"},
+            {"name": "update_project", "description": "Update a project"},
+            {"name": "delete_project", "description": "Delete a project"},
+        ],
+    )
+
+    operations = integration_operation_details(integration)
+    assert [(item["operation_id"], item["permission"]) for item in operations] == [
+        ("list_projects", "read"),
+        ("create_project", "write"),
+        ("update_project", "update"),
+        ("delete_project", "delete"),
+    ]
+    assert all(item["method"] == "MCP" for item in operations)

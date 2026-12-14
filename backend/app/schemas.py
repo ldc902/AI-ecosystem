@@ -603,6 +603,7 @@ class IntegrationOut(BaseModel):
     has_credential: bool
     operation_ids: list[str]
     write_operation_ids: list[str] = Field(default_factory=list)
+    operations: list[dict[str, str]] = Field(default_factory=list)
     read_operations: list[dict[str, str]] = Field(default_factory=list)
     accesses: list[dict[str, Any]] = Field(default_factory=list)
     created_at: datetime

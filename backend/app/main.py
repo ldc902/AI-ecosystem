@@ -35,6 +35,7 @@ from app.models import (
 from app.orchestrator import AgentOrchestrator
 from app.integration_permissions import (
     ensure_workspace_agent_accesses,
+    integration_operation_details,
     integration_operation_ids,
     integration_write_operation_ids,
 )
@@ -3304,6 +3305,7 @@ def integration_output(
         has_credential=bool(integration.credential_encrypted),
         operation_ids=operation_ids,
         write_operation_ids=integration_write_operation_ids(integration),
+        operations=integration_operation_details(integration),
         read_operations=(
             [
                 {

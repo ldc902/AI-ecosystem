@@ -1,4 +1,6 @@
 """Shared defaults and checks for workspace-wide integration permissions."""
+import re
+
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -37,6 +39,62 @@ def integration_write_operation_ids(integration) -> list[str]:
         item["operation_id"]
         for item in validate_openapi_spec(spec)
         if item["method"].lower() not in {"get", "head", "options"}
+    ]
+
+
+def integration_operation_details(integration) -> list[dict[str, str]]:
+    """Describe every exposed operation and the permission class that controls it."""
+    if getattr(integration, "connector_type", "openapi") == "mcp":
+        details: list[dict[str, str]] = []
+        for item in (getattr(integration, "mcp_tools", None) or []):
+            if not isinstance(item, dict) or not item.get("name"):
+                continue
+            operation_id = str(item["name"])
+            if mcp_tool_is_read_only(item):
+                permission = "read"
+            else:
+                words = set(
+                    re.findall(
+                        r"[a-z0-9]+",
+                        (operation_id + " " + str(item.get("description") or "")).lower(),
+                    )
+                )
+                if words.intersection({"delete", "remove", "destroy", "revoke", "purge"}):
+                    permission = "delete"
+                elif words.intersection({"update", "edit", "modify", "change", "patch", "set"}):
+                    permission = "update"
+                else:
+                    permission = "write"
+            details.append({
+                "operation_id": operation_id,
+                "method": "MCP",
+                "path": "",
+                "summary": str(item.get("description") or operation_id)[:1200],
+                "permission": permission,
+            })
+        return details
+
+    spec = getattr(integration, "openapi_spec", None)
+    if not isinstance(spec, dict):
+        return []
+    permission_by_method = {
+        "GET": "read",
+        "HEAD": "read",
+        "OPTIONS": "read",
+        "POST": "write",
+        "PUT": "update",
+        "PATCH": "update",
+        "DELETE": "delete",
+    }
+    return [
+        {
+            "operation_id": item["operation_id"],
+            "method": item["method"],
+            "path": item["path"],
+            "summary": item["summary"],
+            "permission": permission_by_method.get(item["method"], "write"),
+        }
+        for item in validate_openapi_spec(spec)
     ]
 
 

@@ -3796,7 +3796,53 @@ function IntegrationPermissionEditor ({
   }, [access, integration.operation_ids, integration.id])
 
   const writeSet = new Set(integration.write_operation_ids || [])
-  const writeOperations = integration.operation_ids.filter(operation => writeSet.has(operation))
+  const writeOperations = integration.operations.filter(operation => writeSet.has(operation.operation_id))
+  const permissionGroups = [
+    { permission: 'read', label: 'Read permissions' },
+    { permission: 'write', label: 'Write permissions' },
+    { permission: 'update', label: 'Update permissions' },
+    { permission: 'delete', label: 'Delete permissions' },
+  ] as const
+
+  const isOperationEnabled = (operationId: string) => {
+    const operationAllowed =
+      allowedOperations.includes('*') || allowedOperations.includes(operationId)
+    const writeAllowed =
+      allowedWriteOperations.includes('*') || allowedWriteOperations.includes(operationId)
+    return operationAllowed && (!writeSet.has(operationId) || writeAllowed)
+  }
+
+  const toggleOperation = (operationId: string, enabled: boolean) => {
+    const isWrite = writeSet.has(operationId)
+    if (enabled) {
+      setAllowedOperations(current =>
+        current.includes('*') ? current : [...new Set([...current, operationId])]
+      )
+      if (isWrite) {
+        setAllowedWriteOperations(current =>
+          current.includes('*') ? current : [...new Set([...current, operationId])]
+        )
+      }
+      return
+    }
+
+    setAllowedOperations(current =>
+      current.includes('*')
+        ? integration.operation_ids.filter(item => item !== operationId)
+        : current.filter(item => item !== operationId)
+    )
+    if (isWrite) {
+      setAllowedWriteOperations(current =>
+        current.includes('*')
+          ? writeOperations.map(item => item.operation_id).filter(item => item !== operationId)
+          : current.filter(item => item !== operationId)
+      )
+    }
+  }
+
+  const enabledCount = integration.operations.filter(operation =>
+    isOperationEnabled(operation.operation_id)
+  ).length
 
   const save = async (event: FormEvent) => {
     event.preventDefault()
@@ -3820,12 +3866,51 @@ function IntegrationPermissionEditor ({
     <details className='integration-agent-permissions'>
       <summary>
         <span>{agent.name}</span>
-        <small>{allowedWriteOperations.includes('*') ? writeOperations.length : allowedWriteOperations.length} saved write grants</small>
+        <small>{enabledCount} / {integration.operations.length} permissions enabled</small>
       </summary>
       <form onSubmit={save}>
+        <p className='integration-permission-intro'>
+          Choose the individual actions this agent can use on {integration.name}.
+          Read access is enabled by default; write, update, and delete actions require an explicit grant.
+        </p>
+        <div className='integration-permission-groups'>
+          {permissionGroups.map(group => {
+            const groupOperations = integration.operations.filter(
+              operation => operation.permission === group.permission
+            )
+            if (!groupOperations.length) return null
+            return (
+              <section
+                className={'integration-permission-group ' + (group.permission === 'read' ? '' : 'integration-sensitive-group')}
+                key={group.permission}
+              >
+                <strong>{group.label}</strong>
+                {groupOperations.map(operation => (
+                  <label className='integration-permission-toggle' key={operation.operation_id}>
+                    <input
+                      type='checkbox'
+                      checked={isOperationEnabled(operation.operation_id)}
+                      disabled={saving}
+                      onChange={event => toggleOperation(operation.operation_id, event.target.checked)}
+                      aria-label={'Allow ' + group.permission + ' permission: ' + operation.operation_id}
+                    />
+                    <span className='integration-permission-copy'>
+                      <strong>{operation.summary || operation.operation_id}</strong>
+                      <code>{operation.operation_id}</code>
+                      <small>
+                        {[operation.method, operation.path].filter(Boolean).join(' ') ||
+                          integration.connector_type.toUpperCase() + ' tool'}
+                      </small>
+                    </span>
+                  </label>
+                ))}
+              </section>
+            )
+          })}
+        </div>
         {error && <div className='inline-error'>{error}</div>}
         <div className='integration-permission-footer'>
-          <small>Permissions apply only to {agent.name} and this plugin.</small>
+          <small>Changes apply only to {agent.name} and this service.</small>
           <button type='submit' className='button button-primary button-small' disabled={saving}>
             {saving ? 'Saving…' : 'Save permissions'}
           </button>
