@@ -1492,6 +1492,7 @@ class AgentOrchestrator:
             if plan_from_model or planner_available:
                 model_context.append(("Mandatory pre-action analysis and execution plan", task_plan))
             research_notes.append("Completed the mandatory pre-action analysis and strategy phase before research or tools.")
+            research_notes.append("Pre-action plan excerpt:\\n" + task_plan[:500])
 
             if explicit_local_git_pdf_task is not None and resume_state is None:
                 web_search_status = (
