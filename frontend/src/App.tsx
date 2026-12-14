@@ -5305,16 +5305,13 @@ function ProductsPage ({
   const [downloadingSharedFileKey, setDownloadingSharedFileKey] = useState('')
   const sharedRepositoryFileInputRef = useRef<HTMLInputElement | null>(null)
   const [privateRepositoryAgentId, setPrivateRepositoryAgentId] = useState(agents[0]?.id ?? '')
-  const [agentPrivateRepository, setAgentPrivateRepository] = useState<WorkspaceRepositorySummary | null>(null)
-  const [loadingAgentPrivateRepository, setLoadingAgentPrivateRepository] = useState(false)
   const [agentPrivateRepositoryFiles, setAgentPrivateRepositoryFiles] = useState<File[]>([])
   const [privateRepositoryDescription, setPrivateRepositoryDescription] = useState('')
   const [uploadingAgentPrivateRepository, setUploadingAgentPrivateRepository] = useState(false)
-  const [downloadingAgentPrivateFilePath, setDownloadingAgentPrivateFilePath] = useState('')
+  const [privateRepositoryNotice, setPrivateRepositoryNotice] = useState('')
   const agentPrivateRepositoryFileInputRef = useRef<HTMLInputElement | null>(null)
   const agentPrivateRepositoryFolderInputRef = useRef<HTMLInputElement | null>(null)
-  const privateRepositoryDescriptionChanged =
-    privateRepositoryDescription !== (agentPrivateRepository?.description ?? '')
+  const privateRepositoryDescriptionProvided = Boolean(privateRepositoryDescription.trim())
 
   const workflowAgentOptions = useMemo(
     () => agents.filter(agent => workflowAgentIds.includes(agent.id) && agent.enabled),
@@ -5340,27 +5337,6 @@ function ProductsPage ({
     if (agents.some(agent => agent.id === privateRepositoryAgentId)) return
     setPrivateRepositoryAgentId(agents[0]?.id ?? '')
   }, [agents, privateRepositoryAgentId])
-
-  const refreshAgentPrivateRepository = useCallback(async () => {
-    if (!privateRepositoryAgentId) {
-      setAgentPrivateRepository(null)
-      return
-    }
-    setLoadingAgentPrivateRepository(true)
-    try {
-      const repository = await api.agentPrivateRepository(privateRepositoryAgentId)
-      setAgentPrivateRepository(repository)
-      setPrivateRepositoryDescription(repository.description || '')
-    } catch (issue) {
-      setError(issue instanceof Error ? issue.message : 'Could not load the agent private repository.')
-    } finally {
-      setLoadingAgentPrivateRepository(false)
-    }
-  }, [privateRepositoryAgentId])
-
-  useEffect(() => {
-    void refreshAgentPrivateRepository()
-  }, [refreshAgentPrivateRepository])
 
   const toggleWarehouse = (warehouseId: string) => {
     setExpandedWarehouseIds(current => {
@@ -5689,61 +5665,39 @@ function ProductsPage ({
       setError('Choose the agent whose private repository should receive these files.')
       return
     }
-    if (!agentPrivateRepositoryFiles.length && !privateRepositoryDescriptionChanged) {
-      setError('Choose files or change the optional repository description.')
+    if (!agentPrivateRepositoryFiles.length && !privateRepositoryDescriptionProvided) {
+      setError('Choose files or provide a repository description.')
       return
     }
     setUploadingAgentPrivateRepository(true)
     setError('')
-    setResourceNotice('')
+    setPrivateRepositoryNotice('')
     try {
       const contents = agentPrivateRepositoryFiles.length
         ? await readSharedRepositoryUploadFiles(agentPrivateRepositoryFiles, true)
         : {}
-      const updated = await api.uploadAgentPrivateRepositoryFiles(
+      const result = await api.uploadAgentPrivateRepositoryFiles(
         privateRepositoryAgentId,
         contents,
-        privateRepositoryDescription
+        privateRepositoryDescriptionProvided ? privateRepositoryDescription.trim() : undefined
       )
-      setAgentPrivateRepository(updated)
-      setPrivateRepositoryDescription(updated.description || '')
+      const selectedAgentName =
+        agents.find(agent => agent.id === privateRepositoryAgentId)?.name || 'the selected agent'
       setAgentPrivateRepositoryFiles([])
+      setPrivateRepositoryDescription('')
       if (agentPrivateRepositoryFileInputRef.current) agentPrivateRepositoryFileInputRef.current.value = ''
       if (agentPrivateRepositoryFolderInputRef.current) agentPrivateRepositoryFolderInputRef.current.value = ''
-      if (agentPrivateRepositoryFiles.length) {
-        setResourceNotice(
-          'Uploaded ' + agentPrivateRepositoryFiles.length + ' file' +
-          (agentPrivateRepositoryFiles.length === 1 ? '' : 's') +
-          ' to ' + (agents.find(agent => agent.id === privateRepositoryAgentId)?.name || 'the selected agent') +
-          '’s private repository. Folder structure was preserved, and other agents cannot access these files.'
-        )
-      } else {
-        setResourceNotice('Updated the description of the selected agent’s private repository.')
-      }
+      setPrivateRepositoryNotice(
+        result.files_uploaded
+          ? 'Uploaded ' + result.files_uploaded + ' file' +
+            (result.files_uploaded === 1 ? '' : 's') + ' to ' + selectedAgentName +
+            '’s private repository. Only that agent can inspect or retrieve the files.'
+          : 'Saved the description for ' + selectedAgentName + '’s private repository.'
+      )
     } catch (issue) {
-      setError(issue instanceof Error ? issue.message : 'Could not update the agent private repository.')
+      setError(issue instanceof Error ? issue.message : 'Could not contribute files to the agent private repository.')
     } finally {
       setUploadingAgentPrivateRepository(false)
-    }
-  }
-
-  const downloadAgentPrivateRepositoryFile = async (path: string) => {
-    setDownloadingAgentPrivateFilePath(path)
-    setError('')
-    try {
-      const blob = await api.downloadAgentPrivateRepositoryFile(privateRepositoryAgentId, path)
-      const url = URL.createObjectURL(blob)
-      const anchor = document.createElement('a')
-      anchor.href = url
-      anchor.download = path.split('/').pop() || 'private-repository-file'
-      document.body.appendChild(anchor)
-      anchor.click()
-      anchor.remove()
-      window.setTimeout(() => URL.revokeObjectURL(url), 1500)
-    } catch (issue) {
-      setError(issue instanceof Error ? issue.message : 'Could not download the private repository file.')
-    } finally {
-      setDownloadingAgentPrivateFilePath('')
     }
   }
 
@@ -5894,7 +5848,7 @@ function ProductsPage ({
               value={privateRepositoryAgentId}
               onChange={event => {
                 setPrivateRepositoryAgentId(event.target.value)
-                setAgentPrivateRepository(null)
+                setPrivateRepositoryNotice('')
                 setPrivateRepositoryDescription('')
                 setAgentPrivateRepositoryFiles([])
                 if (agentPrivateRepositoryFileInputRef.current) agentPrivateRepositoryFileInputRef.current.value = ''
@@ -5907,8 +5861,8 @@ function ProductsPage ({
               ))}
             </select>
           </label>
-          <Status good={Boolean(agentPrivateRepository)}>
-            {loadingAgentPrivateRepository ? 'Loading private repository' : 'Single-agent access'}
+          <Status good={Boolean(privateRepositoryAgentId && agents.some(agent => agent.id === privateRepositoryAgentId))}>
+            Write-only owner contribution
           </Status>
         </div>
         <label className='repository-upload-field repository-private-description'>
@@ -5916,7 +5870,7 @@ function ProductsPage ({
           <textarea
             value={privateRepositoryDescription}
             onChange={event => setPrivateRepositoryDescription(event.target.value)}
-            placeholder='Describe what this agent repository contains and how the agent should use these reference files.'
+            placeholder='Add context for the agent. Leave blank to preserve its existing description.'
             maxLength={2000}
             rows={2}
             disabled={!privateRepositoryAgentId || uploadingAgentPrivateRepository}
@@ -5959,7 +5913,7 @@ function ProductsPage ({
             onClick={() => void uploadFilesToAgentPrivateRepository()}
             disabled={
               !privateRepositoryAgentId ||
-              (!agentPrivateRepositoryFiles.length && !privateRepositoryDescriptionChanged) ||
+              (!agentPrivateRepositoryFiles.length && !privateRepositoryDescriptionProvided) ||
               uploadingAgentPrivateRepository
             }
           >
@@ -5983,46 +5937,16 @@ function ProductsPage ({
             })}
           </div>
         )}
-        <div className='repository-shared-list-heading'>
-          <strong>{agentPrivateRepository?.name || 'Private repository files'}</strong>
-          <span>
-            {loadingAgentPrivateRepository
-              ? 'Loading…'
-              : (agentPrivateRepository?.file_count ?? 0) + ' files · ' + (((agentPrivateRepository?.total_bytes ?? 0) / 1024).toFixed(1)) + ' KB'}
-          </span>
+        <div className='repository-shared-empty' role='note'>
+          The private file list, metadata, and contents are intentionally hidden from workspace users.
+          You can contribute reference files and an optional description above; the owning agent alone
+          can list, read, update, and delete its private repository through its runtime tools.
+          Other agents cannot access these files unless the owner explicitly contributes separate copies
+          to a shared repository.
         </div>
-        {loadingAgentPrivateRepository ? (
-          <div className='repository-shared-empty'><LoaderCircle size={16} className='spin' /> Loading private repository…</div>
-        ) : agentPrivateRepository?.files.length ? (
-          <div className='repository-shared-files'>
-            {agentPrivateRepository.files.map(file => (
-              <div className='repository-shared-file' key={file.path}>
-                <div>
-                  <strong title={file.path}>{file.path}</strong>
-                  <small>
-                    {file.source_type === 'agent-generated'
-                      ? 'Created by ' + (file.agent_name || 'this agent')
-                      : 'Uploaded by ' + (file.uploader_name || 'workspace user')}
-                    {' · ' + (file.size_bytes / 1024).toFixed(1) + ' KB'}
-                  </small>
-                </div>
-                <button
-                  type='button'
-                  className='button button-secondary'
-                  onClick={() => void downloadAgentPrivateRepositoryFile(file.path)}
-                  disabled={downloadingAgentPrivateFilePath === file.path}
-                >
-                  {downloadingAgentPrivateFilePath === file.path
-                    ? <LoaderCircle size={13} className='spin' />
-                    : <Download size={13} />}
-                  Download
-                </button>
-              </div>
-            ))}
-          </div>
-        ) : (
-          <div className='repository-shared-empty'>
-            {agentPrivateRepository ? 'This agent has no private files yet. Upload references or let the agent create its own files during a run.' : 'Choose an agent to load its private repository.'}
+        {privateRepositoryNotice && (
+          <div className='repository-upload-selected' role='status' aria-live='polite'>
+            {privateRepositoryNotice}
           </div>
         )}
       </section>

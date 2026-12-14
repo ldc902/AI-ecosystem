@@ -174,6 +174,13 @@ export type WorkspaceRepositorySummary = {
   updated_at: string;
 };
 
+export type AgentPrivateRepositoryUploadResult = {
+  agent_id: string;
+  files_uploaded: number;
+  description_updated: boolean;
+  message: string;
+};
+
 export type WorkspaceAgentConfiguration = {
   id: string;
   common_context: string;
@@ -513,40 +520,21 @@ export const api = {
     }
     return response.blob();
   },
-  agentPrivateRepository: (agentId: string) =>
-    request<WorkspaceRepositorySummary>(
-      "/agents/" + encodeURIComponent(agentId) + "/private-repository"
-    ),
   uploadAgentPrivateRepositoryFiles: (
     agentId: string,
     files: Record<string, string>,
     description?: string
   ) =>
-    request<WorkspaceRepositorySummary>(
+    request<AgentPrivateRepositoryUploadResult>(
       "/agents/" + encodeURIComponent(agentId) + "/private-repository/files",
-      { method: "POST", body: JSON.stringify({ files, description }) }
-    ),
-  downloadAgentPrivateRepositoryFile: async (agentId: string, path: string): Promise<Blob> => {
-    const headers = new Headers();
-    const token = getAppKey();
-    if (token) headers.set("Authorization", "Bearer " + token);
-    const encodedPath = path.split("/").map(encodeURIComponent).join("/");
-    const response = await fetch(
-      "/api/v1/agents/" + encodeURIComponent(agentId) + "/private-repository/files/" + encodedPath,
-      { headers }
-    );
-    if (!response.ok) {
-      let message = "Could not download the private repository file (" + response.status + ").";
-      try {
-        const body = await response.json();
-        if (typeof body?.detail === "string") message = body.detail;
-      } catch {
-        // Retain the HTTP status error for non-JSON responses.
+      {
+        method: "POST",
+        body: JSON.stringify({
+          files,
+          ...(description !== undefined ? { description } : {})
+        })
       }
-      throw new Error(message);
-    }
-    return response.blob();
-  },
+    ),
   sharedRepositories: () => request<WorkspaceRepositorySummary[]>("/shared-repositories?limit=100"),
   createSharedRepository: (body: {
     name: string;
