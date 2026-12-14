@@ -1,0 +1,206 @@
+import asyncio
+from datetime import datetime, timedelta, timezone
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+from app import main
+from app.models import Base, RunRecord
+from app.orchestrator import RUN_EXECUTION_LEASE_SECONDS
+
+
+def _database():
+    engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+    return engine, async_sessionmaker(engine, expire_on_commit=False)
+
+
+def _checkpoint():
+    return {
+        "version": 1,
+        "request": {"agent_ids": ["agent-a"], "connections": []},
+        "completed_agent_ids": ["agent-a"],
+        "outputs": {"agent-a": "Completed research"},
+        "handoffs": {"agent-a": "Research handoff"},
+        "current_agent_id": None,
+        "current_agent_state": None,
+    }
+
+
+def _run(
+    run_id: str,
+    *,
+    status: str = "running",
+    token: str | None = "worker-token",
+    expires_at: datetime | None = None,
+):
+    return RunRecord(
+        id=run_id,
+        prompt="Review the service operating status.",
+        strategy="workflow",
+        status=status,
+        execution_state=_checkpoint(),
+        execution_lease_token=token,
+        execution_lease_expires_at=expires_at,
+        execution_attempts=2,
+    )
+
+
+def test_expired_worker_leases_fail_safely_and_preserve_checkpoints():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        now = datetime(2026, 12, 15, 10, 0, tzinfo=timezone.utc)
+        checkpoint = _checkpoint()
+        async with sessions() as session:
+            session.add_all([
+                _run(
+                    "expired-run",
+                    token="expired-token",
+                    expires_at=now - timedelta(seconds=1),
+                ),
+                _run(
+                    "active-run",
+                    token="active-token",
+                    expires_at=now + timedelta(seconds=30),
+                ),
+                _run(
+                    "legacy-running-run",
+                    token=None,
+                    expires_at=None,
+                ),
+            ])
+            await session.commit()
+
+        recovered = await main.recover_expired_running_runs(
+            sessions,
+            now=now,
+        )
+        assert recovered == ["expired-run"]
+
+        async with sessions() as session:
+            expired = await session.get(RunRecord, "expired-run")
+            active = await session.get(RunRecord, "active-run")
+            legacy = await session.get(RunRecord, "legacy-running-run")
+            assert expired is not None
+            assert expired.status == "failed"
+            assert "lease expired" in expired.result.lower()
+            assert "without automatic replay" in expired.result.lower()
+            assert expired.execution_state == checkpoint
+            assert expired.execution_attempts == 2
+            assert expired.execution_lease_token is None
+            assert expired.execution_lease_expires_at is None
+            assert active is not None and active.status == "running"
+            assert legacy is not None and legacy.status == "running"
+
+        # Repeated watchdog iterations are idempotent.
+        assert await main.recover_expired_running_runs(sessions, now=now) == []
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_worker_heartbeat_renews_only_the_current_lease_owner():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        now = datetime(2026, 12, 15, 11, 0, tzinfo=timezone.utc)
+        async with sessions() as session:
+            session.add_all([
+                _run(
+                    "owned-run",
+                    token="current-worker",
+                    expires_at=now - timedelta(seconds=10),
+                ),
+                _run(
+                    "other-worker-run",
+                    token="different-worker",
+                    expires_at=now + timedelta(seconds=30),
+                ),
+                _run(
+                    "queued-run",
+                    status="queued",
+                    token=None,
+                    expires_at=None,
+                ),
+            ])
+            await session.commit()
+
+        renewed = await main._renew_execution_lease_once(
+            "owned-run",
+            "current-worker",
+            sessions,
+            now=now,
+        )
+        wrong_owner = await main._renew_execution_lease_once(
+            "other-worker-run",
+            "stale-worker",
+            sessions,
+            now=now,
+        )
+        waiting_for_claim = await main._renew_execution_lease_once(
+            "queued-run",
+            "new-worker",
+            sessions,
+            now=now,
+        )
+        assert renewed is True
+        assert wrong_owner is False
+        assert waiting_for_claim is True
+
+        async with sessions() as session:
+            owned = await session.get(RunRecord, "owned-run")
+            other = await session.get(RunRecord, "other-worker-run")
+            queued = await session.get(RunRecord, "queued-run")
+            assert main._as_utc(owned.execution_lease_expires_at) == (
+                now + timedelta(seconds=RUN_EXECUTION_LEASE_SECONDS)
+            )
+            assert main._as_utc(other.execution_lease_expires_at) == (
+                now + timedelta(seconds=30)
+            )
+            assert queued.status == "queued"
+            assert queued.execution_lease_expires_at is None
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_lease_recovery_does_not_claim_unleased_or_non_running_records():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        now = datetime(2026, 12, 15, 12, 0, tzinfo=timezone.utc)
+        async with sessions() as session:
+            session.add_all([
+                _run(
+                    "paused-run",
+                    status="waiting_for_connection",
+                    token=None,
+                    expires_at=now - timedelta(seconds=5),
+                ),
+                _run(
+                    "queued-run",
+                    status="queued",
+                    token=None,
+                    expires_at=now - timedelta(seconds=5),
+                ),
+            ])
+            await session.commit()
+
+        recovered = await main.recover_expired_running_runs(sessions, now=now)
+        assert recovered == []
+        async with sessions() as session:
+            paused = await session.get(RunRecord, "paused-run")
+            queued = await session.get(RunRecord, "queued-run")
+            assert paused.status == "waiting_for_connection"
+            assert queued.status == "queued"
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
