@@ -6497,3 +6497,37 @@ def test_workflow_child_agent_mode_removes_spawn_tool_and_enforces_server_guard(
         _require_child_agent_creation_enabled(
             RunCreate(agent_ids=["agent-1"], allow_auto_spawn=False)
         )
+
+def test_deterministic_fallback_plan_is_passed_to_agent_when_planner_unavailable():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        llm = StubLLM()
+        async with sessions() as session:
+            session.add(_create_agents()[0])
+            await session.commit()
+
+            run = await AgentOrchestrator(llm).execute(
+                session,
+                RunCreate(agent_ids=["question-1"], operating_mode="unsupervised"),
+            )
+
+            assert run.status == "completed"
+            assert llm.calls
+            plan_entries = [
+                value
+                for name, value in llm.calls[0]["context"]
+                if name == "Mandatory pre-action analysis and execution plan"
+            ]
+            assert len(plan_entries) == 1
+            assert "Goal: Complete the requested task" in plan_entries[0]
+            assert "Ordered strategy:" in plan_entries[0]
+            assert "Task being planned: Assess the battery recycling market." in plan_entries[0]
+            assert "deterministic kernel fallback" in run.steps[0].input_summary.lower()
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
