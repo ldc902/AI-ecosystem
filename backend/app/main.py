@@ -3373,7 +3373,7 @@ async def list_integrations(session: AsyncSession = Depends(get_session)):
     if not integrations:
         return []
     for integration in integrations:
-        if integration.enabled:
+        if integration.enabled or integration.connector_type == "builtin":
             await ensure_workspace_agent_accesses(session, integration)
     await session.commit()
     integration_ids = [item.id for item in integrations]
