@@ -215,6 +215,36 @@ def test_queued_run_executes_against_its_precreated_record():
     asyncio.run(scenario())
 
 
+def test_direct_run_claims_and_releases_a_preallocated_execution_lease():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        agent = _create_agents()[0]
+        payload = RunCreate(agent_ids=[agent.id], connections=[])
+        async with sessions() as session:
+            session.add(agent)
+            await session.commit()
+            run = await AgentOrchestrator(StubLLM()).execute(
+                session,
+                payload,
+                worker_lease_token="direct-api-worker-token",
+                preallocated_run_id="direct-api-run-id",
+            )
+
+            assert run.id == "direct-api-run-id"
+            assert run.status == "completed"
+            assert run.result == "Answer from Market brief"
+            assert run.execution_attempts == 1
+            assert run.execution_lease_token is None
+            assert run.execution_lease_expires_at is None
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
 def test_duplicate_queued_dispatch_cannot_reclaim_a_running_or_completed_run():
     async def scenario():
         engine, sessions = _database()
