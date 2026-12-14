@@ -174,12 +174,46 @@ async def agent_private_repository_operation(
             text_value = existing.data.decode("utf-8", errors="strict")
             if "\x00" in text_value:
                 raise UnicodeDecodeError("utf-8", existing.data, 0, 1, "binary content")
+
+            # Offsets are UTF-8 byte offsets for both text and binary files.
+            # Checking the prefix rejects offsets that split a multibyte character.
+            if type(offset) is not int or offset < 0 or offset > len(existing.data):
+                raise ValueError(
+                    f"Text read offset must be an integer between 0 and {len(existing.data)}."
+                )
+            if type(max_bytes) is not int or not 1 <= max_bytes <= 24000:
+                raise ValueError("Read max_bytes must be an integer from 1 to 24000.")
+            try:
+                existing.data[:offset].decode("utf-8", errors="strict")
+            except UnicodeDecodeError as exc:
+                raise ValueError("Text read offset must point to a UTF-8 character boundary.") from exc
+
+            end_offset = min(offset + max_bytes, len(existing.data))
+            chunk_text = ""
+            while end_offset > offset:
+                try:
+                    chunk_text = existing.data[offset:end_offset].decode("utf-8", errors="strict")
+                    break
+                except UnicodeDecodeError:
+                    # Do not split a UTF-8 code point at a chunk boundary.
+                    end_offset -= 1
+            if offset < len(existing.data) and end_offset == offset:
+                raise ValueError(
+                    "Read max_bytes is too small for the next UTF-8 character; use at least 4."
+                )
+            complete = end_offset >= len(existing.data)
             return {
                 "status": "read",
                 "path": existing.path,
-                "content": text_value[:18000],
-                "truncated": len(text_value) > 18000,
+                "content": chunk_text,
                 "source_type": existing.source_type,
+                "encoding": "utf-8",
+                "size_bytes": len(existing.data),
+                "offset": offset,
+                "bytes_returned": end_offset - offset,
+                "next_offset": None if complete else end_offset,
+                "complete": complete,
+                "truncated": not complete,
             }
         except UnicodeDecodeError:
             # Binary content is returned only to the owning agent runtime. Bound
