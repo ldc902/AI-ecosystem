@@ -192,10 +192,25 @@ def test_worker_heartbeat_renews_only_the_current_lease_owner():
             sessions,
             now=now,
         )
+        missing_without_opt_in = await main._renew_execution_lease_once(
+            "not-created-run",
+            "direct-worker",
+            sessions,
+            now=now,
+        )
+        missing_during_direct_setup = await main._renew_execution_lease_once(
+            "not-created-run",
+            "direct-worker",
+            sessions,
+            now=now,
+            allow_unpersisted=True,
+        )
         assert renewed is True
         assert expired_owner is False
         assert wrong_owner is False
         assert waiting_for_claim is True
+        assert missing_without_opt_in is False
+        assert missing_during_direct_setup is True
 
         async with sessions() as session:
             owned = await session.get(RunRecord, "owned-run")
