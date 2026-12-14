@@ -143,13 +143,23 @@ async def _assert_run_execution_lease(
     statement = select(
         RunRecord.status,
         RunRecord.execution_lease_token,
+        RunRecord.execution_lease_expires_at,
     ).where(RunRecord.id == run_id)
     if lock:
         statement = statement.with_for_update()
     current = (await session.execute(statement)).one_or_none()
-    if current is None or current.status != "running" or current.execution_lease_token != lease_token:
+    expires_at = current.execution_lease_expires_at if current is not None else None
+    if isinstance(expires_at, datetime) and expires_at.tzinfo is None:
+        expires_at = expires_at.replace(tzinfo=timezone.utc)
+    if (
+        current is None
+        or current.status != "running"
+        or current.execution_lease_token != lease_token
+        or expires_at is None
+        or expires_at <= datetime.now(timezone.utc)
+    ):
         raise RunExecutionLeaseLost(
-            "This workflow worker no longer owns the execution lease; execution was stopped."
+            "This workflow worker no longer owns an unexpired execution lease; execution was stopped."
         )
 
 
