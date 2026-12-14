@@ -209,10 +209,15 @@ def _workflow_revision_scope(
 
 
 def _parse_workflow_review_decision(output: str) -> str:
-    """Parse an explicit supervisor verdict; ambiguous output must never pass the gate."""
-    match = re.search(
-        r"(?im)^\s*Review decision\s*:\s*(APPROVE|REVISE)\b",
-        str(output or ""),
+    """Accept a verdict only when the first non-empty line is an exact decision header."""
+    first_line = next(
+        (line.strip() for line in str(output or "").splitlines() if line.strip()),
+        "",
+    )
+    match = re.fullmatch(
+        r"Review decision\s*:\s*(APPROVE|REVISE)",
+        first_line,
+        flags=re.IGNORECASE,
     )
     return match.group(1).upper() if match else "REVISE"
 

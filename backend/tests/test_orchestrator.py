@@ -5601,6 +5601,9 @@ def test_missing_supervisor_verdict_fails_closed():
     assert _parse_workflow_review_decision("Review decision: APPROVE\nLooks good.") == "APPROVE"
     assert _parse_workflow_review_decision("Review decision: REVISE\nNeeds sources.") == "REVISE"
     assert _parse_workflow_review_decision("Looks good, approved.") == "REVISE"
+    assert _parse_workflow_review_decision(
+        "Here is the review.\\nReview decision: APPROVE"
+    ) == "REVISE"
 
 
 def test_review_target_parser_only_accepts_exact_agent_names_from_the_workflow():
