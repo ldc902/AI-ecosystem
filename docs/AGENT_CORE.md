@@ -51,3 +51,6 @@ The agent may inspect and create pull requests, submit an explicitly requested r
 ## Shared repository file reads
 
 Agent access to workspace and subset group repositories is checked before every operation. Shared-repository `read_file` returns bounded chunks rather than silently truncating large files. Text chunks use UTF-8 byte offsets and never split a multibyte character; binary chunks are Base64 encoded. Agents continue from `next_offset` until `complete` is true. The same chunk-reading implementation is used by private repositories to keep text and binary semantics consistent.
+
+
+Private product-warehouse file reads use the same bounded UTF-8 and Base64 chunk contract as private and shared repository reads. This keeps legacy product files fully accessible without returning unbounded payloads to an agent context.

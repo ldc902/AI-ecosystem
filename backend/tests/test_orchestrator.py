@@ -1,4 +1,5 @@
 import asyncio
+import base64
 import json
 import re
 from datetime import datetime, timezone
@@ -27,6 +28,7 @@ from app.orchestrator import (
     _workflow_run_lock_statement,
 )
 from app.schemas import RunCreate, WorkflowConnection
+from app.products import BINARY_PRODUCT_FILE_PREFIX
 from app.web_research import WebResearchResult, WebSource
 
 
@@ -6790,3 +6792,157 @@ def test_deterministic_fallback_plan_is_passed_to_agent_when_planner_unavailable
 
     asyncio.run(scenario())
 
+
+
+
+def test_private_product_file_reads_are_resumable_for_large_text_and_binary_files():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        agent = Agent(
+            id="private-product-reader",
+            name="Private product reader",
+            role="Developer",
+            query="Read all files in my private product.",
+            model="stub/product-reader",
+            system_prompt="Read files accurately and completely.",
+            web_research_enabled=False,
+            max_research_searches=1,
+            research_instructions="",
+        )
+        large_text = "漢字😀alpha\n" * 3000
+        large_text_bytes = large_text.encode("utf-8")
+        binary_bytes = bytes(range(256)) * 100
+        binary_file = (
+            BINARY_PRODUCT_FILE_PREFIX
+            + base64.b64encode(binary_bytes).decode("ascii")
+        )
+        product = WorkspaceProduct(
+            id="private-product-reader-project",
+            name="Private reader project",
+            description="Large files for resumable read coverage.",
+            files={
+                "docs/large-unicode.md": large_text,
+                "assets/reference.bin": binary_file,
+            },
+            created_by_agent_id=agent.id,
+            created_by_agent_name=agent.name,
+        )
+        call_arguments = [
+            {
+                "product_id": product.id,
+                "path": "docs/large-unicode.md",
+                "offset": offset,
+                "max_bytes": 18000,
+            }
+            for offset in (0, 18000, 36000)
+        ]
+        call_arguments.extend([
+            {
+                "product_id": product.id,
+                "path": "assets/reference.bin",
+                "offset": offset,
+                "max_bytes": 12000,
+            }
+            for offset in (0, 12000, 24000)
+        ])
+
+        class ProductReadLLM:
+            def __init__(self):
+                self.calls = []
+                self.dispatched = False
+
+            async def complete_with_tools(self, **kwargs):
+                self.calls.append({
+                    "tool_history": json.loads(json.dumps(kwargs.get("tool_history") or [])),
+                    "tools": kwargs.get("tools") or [],
+                })
+                if not self.dispatched:
+                    self.dispatched = True
+                    calls = [
+                        {
+                            "id": f"private-product-read-{index}",
+                            "name": "read_workspace_product_file",
+                            "arguments": json.dumps(arguments),
+                        }
+                        for index, arguments in enumerate(call_arguments, start=1)
+                    ]
+                    return {
+                        "tool_calls": calls,
+                        "assistant_message": {
+                            "role": "assistant",
+                            "content": None,
+                            "tool_calls": [
+                                {
+                                    "id": call["id"],
+                                    "type": "function",
+                                    "function": {
+                                        "name": call["name"],
+                                        "arguments": call["arguments"],
+                                    },
+                                }
+                                for call in calls
+                            ],
+                        },
+                    }
+                answer = "Private product files were read."
+                return {
+                    "tool_calls": [],
+                    "content": answer,
+                    "assistant_message": {"role": "assistant", "content": answer},
+                }
+
+        llm = ProductReadLLM()
+        async with sessions() as session:
+            session.add_all([agent, product])
+            await session.commit()
+
+            run = await AgentOrchestrator(llm).execute(
+                session,
+                RunCreate(agent_ids=[agent.id], connections=[]),
+            )
+            assert run.status == "completed"
+            assert len(llm.calls) >= 2
+
+            read_tool = next(
+                tool["function"]
+                for tool in llm.calls[0]["tools"]
+                if tool["function"]["name"] == "read_workspace_product_file"
+            )
+            assert "offset" in read_tool["parameters"]["properties"]
+            assert "max_bytes" in read_tool["parameters"]["properties"]
+
+            results = {
+                item["tool_call_id"]: json.loads(item["content"])
+                for item in llm.calls[1]["tool_history"]
+                if item.get("role") == "tool"
+            }
+            text_chunks = [
+                results[f"private-product-read-{index}"]
+                for index in (1, 2, 3)
+            ]
+            assert [item["offset"] for item in text_chunks] == [0, 18000, 36000]
+            assert all(item["status"] == "read" for item in text_chunks)
+            assert [item["next_offset"] for item in text_chunks] == [18000, 36000, None]
+            assert [item["complete"] for item in text_chunks] == [False, False, True]
+            assert "".join(item["content"] for item in text_chunks) == large_text
+            assert sum(item["bytes_returned"] for item in text_chunks) == len(large_text_bytes)
+
+            binary_chunks = [
+                results[f"private-product-read-{index}"]
+                for index in (4, 5, 6)
+            ]
+            assert all(item["status"] == "binary_chunk" for item in binary_chunks)
+            assert [item["next_offset"] for item in binary_chunks] == [12000, 24000, None]
+            assert [item["complete"] for item in binary_chunks] == [False, False, True]
+            decoded_binary = b"".join(
+                base64.b64decode(item["content_base64"], validate=True)
+                for item in binary_chunks
+            )
+            assert decoded_binary == binary_bytes
+
+        await engine.dispose()
+
+    asyncio.run(scenario())

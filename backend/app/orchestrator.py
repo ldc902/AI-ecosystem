@@ -5,6 +5,7 @@ import logging
 import mimetypes
 import re
 import time
+from types import SimpleNamespace
 from typing import Any
 from email.utils import parseaddr
 from datetime import datetime, timedelta, timezone
@@ -2399,17 +2400,22 @@ class AgentOrchestrator:
                         "type": "function",
                         "function": {
                             "name": "read_workspace_product_file",
-                            "description": "Read a text file only from a product in this agent's own private product warehouse. Products created by other agents cannot be read.",
+                            "description": (
+                                "Read a text or binary file only from a product in this agent's own private product warehouse. "
+                                "Large files are returned in bounded chunks; continue using next_offset until complete is true. "
+                                "Products created by other agents cannot be read."
+                            ),
                             "parameters": {
                                 "type": "object",
                                 "properties": {
                                     "product_id": {"type": "string"},
                                     "path": {"type": "string"},
+                                    "offset": {"type": "integer", "minimum": 0, "maximum": 300000},
+                                    "max_bytes": {"type": "integer", "minimum": 1, "maximum": 24000},
                                 },
                                 "required": ["product_id", "path"],
                                 "additionalProperties": False,
                             },
-                        },
                     },
                     {
                         "type": "function",
@@ -7122,22 +7128,38 @@ class AgentOrchestrator:
                                             product_files = validate_product_files(product.files or {})
                                             if file_path not in product_files:
                                                 raise ValueError(f"Product file '{file_path}' was not found.")
-                                            file_content = product_files[file_path]
-                                            if len(file_content) > 20_000:
-                                                file_content = file_content[:20_000] + "\n...[file excerpt truncated]"
-                                            tool_result = {
-                                                "product_id": product.id,
-                                                "product_name": product.name,
-                                                "path": file_path,
-                                                "content": file_content,
-                                            }
+                                            stored_content = product_files[file_path]
+                                            file_bytes = (
+                                                decode_binary_product_file(stored_content, path=file_path)
+                                                if is_binary_product_file(stored_content)
+                                                else stored_content.encode("utf-8")
+                                            )
+                                            file_item = SimpleNamespace(
+                                                path=file_path,
+                                                data=file_bytes,
+                                                mime_type=mimetypes.guess_type(file_path)[0] or "application/octet-stream",
+                                                source_type="private-product",
+                                            )
+                                            tool_result = read_repository_file_chunk(
+                                                file_item,
+                                                offset=arguments.get("offset", 0),
+                                                max_bytes=arguments.get("max_bytes", 12000),
+                                            )
+                                            tool_result["product_id"] = product.id
+                                            tool_result["product_name"] = product.name
                                             await record_product_action(
                                                 tool_name,
                                                 "read_workspace_product_file",
                                                 {"product_id": product_id, "path": file_path},
                                                 "executed",
                                                 json.dumps(
-                                                    {"product_id": product.id, "path": file_path, "characters_read": len(file_content)},
+                                                    {
+                                                        "product_id": product.id,
+                                                        "path": file_path,
+                                                        "offset": tool_result.get("offset"),
+                                                        "bytes_read": tool_result.get("bytes_returned"),
+                                                        "complete": tool_result.get("complete"),
+                                                    },
                                                     ensure_ascii=False,
                                                 ),
                                             )
