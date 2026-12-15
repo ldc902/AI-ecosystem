@@ -1880,7 +1880,10 @@ class AgentOrchestrator:
                     workflow_memory,
                 ))
             private_memory = await load_agent_memory(
-                session, agent_id=agent.id, exclude_run_id=run.id
+                session,
+                agent_id=agent.id,
+                exclude_run_id=run.id,
+                query=actual_prompt,
             )
             if private_memory:
                 model_context.append(("Private working memory from your own prior sessions", private_memory))
@@ -8100,7 +8103,14 @@ class AgentOrchestrator:
                     ),
                 ]
                 reviewer_memory = await load_agent_memory(
-                    session, agent_id=reviewer_agent.id, exclude_run_id=run.id
+                    session,
+                    agent_id=reviewer_agent.id,
+                    exclude_run_id=run.id,
+                    query=(
+                        str(prompt or "")
+                        + "\\n\\nCandidate deliverable:\\n"
+                        + str(final_result or "")
+                    )[:12000],
                 )
                 if reviewer_memory:
                     review_context.append(("Reviewer's own prior private working memory", reviewer_memory))
