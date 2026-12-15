@@ -3648,7 +3648,11 @@ def test_paused_github_run_resumes_the_same_step_without_replaying_completed_age
             async def complete_with_tools(self, **kwargs):
                 agent_id = kwargs["agent"].id
                 history = list(kwargs["tool_history"])
-                self.calls.append({"agent_id": agent_id, "tool_history": history})
+                self.calls.append({
+                    "agent_id": agent_id,
+                    "tool_history": history,
+                    "context": list(kwargs.get("context") or []),
+                })
                 if agent_id == "question-1":
                     return {
                         "tool_calls": [],
@@ -3752,6 +3756,20 @@ def test_paused_github_run_resumes_the_same_step_without_replaying_completed_age
             ]
             assert commit_calls == ["expired-token"]
 
+            # Simulate a durable checkpoint written by an older release: the
+            # saved plan is non-empty but does not satisfy the required analysis
+            # sections. Resuming must replace it before the next tool/model call.
+            saved_agent_state = dict(paused.execution_state["current_agent_state"])
+            assert saved_agent_state.get("task_plan")
+            saved_agent_state["task_plan"] = (
+                "Legacy incomplete plan from an older checkpoint.\n"
+                "Goal: Continue the requested task.\n"
+                "Ordered strategy: Retry the interrupted call."
+            )
+            paused.execution_state = {
+                **paused.execution_state,
+                "current_agent_state": saved_agent_state,
+            }
             notification = await session.scalar(
                 select(ServiceNotification).where(ServiceNotification.run_id == paused.id)
             )
@@ -3773,6 +3791,18 @@ def test_paused_github_run_resumes_the_same_step_without_replaying_completed_age
         assert [call["agent_id"] for call in llm.calls].count("question-1") == 2
         assert [call["agent_id"] for call in llm.calls].count("agent-1") == 2
         assert commit_calls == ["expired-token", "fresh-token"]
+        resumed_agent_calls = [
+            call for call in llm.calls if call["agent_id"] == "agent-1"
+        ]
+        restored_plan_context = [
+            value
+            for call in resumed_agent_calls
+            for name, value in call["context"]
+            if name == "Mandatory pre-action analysis and execution plan"
+        ]
+        assert restored_plan_context
+        assert all("Goal: Complete the requested task" in value for value in restored_plan_context)
+        assert all("Legacy incomplete plan" not in value for value in restored_plan_context)
         # The agent selects the repository operation; the backend does not preflight it before the model turn.
         assert inspect_calls == []
 
