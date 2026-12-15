@@ -1182,12 +1182,93 @@ def _completed_tool_call_results(tool_history: list[dict]) -> dict[str, str]:
 
 
 class DuplicateToolCall(RuntimeError):
-    """Raised when a model repeats an invocation that already has a tool result."""
+    """Raised when an invocation already has a durable result or action record."""
 
-    def __init__(self, tool_name: str, previous_result: str):
-        super().__init__(f"The identical {tool_name} invocation has already completed.")
+    def __init__(
+        self,
+        tool_name: str,
+        previous_result: str,
+        previous_status: str = "completed",
+    ):
+        super().__init__(f"The identical {tool_name} invocation already has a durable record.")
         self.tool_name = tool_name
         self.previous_result = previous_result
+        self.previous_status = previous_status
+
+
+async def _persist_external_action_start(
+    session: AsyncSession,
+    run_id: str,
+    lease_token: str | None,
+    action: AgentToolAction,
+    invocation_fingerprint: str,
+) -> None:
+    """Reserve a connector invocation durably before its remote side effect.
+
+    The run lock serializes reservations for one workflow. A completed, started,
+    failed, or outcome-unknown fingerprint is never dispatched a second time.
+    Authentication pauses and confirmed pre-dispatch lease losses are safe to
+    retry, so their old audit row releases the unique fingerprint first.
+    """
+    with session.no_autoflush:
+        await _assert_run_execution_lease(
+            session, run_id, lease_token, lock=True
+        )
+        previous = await session.scalar(
+            select(AgentToolAction)
+            .where(
+                AgentToolAction.run_id == run_id,
+                AgentToolAction.agent_id == action.agent_id,
+                AgentToolAction.invocation_fingerprint == invocation_fingerprint,
+            )
+            .order_by(AgentToolAction.created_at.desc())
+            .limit(1)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+
+    if previous is not None:
+        previous_status = str(previous.status or "unknown")
+        if previous_status in {"waiting_for_auth", "not_dispatched"}:
+            previous.invocation_fingerprint = None
+            # Release the unique key before the replacement row is inserted.
+            await session.flush([previous])
+        else:
+            if action in session:
+                session.expunge(action)
+            previous_result = previous.result or json.dumps(
+                {
+                    "status": previous_status,
+                    "message": (
+                        "A prior attempt is durably recorded and was not repeated. "
+                        "Inspect the target service before retrying this action."
+                    ),
+                    "error": previous.error,
+                },
+                ensure_ascii=False,
+            )
+            raise DuplicateToolCall(
+                action.tool_name,
+                previous_result,
+                previous_status=previous_status,
+            )
+
+    action.invocation_fingerprint = invocation_fingerprint
+    await session.flush()
+    await session.commit()
+
+    # The commit releases the run-row lock. Recheck immediately before the
+    # network call so a revoked worker does not dispatch.
+    try:
+        await _assert_run_execution_lease(session, run_id, lease_token)
+    except RunExecutionLeaseLost:
+        action.status = "not_dispatched"
+        action.error = (
+            "The worker lost its execution lease before sending the external request."
+        )
+        action.completed_at = datetime.now(timezone.utc)
+        await session.commit()
+        raise
 
 
 def _filter_child_agent_creation_tool(tool_definitions: list[dict], enabled: bool) -> list[dict]:
@@ -3717,25 +3798,18 @@ class AgentOrchestrator:
                     await session.flush()
 
                 async def persist_external_action_start(action: AgentToolAction) -> None:
-                    """Durably mark a connector call before dispatching its side effect."""
-                    await _assert_run_execution_lease(
-                        session, run.id, execution_lease_token, lock=True
+                    """Durably reserve this invocation before dispatching its side effect."""
+                    if not tool_fingerprint:
+                        raise ValueError(
+                            "The external action is missing its stable invocation fingerprint."
+                        )
+                    await _persist_external_action_start(
+                        session,
+                        run.id,
+                        execution_lease_token,
+                        action,
+                        tool_fingerprint,
                     )
-                    await session.commit()
-                    # The commit releases the run-row lock. Recheck immediately
-                    # before the network call so a revoked worker does not dispatch.
-                    try:
-                        await _assert_run_execution_lease(
-                            session, run.id, execution_lease_token
-                        )
-                    except RunExecutionLeaseLost:
-                        action.status = "not_dispatched"
-                        action.error = (
-                            "The worker lost its execution lease before sending the external request."
-                        )
-                        action.completed_at = datetime.now(timezone.utc)
-                        await session.commit()
-                        raise
 
                 async def persist_external_action_result() -> None:
                     await _persist_external_action_result(
@@ -6407,7 +6481,7 @@ class AgentOrchestrator:
                                             else:
                                                 email_idempotency_key = (
                                                     f"{run.id}:{agent.id}:"
-                                                    f"{call.get('id') or tool_call_count}"
+                                                    f"{tool_fingerprint or call.get('id') or tool_call_count}"
                                                 )
                                                 email_action = AgentToolAction(
                                                     id=str(uuid4()),
@@ -7644,15 +7718,25 @@ class AgentOrchestrator:
                                         raise
                                     except DuplicateToolCall as repeated_tool_call:
                                         duplicate_tool_call_detected = True
+                                        previous_status = repeated_tool_call.previous_status
+                                        if previous_status in {"completed", "executed", "created", "updated", "passed"}:
+                                            previous_detail = (
+                                                "The persisted result from the prior invocation is: "
+                                            )
+                                        else:
+                                            previous_detail = (
+                                                f"The prior action is durably recorded as '{previous_status}' "
+                                                "and was not repeated. Inspect the target service before retrying. "
+                                                "Recorded details: "
+                                            )
                                         duplicate_tool_call_summary = (
-                                            f"The model repeated the completed tool action "
-                                            f"{repeated_tool_call.tool_name}. The repeated invocation "
-                                            "was not executed. The verified result from the prior "
-                                            f"invocation is: {repeated_tool_call.previous_result[:5000]}"
+                                            f"The model repeated the tool action {repeated_tool_call.tool_name}. "
+                                            "The repeated invocation was not executed. "
+                                            f"{previous_detail}{repeated_tool_call.previous_result[:5000]}"
                                         )
                                         research_notes.append(
-                                            f"Prevented an identical repeat of tool {repeated_tool_call.tool_name}; "
-                                            "the existing result was reused and no second execution occurred."
+                                            f"Prevented replay of tool {repeated_tool_call.tool_name}; "
+                                            f"the durable action record has status '{previous_status}' and no second request was sent."
                                         )
                                         logger.warning(
                                             "Agent duplicate tool call suppressed run_id=%s agent_id=%s tool=%s",

@@ -15,6 +15,8 @@ from app.orchestrator import (
     RunExecutionLeaseLost,
     _assert_run_execution_lease,
     _persist_external_action_result,
+    _persist_external_action_start,
+    DuplicateToolCall,
 )
 
 
@@ -601,6 +603,180 @@ def test_terminal_worker_cleanup_marks_in_flight_connector_actions_unknown():
             assert "inspect service state before retrying" in action.error.lower()
             assert main._as_utc(action.completed_at) <= datetime.now(timezone.utc)
 
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+
+def test_external_action_start_fences_completed_and_unknown_durable_actions():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        now = datetime.now(timezone.utc)
+        fingerprints = {
+            "executed-run": ("executed", '{"id": "remote-123"}'),
+            "unknown-run": ("outcome_unknown", None),
+        }
+        async with sessions() as session:
+            for run_id in fingerprints:
+                session.add(_run(
+                    run_id,
+                    token="current-worker",
+                    expires_at=now + timedelta(minutes=2),
+                ))
+            for run_id, (status, result) in fingerprints.items():
+                session.add(AgentToolAction(
+                    id=f"{run_id}-prior-action",
+                    run_id=run_id,
+                    agent_id="agent-a",
+                    agent_name="Research agent",
+                    integration_id="remote-service",
+                    integration_name="Remote service",
+                    tool_name="create_record",
+                    operation_id="createRecord",
+                    http_method="POST",
+                    path="/records",
+                    arguments={"name": "Example"},
+                    invocation_fingerprint=f"{run_id}-fingerprint",
+                    status=status,
+                    result=result,
+                ))
+            await session.commit()
+
+        for run_id, (status, result) in fingerprints.items():
+            async with sessions() as session:
+                candidate = AgentToolAction(
+                    id=f"{run_id}-duplicate-action",
+                    run_id=run_id,
+                    agent_id="agent-a",
+                    agent_name="Research agent",
+                    integration_id="remote-service",
+                    integration_name="Remote service",
+                    tool_name="create_record",
+                    operation_id="createRecord",
+                    http_method="POST",
+                    path="/records",
+                    arguments={"name": "Example"},
+                    status="started",
+                )
+                session.add(candidate)
+                with pytest.raises(DuplicateToolCall) as duplicate:
+                    await _persist_external_action_start(
+                        session,
+                        run_id,
+                        "current-worker",
+                        candidate,
+                        f"{run_id}-fingerprint",
+                    )
+                assert duplicate.value.previous_status == status
+                if result:
+                    assert duplicate.value.previous_result == result
+                else:
+                    assert '"status": "outcome_unknown"' in duplicate.value.previous_result
+                    assert "inspect the target service" in duplicate.value.previous_result.lower()
+                assert candidate not in session
+                await session.commit()
+
+        async with sessions() as session:
+            actions = list((await session.scalars(
+                select(AgentToolAction).order_by(AgentToolAction.id)
+            )).all())
+            assert len(actions) == 2
+            assert {action.status for action in actions} == {"executed", "outcome_unknown"}
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_external_action_start_releases_fingerprint_for_safe_auth_and_pre_dispatch_retries():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        now = datetime.now(timezone.utc)
+        async with sessions() as session:
+            session.add(_run(
+                "safe-retry-run",
+                token="current-worker",
+                expires_at=now + timedelta(minutes=2),
+            ))
+            session.add_all([
+                AgentToolAction(
+                    id="auth-paused-action",
+                    run_id="safe-retry-run",
+                    agent_id="agent-a",
+                    agent_name="Research agent",
+                    integration_id="remote-service",
+                    integration_name="Remote service",
+                    tool_name="create_record",
+                    operation_id="createRecord",
+                    http_method="POST",
+                    path="/records",
+                    arguments={"name": "After auth"},
+                    invocation_fingerprint="auth-fingerprint",
+                    status="waiting_for_auth",
+                ),
+                AgentToolAction(
+                    id="pre-dispatch-action",
+                    run_id="safe-retry-run",
+                    agent_id="agent-a",
+                    agent_name="Research agent",
+                    integration_id="remote-service",
+                    integration_name="Remote service",
+                    tool_name="update_record",
+                    operation_id="updateRecord",
+                    http_method="PATCH",
+                    path="/records/1",
+                    arguments={"name": "Safe retry"},
+                    invocation_fingerprint="dispatch-fingerprint",
+                    status="not_dispatched",
+                ),
+            ])
+            await session.commit()
+
+        async with sessions() as session:
+            for action_id, tool_name, fingerprint in [
+                ("auth-retry-action", "create_record", "auth-fingerprint"),
+                ("dispatch-retry-action", "update_record", "dispatch-fingerprint"),
+            ]:
+                action = AgentToolAction(
+                    id=action_id,
+                    run_id="safe-retry-run",
+                    agent_id="agent-a",
+                    agent_name="Research agent",
+                    integration_id="remote-service",
+                    integration_name="Remote service",
+                    tool_name=tool_name,
+                    operation_id=tool_name,
+                    http_method="POST",
+                    path="/records",
+                    arguments={"retry": True},
+                    status="started",
+                )
+                session.add(action)
+                await _persist_external_action_start(
+                    session,
+                    "safe-retry-run",
+                    "current-worker",
+                    action,
+                    fingerprint,
+                )
+
+        async with sessions() as session:
+            auth_prior = await session.get(AgentToolAction, "auth-paused-action")
+            dispatch_prior = await session.get(AgentToolAction, "pre-dispatch-action")
+            auth_retry = await session.get(AgentToolAction, "auth-retry-action")
+            dispatch_retry = await session.get(AgentToolAction, "dispatch-retry-action")
+            assert auth_prior.invocation_fingerprint is None
+            assert dispatch_prior.invocation_fingerprint is None
+            assert auth_retry.invocation_fingerprint == "auth-fingerprint"
+            assert dispatch_retry.invocation_fingerprint == "dispatch-fingerprint"
+            assert auth_retry.status == "started"
+            assert dispatch_retry.status == "started"
         await engine.dispose()
 
     asyncio.run(scenario())
