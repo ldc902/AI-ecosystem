@@ -6915,6 +6915,7 @@ def test_deterministic_fallback_plan_is_passed_to_agent_when_planner_unavailable
             assert "Goal: Complete the requested task" in plan_entries[0]
             assert "Ordered strategy:" in plan_entries[0]
             assert "Task being planned: Assess the battery recycling market." in plan_entries[0]
+            assert "Keep private working memory agent-local" in plan_entries[0]
             assert "deterministic kernel fallback" in run.steps[0].input_summary.lower()
 
         await engine.dispose()

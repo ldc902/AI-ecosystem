@@ -2153,7 +2153,7 @@ class AgentOrchestrator:
                 task_plan = (
                     "Goal: Complete the requested task and preserve the user's stated scope.\n"
                     "Acceptance criteria: Deliver the requested outcome and verify it from available evidence.\n"
-                    "Known constraints and context: Use this agent's private memory and only shared context supplied by connected workflow agents.\n"
+                    "Known constraints and context: Keep private working memory agent-local and use only authorised task context and shareable inputs from connected workflow agents.\n"
                     "Unknowns and prerequisites: Inspect relevant current state and confirm tool/service availability before depending on it.\n"
                     "Ordered strategy: 1. Inspect inputs and requirements. 2. Research or check prerequisites when useful. "
                     "3. Execute the smallest authorized sequence. 4. Validate outputs and report limitations.\n"
