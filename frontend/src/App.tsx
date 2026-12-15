@@ -1176,6 +1176,13 @@ function App () {
                       ? 'Revision queued for the workflow agents.'
                       : 'Workflow result approved and released.')
                   }}
+                  onRetryReview={async runId => {
+                    const updated = await api.retryRunReview(runId)
+                    await load(true)
+                    flash(updated.status === 'queued'
+                      ? 'Independent review retry queued; completed agent work was preserved.'
+                      : 'Independent review retry submitted.')
+                  }}
                 />
               )}
             </>
@@ -6925,13 +6932,15 @@ function RunsPage ({
   agents,
   onDeleteAgentHistory,
   onDeleteAllHistory,
-  onDecideRun
+  onDecideRun,
+  onRetryReview
 }: {
   runs: Run[]
   agents: Agent[]
   onDeleteAgentHistory: (agentId: string) => Promise<AgentRunHistoryDeleteResult>
   onDeleteAllHistory: () => Promise<void>
   onDecideRun: (runId: string, decision: { approved: boolean; feedback?: string }) => Promise<void>
+  onRetryReview: (runId: string) => Promise<void>
 }) {
   const [selectedId, setSelectedId] = useState(runs[0]?.id ?? '')
   const [selectedAgentId, setSelectedAgentId] = useState('all')
@@ -7028,6 +7037,21 @@ function RunsPage ({
       setDecisionFeedback('')
     } catch (issue) {
       setDecisionError(issue instanceof Error ? issue.message : 'Could not submit your workflow decision.')
+    } finally {
+      setDecisionBusy(false)
+    }
+  }
+
+  const retryFailedReview = async () => {
+    if (!current || decisionBusy) return
+    setDecisionBusy(true)
+    setDecisionError('')
+    try {
+      await onRetryReview(current.id)
+    } catch (issue) {
+      setDecisionError(
+        issue instanceof Error ? issue.message : 'Could not retry the independent workflow review.'
+      )
     } finally {
       setDecisionBusy(false)
     }
@@ -7173,6 +7197,24 @@ function RunsPage ({
                 <span>ORIGINAL TASK</span>
                 <p>{current.prompt}</p>
               </div>
+              {current.status === 'review_failed' && (
+                <section className='run-approval-panel' aria-labelledby='run-review-retry-title'>
+                  <div className='eyebrow'>SUPERVISED REVIEW GATE</div>
+                  <h3 id='run-review-retry-title'>The independent review could not be completed</h3>
+                  <p>The completed agent deliverables are still saved. Retry the independent reviewer without rerunning the workflow agents. This will not approve or release the result; your approval is still required after a successful review.</p>
+                  {decisionError && <div className='inline-error'>{decisionError}</div>}
+                  <div className='run-approval-actions'>
+                    <button
+                      type='button'
+                      className='button button-primary'
+                      disabled={decisionBusy}
+                      onClick={() => void retryFailedReview()}
+                    >
+                      {decisionBusy ? 'Queueing review…' : 'Retry independent review'}
+                    </button>
+                  </div>
+                </section>
+              )}
               {current.status === 'awaiting_agent_revision' && (
                 <section className='run-approval-panel' aria-labelledby='run-review-revision-title'>
                   <div className='eyebrow'>AGENT REVIEW GATE</div>
