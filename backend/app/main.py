@@ -728,6 +728,21 @@ async def lifespan(_: FastAPI):
             _autonomy_scheduler_task.cancel()
             await asyncio.gather(_autonomy_scheduler_task, return_exceptions=True)
             _autonomy_scheduler_task = None
+
+        # Stop managed workflow workers while the database engine is still
+        # available. Their cancellation handlers preserve checkpoints and mark
+        # any in-flight external actions outcome_unknown rather than replaying.
+        managed_run_tasks = list(dict.fromkeys(
+            list(_queued_run_tasks.values())
+            + list(_paused_run_resume_tasks.values())
+        ))
+        for task in managed_run_tasks:
+            task.cancel()
+        if managed_run_tasks:
+            await asyncio.gather(*managed_run_tasks, return_exceptions=True)
+        _queued_run_tasks.clear()
+        _paused_run_resume_tasks.clear()
+
         await engine.dispose()
 
 

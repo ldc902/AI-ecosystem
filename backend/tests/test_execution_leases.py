@@ -934,3 +934,66 @@ def test_startup_awaits_waiting_run_recovery_before_serving(monkeypatch):
         assert order[-1] == "disposed"
 
     asyncio.run(scenario())
+\n
+
+def test_shutdown_drains_managed_run_tasks_before_disposing_engine(monkeypatch):
+    async def scenario():
+        order = []
+
+        class SettingsStub:
+            app_env = "production"
+
+            @staticmethod
+            def validate_production():
+                order.append("validated")
+
+        class EngineStub:
+            @staticmethod
+            async def dispose():
+                assert "queued-worker-cancelled" in order
+                assert "paused-worker-cancelled" in order
+                order.append("engine-disposed")
+
+        async def idle_worker(name):
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                order.append(f"{name}-cancelled")
+                raise
+
+        async def no_op():
+            return None
+
+        async def scheduler_loop():
+            await asyncio.Event().wait()
+
+        queued_registry = {}
+        paused_registry = {}
+        monkeypatch.setattr(main, "settings", SettingsStub())
+        monkeypatch.setattr(main, "engine", EngineStub())
+        monkeypatch.setattr(main, "seed_providers", no_op)
+        monkeypatch.setattr(main, "recover_expired_running_runs", no_op)
+        monkeypatch.setattr(main, "resume_ready_waiting_runs", no_op)
+        monkeypatch.setattr(main, "resume_queued_runs", no_op)
+        monkeypatch.setattr(main, "_autonomy_scheduler_loop", scheduler_loop)
+        monkeypatch.setattr(main, "_autonomy_scheduler_task", None)
+        monkeypatch.setattr(main, "_queued_run_tasks", queued_registry)
+        monkeypatch.setattr(main, "_paused_run_resume_tasks", paused_registry)
+
+        queued = asyncio.create_task(idle_worker("queued-worker"))
+        paused = asyncio.create_task(idle_worker("paused-worker"))
+        queued_registry["queued-run"] = queued
+        paused_registry["paused-run"] = paused
+
+        async with main.lifespan(None):
+            await asyncio.sleep(0)
+            assert not queued.done()
+            assert not paused.done()
+
+        assert queued.cancelled()
+        assert paused.cancelled()
+        assert order[-1] == "engine-disposed"
+        assert queued_registry == {}
+        assert paused_registry == {}
+
+    asyncio.run(scenario())
