@@ -314,6 +314,38 @@ class WorkflowConnection(BaseModel):
         return _clean_text(value, "Connection agent ID")
 
 
+def _require_acyclic_workflow_connections(
+    node_ids: list[str],
+    connections: list[WorkflowConnection],
+) -> None:
+    """Reject directed cycles before a workflow diagram or run is persisted."""
+    adjacency: dict[str, list[str]] = {node_id: [] for node_id in node_ids}
+    indegree = {node_id: 0 for node_id in node_ids}
+    for connection in connections:
+        source_id = connection.source_id
+        target_id = connection.target_id
+        if source_id not in adjacency or target_id not in adjacency:
+            # Reference validation reports the more useful missing-node error.
+            continue
+        adjacency[source_id].append(target_id)
+        indegree[target_id] += 1
+
+    ready = [node_id for node_id in node_ids if indegree[node_id] == 0]
+    cursor = 0
+    visited = 0
+    while cursor < len(ready):
+        current_id = ready[cursor]
+        cursor += 1
+        visited += 1
+        for target_id in adjacency[current_id]:
+            indegree[target_id] -= 1
+            if indegree[target_id] == 0:
+                ready.append(target_id)
+
+    if visited != len(node_ids):
+        raise ValueError("Workflow arrows cannot contain a cycle.")
+
+
 class WorkflowDiagramPosition(BaseModel):
     x: float = Field(ge=0, le=100000, allow_inf_nan=False)
     y: float = Field(ge=0, le=100000, allow_inf_nan=False)
@@ -359,6 +391,7 @@ class WorkflowDiagramUpdate(BaseModel):
             if pair in seen:
                 raise ValueError("Duplicate arrows are not allowed.")
             seen.add(pair)
+        _require_acyclic_workflow_connections(self.node_ids, self.connections)
         return self
 
 
@@ -421,6 +454,7 @@ class RunCreate(BaseModel):
             if pair in seen:
                 raise ValueError("Duplicate arrows are not allowed.")
             seen.add(pair)
+        _require_acyclic_workflow_connections(self.agent_ids, self.connections)
         return self
 
 

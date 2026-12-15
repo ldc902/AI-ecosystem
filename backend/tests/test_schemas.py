@@ -235,6 +235,31 @@ def test_blank_prompts_and_duplicate_agents_are_rejected():
 
 
 
+
+def test_run_rejects_cyclic_connections_before_execution():
+    with pytest.raises(ValidationError, match="cycle"):
+        RunCreate(
+            agent_ids=["agent-a", "agent-b", "agent-c"],
+            connections=[
+                WorkflowConnection(source_id="agent-a", target_id="agent-b"),
+                WorkflowConnection(source_id="agent-b", target_id="agent-c"),
+                WorkflowConnection(source_id="agent-c", target_id="agent-a"),
+            ],
+        )
+
+
+def test_saved_workflow_diagram_rejects_cyclic_connections():
+    with pytest.raises(ValidationError, match="cycle"):
+        WorkflowDiagramUpdate(
+            node_ids=["agent-a", "agent-b", "agent-c"],
+            connections=[
+                WorkflowConnection(source_id="agent-a", target_id="agent-b"),
+                WorkflowConnection(source_id="agent-b", target_id="agent-c"),
+                WorkflowConnection(source_id="agent-c", target_id="agent-a"),
+            ],
+        )
+
+
 def test_run_accepts_explicit_fan_out_connections():
     run = RunCreate(
         agent_ids=["question-1", "specialist-1", "specialist-2"],
