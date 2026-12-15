@@ -2416,6 +2416,7 @@ class AgentOrchestrator:
                                 "required": ["product_id", "path"],
                                 "additionalProperties": False,
                             },
+                        },
                     },
                     {
                         "type": "function",
