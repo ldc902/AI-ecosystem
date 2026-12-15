@@ -14,6 +14,7 @@ from app.orchestrator import (
     AgentOrchestrator,
     RunExecutionLeaseLost,
     _assert_run_execution_lease,
+    _persist_external_action_result,
 )
 
 
@@ -310,6 +311,72 @@ def test_lease_recovery_does_not_claim_unleased_or_non_running_records():
 
     asyncio.run(scenario())
 
+
+
+def test_stale_worker_cannot_overwrite_reaper_action_outcome():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        async with sessions() as session:
+            session.add(_run(
+                "reaped-result-run",
+                status="failed",
+                token=None,
+                expires_at=None,
+            ))
+            session.add(AgentToolAction(
+                id="reaped-unknown-action",
+                run_id="reaped-result-run",
+                agent_id="agent-a",
+                agent_name="Research agent",
+                integration_id="remote-service",
+                integration_name="Remote service",
+                tool_name="create_record",
+                operation_id="createRecord",
+                http_method="POST",
+                path="/records",
+                arguments={"name": "Example"},
+                status="outcome_unknown",
+                error=(
+                    "The workflow worker lease expired while this action was in progress. "
+                    "Inspect service state before retrying."
+                ),
+                completed_at=datetime.now(timezone.utc),
+            ))
+            await session.commit()
+
+        async with sessions() as session:
+            action = await session.get(AgentToolAction, "reaped-unknown-action")
+            assert action is not None
+            # Simulate a stale request coroutine returning after the reaper
+            # committed outcome_unknown. Its ORM object must not overwrite it.
+            action.status = "executed"
+            action.result = '{"success": true}'
+            with pytest.raises(RunExecutionLeaseLost, match="no longer owns"):
+                await _persist_external_action_result(
+                    session,
+                    "reaped-result-run",
+                    "expired-worker-token",
+                )
+            await session.rollback()
+
+        async with sessions() as session:
+            persisted = await session.get(
+                AgentToolAction, "reaped-unknown-action"
+            )
+            run = await session.get(RunRecord, "reaped-result-run")
+            assert persisted is not None
+            assert persisted.status == "outcome_unknown"
+            assert "lease expired" in persisted.error.lower()
+            assert persisted.result is None
+            assert run is not None
+            assert run.status == "failed"
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
 
 
 def test_revoked_lease_fences_stale_worker_from_continuing():

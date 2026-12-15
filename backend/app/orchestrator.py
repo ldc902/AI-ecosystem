@@ -223,6 +223,25 @@ async def _assert_run_execution_lease(
         )
 
 
+async def _persist_external_action_result(
+    session: AsyncSession,
+    run_id: str,
+    lease_token: str | None,
+) -> None:
+    """Commit a connector result only while this worker still owns the run.
+
+    Acquire the run lock before flushing pending action/result changes. This
+    preserves the same run-then-action lock order as lease recovery and stops
+    an expired worker from overwriting an outcome_unknown decision.
+    """
+    with session.no_autoflush:
+        await _assert_run_execution_lease(
+            session, run_id, lease_token, lock=True
+        )
+    await session.flush()
+    await session.commit()
+
+
 LEGACY_WORKFLOW_REVIEWER_AGENT_ID = "00000000-0000-4000-8000-000000000032"
 WORKFLOW_REVIEWER_NAME_PREFIX = "Ecosystem Reviewer"
 WORKFLOW_REVIEWER_SYSTEM_PROMPT = (
@@ -3718,6 +3737,11 @@ class AgentOrchestrator:
                         await session.commit()
                         raise
 
+                async def persist_external_action_result() -> None:
+                    await _persist_external_action_result(
+                        session, run.id, execution_lease_token
+                    )
+
                 async def notify_service_auth_required(service: str, title: str, message: str, login_path: str) -> None:
                     existing = await session.scalar(select(ServiceNotification).where(
                         ServiceNotification.service == service, ServiceNotification.run_id == run.id,
@@ -4863,8 +4887,7 @@ class AgentOrchestrator:
                                                 finally:
                                                     if google_action.status != "waiting_for_auth":
                                                         google_action.completed_at = datetime.now(timezone.utc)
-                                                    await session.flush()
-                                                    await session.commit()
+                                                    await persist_external_action_result()
                                         elif tool_name == "get_ecosystem_budget":
                                             tool_result = await ecosystem_budget_snapshot(session)
                                         elif tool_name == "allocate_agent_budget":
@@ -6438,8 +6461,7 @@ class AgentOrchestrator:
                                                         ),
                                                     }, ensure_ascii=False)
                                                     email_action.completed_at = datetime.now(timezone.utc)
-                                                    await session.flush()
-                                                    await session.commit()
+                                                    await persist_external_action_result()
                                                     tool_result = {
                                                         "error": error_message,
                                                         "status": email_action.status,
@@ -6464,8 +6486,7 @@ class AgentOrchestrator:
                                                         tool_result, ensure_ascii=False, default=str
                                                     )[:48_000]
                                                     email_action.completed_at = datetime.now(timezone.utc)
-                                                    await session.flush()
-                                                    await session.commit()
+                                                    await persist_external_action_result()
                                                     research_notes.append(
                                                         f"Resend accepted email {email_result['id']} for {recipient_count} recipient(s); delivery status was not independently verified."
                                                     )
@@ -6588,11 +6609,12 @@ class AgentOrchestrator:
                                                         tool_result, ensure_ascii=False, default=str
                                                     )[:48_000]
                                                     video_action.completed_at = datetime.now(timezone.utc)
-                                                    await session.flush()
-                                                    await session.commit()
+                                                    await persist_external_action_result()
                                                     research_notes.append(
                                                         f"Generated and saved an MP4 video using fal.ai Kling 4.0 ({requested_duration}s, {video_result['resolution']})."
                                                     )
+                                                except RunExecutionLeaseLost:
+                                                    raise
                                                 except Exception as video_error:
                                                     error_message = str(video_error)[:1000]
                                                     tool_result = {
@@ -6609,8 +6631,7 @@ class AgentOrchestrator:
                                                         "message": tool_result["message"],
                                                     }, ensure_ascii=False)
                                                     video_action.completed_at = datetime.now(timezone.utc)
-                                                    await session.flush()
-                                                    await session.commit()
+                                                    await persist_external_action_result()
                                                     tool_result["status"] = "outcome_unknown"
                                                     tool_result["message"] = (
                                                         "The fal.ai request may have been accepted. Inspect provider job history before retrying; "
@@ -6745,11 +6766,12 @@ class AgentOrchestrator:
                                                         tool_result, ensure_ascii=False, default=str
                                                     )[:48_000]
                                                     image_action.completed_at = datetime.now(timezone.utc)
-                                                    await session.flush()
-                                                    await session.commit()
+                                                    await persist_external_action_result()
                                                     research_notes.append(
                                                         f"Generated and saved {len(saved_assets)} image asset(s) with {image_arguments['model']}."
                                                     )
+                                                except RunExecutionLeaseLost:
+                                                    raise
                                                 except Exception as image_error:
                                                     error_message = str(image_error)[:1000]
                                                     tool_result = {
@@ -6766,8 +6788,7 @@ class AgentOrchestrator:
                                                         "message": tool_result["message"],
                                                     }, ensure_ascii=False)
                                                     image_action.completed_at = datetime.now(timezone.utc)
-                                                    await session.flush()
-                                                    await session.commit()
+                                                    await persist_external_action_result()
                                                     tool_result["status"] = "outcome_unknown"
                                                     tool_result["message"] = (
                                                         "The image request may have been accepted. Inspect provider history before retrying; "
@@ -7494,7 +7515,7 @@ class AgentOrchestrator:
                                                                     "Reconnect " + integration.name,
                                                                     integration.name + " needs updated credentials. Reconnect it from Autonomous tools; this workflow will continue automatically.",
                                                                     "/?tab=integrations")
-                                                                await session.commit()
+                                                                await persist_external_action_result()
                                                                 raise ServiceAuthPause(
                                                                     "integration:" + integration.id,
                                                                     "Reconnect " + integration.name,
@@ -7571,7 +7592,7 @@ class AgentOrchestrator:
                                                                     "Reconnect " + integration.name,
                                                                     integration.name + " needs updated credentials. Reconnect it from Autonomous tools; this workflow will continue automatically.",
                                                                     "/?tab=integrations")
-                                                                await session.commit()
+                                                                await persist_external_action_result()
                                                                 raise ServiceAuthPause(
                                                                     "integration:" + integration.id,
                                                                     "Reconnect " + integration.name,
@@ -7585,6 +7606,8 @@ class AgentOrchestrator:
                                                             research_notes.append(
                                                                 f"Called {integration.name}.{operation['operation_id']} (HTTP {status_code}); saved {len(saved_assets)} media asset(s)."
                                                             )
+                                                    except RunExecutionLeaseLost:
+                                                        raise
                                                     except ServiceAuthPause:
                                                         raise
                                                     except Exception as tool_error:
@@ -7601,7 +7624,7 @@ class AgentOrchestrator:
                                                                 "Reconnect " + integration.name,
                                                                 integration.name + " rejected its saved authentication. Reconnect it from Autonomous tools; this workflow will continue automatically.",
                                                                 "/?tab=integrations")
-                                                            await session.commit()
+                                                            await persist_external_action_result()
                                                             raise ServiceAuthPause(
                                                                 "integration:" + integration.id,
                                                                 "Reconnect " + integration.name,
@@ -7616,8 +7639,7 @@ class AgentOrchestrator:
                                                             f"Tool {integration.name}.{operation.get('operation_id') or operation.get('name')} failed: {str(tool_error)[:250]}"
                                                         )
                                                 action.completed_at = datetime.now(timezone.utc)
-                                                await session.flush()
-                                                await session.commit()
+                                                await persist_external_action_result()
                                     except RunExecutionLeaseLost:
                                         raise
                                     except DuplicateToolCall as repeated_tool_call:
