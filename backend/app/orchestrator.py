@@ -8108,7 +8108,7 @@ class AgentOrchestrator:
                     exclude_run_id=run.id,
                     query=(
                         str(prompt or "")
-                        + "\\n\\nCandidate deliverable:\\n"
+                        + "\n\nCandidate deliverable:\n"
                         + str(final_result or "")
                     )[:12000],
                 )
