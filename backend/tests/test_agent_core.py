@@ -1144,7 +1144,7 @@ def test_private_and_shared_memory_budgets_keep_every_selected_entry():
             await connection.run_sync(Base.metadata.create_all)
 
         async with sessions() as session:
-            session.add(_agent("budget-memory-agent", "Budget Memory Agent"))
+            session.add(_agent("budget-memory-agent", "N" * 120))
             session.add_all([_run(f"budget-memory-run-{index}") for index in range(8)])
             await session.commit()
 

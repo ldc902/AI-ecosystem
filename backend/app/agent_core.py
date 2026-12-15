@@ -597,7 +597,7 @@ async def load_workflow_memory(
         entry_count=len(ordered_rows),
         total_budget=12000,
         preamble_reserve=360,
-        heading_reserve=220,
+        heading_reserve=300,
         maxima=(1200, 1000, 1800),
     )
     sections = [
