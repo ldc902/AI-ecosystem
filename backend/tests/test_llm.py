@@ -251,6 +251,9 @@ def test_planning_modes_remain_last_after_global_kernel_policies(monkeypatch):
     assert all("tools" not in call for call in calls)
 
     task_input = calls[0]["messages"][1]["content"]
+    assert "specific to this exact task" in task_input
+    assert "2-5 numbered, sequential steps" in task_input
+    assert "observable acceptance checks" in task_input
     research_input = calls[1]["messages"][1]["content"]
     for planning_input in (task_input, research_input):
         assert "Preserve the approved scope." in planning_input
