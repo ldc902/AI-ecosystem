@@ -127,9 +127,16 @@ _TEXT_REPOSITORY_MIME_TYPES = frozenset({
 def _repository_file_has_binary_mime_type(file_item: WorkspaceRepositoryFile) -> bool:
     """Use persisted MIME metadata to avoid treating UTF-8-looking binaries as text."""
     mime_type = str(file_item.mime_type or "").split(";", 1)[0].strip().lower()
+    # Missing metadata is unknown, not evidence that the bytes are safe to
+    # decode as text. Use Base64 so legacy or partially migrated binary files
+    # remain lossless even when their payload happens to be valid UTF-8.
     if not mime_type:
-        return False
-    if mime_type.startswith("text/") or mime_type in _TEXT_REPOSITORY_MIME_TYPES:
+        return True
+    if (
+        mime_type.startswith("text/")
+        or mime_type in _TEXT_REPOSITORY_MIME_TYPES
+        or mime_type.endswith(("+json", "+xml"))
+    ):
         return False
     return True
 
