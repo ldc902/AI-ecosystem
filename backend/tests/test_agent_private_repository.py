@@ -10,6 +10,7 @@ from app import main
 from app.agent_repository import (
     agent_private_repository_operation,
     get_or_create_agent_private_repository,
+    read_repository_file_chunk,
 )
 from app.models import Agent, Base, WorkspaceRepository, WorkspaceRepositoryFile
 from app.products import BINARY_PRODUCT_FILE_PREFIX
@@ -32,6 +33,52 @@ def _agent(agent_id: str) -> Agent:
         max_research_searches=1,
         research_instructions="",
     )
+
+
+@pytest.mark.parametrize(
+    "mime_type",
+    ["application/problem+json", "application/atom+xml", "application/vnd.api+json"],
+)
+def test_repository_reader_preserves_structured_suffix_mime_types_as_text(mime_type):
+    payload = b'{"ok": true}'
+    item = WorkspaceRepositoryFile(
+        id="structured-text",
+        repository_id="repository",
+        path="response.data",
+        mime_type=mime_type,
+        data=payload,
+        size_bytes=len(payload),
+        source_type="upload",
+        uploader_name="Workspace user",
+    )
+
+    result = read_repository_file_chunk(item)
+
+    assert result["status"] == "read"
+    assert result["encoding"] == "utf-8"
+    assert result["content"] == payload.decode("utf-8")
+    assert result["complete"] is True
+
+
+def test_repository_reader_treats_missing_mime_as_binary_even_for_utf8_payload():
+    payload = b"legacy binary data that happens to be valid UTF-8"
+    item = WorkspaceRepositoryFile(
+        id="legacy-binary",
+        repository_id="repository",
+        path="payload.unknown",
+        mime_type="",
+        data=payload,
+        size_bytes=len(payload),
+        source_type="upload",
+        uploader_name="Workspace user",
+    )
+
+    result = read_repository_file_chunk(item)
+
+    assert result["status"] == "binary_chunk"
+    assert result["encoding"] == "base64"
+    assert base64.b64decode(result["content_base64"], validate=True) == payload
+    assert result["complete"] is True
 
 
 def test_agent_private_repository_isolated_and_supports_write_only_workspace_owner_uploads():
