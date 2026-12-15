@@ -40,6 +40,7 @@ from app.orchestrator import (
     AgentOrchestrator,
     RUN_EXECUTION_LEASE_SECONDS,
     _workflow_revision_scope,
+    _incomplete_workflow_step_summaries,
 )
 from app.integration_permissions import (
     ensure_google_workspace_integration,
@@ -2108,6 +2109,97 @@ async def decide_run(
     await session.commit()
     await session.refresh(run, attribute_names=["steps"])
     schedule_queued_run(run.id, revised_request)
+    return run
+
+
+@app.post(
+    "/api/v1/runs/{run_id}/review/retry",
+    response_model=RunOut,
+    status_code=202,
+)
+async def retry_workflow_review(
+    run_id: str,
+    session: AsyncSession = Depends(get_session),
+):
+    """Retry a failed independent review without rerunning completed workflow agents."""
+    run = await session.scalar(
+        select(RunRecord)
+        .options(selectinload(RunRecord.steps))
+        .where(RunRecord.id == run_id)
+        .with_for_update()
+    )
+    if run is None:
+        raise HTTPException(status_code=404, detail="Run not found.")
+    if run.status != "review_failed":
+        raise HTTPException(
+            status_code=409,
+            detail="Only a workflow whose independent review failed can retry its review.",
+        )
+
+    checkpoint = dict(run.execution_state or {})
+    saved_request = checkpoint.get("request")
+    if not isinstance(saved_request, dict):
+        raise HTTPException(
+            status_code=409,
+            detail="The failed review has no resumable workflow checkpoint.",
+        )
+    try:
+        request = RunCreate.model_validate(saved_request)
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(
+            status_code=409,
+            detail="The saved workflow request is invalid and cannot be reviewed again.",
+        ) from exc
+
+    if request.operating_mode != "supervised":
+        raise HTTPException(
+            status_code=409,
+            detail="Independent review retry is available only for supervised workflows.",
+        )
+
+    expected_agent_ids = set(request.agent_ids)
+    completed_agent_ids = {
+        str(agent_id)
+        for agent_id in (checkpoint.get("completed_agent_ids") or [])
+        if str(agent_id)
+    }
+    outputs = checkpoint.get("outputs")
+    handoffs = checkpoint.get("handoffs")
+    if (
+        not expected_agent_ids
+        or not expected_agent_ids.issubset(completed_agent_ids)
+        or not isinstance(outputs, dict)
+        or not expected_agent_ids.issubset(outputs)
+        or not isinstance(handoffs, dict)
+        or not expected_agent_ids.issubset(handoffs)
+    ):
+        raise HTTPException(
+            status_code=409,
+            detail="The workflow does not have complete saved agent outputs for a review-only retry.",
+        )
+
+    incomplete_steps = _incomplete_workflow_step_summaries(run.steps or [])
+    if incomplete_steps:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "The workflow contains incomplete agent work and cannot retry only its reviewer: "
+                + "; ".join(incomplete_steps)
+            ),
+        )
+
+    checkpoint.pop("supervisor_review", None)
+    checkpoint["current_agent_id"] = None
+    checkpoint["current_agent_state"] = None
+    run.execution_state = checkpoint
+    run.status = "queued"
+    run.result = None
+    run.completed_at = None
+    run.execution_lease_token = None
+    run.execution_lease_expires_at = None
+    await session.commit()
+    await session.refresh(run, attribute_names=["steps"])
+    schedule_queued_run(run.id, request)
     return run
 
 
