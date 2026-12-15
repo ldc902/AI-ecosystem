@@ -25,6 +25,13 @@ WORKFLOW_MEMORY_ENTRY_LIMIT = 200
 WORKFLOW_MEMORY_RECALL_LIMIT = 8
 MAX_BUDGET_IDEMPOTENCY_KEY_LENGTH = 180
 _PRIVATE_TOOL_HISTORY_MARKER = "Prior tool conversation:\n"
+_MEMORY_STOP_WORDS = frozenset({
+    "a", "an", "and", "are", "as", "at", "be", "been", "by", "for",
+    "from", "how", "i", "in", "is", "it", "of", "on", "or", "our",
+    "the", "to", "was", "were", "what", "when", "where", "which",
+    "who", "with", "you", "your",
+})
+PRIVATE_MEMORY_RECENT_RECALL_FLOOR = 2
 ZERO = Decimal("0")
 
 
@@ -89,6 +96,44 @@ def _utc_datetime(value: datetime) -> datetime:
     if value.tzinfo is None:
         return value.replace(tzinfo=timezone.utc)
     return value.astimezone(timezone.utc)
+
+
+def _memory_search_terms(query: str) -> list[str]:
+    """Tokenize memory queries consistently, including non-ASCII languages."""
+    terms = list(dict.fromkeys(re.findall(r"[^\\W_][\\w-]{1,}", str(query or "").casefold())))
+    return [term for term in terms if term not in _MEMORY_STOP_WORDS]
+
+
+def _memory_relevance_score(
+    query: str,
+    task: str,
+    context: str,
+    response: str,
+    *,
+    terms: list[str] | None = None,
+) -> int:
+    """Score task matches above outcomes, and outcomes above supporting context."""
+    query_text = str(query or "").casefold()
+    search_terms = terms if terms is not None else _memory_search_terms(query_text)
+    task_text = str(task or "").casefold()
+    context_text = str(context or "").casefold()
+    response_text = str(response or "").casefold()
+
+    def hits_in(value: str) -> int:
+        return sum(
+            1 for term in search_terms
+            if re.search(rf"(?<!\\w){re.escape(term)}(?!\\w)", value)
+        )
+
+    score = (
+        hits_in(task_text) * 4
+        + hits_in(response_text) * 2
+        + hits_in(context_text)
+    )
+    combined = " ".join((task_text, context_text, response_text))
+    if query_text and query_text in combined:
+        score += 2
+    return score
 
 
 def _decimal(value, field: str = "amount") -> Decimal:
@@ -404,26 +449,71 @@ async def ecosystem_budget_snapshot(session: AsyncSession) -> dict:
 
 
 async def load_agent_memory(
-    session: AsyncSession, *, agent_id: str, exclude_run_id: str | None = None
+    session: AsyncSession,
+    *,
+    agent_id: str,
+    exclude_run_id: str | None = None,
+    query: str | None = None,
 ) -> str:
-    """Return bounded working memory for this agent only."""
+    """Return private memory with recent continuity and query-relevant recall."""
     statement = select(AgentMemoryEntry).where(AgentMemoryEntry.agent_id == agent_id)
     if exclude_run_id:
         statement = statement.where(or_(
             AgentMemoryEntry.run_id.is_(None),
             AgentMemoryEntry.run_id != exclude_run_id,
         ))
-    entries = list((await session.scalars(
+    candidates = list((await session.scalars(
         statement.order_by(
             AgentMemoryEntry.updated_at.desc(), AgentMemoryEntry.id.desc()
-        ).limit(MEMORY_RECALL_LIMIT)
+        ).limit(MEMORY_ENTRY_LIMIT)
     )).all())
+
+    # Always retain a small recent window for continuity. Use the remaining
+    # recall slots for relevant older tasks, then fill any unused slots by
+    # recency. This keeps private history useful without widening the prompt.
+    search_terms = _memory_search_terms(str(query or ""))
+    if query and search_terms and len(candidates) > MEMORY_RECALL_LIMIT:
+        recent = candidates[:min(PRIVATE_MEMORY_RECENT_RECALL_FLOOR, MEMORY_RECALL_LIMIT)]
+        recent_ids = {entry.id for entry in recent}
+        ranked = sorted(
+            (
+                (
+                    _memory_relevance_score(
+                        str(query), entry.task, entry.context_summary, entry.response,
+                        terms=search_terms,
+                    ),
+                    _utc_datetime(entry.updated_at),
+                    entry,
+                )
+                for entry in candidates if entry.id not in recent_ids
+            ),
+            key=lambda item: (item[0], item[1], item[2].id),
+            reverse=True,
+        )
+        relevant = [
+            entry for score, _, entry in ranked if score > 0
+        ][:MEMORY_RECALL_LIMIT - len(recent)]
+        selected_ids = recent_ids | {entry.id for entry in relevant}
+        selected = recent + relevant
+        if len(selected) < MEMORY_RECALL_LIMIT:
+            selected.extend(
+                entry for entry in candidates
+                if entry.id not in selected_ids
+            )[:MEMORY_RECALL_LIMIT - len(selected)]
+        candidates = selected
+    else:
+        candidates = candidates[:MEMORY_RECALL_LIMIT]
+
+    entries = sorted(
+        candidates,
+        key=lambda entry: (_utc_datetime(entry.updated_at), entry.id),
+    )
     sections = [
         f"### Previous task (last updated {entry.updated_at.isoformat()}) [{entry.status}]\n"
         f"Task: {entry.task[:1200]}\n"
         f"Collaborator context: {entry.context_summary[:1200]}\n"
         f"Your recorded outcome: {entry.response[:1800]}"
-        for entry in reversed(entries)
+        for entry in entries
     ]
     if not sections:
         return ""
@@ -522,14 +612,7 @@ async def search_workflow_memory(
             "scope": "No participating agents were supplied; no memory was searched.",
         }
 
-    terms = list(dict.fromkeys(re.findall(r"[a-z0-9][a-z0-9_-]{1,}", query_text.casefold())))
-    stop_words = {
-        "a", "an", "and", "are", "as", "at", "be", "been", "by", "for",
-        "from", "how", "i", "in", "is", "it", "of", "on", "or", "our",
-        "the", "to", "was", "were", "what", "when", "where", "which",
-        "who", "with", "you", "your",
-    }
-    useful_terms = [term for term in terms if term not in stop_words]
+    useful_terms = _memory_search_terms(query_text)
     if not useful_terms:
         raise ValueError("Memory search query must include at least one searchable word.")
 
@@ -561,18 +644,9 @@ async def search_workflow_memory(
         context_text = _shared_workflow_context(entry.context_summary).casefold()
         response_text = str(entry.response or "").casefold()
 
-        def hits_in(text: str) -> int:
-            return sum(
-                1 for term in useful_terms
-                if re.search(rf"(?<![a-z0-9]){re.escape(term)}(?![a-z0-9])", text)
-            )
-
-        task_hits = hits_in(task_text)
-        context_hits = hits_in(context_text)
-        response_hits = hits_in(response_text)
-        score = task_hits * 4 + response_hits * 2 + context_hits
-        if query_text.casefold() in (task_text + " " + context_text + " " + response_text):
-            score += 2
+        score = _memory_relevance_score(
+            query_text, task_text, context_text, response_text, terms=useful_terms
+        )
         if score:
             ranked.append((score, _utc_datetime(entry.updated_at), entry, agent_name))
 
