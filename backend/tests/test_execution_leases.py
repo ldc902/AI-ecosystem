@@ -934,7 +934,7 @@ def test_startup_awaits_waiting_run_recovery_before_serving(monkeypatch):
         assert order[-1] == "disposed"
 
     asyncio.run(scenario())
-\n
+
 
 def test_shutdown_drains_managed_run_tasks_before_disposing_engine(monkeypatch):
     async def scenario():
