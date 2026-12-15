@@ -496,10 +496,10 @@ async def load_agent_memory(
         selected_ids = recent_ids | {entry.id for entry in relevant}
         selected = recent + relevant
         if len(selected) < MEMORY_RECALL_LIMIT:
-            selected.extend(
+            selected.extend([
                 entry for entry in candidates
                 if entry.id not in selected_ids
-            )[:MEMORY_RECALL_LIMIT - len(selected)]
+            ][:MEMORY_RECALL_LIMIT - len(selected)])
         candidates = selected
     else:
         candidates = candidates[:MEMORY_RECALL_LIMIT]
