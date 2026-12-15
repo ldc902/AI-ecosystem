@@ -54,3 +54,6 @@ Agent access to workspace and subset group repositories is checked before every 
 
 
 Private product-warehouse file reads use the same bounded UTF-8 and Base64 chunk contract as private and shared repository reads. This keeps legacy product files fully accessible without returning unbounded payloads to an agent context.
+
+
+The shared chunk reader also uses stored MIME metadata to classify binary files. It defaults unknown and application/binary media types to Base64 transport while preserving UTF-8 reads for text media and recognized structured text types such as JSON, XML, JavaScript, YAML, TOML, and SVG. Product files retain their explicit binary marker override.

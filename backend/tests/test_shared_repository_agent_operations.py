@@ -469,6 +469,7 @@ def test_member_agent_can_resume_large_shared_text_and_binary_file_reads():
         large_text = "漢字😀alpha\n" * 3000
         large_text_bytes = large_text.encode("utf-8")
         binary_bytes = bytes(range(256)) * 100
+        utf8_looking_binary = b"ASCII bytes stored as binary." * 1500
         read_calls = [
             {
                 "operation": "read_file",
@@ -484,6 +485,16 @@ def test_member_agent_can_resume_large_shared_text_and_binary_file_reads():
                 "operation": "read_file",
                 "repository_id": repository_id,
                 "path": "assets/reference.bin",
+                "offset": offset,
+                "max_bytes": 12000,
+            }
+            for offset in (0, 12000, 24000)
+        ])
+        read_calls.extend([
+            {
+                "operation": "read_file",
+                "repository_id": repository_id,
+                "path": "assets/utf8-looking-binary.bin",
                 "offset": offset,
                 "max_bytes": 12000,
             }
@@ -519,6 +530,16 @@ def test_member_agent_can_resume_large_shared_text_and_binary_file_reads():
                     mime_type="application/octet-stream",
                     data=binary_bytes,
                     size_bytes=len(binary_bytes),
+                    source_type="upload",
+                    uploader_name="Workspace user",
+                ),
+                WorkspaceRepositoryFile(
+                    id="shared-utf8-binary",
+                    repository_id=repository_id,
+                    path="assets/utf8-looking-binary.bin",
+                    mime_type="application/octet-stream",
+                    data=utf8_looking_binary,
+                    size_bytes=len(utf8_looking_binary),
                     source_type="upload",
                     uploader_name="Workspace user",
                 ),
@@ -558,6 +579,19 @@ def test_member_agent_can_resume_large_shared_text_and_binary_file_reads():
                 for item in binary_chunks
             )
             assert decoded_binary == binary_bytes
+
+            utf8_binary_chunks = [
+                results[f"group-repository-{member.id}-{index}"]
+                for index in (7, 8, 9)
+            ]
+            assert all(item["status"] == "binary_chunk" for item in utf8_binary_chunks)
+            assert all(item["encoding"] == "base64" for item in utf8_binary_chunks)
+            assert [item["next_offset"] for item in utf8_binary_chunks] == [12000, 24000, None]
+            decoded_utf8_binary = b"".join(
+                base64.b64decode(item["content_base64"], validate=True)
+                for item in utf8_binary_chunks
+            )
+            assert decoded_utf8_binary == utf8_looking_binary
 
         await engine.dispose()
 

@@ -105,6 +105,35 @@ def _safe_path(path: object) -> str:
         raise ValueError("Provide a safe relative POSIX path inside this agent's private repository.") from exc
 
 
+_TEXT_REPOSITORY_MIME_TYPES = frozenset({
+    "application/graphql",
+    "application/javascript",
+    "application/json",
+    "application/ld+json",
+    "application/sql",
+    "application/toml",
+    "application/xml",
+    "application/x-javascript",
+    "application/x-ndjson",
+    "application/x-sh",
+    "application/x-www-form-urlencoded",
+    "application/x-yaml",
+    "application/yaml",
+    "image/svg+xml",
+    "text/javascript",
+})
+
+
+def _repository_file_has_binary_mime_type(file_item: WorkspaceRepositoryFile) -> bool:
+    """Use persisted MIME metadata to avoid treating UTF-8-looking binaries as text."""
+    mime_type = str(file_item.mime_type or "").split(";", 1)[0].strip().lower()
+    if not mime_type:
+        return False
+    if mime_type.startswith("text/") or mime_type in _TEXT_REPOSITORY_MIME_TYPES:
+        return False
+    return True
+
+
 def _read_binary_repository_file_chunk(
     file_item: WorkspaceRepositoryFile,
     data: bytes,
@@ -150,6 +179,8 @@ def read_repository_file_chunk(
 ) -> dict:
     """Return a bounded, resumable text or binary chunk from a repository file."""
     data = bytes(file_item.data or b"")
+    if binary is None:
+        binary = _repository_file_has_binary_mime_type(file_item)
     if binary is True:
         return _read_binary_repository_file_chunk(
             file_item, data, offset=offset, max_bytes=max_bytes
