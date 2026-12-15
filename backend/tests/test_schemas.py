@@ -3,6 +3,7 @@ from pydantic import ValidationError
 
 from app.schemas import (
     MAX_WORKFLOW_AGENTS,
+    MAX_WORKFLOW_CONNECTIONS,
     AgentCreate,
     AgentUpdate,
     EcosystemBudgetUpdate,
@@ -217,6 +218,40 @@ def test_run_agent_count_has_a_hard_workflow_wide_limit():
         RunCreate(
             agent_ids=[f"agent-{index}" for index in range(MAX_WORKFLOW_AGENTS + 1)]
         )
+
+
+def test_workflow_graph_payloads_are_bounded_to_the_runtime_capacity():
+    agent_ids = [f"agent-{index}" for index in range(MAX_WORKFLOW_AGENTS)]
+    connections = [
+        WorkflowConnection(source_id=agent_ids[source], target_id=agent_ids[target])
+        for source in range(MAX_WORKFLOW_AGENTS)
+        for target in range(source + 1, MAX_WORKFLOW_AGENTS)
+    ]
+    assert len(connections) == MAX_WORKFLOW_CONNECTIONS
+
+    diagram = WorkflowDiagramUpdate(
+        node_ids=agent_ids,
+        positions={
+            agent_id: {"x": index * 10, "y": 0}
+            for index, agent_id in enumerate(agent_ids)
+        },
+        scales={agent_id: 1.0 for agent_id in agent_ids},
+        connections=connections,
+    )
+    run = RunCreate(agent_ids=agent_ids, connections=connections)
+    assert len(diagram.node_ids) == MAX_WORKFLOW_AGENTS
+    assert len(diagram.connections) == MAX_WORKFLOW_CONNECTIONS
+    assert len(run.connections) == MAX_WORKFLOW_CONNECTIONS
+
+    with pytest.raises(ValidationError):
+        WorkflowDiagramUpdate(node_ids=agent_ids + ["agent-overflow"])
+    with pytest.raises(ValidationError):
+        RunCreate(
+            agent_ids=agent_ids,
+            connections=connections + [connections[0]],
+        )
+    with pytest.raises(ValidationError):
+        WorkflowConnection(source_id="x" * 37, target_id="agent-1")
 
 
 def test_run_requires_an_ordered_workflow_and_defaults_output_tokens():

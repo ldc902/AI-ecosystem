@@ -304,9 +304,13 @@ class WorkspaceAgentConfigurationOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
+MAX_WORKFLOW_AGENTS = 64
+MAX_WORKFLOW_CONNECTIONS = MAX_WORKFLOW_AGENTS * (MAX_WORKFLOW_AGENTS - 1) // 2
+
+
 class WorkflowConnection(BaseModel):
-    source_id: str
-    target_id: str
+    source_id: str = Field(min_length=1, max_length=36)
+    target_id: str = Field(min_length=1, max_length=36)
 
     @field_validator("source_id", "target_id")
     @classmethod
@@ -352,16 +356,18 @@ class WorkflowDiagramPosition(BaseModel):
 
 
 class WorkflowDiagramUpdate(BaseModel):
-    node_ids: list[str] = Field(default_factory=list)
-    positions: dict[str, WorkflowDiagramPosition] = Field(default_factory=dict)
-    scales: dict[str, float] = Field(default_factory=dict)
-    connections: list[WorkflowConnection] = Field(default_factory=list)
+    node_ids: list[str] = Field(default_factory=list, max_length=MAX_WORKFLOW_AGENTS)
+    positions: dict[str, WorkflowDiagramPosition] = Field(default_factory=dict, max_length=MAX_WORKFLOW_AGENTS)
+    scales: dict[str, float] = Field(default_factory=dict, max_length=MAX_WORKFLOW_AGENTS)
+    connections: list[WorkflowConnection] = Field(default_factory=list, max_length=MAX_WORKFLOW_CONNECTIONS)
     auto_spawn_enabled: bool = True
 
     @field_validator("node_ids")
     @classmethod
     def diagram_node_ids_are_unique_and_nonblank(cls, value: list[str]) -> list[str]:
         cleaned = [_clean_text(item, "Diagram agent ID") for item in value]
+        if any(len(item) > 36 for item in cleaned):
+            raise ValueError("Diagram agent IDs cannot exceed 36 characters.")
         if len(set(cleaned)) != len(cleaned):
             raise ValueError("A box can only appear once in the saved diagram.")
         return cleaned
@@ -405,14 +411,11 @@ class WorkflowDiagramOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
-MAX_WORKFLOW_AGENTS = 64
-
-
 class RunCreate(BaseModel):
     agent_ids: list[str] = Field(min_length=1, max_length=MAX_WORKFLOW_AGENTS)
     # None preserves compatibility with older clients that sent an ordered chain.
     # New diagram clients always send the explicit list, including an empty list.
-    connections: list[WorkflowConnection] | None = Field(default=None)
+    connections: list[WorkflowConnection] | None = Field(default=None, max_length=MAX_WORKFLOW_CONNECTIONS)
     # Accepted for older clients; current workflow execution uses each Agent.max_tokens.
     max_tokens: int = Field(default=1200, ge=64, le=4096)
     # API/scheduled-workflow compatibility defaults to unsupervised; the primary UI defaults to supervised.
@@ -428,6 +431,8 @@ class RunCreate(BaseModel):
     def agent_ids_are_unique_and_nonblank(cls, value: list[str]) -> list[str]:
         if any(not item.strip() for item in value):
             raise ValueError("Agent IDs cannot be blank.")
+        if any(len(item) > 36 for item in value):
+            raise ValueError("Agent IDs cannot exceed 36 characters.")
         if len(set(value)) != len(value):
             raise ValueError("An agent can only appear once in a workflow.")
         return value
