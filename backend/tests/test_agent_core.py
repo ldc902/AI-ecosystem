@@ -158,6 +158,75 @@ def test_resumed_memory_uses_last_updated_time_for_recall_and_retention():
     asyncio.run(scenario())
 
 
+def test_private_memory_recall_combines_recent_context_with_relevant_older_sessions():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        async with sessions() as session:
+            session.add(_agent("memory-search-agent", "Memory Search Agent"))
+            session.add_all([_run(f"memory-search-run-{index}") for index in range(8)])
+            await session.commit()
+
+            for index in range(8):
+                task = f"Routine platform status note {index}"
+                response = f"Routine baseline observation {index}"
+                if index == 0:
+                    task = "Investigate Falcon model quantization regression"
+                    response = "The quantization regression affects the low-memory inference kernel."
+                elif index == 1:
+                    task = "Tối ưu định tuyến mô hình ngôn ngữ lớn"
+                    response = "Đã xác định lỗi định tuyến mô hình khi chuyển vùng."
+                await remember_agent_turn(
+                    session,
+                    agent_id="memory-search-agent",
+                    run_id=f"memory-search-run-{index}",
+                    task=task,
+                    context=[],
+                    response=response,
+                    status="completed",
+                )
+
+            rows = list((await session.scalars(
+                select(AgentMemoryEntry).where(
+                    AgentMemoryEntry.agent_id == "memory-search-agent"
+                )
+            )).all())
+            for row in rows:
+                index = int(row.run_id.rsplit("-", 1)[-1])
+                row.updated_at = datetime(2026, 1, 1) + timedelta(days=index)
+            await session.commit()
+
+            english_recall = await load_agent_memory(
+                session,
+                agent_id="memory-search-agent",
+                query="Falcon quantization regression",
+            )
+            assert "Investigate Falcon model quantization regression" in english_recall
+            assert "Routine platform status note 7" in english_recall
+            assert "Routine platform status note 6" in english_recall
+            assert "Routine platform status note 2" not in english_recall
+
+            vietnamese_recall = await load_agent_memory(
+                session,
+                agent_id="memory-search-agent",
+                query="định tuyến mô hình",
+            )
+            assert "Tối ưu định tuyến mô hình ngôn ngữ lớn" in vietnamese_recall
+
+            recent_only = await load_agent_memory(
+                session,
+                agent_id="memory-search-agent",
+            )
+            assert "Routine platform status note 7" in recent_only
+            assert "Investigate Falcon model quantization regression" not in recent_only
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
 def test_private_agent_memory_is_persisted_bounded_and_isolated():
     async def scenario():
         engine, sessions = _database()
