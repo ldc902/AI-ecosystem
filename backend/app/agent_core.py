@@ -100,7 +100,7 @@ def _utc_datetime(value: datetime) -> datetime:
 
 def _memory_search_terms(query: str) -> list[str]:
     """Tokenize memory queries consistently, including non-ASCII languages."""
-    terms = list(dict.fromkeys(re.findall(r"[^\\W_][\\w-]{1,}", str(query or "").casefold())))
+    terms = list(dict.fromkeys(re.findall(r"[^\W_][\w-]{1,}", str(query or "").casefold())))
     return [term for term in terms if term not in _MEMORY_STOP_WORDS]
 
 
@@ -122,7 +122,7 @@ def _memory_relevance_score(
     def hits_in(value: str) -> int:
         return sum(
             1 for term in search_terms
-            if re.search(rf"(?<!\\w){re.escape(term)}(?!\\w)", value)
+            if re.search(rf"(?<!\w){re.escape(term)}(?!\w)", value)
         )
 
     score = (
