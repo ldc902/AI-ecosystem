@@ -122,6 +122,60 @@ logger = logging.getLogger(__name__)
 RUN_EXECUTION_LEASE_SECONDS = 120
 
 
+TASK_PLAN_REQUIRED_SECTIONS = (
+    "Goal",
+    "Acceptance criteria",
+    "Known constraints and context",
+    "Unknowns and prerequisites",
+    "Ordered strategy",
+    "Risks, permissions and approval gates",
+    "Verification and completion criteria",
+)
+
+
+def _task_plan_has_required_sections(plan: str | None) -> bool:
+    """Accept a model plan only when every mandatory analysis section has substance."""
+    text = str(plan or "").strip()
+    if len(text) < 80:
+        return False
+
+    section_bodies: dict[str, list[str]] = {
+        heading: [] for heading in TASK_PLAN_REQUIRED_SECTIONS
+    }
+    current_section: str | None = None
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        candidate = re.sub(
+            r"^(?:#{1,6}\s*|\d+[.)]\s*|[-*]\s*)",
+            "",
+            line,
+        )
+        candidate = candidate.replace("**", "").replace("__", "").strip()
+        matched_heading = None
+        for heading in TASK_PLAN_REQUIRED_SECTIONS:
+            match = re.match(
+                rf"^{re.escape(heading)}\s*:?\s*(.*)$",
+                candidate,
+                re.IGNORECASE,
+            )
+            if match is not None:
+                matched_heading = heading
+                current_section = heading
+                body = match.group(1).strip()
+                if body:
+                    section_bodies[heading].append(body)
+                break
+        if matched_heading is None and current_section is not None:
+            section_bodies[current_section].append(line)
+
+    return all(
+        sum(character.isalnum() for character in " ".join(section_bodies[heading])) >= 8
+        for heading in TASK_PLAN_REQUIRED_SECTIONS
+    )
+
+
 def _workflow_run_lock_statement(run_id: str):
     """Lock and refresh a run before claiming it for one execution worker."""
     return (
@@ -1951,6 +2005,12 @@ class AgentOrchestrator:
                             planning_error.__class__.__name__,
                         )
                         task_plan = ""
+                if task_plan and not _task_plan_has_required_sections(task_plan):
+                    logger.warning(
+                        "Pre-action planner returned an incomplete plan for agent %s; using bounded fallback plan",
+                        agent.id,
+                    )
+                    task_plan = ""
                 if not task_plan:
                     task_plan = (
                         "Goal: Complete the requested task and preserve the user's stated scope.\n"
@@ -8142,7 +8202,12 @@ class AgentOrchestrator:
                             planning_error.__class__.__name__,
                         )
                         review_plan = ""
-                if len(str(review_plan or "").strip()) < 20:
+                if not _task_plan_has_required_sections(review_plan):
+                    if review_plan:
+                        logger.warning(
+                            "Independent reviewer returned an incomplete plan for agent %s; using bounded fallback plan",
+                            reviewer_agent.id,
+                        )
                     review_plan = (
                         "Goal: Independently assess whether the candidate deliverable is ready for user approval.\n"
                         "Acceptance criteria: Compare the result with the original task and every material requirement; "

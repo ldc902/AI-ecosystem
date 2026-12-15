@@ -26,6 +26,7 @@ from app.orchestrator import (
     _validate_specialist_dependency_change,
     _tool_results_for_handoff,
     _workflow_run_lock_statement,
+    _task_plan_has_required_sections,
 )
 from app.schemas import RunCreate, WorkflowConnection
 from app.products import BINARY_PRODUCT_FILE_PREFIX
@@ -5863,6 +5864,80 @@ def test_explicit_github_repository_diagnostic_router_rejects_ambiguous_or_write
 
 
 
+def test_task_plan_validator_requires_every_nonempty_analysis_section():
+    complete_plan = (
+        "## Goal: Complete the requested task.\n"
+        "**Acceptance criteria:** Verify the deliverables.\n"
+        "Known constraints and context: Preserve the user's scope and data.\n"
+        "Unknowns and prerequisites: Check dependencies and access.\n"
+        "Ordered strategy: Inspect inputs, execute changes, and test results.\n"
+        "Risks, permissions and approval gates: Do not exceed granted authority.\n"
+        "Verification and completion criteria: Confirm outcomes using evidence."
+    )
+    assert _task_plan_has_required_sections(complete_plan)
+    assert not _task_plan_has_required_sections(
+        "Goal: Do the work.\nOrdered strategy: Inspect and execute."
+    )
+    assert not _task_plan_has_required_sections(
+        complete_plan.replace(
+            "Unknowns and prerequisites: Check dependencies and access.",
+            "Unknowns and prerequisites:",
+        )
+    )
+
+
+def test_incomplete_model_plan_is_replaced_before_agent_work():
+    class IncompletePlannerLLM(StubLLM):
+        def __init__(self):
+            super().__init__()
+            self.events = []
+
+        async def plan_task(
+            self, agent, provider, prompt, context=None, max_tokens=512,
+            usage_callback=None,
+        ):
+            self.events.append("plan")
+            return (
+                "Goal: I will complete this task.\n"
+                "Ordered strategy: I will inspect and execute.\n"
+                "INCOMPLETE_PLAN_SENTINEL"
+            )
+
+        async def complete(self, *args, **kwargs):
+            self.events.append("work")
+            return await super().complete(*args, **kwargs)
+
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+        llm = IncompletePlannerLLM()
+        async with sessions() as session:
+            session.add(_create_agents()[0])
+            await session.commit()
+            run = await AgentOrchestrator(llm).execute(
+                session,
+                RunCreate(
+                    agent_ids=["question-1"],
+                    operating_mode="unsupervised",
+                ),
+            )
+            assert run.status == "completed"
+            assert llm.events[:2] == ["plan", "work"]
+            plan_entries = [
+                value
+                for name, value in llm.calls[0]["context"]
+                if name == "Mandatory pre-action analysis and execution plan"
+            ]
+            assert len(plan_entries) == 1
+            assert "Goal: Complete the requested task" in plan_entries[0]
+            assert "INCOMPLETE_PLAN_SENTINEL" not in plan_entries[0]
+            assert "deterministic kernel fallback" in run.steps[0].input_summary.lower()
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
 def test_mandatory_pre_action_plan_is_passed_into_agent_execution():
     class PlannedLLM(StubLLM):
         def __init__(self):
@@ -5872,9 +5947,13 @@ def test_mandatory_pre_action_plan_is_passed_into_agent_execution():
         async def plan_task(self, agent, provider, prompt, context=None, max_tokens=512, usage_callback=None):
             self.events.append("plan")
             return (
-                "Goal: fulfil the request.\nAcceptance criteria: verify the output.\n"
-                "Ordered strategy: inspect, execute, and validate.\n"
-                "Risks: preserve permissions and user scope.\n"
+                "Goal: fulfil the request.\n"
+                "Acceptance criteria: verify the output against the user's request.\n"
+                "Known constraints and context: preserve the supplied project scope and context.\n"
+                "Unknowns and prerequisites: inspect the available inputs and required services.\n"
+                "Ordered strategy: inspect, execute, and validate the requested work.\n"
+                "Risks, permissions and approval gates: preserve user permissions and approval boundaries.\n"
+                "Verification and completion criteria: verify the output and report any limitations.\n"
                 + ("Detailed planning rationale retained for audit. " * 30)
                 + "FULL_WORK_PLAN_TRACE_SENTINEL"
             )
