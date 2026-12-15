@@ -1166,13 +1166,11 @@ def test_private_and_shared_memory_budgets_keep_every_selected_entry():
                 query="Distinct memory task",
             )
             assert len(private_memory) <= 9000
-            for index in range(8):
-                # Private recall is capped at six records. The two most recent
-                # sessions plus the four remaining relevant sessions must all
-                # survive prompt-budget construction.
-                if index < 2 or index >= 2:
-                    if index >= 2:
-                        assert f"Distinct memory task {index}" in private_memory
+            # Private recall is capped at six records. The two most recent
+            # sessions plus the four remaining relevant sessions must all
+            # survive prompt-budget construction.
+            for index in range(2, 8):
+                assert f"Distinct memory task {index}" in private_memory
             assert "Distinct memory task 0" not in private_memory
             assert "Distinct memory task 1" not in private_memory
 
