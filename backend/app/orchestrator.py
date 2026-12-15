@@ -1247,6 +1247,8 @@ async def _persist_external_action_start(
                 },
                 ensure_ascii=False,
             )
+            # Release the run lock before the model composes its recovery response.
+            await session.commit()
             raise DuplicateToolCall(
                 action.tool_name,
                 previous_result,
