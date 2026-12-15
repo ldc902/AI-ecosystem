@@ -5867,7 +5867,7 @@ def test_explicit_github_repository_diagnostic_router_rejects_ambiguous_or_write
 def test_task_plan_validator_requires_every_nonempty_analysis_section():
     complete_plan = (
         "## Goal: Complete the requested task.\n"
-        "**Acceptance criteria:** Verify the deliverables.\n"
+        "- **Acceptance criteria:** Verify the deliverables.\n"
         "Known constraints and context: Preserve the user's scope and data.\n"
         "Unknowns and prerequisites: Check dependencies and access.\n"
         "Ordered strategy: Inspect inputs, execute changes, and test results.\n"

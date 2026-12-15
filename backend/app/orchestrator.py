@@ -147,12 +147,12 @@ def _task_plan_has_required_sections(plan: str | None) -> bool:
         line = raw_line.strip()
         if not line:
             continue
+        candidate = line.replace("**", "").replace("__", "").strip()
         candidate = re.sub(
-            r"^(?:#{1,6}\s*|\d+[.)]\s*|[-*]\s*)",
+            r"^(?:#{1,6}\s*|\d+[.)]\s*|[-*]\s+)",
             "",
-            line,
-        )
-        candidate = candidate.replace("**", "").replace("__", "").strip()
+            candidate,
+        ).strip()
         matched_heading = None
         for heading in TASK_PLAN_REQUIRED_SECTIONS:
             match = re.match(
