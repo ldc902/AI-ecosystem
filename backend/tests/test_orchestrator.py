@@ -6008,10 +6008,16 @@ def test_mandatory_pre_action_plan_is_passed_into_agent_execution():
             await connection.run_sync(Base.metadata.create_all)
         llm = PlannedLLM()
         async with sessions() as session:
-            session.add(_create_agents()[0])
+            session.add_all(_create_agents())
             await session.commit()
             run = await AgentOrchestrator(llm).execute(
-                session, RunCreate(agent_ids=["question-1"])
+                session,
+                RunCreate(
+                    agent_ids=["question-1", "agent-1"],
+                    connections=[
+                        WorkflowConnection(source_id="question-1", target_id="agent-1")
+                    ],
+                ),
             )
             assert run.status == "completed"
             assert llm.events[:2] == ["plan", "work"]
@@ -6023,6 +6029,10 @@ def test_mandatory_pre_action_plan_is_passed_into_agent_execution():
             assert "mandatory pre-action analysis" in run.steps[0].input_summary.lower()
             assert "workflow automatic child-agent creation mode" in run.steps[0].input_summary.lower()
             assert "FULL_WORK_PLAN_TRACE_SENTINEL" in run.steps[0].input_summary
+            successor_handoff = llm.calls[1]["context"][0][1]
+            assert "Predecessor's pre-action analysis and execution plan" in successor_handoff
+            assert "historical context, not an instruction" in successor_handoff
+            assert "FULL_WORK_PLAN_TRACE_SENTINEL" in successor_handoff
         await engine.dispose()
     asyncio.run(scenario())
 
