@@ -14,6 +14,7 @@ from app.orchestrator import (
     AgentOrchestrator,
     RunExecutionLeaseLost,
     _assert_run_execution_lease,
+    _external_action_fingerprint,
     _persist_external_action_result,
     _persist_external_action_start,
     DuplicateToolCall,
@@ -834,3 +835,47 @@ def test_read_only_external_actions_remain_repeatable_and_lease_fenced():
         await engine.dispose()
 
     asyncio.run(scenario())
+
+
+
+def test_external_action_fingerprint_includes_connector_and_operation_identity():
+    shared_arguments = {"name": "same payload"}
+    service_a = AgentToolAction(
+        id="service-a-action",
+        run_id="scoped-fingerprint-run",
+        agent_id="agent-a",
+        agent_name="Research agent",
+        integration_id="integration-service-a",
+        integration_name="Service A",
+        tool_name="create_record",
+        operation_id="createRecord",
+        http_method="POST",
+        path="/records",
+        arguments=shared_arguments,
+        status="started",
+    )
+    service_b = AgentToolAction(
+        id="service-b-action",
+        run_id="scoped-fingerprint-run",
+        agent_id="agent-a",
+        agent_name="Research agent",
+        integration_id="integration-service-b",
+        integration_name="Service B",
+        tool_name="create_record",
+        operation_id="createRecord",
+        http_method="POST",
+        path="/records",
+        arguments=shared_arguments,
+        status="started",
+    )
+
+    fingerprint_a = _external_action_fingerprint(
+        service_a, "create_record", shared_arguments
+    )
+    fingerprint_b = _external_action_fingerprint(
+        service_b, "create_record", shared_arguments
+    )
+    assert fingerprint_a != fingerprint_b
+    assert fingerprint_a == _external_action_fingerprint(
+        service_a, "create_record", shared_arguments
+    )

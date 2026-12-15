@@ -1196,6 +1196,22 @@ class DuplicateToolCall(RuntimeError):
         self.previous_status = previous_status
 
 
+def _external_action_fingerprint(
+    action: AgentToolAction,
+    tool_name: str,
+    arguments: dict[str, Any],
+) -> str:
+    """Scope an invocation identity to the actual connector and operation target."""
+    scope = ":".join((
+        str(action.integration_id or ""),
+        str(action.operation_id or ""),
+        str(action.http_method or "").upper(),
+        str(action.path or ""),
+        str(tool_name or ""),
+    ))
+    return _tool_call_fingerprint(scope, arguments)
+
+
 async def _persist_external_action_start(
     session: AsyncSession,
     run_id: str,
@@ -3813,16 +3829,22 @@ class AgentOrchestrator:
                     Only side-effecting calls use the durable replay guard;
                     read-only operations remain safe to repeat.
                     """
-                    if replay_guard and not tool_fingerprint:
-                        raise ValueError(
-                            "The external write is missing its stable invocation fingerprint."
+                    if replay_guard:
+                        if not tool_fingerprint:
+                            raise ValueError(
+                                "The external write is missing its stable invocation fingerprint."
+                            )
+                        invocation_fingerprint = _external_action_fingerprint(
+                            action, tool_name, arguments
                         )
+                    else:
+                        invocation_fingerprint = None
                     await _persist_external_action_start(
                         session,
                         run.id,
                         execution_lease_token,
                         action,
-                        tool_fingerprint if replay_guard else None,
+                        invocation_fingerprint,
                     )
 
                 async def persist_external_action_result() -> None:
