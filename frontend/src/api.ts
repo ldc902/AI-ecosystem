@@ -622,5 +622,9 @@ export const api = {
     request<Run>("/runs/" + encodeURIComponent(id) + "/decision", {
       method: "POST",
       body: JSON.stringify(body)
+    }),
+  retryRunReview: (id: string) =>
+    request<Run>("/runs/" + encodeURIComponent(id) + "/review/retry", {
+      method: "POST"
     })
 };
