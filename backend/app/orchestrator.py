@@ -1234,7 +1234,7 @@ async def _persist_external_action_start(
             # Release the unique key before the replacement row is inserted.
             await session.flush([previous])
         else:
-            if action in session:
+            if action in session.sync_session:
                 session.expunge(action)
             previous_result = previous.result or json.dumps(
                 {
