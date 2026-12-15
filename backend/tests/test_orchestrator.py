@@ -5914,6 +5914,8 @@ def test_task_plan_validator_requires_every_nonempty_analysis_section():
             "Unknowns and prerequisites:",
         )
     )
+    oversized_plan = ("Unstructured planner preamble. " * 300) + "\n" + complete_plan
+    assert not _task_plan_has_required_sections(oversized_plan[:7000])
 
 
 def test_incomplete_model_plan_is_replaced_before_agent_work():

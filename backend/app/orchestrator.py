@@ -2005,6 +2005,10 @@ class AgentOrchestrator:
                             planning_error.__class__.__name__,
                         )
                         task_plan = ""
+            # Validate the exact bounded plan that will enter the model context.
+            # Truncation must happen before validation so required sections cannot
+            # be accepted beyond the prompt budget and then silently removed.
+            task_plan = str(task_plan or "").strip()[:7000]
             # Validate both new model output and plans restored from durable
             # checkpoints. Older releases may have persisted a non-empty but
             # incomplete plan before section validation was introduced.
