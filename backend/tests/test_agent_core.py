@@ -1160,6 +1160,23 @@ def test_private_and_shared_memory_budgets_keep_every_selected_entry():
                 )
             await session.commit()
 
+            # Fix timestamps explicitly so the two most recent private rows
+            # and the retained shared-workflow order are deterministic.
+            private_rows = list((await session.scalars(
+                select(AgentMemoryEntry).where(
+                    AgentMemoryEntry.agent_id == "budget-memory-agent"
+                )
+            )).all())
+            shared_rows = list((await session.scalars(
+                select(WorkflowMemoryEntry).where(
+                    WorkflowMemoryEntry.agent_id == "budget-memory-agent"
+                )
+            )).all())
+            for row in [*private_rows, *shared_rows]:
+                index = int(row.run_id.rsplit("-", 1)[-1])
+                row.updated_at = datetime(2026, 1, 1) + timedelta(days=index)
+            await session.commit()
+
             private_memory = await load_agent_memory(
                 session,
                 agent_id="budget-memory-agent",
