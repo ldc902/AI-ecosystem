@@ -879,3 +879,58 @@ def test_external_action_fingerprint_includes_connector_and_operation_identity()
     assert fingerprint_a == _external_action_fingerprint(
         service_a, "create_record", shared_arguments
     )
+
+
+def test_startup_awaits_waiting_run_recovery_before_serving(monkeypatch):
+    async def scenario():
+        order = []
+
+        class SettingsStub:
+            app_env = "production"
+
+            @staticmethod
+            def validate_production():
+                order.append("validated")
+
+        class EngineStub:
+            @staticmethod
+            async def dispose():
+                order.append("disposed")
+
+        async def seed_providers():
+            order.append("seeded")
+
+        async def recover_expired_runs():
+            order.append("expired-runs-recovered")
+
+        async def recover_waiting_runs():
+            await asyncio.sleep(0.01)
+            order.append("waiting-runs-recovered")
+
+        async def recover_queued_runs():
+            order.append("queued-runs-recovered")
+
+        async def scheduler_loop():
+            await asyncio.Event().wait()
+
+        monkeypatch.setattr(main, "settings", SettingsStub())
+        monkeypatch.setattr(main, "engine", EngineStub())
+        monkeypatch.setattr(main, "seed_providers", seed_providers)
+        monkeypatch.setattr(main, "recover_expired_running_runs", recover_expired_runs)
+        monkeypatch.setattr(main, "resume_ready_waiting_runs", recover_waiting_runs)
+        monkeypatch.setattr(main, "resume_queued_runs", recover_queued_runs)
+        monkeypatch.setattr(main, "_autonomy_scheduler_loop", scheduler_loop)
+        monkeypatch.setattr(main, "_autonomy_scheduler_task", None)
+
+        async with main.lifespan(None):
+            assert order == [
+                "validated",
+                "seeded",
+                "expired-runs-recovered",
+                "waiting-runs-recovered",
+                "queued-runs-recovered",
+            ]
+
+        assert order[-1] == "disposed"
+
+    asyncio.run(scenario())

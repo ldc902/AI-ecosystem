@@ -713,7 +713,9 @@ async def lifespan(_: FastAPI):
             await connection.run_sync(Base.metadata.create_all)
     await seed_providers()
     await recover_expired_running_runs()
-    asyncio.create_task(resume_ready_waiting_runs())
+    # Complete the recovery scan before startup returns. Each waiting-run task
+    # is retained by schedule_paused_run_resume once it has been scheduled.
+    await resume_ready_waiting_runs()
     await resume_queued_runs()
     _autonomy_scheduler_task = asyncio.create_task(
         _autonomy_scheduler_loop(),
