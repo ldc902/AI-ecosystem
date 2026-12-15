@@ -1201,12 +1201,14 @@ async def _persist_external_action_start(
     run_id: str,
     lease_token: str | None,
     action: AgentToolAction,
-    invocation_fingerprint: str,
+    invocation_fingerprint: str | None,
 ) -> None:
-    """Reserve a connector invocation durably before its remote side effect.
+    """Reserve a connector write before its remote side effect.
 
     The run lock serializes reservations for one workflow. A completed, started,
     failed, or outcome-unknown fingerprint is never dispatched a second time.
+    Read-only operations pass no fingerprint: they remain lease-fenced and
+    auditable but may safely be repeated when fresh data is needed.
     Authentication pauses and confirmed pre-dispatch lease losses are safe to
     retry, so their old audit row releases the unique fingerprint first.
     """
@@ -1214,18 +1216,20 @@ async def _persist_external_action_start(
         await _assert_run_execution_lease(
             session, run_id, lease_token, lock=True
         )
-        previous = await session.scalar(
-            select(AgentToolAction)
-            .where(
-                AgentToolAction.run_id == run_id,
-                AgentToolAction.agent_id == action.agent_id,
-                AgentToolAction.invocation_fingerprint == invocation_fingerprint,
+        previous = None
+        if invocation_fingerprint:
+            previous = await session.scalar(
+                select(AgentToolAction)
+                .where(
+                    AgentToolAction.run_id == run_id,
+                    AgentToolAction.agent_id == action.agent_id,
+                    AgentToolAction.invocation_fingerprint == invocation_fingerprint,
+                )
+                .order_by(AgentToolAction.created_at.desc())
+                .limit(1)
+                .with_for_update()
+                .execution_options(populate_existing=True)
             )
-            .order_by(AgentToolAction.created_at.desc())
-            .limit(1)
-            .with_for_update()
-            .execution_options(populate_existing=True)
-        )
 
     if previous is not None:
         previous_status = str(previous.status or "unknown")
@@ -3799,18 +3803,26 @@ class AgentOrchestrator:
                     session.add(action)
                     await session.flush()
 
-                async def persist_external_action_start(action: AgentToolAction) -> None:
-                    """Durably reserve this invocation before dispatching its side effect."""
-                    if not tool_fingerprint:
+                async def persist_external_action_start(
+                    action: AgentToolAction,
+                    *,
+                    replay_guard: bool = True,
+                ) -> None:
+                    """Persist a connector call before dispatch.
+
+                    Only side-effecting calls use the durable replay guard;
+                    read-only operations remain safe to repeat.
+                    """
+                    if replay_guard and not tool_fingerprint:
                         raise ValueError(
-                            "The external action is missing its stable invocation fingerprint."
+                            "The external write is missing its stable invocation fingerprint."
                         )
                     await _persist_external_action_start(
                         session,
                         run.id,
                         execution_lease_token,
                         action,
-                        tool_fingerprint,
+                        tool_fingerprint if replay_guard else None,
                     )
 
                 async def persist_external_action_result() -> None:
@@ -4923,7 +4935,10 @@ class AgentOrchestrator:
                                                 )[:48_000]
                                                 google_action.completed_at = datetime.now(timezone.utc)
                                             else:
-                                                await persist_external_action_start(google_action)
+                                                await persist_external_action_start(
+                                                    google_action,
+                                                    replay_guard=False,
+                                                )
                                                 try:
                                                     tool_result = await execute_google_workspace_operation(
                                                         session,
@@ -7528,7 +7543,10 @@ class AgentOrchestrator:
                                                         f"Write action {integration.name}.{operation.get('name') or operation.get('operation_id')} is awaiting permission."
                                                     )
                                                 else:
-                                                    await persist_external_action_start(action)
+                                                    await persist_external_action_start(
+                                                        action,
+                                                        replay_guard=is_write,
+                                                    )
                                                     try:
                                                         if is_mcp:
                                                             result = await call_mcp_tool(

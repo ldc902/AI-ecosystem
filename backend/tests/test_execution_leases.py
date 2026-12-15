@@ -780,3 +780,57 @@ def test_external_action_start_releases_fingerprint_for_safe_auth_and_pre_dispat
         await engine.dispose()
 
     asyncio.run(scenario())
+
+
+
+def test_read_only_external_actions_remain_repeatable_and_lease_fenced():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        async with sessions() as session:
+            session.add(_run(
+                "repeatable-read-run",
+                token="current-worker",
+                expires_at=datetime.now(timezone.utc) + timedelta(minutes=2),
+            ))
+            await session.commit()
+
+        async with sessions() as session:
+            for index in range(2):
+                action = AgentToolAction(
+                    id=f"read-action-{index}",
+                    run_id="repeatable-read-run",
+                    agent_id="agent-a",
+                    agent_name="Research agent",
+                    integration_id="remote-service",
+                    integration_name="Remote service",
+                    tool_name="list_records",
+                    operation_id="listRecords",
+                    http_method="GET",
+                    path="/records",
+                    arguments={"status": "active"},
+                    status="started",
+                )
+                session.add(action)
+                await _persist_external_action_start(
+                    session,
+                    "repeatable-read-run",
+                    "current-worker",
+                    action,
+                    None,
+                )
+
+        async with sessions() as session:
+            actions = list((await session.scalars(
+                select(AgentToolAction)
+                .where(AgentToolAction.run_id == "repeatable-read-run")
+                .order_by(AgentToolAction.id)
+            )).all())
+            assert len(actions) == 2
+            assert all(action.status == "started" for action in actions)
+            assert all(action.invocation_fingerprint is None for action in actions)
+        await engine.dispose()
+
+    asyncio.run(scenario())
