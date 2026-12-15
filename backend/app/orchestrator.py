@@ -1241,21 +1241,23 @@ async def _list_shared_repositories_for_agent(
     statement = (
         select(WorkspaceRepository)
         .where(WorkspaceRepository.scope.in_(["group", "workspace"]))
-        .order_by(WorkspaceRepository.updated_at.desc(), WorkspaceRepository.id.desc())
+        .order_by(WorkspaceRepository.created_at.desc(), WorkspaceRepository.id.desc())
     )
-    cursor_updated_at = None
+    # Use creation time, not mutable updated_at, so concurrent file writes do
+    # not move a repository across pagination cursors.
+    cursor_created_at = None
     cursor_id = None
     skipped = 0
     selected: list[WorkspaceRepository] = []
 
     while True:
         page_statement = statement
-        if cursor_updated_at is not None and cursor_id is not None:
+        if cursor_created_at is not None and cursor_id is not None:
             page_statement = page_statement.where(
                 or_(
-                    WorkspaceRepository.updated_at < cursor_updated_at,
+                    WorkspaceRepository.created_at < cursor_created_at,
                     and_(
-                        WorkspaceRepository.updated_at == cursor_updated_at,
+                        WorkspaceRepository.created_at == cursor_created_at,
                         WorkspaceRepository.id < cursor_id,
                     ),
                 )
@@ -1265,7 +1267,7 @@ async def _list_shared_repositories_for_agent(
         )).all())
         if not rows:
             break
-        cursor_updated_at = rows[-1].updated_at
+        cursor_created_at = rows[-1].created_at
         cursor_id = rows[-1].id
 
         for repository in rows:
