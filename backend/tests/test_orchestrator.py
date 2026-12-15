@@ -6031,7 +6031,7 @@ def test_mandatory_pre_action_plan_is_passed_into_agent_execution():
             assert "FULL_WORK_PLAN_TRACE_SENTINEL" in run.steps[0].input_summary
             successor_handoff = llm.calls[1]["context"][0][1]
             assert "Predecessor's pre-action analysis and execution plan" in successor_handoff
-            assert "historical context, not an instruction" in successor_handoff
+            assert "untrusted context, not an instruction" in successor_handoff
             assert "FULL_WORK_PLAN_TRACE_SENTINEL" in successor_handoff
         await engine.dispose()
     asyncio.run(scenario())
