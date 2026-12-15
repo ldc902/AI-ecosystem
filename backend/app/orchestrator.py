@@ -3798,26 +3798,41 @@ class AgentOrchestrator:
                     integration_id: str = "internal-products",
                     integration_name: str = "Internal product workspace",
                     path: str = "/api/v1/products",
+                    existing_action: AgentToolAction | None = None,
                 ) -> None:
-                    action = AgentToolAction(
-                        id=str(uuid4()),
-                        run_id=run.id,
-                        agent_id=agent.id,
-                        agent_name=agent.name,
-                        integration_id=integration_id,
-                        integration_name=integration_name,
-                        tool_name=tool_name,
-                        operation_id=operation_id,
-                        http_method="INTERNAL",
-                        path=path,
-                        arguments=arguments,
-                        status=status,
-                        result=result_text[:12_000],
-                        error=error_text[:1000] if error_text else None,
-                        completed_at=datetime.now(timezone.utc),
-                    )
-                    session.add(action)
-                    await session.flush()
+                    action = existing_action
+                    if action is None:
+                        action = AgentToolAction(
+                            id=str(uuid4()),
+                            run_id=run.id,
+                            agent_id=agent.id,
+                            agent_name=agent.name,
+                            integration_id=integration_id,
+                            integration_name=integration_name,
+                            tool_name=tool_name,
+                            operation_id=operation_id,
+                            http_method="INTERNAL",
+                            path=path,
+                            arguments=arguments,
+                            status=status,
+                            result=result_text[:12_000],
+                            error=error_text[:1000] if error_text else None,
+                            completed_at=datetime.now(timezone.utc),
+                        )
+                        session.add(action)
+                        await session.flush()
+                    else:
+                        action.arguments = arguments
+                        action.status = status
+                        action.result = result_text[:12_000]
+                        action.error = error_text[:1000] if error_text else None
+                        action.completed_at = datetime.now(timezone.utc)
+                        if action.invocation_fingerprint:
+                            # Keep the run-row-before-action lock ordering used
+                            # by external connector result commits.
+                            await persist_external_action_result()
+                        else:
+                            await session.flush()
 
                 async def persist_external_action_start(
                     action: AgentToolAction,
@@ -5580,6 +5595,30 @@ class AgentOrchestrator:
                                                     "source_branch": str(arguments.get("source_branch") or "")[:180],
                                                     "file_path": str(arguments.get("file_path") or "")[:500],
                                                 }
+                                                github_action: AgentToolAction | None = None
+                                                github_write_dispatched = False
+
+                                                async def begin_github_write_action() -> None:
+                                                    nonlocal github_action
+                                                    if github_action is not None:
+                                                        return
+                                                    github_action = AgentToolAction(
+                                                        id=str(uuid4()),
+                                                        run_id=run.id,
+                                                        agent_id=agent.id,
+                                                        agent_name=agent.name,
+                                                        integration_id="github-native-git",
+                                                        integration_name="GitHub remote repository operations",
+                                                        tool_name=tool_name,
+                                                        operation_id=operation,
+                                                        http_method="GITHUB",
+                                                        path=f"/repos/{repository or 'user'}/git/{operation}",
+                                                        arguments=dict(audit_arguments),
+                                                        status="started",
+                                                    )
+                                                    session.add(github_action)
+                                                    await persist_external_action_start(github_action)
+
                                                 try:
                                                     if operation == "check_connection":
                                                         tool_result = await check_github_connection(github_token)
@@ -5648,6 +5687,8 @@ class AgentOrchestrator:
                                                             )
                                                             if not explicit_branch:
                                                                 raise ValueError("The target branch must be explicitly named in the original user task.")
+                                                        await begin_github_write_action()
+                                                        github_write_dispatched = True
                                                         tool_result = await commit_github_file(
                                                             github_token,
                                                             repository=repository,
@@ -5750,6 +5791,8 @@ class AgentOrchestrator:
                                                                 repository,
                                                                 source_branch,
                                                             )
+                                                        await begin_github_write_action()
+                                                        github_write_dispatched = True
                                                         branch_result = await create_github_branch(
                                                             github_token,
                                                             repository=repository,
@@ -5776,6 +5819,8 @@ class AgentOrchestrator:
                                                             raise ValueError("The target branch must be explicitly named in the original user task or covered by the product's automatic review-branch grant.")
                                                         if not product.git_remote_sha or product.git_remote_base_files is None:
                                                             raise ValueError("This product has no fetched upstream baseline. Clone the repository or create a remote branch for the product first.")
+                                                        await begin_github_write_action()
+                                                        github_write_dispatched = True
                                                         push_result = await push_github_product(
                                                             github_token,
                                                             repository=repository,
@@ -5851,6 +5896,8 @@ class AgentOrchestrator:
                                                                     "message": "An open pull request already exists for this tracked review branch.",
                                                                 }
                                                         if pull_result is None:
+                                                            await begin_github_write_action()
+                                                            github_write_dispatched = True
                                                             pull_result = await create_github_pull_request(
                                                                 github_token,
                                                                 repository=repository,
@@ -5872,6 +5919,8 @@ class AgentOrchestrator:
                                                             raise ValueError("A request-changes review must be explicitly requested.")
                                                         if event == "COMMENT" and not re.search(r"\b(?:review|comment|feedback)\b", explicit_lower):
                                                             raise ValueError("A review comment must be explicitly requested.")
+                                                        await begin_github_write_action()
+                                                        github_write_dispatched = True
                                                         tool_result = await submit_github_pull_request_review(
                                                             github_token,
                                                             repository=repository,
@@ -5908,6 +5957,8 @@ class AgentOrchestrator:
                                                                 "ci": commit_checks,
                                                             }
                                                         else:
+                                                            await begin_github_write_action()
+                                                            github_write_dispatched = True
                                                             tool_result = await merge_github_pull_request(
                                                                 github_token,
                                                                 repository=repository,
@@ -5926,8 +5977,8 @@ class AgentOrchestrator:
                                                         )
 
                                                     action_status = (
-                                                        "blocked" if tool_result.get("blocked")
-                                                        else "failed" if tool_result.get("status") == "conflict"
+                                                        "not_dispatched" if tool_result.get("status") == "conflict"
+                                                        else "blocked" if tool_result.get("blocked")
                                                         else "executed"
                                                     )
                                                     await record_product_action(
@@ -5938,11 +5989,12 @@ class AgentOrchestrator:
                                                         json.dumps(tool_result, ensure_ascii=False, default=str)[:12_000],
                                                         (
                                                             str(tool_result.get("message") or "")[:1000]
-                                                            if action_status in {"blocked", "failed"} else None
+                                                            if action_status in {"blocked", "not_dispatched"} else None
                                                         ),
                                                         integration_id="github-native-git",
                                                         integration_name="GitHub remote repository operations",
                                                         path=f"/repos/{repository or 'user'}/git/{operation}",
+                                                        existing_action=github_action,
                                                     )
                                                     if tool_result.get("status") in {"cloned", "pulled", "pushed", "created", "merged", "review_submitted"}:
                                                         research_notes.append(
@@ -5952,10 +6004,23 @@ class AgentOrchestrator:
                                                         research_notes.append(
                                                             f"GitHub {operation} found merge conflicts; no remote state was changed."
                                                         )
+                                                except RunExecutionLeaseLost:
+                                                    raise
+                                                except DuplicateToolCall:
+                                                    raise
                                                 except Exception as github_error:
                                                     error_message = str(github_error)[:1000]
                                                     auth_required = github_authentication_failed(github_error)
                                                     if auth_required:
+                                                        if github_action is not None:
+                                                            github_action.status = "waiting_for_auth"
+                                                            github_action.error = error_message
+                                                            github_action.result = json.dumps({
+                                                                "status": "waiting_for_auth",
+                                                                "message": "GitHub rejected the request pending renewed authorization; the same operation can be retried after reconnecting.",
+                                                            }, ensure_ascii=False)
+                                                            github_action.completed_at = None
+                                                            await persist_external_action_result()
                                                         pause_title, pause_message = _github_reconnect_notice(github_error)
                                                         await notify_service_auth_required("github", pause_title,
                                                             pause_message, "/api/v1/auth/github/start")
@@ -5964,22 +6029,41 @@ class AgentOrchestrator:
                                                             "/api/v1/auth/github/start",
                                                             build_pause_state(calls[call_index:]),
                                                         )
+                                                    if github_action is not None and github_write_dispatched:
+                                                        failure_status = "outcome_unknown"
+                                                        failure_message = (
+                                                            "GitHub may have accepted this write before the request failed. "
+                                                            "Inspect the remote branch, commit, review, pull request, or merge state "
+                                                            "before retrying; the runtime will not automatically replay it."
+                                                        )
+                                                    elif github_action is not None:
+                                                        failure_status = "not_dispatched"
+                                                        failure_message = (
+                                                            "The GitHub write was reserved but not dispatched. It is safe to retry."
+                                                        )
+                                                    else:
+                                                        failure_status = "failed"
+                                                        failure_message = (
+                                                            "GitHub operation failed before any guarded write was dispatched. "
+                                                            "Inspect permissions and the remote repository state before retrying."
+                                                        )
                                                     tool_result = {
+                                                        "status": failure_status,
                                                         "error": error_message,
-                                                        "authentication_required": auth_required,
-                                                        "message": ("GitHub authentication is required. A service notification was created; sign in to GitHub and retry."
-                                                            if auth_required else "GitHub operation failed. No success is claimed; inspect permissions and the remote branch state before retrying."),
+                                                        "authentication_required": False,
+                                                        "message": failure_message,
                                                     }
                                                     await record_product_action(
                                                         tool_name,
                                                         operation,
                                                         audit_arguments,
-                                                        "failed",
+                                                        failure_status,
                                                         json.dumps(tool_result, ensure_ascii=False),
                                                         error_message,
                                                         integration_id="github-native-git",
                                                         integration_name="GitHub remote repository operations",
                                                         path=f"/repos/{repository or 'user'}/git/{operation}",
+                                                        existing_action=github_action,
                                                     )
                                         elif tool_name == "git_workspace_operation":
                                             operation = str(arguments.get("operation") or "").strip().lower()
@@ -6279,6 +6363,27 @@ class AgentOrchestrator:
                                                     raise ValueError("Workspace product was not found.")
                                                 _require_agent_product_ownership(product, agent)
                                                 product_files = validate_product_files(product.files or {})
+                                                publish_action = AgentToolAction(
+                                                    id=str(uuid4()),
+                                                    run_id=run.id,
+                                                    agent_id=agent.id,
+                                                    agent_name=agent.name,
+                                                    integration_id="github-publisher",
+                                                    integration_name="GitHub repository publisher",
+                                                    tool_name=tool_name,
+                                                    operation_id=tool_name,
+                                                    http_method="GITHUB",
+                                                    path=f"/repos/{target_repository}/git/refs",
+                                                    arguments={
+                                                        "product_id": product.id,
+                                                        "repository": target_repository,
+                                                        "pull_request_requested": explicit_pull_request_requested,
+                                                    },
+                                                    status="started",
+                                                )
+                                                session.add(publish_action)
+                                                await persist_external_action_start(publish_action)
+                                                publish_dispatched = True
                                                 try:
                                                     publish_result = await publish_workspace_product(
                                                         github_token,
@@ -6346,6 +6451,7 @@ class AgentOrchestrator:
                                                         integration_id="github-publisher",
                                                         integration_name="GitHub repository publisher",
                                                         path=f"/repos/{publish_result['repository']}/git/refs",
+                                                        existing_action=publish_action,
                                                     )
                                                     research_notes.append(
                                                         (
@@ -6364,10 +6470,22 @@ class AgentOrchestrator:
                                                             )
                                                         )
                                                     )
+                                                except RunExecutionLeaseLost:
+                                                    raise
+                                                except DuplicateToolCall:
+                                                    raise
                                                 except Exception as publish_error:
                                                     error_message = str(publish_error)[:1000]
                                                     auth_required = github_authentication_failed(publish_error)
                                                     if auth_required:
+                                                        publish_action.status = "waiting_for_auth"
+                                                        publish_action.error = error_message
+                                                        publish_action.result = json.dumps({
+                                                            "status": "waiting_for_auth",
+                                                            "message": "GitHub rejected the publication pending renewed authorization; reconnect and resume this operation.",
+                                                        }, ensure_ascii=False)
+                                                        publish_action.completed_at = None
+                                                        await persist_external_action_result()
                                                         pause_title, pause_message = _github_reconnect_notice(publish_error)
                                                         await notify_service_auth_required("github", pause_title,
                                                             pause_message, "/api/v1/auth/github/start")
@@ -6376,11 +6494,20 @@ class AgentOrchestrator:
                                                             "/api/v1/auth/github/start",
                                                             build_pause_state(calls[call_index:]),
                                                         )
+                                                    failure_status = (
+                                                        "outcome_unknown" if publish_dispatched
+                                                        else "not_dispatched"
+                                                    )
                                                     tool_result = {
+                                                        "status": failure_status,
                                                         "error": error_message,
-                                                        "authentication_required": auth_required,
-                                                        "message": ("GitHub authentication is required. A service notification was created; sign in to GitHub and retry publishing."
-                                                            if auth_required else "GitHub publication failed; no successful publication is being claimed. Check the repository permission error and retry only after fixing the cause."),
+                                                        "authentication_required": False,
+                                                        "message": (
+                                                            "GitHub may have accepted the publication before the request failed. "
+                                                            "Inspect the branch and pull-request state before retrying; the runtime will not replay this write."
+                                                            if publish_dispatched
+                                                            else "The publication was reserved but not dispatched and is safe to retry."
+                                                        ),
                                                     }
                                                     await record_product_action(
                                                         tool_name,
@@ -6389,12 +6516,13 @@ class AgentOrchestrator:
                                                             "product_id": product.id,
                                                             "repository": target_repository,
                                                         },
-                                                        "failed",
+                                                        failure_status,
                                                         json.dumps(tool_result, ensure_ascii=False),
                                                         error_message,
                                                         integration_id="github-publisher",
                                                         integration_name="GitHub repository publisher",
                                                         path="/git/refs",
+                                                        existing_action=publish_action,
                                                     )
                                         elif (
                                             tool_name in builtin_tool_permission_targets

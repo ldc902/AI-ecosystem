@@ -2362,6 +2362,9 @@ def test_agent_publishes_workspace_product_to_explicit_github_repo_branch(monkey
             )
             assert action is not None
             assert action.status == "executed"
+            assert action.invocation_fingerprint
+            assert len(action.invocation_fingerprint) == 64
+            assert action.http_method == "GITHUB"
             assert action.integration_name == "GitHub repository publisher"
             assert action.arguments["repository"] == "acme/widget"
             assert action.arguments["branch"] == "ai-ecosystem/widget-12345678"
@@ -2602,6 +2605,8 @@ def test_agent_opens_pull_request_only_when_user_explicitly_requests_it(monkeypa
             )
             assert action is not None
             assert action.status == "executed"
+            assert action.invocation_fingerprint
+            assert len(action.invocation_fingerprint) == 64
             assert action.arguments["pull_request_number"] == 42
             assert action.arguments["pull_request_status"] == "created"
             assert "decrypted-github-key" not in json.dumps(action.arguments)
@@ -4159,6 +4164,9 @@ def test_agent_can_commit_one_explicitly_named_github_file_without_product_grant
             )
             assert action is not None
             assert action.status == "executed"
+            assert action.invocation_fingerprint
+            assert len(action.invocation_fingerprint) == 64
+            assert action.http_method == "GITHUB"
             assert action.arguments["repository"] == "ldc902/ai-business-ecosystem"
             assert action.arguments["file_path"] == "README.md"
 
