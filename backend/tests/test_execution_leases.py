@@ -677,7 +677,7 @@ def test_external_action_start_fences_completed_and_unknown_durable_actions():
                 else:
                     assert '"status": "outcome_unknown"' in duplicate.value.previous_result
                     assert "inspect the target service" in duplicate.value.previous_result.lower()
-                assert candidate not in session
+                assert candidate not in session.sync_session
                 await session.commit()
 
         async with sessions() as session:
