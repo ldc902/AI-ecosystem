@@ -8209,10 +8209,13 @@ class AgentOrchestrator:
                             planning_error.__class__.__name__,
                         )
                         review_plan = ""
+                # Validate the same bounded text that will be supplied to the
+                # reviewer; required sections beyond this limit are not usable.
+                review_plan = str(review_plan or "").strip()[:7000]
                 if not _task_plan_has_required_sections(review_plan):
                     if review_plan:
                         logger.warning(
-                            "Independent reviewer returned an incomplete plan for agent %s; using bounded fallback plan",
+                            "Independent reviewer returned an incomplete or over-budget plan for agent %s; using bounded fallback plan",
                             reviewer_agent.id,
                         )
                     review_plan = (
