@@ -1199,6 +1199,99 @@ def _require_child_agent_creation_enabled(request: RunCreate) -> None:
         raise ValueError("Automatic child-agent creation is disabled for this workflow.")
 
 
+SHARED_REPOSITORY_QUERY_BATCH_SIZE = 200
+DEFAULT_SHARED_REPOSITORY_PAGE_SIZE = 25
+MAX_SHARED_REPOSITORY_PAGE_SIZE = 100
+MAX_SHARED_REPOSITORY_OFFSET = 1_000_000
+
+
+async def _list_shared_repositories_for_agent(
+    session: AsyncSession,
+    *,
+    agent_id: str,
+    saved_workflow_agent_ids: set[str],
+    current_workflow_agent_ids: set[str],
+    limit: int = DEFAULT_SHARED_REPOSITORY_PAGE_SIZE,
+    offset: int = 0,
+) -> tuple[list[WorkspaceRepository], bool]:
+    """Page through every repository this agent may access, without hiding older groups.
+
+    Repository membership is currently stored as a JSON agent-ID list. To remain
+    portable across the supported SQLite and PostgreSQL schemas, scan stable
+    keyset pages and apply exact membership checks in Python. Callers receive a
+    bounded page and a has-more flag rather than truncating the global catalog
+    before checking membership.
+    """
+    try:
+        page_size = int(limit)
+        page_offset = int(offset)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError("Repository list limit and offset must be integers.") from exc
+    if not 1 <= page_size <= MAX_SHARED_REPOSITORY_PAGE_SIZE:
+        raise ValueError(
+            f"Repository list limit must be between 1 and {MAX_SHARED_REPOSITORY_PAGE_SIZE}."
+        )
+    if not 0 <= page_offset <= MAX_SHARED_REPOSITORY_OFFSET:
+        raise ValueError(
+            f"Repository list offset must be between 0 and {MAX_SHARED_REPOSITORY_OFFSET}."
+        )
+
+    saved_ids = {str(value) for value in saved_workflow_agent_ids}
+    current_ids = {str(value) for value in current_workflow_agent_ids}
+    statement = (
+        select(WorkspaceRepository)
+        .where(WorkspaceRepository.scope.in_(["group", "workspace"]))
+        .order_by(WorkspaceRepository.updated_at.desc(), WorkspaceRepository.id.desc())
+    )
+    cursor_updated_at = None
+    cursor_id = None
+    skipped = 0
+    selected: list[WorkspaceRepository] = []
+
+    while True:
+        page_statement = statement
+        if cursor_updated_at is not None and cursor_id is not None:
+            page_statement = page_statement.where(
+                or_(
+                    WorkspaceRepository.updated_at < cursor_updated_at,
+                    and_(
+                        WorkspaceRepository.updated_at == cursor_updated_at,
+                        WorkspaceRepository.id < cursor_id,
+                    ),
+                )
+            )
+        rows = list((await session.scalars(
+            page_statement.limit(SHARED_REPOSITORY_QUERY_BATCH_SIZE)
+        )).all())
+        if not rows:
+            break
+        cursor_updated_at = rows[-1].updated_at
+        cursor_id = rows[-1].id
+
+        for repository in rows:
+            allowed = (
+                repository.scope == "group"
+                and agent_id in (repository.agent_ids or [])
+            ) or (
+                repository.scope == "workspace"
+                and agent_id in saved_ids
+                and agent_id in current_ids
+            )
+            if not allowed:
+                continue
+            if skipped < page_offset:
+                skipped += 1
+                continue
+            selected.append(repository)
+            if len(selected) > page_size:
+                return selected[:page_size], True
+
+        if len(rows) < SHARED_REPOSITORY_QUERY_BATCH_SIZE:
+            break
+
+    return selected, False
+
+
 class AgentOrchestrator:
     def __init__(
         self,
@@ -2351,7 +2444,7 @@ class AgentOrchestrator:
                             "description": (
                                 "Work only with the app's in-workspace shared repository and subset group repositories; never use this for GitHub.com URLs, git remotes, or externally hosted repositories. For any remote GitHub repository, use github_repository_operation instead. "
                                 "The workspace repository is shared with every enabled agent in the saved workflow; group repositories are visible only to their selected member agents. "
-                                "Use list to discover repositories available to you. Use create only to establish a new subset group repository, with at least two members and at least one workflow agent excluded. "
+                                "Use list to discover repositories available to you. Listing is paginated (limit defaults to 25, maximum 100); continue with next_offset while has_more is true so older group repositories are not missed. Use create only to establish a new subset group repository, with at least two members and at least one workflow agent excluded. "
                                 "Use read_file to read text files, write_file to create or replace shared text, share_product_file to copy a file from your own private workspace product, "
                                 "or share_asset to copy generated media produced by an agent in the repository's permitted workflow. "
                                 "Only use repositories returned by list or explicitly identified by the user. Never access another agent's private product warehouse."
@@ -2379,6 +2472,18 @@ class AgentOrchestrator:
                                     },
                                     "product_id": {"type": "string", "maxLength": 36},
                                     "asset_id": {"type": "string", "maxLength": 36},
+                                    "limit": {
+                                        "type": "integer",
+                                        "minimum": 1,
+                                        "maximum": MAX_SHARED_REPOSITORY_PAGE_SIZE,
+                                        "description": "Optional page size for list; defaults to 25.",
+                                    },
+                                    "offset": {
+                                        "type": "integer",
+                                        "minimum": 0,
+                                        "maximum": MAX_SHARED_REPOSITORY_OFFSET,
+                                        "description": "Optional offset within repositories accessible to this agent.",
+                                    },
                                     "files": {
                                         "type": "object",
                                         "maxProperties": 100,
@@ -3626,23 +3731,15 @@ class AgentOrchestrator:
                         session.add(workspace_shared_repository)
                         await session.flush()
 
-                    all_shared_repositories = list((await session.scalars(
-                        select(WorkspaceRepository)
-                        .where(WorkspaceRepository.scope.in_(["group", "workspace"]))
-                        .order_by(WorkspaceRepository.updated_at.desc())
-                        .limit(100)
-                    )).all())
-                    all_shared_repositories = [
-                        item for item in all_shared_repositories
-                        if (
-                            item.scope == "group"
-                            and agent.id in (item.agent_ids or [])
-                        ) or (
-                            item.scope == "workspace"
-                            and agent.id in saved_workflow_ids
-                            and agent.id in set(request.agent_ids or [])
+                    all_shared_repositories, more_shared_repositories = (
+                        await _list_shared_repositories_for_agent(
+                            session,
+                            agent_id=agent.id,
+                            saved_workflow_agent_ids=saved_workflow_ids,
+                            current_workflow_agent_ids=set(request.agent_ids or []),
+                            limit=DEFAULT_SHARED_REPOSITORY_PAGE_SIZE,
                         )
-                    ]
+                    )
                     if all_shared_repositories:
                         shared_repository_ids = [item.id for item in all_shared_repositories]
                         shared_files = list((await session.scalars(
@@ -3672,7 +3769,12 @@ class AgentOrchestrator:
                         repository_context.append(
                             "Use workspace_group_repository_operation only to read or contribute to these in-app repositories; this context does not describe GitHub remotes or external repository URLs. "
                             "Workspace-scoped repositories are open to every enabled saved-workflow agent; "
-                            "group-scoped repositories require explicit membership."
+                            "group-scoped repositories require explicit membership. "
+                            + (
+                                f" This is the first page; {DEFAULT_SHARED_REPOSITORY_PAGE_SIZE} repositories are shown at most. "
+                                "Call list with offset=25 and continue using next_offset while has_more is true to discover older memberships."
+                                if more_shared_repositories else ""
+                            )
                         )
                         tool_context.append((
                             "Shared workflow repositories",
@@ -4740,23 +4842,23 @@ class AgentOrchestrator:
                                                         Agent.id.in_(saved_workflow_ids),
                                                     )
                                                 )).all()) if saved_workflow_ids else set()
-                                                repositories = list((await session.scalars(
-                                                    select(WorkspaceRepository)
-                                                    .where(WorkspaceRepository.scope.in_(["group", "workspace"]))
-                                                    .order_by(WorkspaceRepository.updated_at.desc())
-                                                    .limit(100)
-                                                )).all())
-                                                repositories = [
-                                                    item for item in repositories
-                                                    if (
-                                                        item.scope == "group"
-                                                        and agent.id in (item.agent_ids or [])
-                                                    ) or (
-                                                        item.scope == "workspace"
-                                                        and agent.id in enabled_workflow_ids
-                                                        and agent.id in set(request.agent_ids or [])
+                                                try:
+                                                    list_limit = arguments.get(
+                                                        "limit", DEFAULT_SHARED_REPOSITORY_PAGE_SIZE
                                                     )
-                                                ]
+                                                    list_offset = arguments.get("offset", 0)
+                                                    repositories, has_more_repositories = (
+                                                        await _list_shared_repositories_for_agent(
+                                                            session,
+                                                            agent_id=agent.id,
+                                                            saved_workflow_agent_ids=enabled_workflow_ids,
+                                                            current_workflow_agent_ids=set(request.agent_ids or []),
+                                                            limit=list_limit,
+                                                            offset=list_offset,
+                                                        )
+                                                    )
+                                                except ValueError as exc:
+                                                    raise ValueError(str(exc)) from exc
                                                 repository_ids = [item.id for item in repositories]
                                                 repository_files = list((await session.scalars(
                                                     select(WorkspaceRepositoryFile)
@@ -4767,6 +4869,13 @@ class AgentOrchestrator:
                                                 for file_item in repository_files:
                                                     files_by_repository.setdefault(file_item.repository_id, []).append(file_item)
                                                 tool_result = {
+                                                    "offset": int(list_offset),
+                                                    "page_size": int(list_limit),
+                                                    "has_more": has_more_repositories,
+                                                    "next_offset": (
+                                                        int(list_offset) + int(list_limit)
+                                                        if has_more_repositories else None
+                                                    ),
                                                     "repositories": [
                                                         {
                                                             "repository_id": item.id,
