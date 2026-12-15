@@ -6814,7 +6814,7 @@ def test_private_product_file_reads_are_resumable_for_large_text_and_binary_file
         )
         large_text = "漢字😀alpha\n" * 3000
         large_text_bytes = large_text.encode("utf-8")
-        binary_bytes = bytes(range(256)) * 100
+        binary_bytes = b"ASCII binary payload-" * 1600
         binary_file = (
             BINARY_PRODUCT_FILE_PREFIX
             + base64.b64encode(binary_bytes).decode("ascii")
@@ -6935,6 +6935,7 @@ def test_private_product_file_reads_are_resumable_for_large_text_and_binary_file
                 for index in (4, 5, 6)
             ]
             assert all(item["status"] == "binary_chunk" for item in binary_chunks)
+            assert all(item["encoding"] == "base64" for item in binary_chunks)
             assert [item["next_offset"] for item in binary_chunks] == [12000, 24000, None]
             assert [item["complete"] for item in binary_chunks] == [False, False, True]
             decoded_binary = b"".join(

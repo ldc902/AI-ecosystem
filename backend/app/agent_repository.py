@@ -105,14 +105,55 @@ def _safe_path(path: object) -> str:
         raise ValueError("Provide a safe relative POSIX path inside this agent's private repository.") from exc
 
 
+def _read_binary_repository_file_chunk(
+    file_item: WorkspaceRepositoryFile,
+    data: bytes,
+    *,
+    offset: int,
+    max_bytes: int,
+) -> dict:
+    if type(offset) is not int or offset < 0 or offset > len(data):
+        raise ValueError(
+            f"Binary read offset must be an integer between 0 and {len(data)}."
+        )
+    if type(max_bytes) is not int or not 1 <= max_bytes <= 24000:
+        raise ValueError("Binary read max_bytes must be an integer from 1 to 24000.")
+    chunk = data[offset:offset + max_bytes]
+    next_offset = offset + len(chunk)
+    complete = next_offset >= len(data)
+    return {
+        "status": "binary_chunk",
+        "path": file_item.path,
+        "mime_type": file_item.mime_type,
+        "source_type": file_item.source_type,
+        "size_bytes": len(data),
+        "encoding": "base64",
+        "offset": offset,
+        "bytes_returned": len(chunk),
+        "content_base64": base64.b64encode(chunk).decode("ascii"),
+        "next_offset": None if complete else next_offset,
+        "complete": complete,
+        "message": (
+            "Binary content is available to authorized repository agents. "
+            "Decode content_base64 and request read_file again with next_offset "
+            "until complete is true."
+        ),
+    }
+
+
 def read_repository_file_chunk(
     file_item: WorkspaceRepositoryFile,
     *,
     offset: int = 0,
     max_bytes: int = 12000,
+    binary: bool | None = None,
 ) -> dict:
     """Return a bounded, resumable text or binary chunk from a repository file."""
     data = bytes(file_item.data or b"")
+    if binary is True:
+        return _read_binary_repository_file_chunk(
+            file_item, data, offset=offset, max_bytes=max_bytes
+        )
     try:
         text_value = data.decode("utf-8", errors="strict")
         if "\x00" in text_value:
@@ -158,33 +199,9 @@ def read_repository_file_chunk(
             "truncated": not complete,
         }
     except UnicodeDecodeError:
-        if type(offset) is not int or offset < 0 or offset > len(data):
-            raise ValueError(
-                f"Binary read offset must be an integer between 0 and {len(data)}."
-            )
-        if type(max_bytes) is not int or not 1 <= max_bytes <= 24000:
-            raise ValueError("Read max_bytes must be an integer from 1 to 24000.")
-        chunk = data[offset:offset + max_bytes]
-        next_offset = offset + len(chunk)
-        complete = next_offset >= len(data)
-        return {
-            "status": "binary_chunk",
-            "path": file_item.path,
-            "mime_type": file_item.mime_type,
-            "source_type": file_item.source_type,
-            "size_bytes": len(data),
-            "encoding": "base64",
-            "offset": offset,
-            "bytes_returned": len(chunk),
-            "content_base64": base64.b64encode(chunk).decode("ascii"),
-            "next_offset": None if complete else next_offset,
-            "complete": complete,
-            "message": (
-                "Binary content is available to authorized repository agents. "
-                "Decode content_base64 and request read_file again with next_offset "
-                "until complete is true."
-            ),
-        }
+        return _read_binary_repository_file_chunk(
+            file_item, data, offset=offset, max_bytes=max_bytes
+        )
 
 
 async def agent_private_repository_operation(

@@ -7144,6 +7144,7 @@ class AgentOrchestrator:
                                                 file_item,
                                                 offset=arguments.get("offset", 0),
                                                 max_bytes=arguments.get("max_bytes", 12000),
+                                                binary=is_binary_product_file(stored_content),
                                             )
                                             tool_result["product_id"] = product.id
                                             tool_result["product_name"] = product.name
