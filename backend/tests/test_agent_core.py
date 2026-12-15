@@ -1134,3 +1134,58 @@ def test_budget_singleton_recovers_when_another_transaction_wins_first_insert():
 
     asyncio.run(scenario())
 
+
+
+
+def test_private_and_shared_memory_budgets_keep_every_selected_entry():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        async with sessions() as session:
+            session.add(_agent("budget-memory-agent", "Budget Memory Agent"))
+            session.add_all([_run(f"budget-memory-run-{index}") for index in range(8)])
+            await session.commit()
+
+            for index in range(8):
+                await remember_agent_turn(
+                    session,
+                    agent_id="budget-memory-agent",
+                    run_id=f"budget-memory-run-{index}",
+                    task=f"Distinct memory task {index} " + ("T" * 1800),
+                    context=[("Upstream", f"Distinct collaborator context {index} " + ("C" * 1800))],
+                    response=f"Distinct recorded outcome {index} " + ("R" * 2400),
+                    status="completed",
+                )
+            await session.commit()
+
+            private_memory = await load_agent_memory(
+                session,
+                agent_id="budget-memory-agent",
+                query="Distinct memory task",
+            )
+            assert len(private_memory) <= 9000
+            for index in range(8):
+                # Private recall is capped at six records. The two most recent
+                # sessions plus the four remaining relevant sessions must all
+                # survive prompt-budget construction.
+                if index < 2 or index >= 2:
+                    if index >= 2:
+                        assert f"Distinct memory task {index}" in private_memory
+            assert "Distinct memory task 0" not in private_memory
+            assert "Distinct memory task 1" not in private_memory
+
+            workflow_memory = await load_workflow_memory(
+                session,
+                workflow_id="workspace",
+                agent_ids=["budget-memory-agent"],
+            )
+            assert len(workflow_memory) <= 12000
+            for index in range(8):
+                assert f"Distinct memory task {index}" in workflow_memory
+                assert f"Distinct recorded outcome {index}" in workflow_memory
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
