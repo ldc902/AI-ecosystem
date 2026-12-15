@@ -256,9 +256,10 @@ WORKFLOW_REVIEWER_SYSTEM_PROMPT = (
     "material safety, authorization, correctness, or completeness issue. Otherwise recommend "
     "REVISE and state concrete findings, evidence gaps, and the agent work required. "
     "The workspace owner retains final approval after an APPROVE recommendation. "
-    "Include a final line 'Responsible agents: <exact agent names from the execution trace>' "
-    "for REVISE decisions; list only agents that must change their own output. "
-    "Use 'Responsible agents: None' when no specific producer can be identified."
+    "For REVISE decisions, include a final line 'Responsible agent IDs: <comma-separated exact agent IDs>' "
+    "using only IDs shown in the execution trace; list only producers that must change their own output. "
+    "Use 'Responsible agent IDs: None' when no specific producer can be identified. "
+    "Never infer or invent an agent ID. IDs, not display names, determine revision routing."
 )
 
 
@@ -266,14 +267,35 @@ def _parse_workflow_review_target_agent_ids(
     output: str,
     workflow_agents: list[Agent],
 ) -> list[str]:
-    """Resolve reviewer ownership suggestions only to exact agent names in this run."""
-    match = re.search(
-        r"(?im)^\s*Responsible agents?\s*:\s*(.*?)\s*$",
-        str(output or ""),
+    """Resolve reviewer targets by exact workflow IDs, with legacy name compatibility."""
+    text = str(output or "")
+    id_match = re.search(
+        r"(?im)^\s*Responsible agent IDs?\s*:\s*(.*?)\s*$",
+        text,
     )
-    if match is None:
+    if id_match is not None:
+        value = id_match.group(1).strip()
+        if not value or value.casefold() in {"none", "n/a", "not applicable", "no one"}:
+            return []
+        requested_ids = {
+            item.strip().strip("\"'")
+            for item in re.split(r"\s*[,;]\s*", value)
+            if item.strip()
+        }
+        return [
+            agent.id
+            for agent in workflow_agents
+            if str(agent.id) in requested_ids
+        ]
+
+    # Keep older saved reviewer prompts interoperable while new reviews use IDs.
+    name_match = re.search(
+        r"(?im)^\s*Responsible agents?\s*:\s*(.*?)\s*$",
+        text,
+    )
+    if name_match is None:
         return []
-    value = match.group(1).strip()
+    value = name_match.group(1).strip()
     if not value or value.casefold() in {"none", "n/a", "not applicable", "no one"}:
         return []
     requested_names = {
@@ -8441,7 +8463,8 @@ class AgentOrchestrator:
                     (
                         "Execution trace",
                         "\n\n".join(
-                            f"Agent: {step.agent_name}; phase: {step.phase}; status: {step.status}\n"
+                            f"Agent ID: {step.agent_id or 'unavailable'}; agent: {step.agent_name}; "
+                            f"phase: {step.phase}; status: {step.status}\n"
                             f"Input summary: {step.input_summary[:1200]}\n"
                             f"Output: {str(step.output or step.error or '')[:1800]}"
                             for step in steps[-24:]
@@ -8453,7 +8476,10 @@ class AgentOrchestrator:
                         "'Review decision: APPROVE' or 'Review decision: REVISE'. Only APPROVE when all "
                         "material acceptance criteria are satisfied and every workflow work step completed "
                         "successfully. Any failed, partial, skipped, or otherwise non-completed work step "
-                        "requires REVISE. The runtime independently enforces this execution-integrity gate.",
+                        "requires REVISE. For REVISE, finish with 'Responsible agent IDs: <comma-separated exact IDs>' "
+                        "using only Agent IDs in the execution trace; use 'Responsible agent IDs: None' if no "
+                        "specific producer can be identified. Names are labels, never routing keys. "
+                        "The runtime independently enforces this execution-integrity gate.",
                     ),
                 ]
                 reviewer_memory = await load_agent_memory(

@@ -6258,6 +6258,12 @@ def test_supervisor_cannot_approve_a_workflow_with_failed_steps():
             review_step = next(step for step in run.steps if step.phase == "review")
             assert review_step.output.startswith("Review decision: REVISE")
             assert "Deterministic execution gate" in review_step.output
+            review_call = next(
+                call for call in llm.calls
+                if call["prompt"] == "Review the workflow result now. Do not execute tools."
+            )
+            review_context = "\n".join(value for _, value in review_call["context"])
+            assert "Agent ID: question-1; agent: Market brief" in review_context
             assert "Market brief (phase=work, status=failed)" in review_step.output
             assert run.execution_state["supervisor_review"]["review_decision"] == "REVISE"
             assert "cannot be approved yet" in run.result
@@ -6377,6 +6383,20 @@ def test_review_target_parser_only_accepts_exact_agent_names_from_the_workflow()
         "Responsible agents: None",
         agents,
     ) == []
+    assert _parse_workflow_review_target_agent_ids(
+        "Review decision: REVISE\nResponsible agent IDs: agent-2, agent-1",
+        agents,
+    ) == ["agent-1", "agent-2"]
+    comma_named_agent = Agent(
+        id="agent-comma-name",
+        name="Research, Development",
+        model="stub/reviewer-routing",
+        system_prompt="Complete the assigned task carefully.",
+    )
+    assert _parse_workflow_review_target_agent_ids(
+        "Responsible agent IDs: agent-comma-name",
+        [comma_named_agent],
+    ) == ["agent-comma-name"]
 
 
 def test_revision_scope_recomputes_only_targets_and_their_downstream_dependents():
