@@ -18,6 +18,7 @@ from app.config import settings
 from app.agent_repository import (
     agent_private_repository_operation,
     get_or_create_agent_private_repository,
+    read_repository_file_chunk,
     workspace_repository_lock_statement,
 )
 from app.browser import (
@@ -2447,7 +2448,7 @@ class AgentOrchestrator:
                                 "Work only with the app's in-workspace shared repository and subset group repositories; never use this for GitHub.com URLs, git remotes, or externally hosted repositories. For any remote GitHub repository, use github_repository_operation instead. "
                                 "The workspace repository is shared with every enabled agent in the saved workflow; group repositories are visible only to their selected member agents. "
                                 "Use list to discover repositories available to you. Listing is paginated (limit defaults to 25, maximum 100); continue with next_offset while has_more is true so older group repositories are not missed. Use create only to establish a new subset group repository, with at least two members and at least one workflow agent excluded. "
-                                "Use read_file to read text files, write_file to create or replace shared text, share_product_file to copy a file from your own private workspace product, "
+                                "Shared read_file calls return bounded chunks. For text, offset is a UTF-8 byte offset; binary chunks are Base64 encoded. Continue with next_offset until complete is true. Use read_file to read text or binary files, write_file to create or replace shared text, share_product_file to copy a file from your own private workspace product, "
                                 "or share_asset to copy generated media produced by an agent in the repository's permitted workflow. "
                                 "Only use repositories returned by list or explicitly identified by the user. Never access another agent's private product warehouse."
                             ),
@@ -2484,7 +2485,13 @@ class AgentOrchestrator:
                                         "type": "integer",
                                         "minimum": 0,
                                         "maximum": MAX_SHARED_REPOSITORY_OFFSET,
-                                        "description": "Optional offset within repositories accessible to this agent.",
+                                        "description": "For list, the number of accessible repositories to skip. For read_file, the UTF-8 byte offset (or binary byte offset) returned as next_offset.",
+                                    },
+                                    "max_bytes": {
+                                        "type": "integer",
+                                        "minimum": 1,
+                                        "maximum": 24000,
+                                        "description": "Maximum bytes to return from read_file; defaults to 12000.",
                                     },
                                     "files": {
                                         "type": "object",
@@ -5016,27 +5023,13 @@ class AgentOrchestrator:
                                                     )
                                                     if file_item is None:
                                                         raise ValueError("The shared repository file was not found.")
-                                                    try:
-                                                        file_text = file_item.data.decode("utf-8", errors="strict")
-                                                        if "\x00" in file_text:
-                                                            raise UnicodeDecodeError("utf-8", file_item.data, 0, 1, "binary content")
-                                                        tool_result = {
-                                                            "repository_id": repository.id,
-                                                            "path": file_item.path,
-                                                            "content": file_text[:18000],
-                                                            "truncated": len(file_text) > 18000,
-                                                            "source_type": file_item.source_type,
-                                                            "agent_name": file_item.agent_name,
-                                                        }
-                                                    except UnicodeDecodeError:
-                                                        tool_result = {
-                                                            "repository_id": repository.id,
-                                                            "path": file_item.path,
-                                                            "binary": True,
-                                                            "mime_type": file_item.mime_type,
-                                                            "size_bytes": file_item.size_bytes,
-                                                            "message": "This file is binary; use the repository file download endpoint to retrieve its original bytes.",
-                                                        }
+                                                    tool_result = read_repository_file_chunk(
+                                                        file_item,
+                                                        offset=arguments.get("offset", 0),
+                                                        max_bytes=arguments.get("max_bytes", 12000),
+                                                    )
+                                                    tool_result["repository_id"] = repository.id
+                                                    tool_result["agent_name"] = file_item.agent_name
 
                                                 elif operation == "write_file":
                                                     path = str(arguments.get("path") or "").strip()

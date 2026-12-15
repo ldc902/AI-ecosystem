@@ -105,6 +105,88 @@ def _safe_path(path: object) -> str:
         raise ValueError("Provide a safe relative POSIX path inside this agent's private repository.") from exc
 
 
+def read_repository_file_chunk(
+    file_item: WorkspaceRepositoryFile,
+    *,
+    offset: int = 0,
+    max_bytes: int = 12000,
+) -> dict:
+    """Return a bounded, resumable text or binary chunk from a repository file."""
+    data = bytes(file_item.data or b"")
+    try:
+        text_value = data.decode("utf-8", errors="strict")
+        if "\x00" in text_value:
+            raise UnicodeDecodeError("utf-8", data, 0, 1, "binary content")
+
+        if type(offset) is not int or offset < 0 or offset > len(data):
+            raise ValueError(
+                f"Text read offset must be an integer between 0 and {len(data)}."
+            )
+        if type(max_bytes) is not int or not 1 <= max_bytes <= 24000:
+            raise ValueError("Read max_bytes must be an integer from 1 to 24000.")
+        try:
+            data[:offset].decode("utf-8", errors="strict")
+        except UnicodeDecodeError as exc:
+            raise ValueError(
+                "Text read offset must point to a UTF-8 character boundary."
+            ) from exc
+
+        end_offset = min(offset + max_bytes, len(data))
+        chunk_text = ""
+        while end_offset > offset:
+            try:
+                chunk_text = data[offset:end_offset].decode("utf-8", errors="strict")
+                break
+            except UnicodeDecodeError:
+                end_offset -= 1
+        if offset < len(data) and end_offset == offset:
+            raise ValueError(
+                "Read max_bytes is too small for the next UTF-8 character; use at least 4."
+            )
+        complete = end_offset >= len(data)
+        return {
+            "status": "read",
+            "path": file_item.path,
+            "content": chunk_text,
+            "source_type": file_item.source_type,
+            "encoding": "utf-8",
+            "size_bytes": len(data),
+            "offset": offset,
+            "bytes_returned": end_offset - offset,
+            "next_offset": None if complete else end_offset,
+            "complete": complete,
+            "truncated": not complete,
+        }
+    except UnicodeDecodeError:
+        if type(offset) is not int or offset < 0 or offset > len(data):
+            raise ValueError(
+                f"Binary read offset must be an integer between 0 and {len(data)}."
+            )
+        if type(max_bytes) is not int or not 1 <= max_bytes <= 24000:
+            raise ValueError("Read max_bytes must be an integer from 1 to 24000.")
+        chunk = data[offset:offset + max_bytes]
+        next_offset = offset + len(chunk)
+        complete = next_offset >= len(data)
+        return {
+            "status": "binary_chunk",
+            "path": file_item.path,
+            "mime_type": file_item.mime_type,
+            "source_type": file_item.source_type,
+            "size_bytes": len(data),
+            "encoding": "base64",
+            "offset": offset,
+            "bytes_returned": len(chunk),
+            "content_base64": base64.b64encode(chunk).decode("ascii"),
+            "next_offset": None if complete else next_offset,
+            "complete": complete,
+            "message": (
+                "Binary content is available to authorized repository agents. "
+                "Decode content_base64 and request read_file again with next_offset "
+                "until complete is true."
+            ),
+        }
+
+
 async def agent_private_repository_operation(
     session: AsyncSession,
     *,
@@ -170,80 +252,11 @@ async def agent_private_repository_operation(
     if normalized == "read_file":
         if existing is None:
             raise ValueError("The requested file does not exist in this agent's private repository.")
-        try:
-            text_value = existing.data.decode("utf-8", errors="strict")
-            if "\x00" in text_value:
-                raise UnicodeDecodeError("utf-8", existing.data, 0, 1, "binary content")
-
-            # Offsets are UTF-8 byte offsets for both text and binary files.
-            # Checking the prefix rejects offsets that split a multibyte character.
-            if type(offset) is not int or offset < 0 or offset > len(existing.data):
-                raise ValueError(
-                    f"Text read offset must be an integer between 0 and {len(existing.data)}."
-                )
-            if type(max_bytes) is not int or not 1 <= max_bytes <= 24000:
-                raise ValueError("Read max_bytes must be an integer from 1 to 24000.")
-            try:
-                existing.data[:offset].decode("utf-8", errors="strict")
-            except UnicodeDecodeError as exc:
-                raise ValueError("Text read offset must point to a UTF-8 character boundary.") from exc
-
-            end_offset = min(offset + max_bytes, len(existing.data))
-            chunk_text = ""
-            while end_offset > offset:
-                try:
-                    chunk_text = existing.data[offset:end_offset].decode("utf-8", errors="strict")
-                    break
-                except UnicodeDecodeError:
-                    # Do not split a UTF-8 code point at a chunk boundary.
-                    end_offset -= 1
-            if offset < len(existing.data) and end_offset == offset:
-                raise ValueError(
-                    "Read max_bytes is too small for the next UTF-8 character; use at least 4."
-                )
-            complete = end_offset >= len(existing.data)
-            return {
-                "status": "read",
-                "path": existing.path,
-                "content": chunk_text,
-                "source_type": existing.source_type,
-                "encoding": "utf-8",
-                "size_bytes": len(existing.data),
-                "offset": offset,
-                "bytes_returned": end_offset - offset,
-                "next_offset": None if complete else end_offset,
-                "complete": complete,
-                "truncated": not complete,
-            }
-        except UnicodeDecodeError:
-            # Binary content is returned only to the owning agent runtime. Bound
-            # each response so large files do not overwhelm model context windows.
-            if type(offset) is not int or offset < 0 or offset > len(existing.data):
-                raise ValueError(
-                    f"Binary read offset must be an integer between 0 and {len(existing.data)}."
-                )
-            if type(max_bytes) is not int or not 1 <= max_bytes <= 24000:
-                raise ValueError("Binary read max_bytes must be an integer from 1 to 24000.")
-            chunk = existing.data[offset:offset + max_bytes]
-            next_offset = offset + len(chunk)
-            complete = next_offset >= len(existing.data)
-            return {
-                "status": "binary_chunk",
-                "path": existing.path,
-                "mime_type": existing.mime_type,
-                "size_bytes": len(existing.data),
-                "encoding": "base64",
-                "offset": offset,
-                "bytes_returned": len(chunk),
-                "content_base64": base64.b64encode(chunk).decode("ascii"),
-                "next_offset": None if complete else next_offset,
-                "complete": complete,
-                "message": (
-                    "Binary content is available only to this owning agent. "
-                    "Decode content_base64 and request read_file again with next_offset "
-                    "until complete is true."
-                ),
-            }
+        return read_repository_file_chunk(
+            existing,
+            offset=offset,
+            max_bytes=max_bytes,
+        )
 
     if normalized == "delete_file":
         if existing is None:

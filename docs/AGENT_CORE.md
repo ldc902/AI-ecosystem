@@ -46,3 +46,8 @@ The agent may inspect and create pull requests, submit an explicitly requested r
 - Pending approval runs are retained by run-history maintenance and are not marked complete until the user approves. Review and planning usage continue through provider-reported token metering.
 
 - A connected downstream agent receives the source agent's current query, response, upstream context, and a bounded, participant-scoped view of that agent's sanitized shared workflow memory. Private working-memory entries, raw tool arguments/results, and private-repository files remain excluded from downstream hand-offs; agents must distill relevant tool findings into their own response before sharing them.
+
+
+## Shared repository file reads
+
+Agent access to workspace and subset group repositories is checked before every operation. Shared-repository `read_file` returns bounded chunks rather than silently truncating large files. Text chunks use UTF-8 byte offsets and never split a multibyte character; binary chunks are Base64 encoded. Agents continue from `next_offset` until `complete` is true. The same chunk-reading implementation is used by private repositories to keep text and binary semantics consistent.

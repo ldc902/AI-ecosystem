@@ -454,3 +454,111 @@ def test_non_member_agent_cannot_discover_read_or_write_a_group_repository():
         await engine.dispose()
 
     asyncio.run(scenario())
+
+
+
+def test_member_agent_can_resume_large_shared_text_and_binary_file_reads():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        agents = _workflow_agents(3)
+        member = agents[0]
+        repository_id = "shared-large-read"
+        large_text = "漢字😀alpha\n" * 3000
+        large_text_bytes = large_text.encode("utf-8")
+        binary_bytes = bytes(range(256)) * 100
+        read_calls = [
+            {
+                "operation": "read_file",
+                "repository_id": repository_id,
+                "path": "docs/large-unicode.md",
+                "offset": offset,
+                "max_bytes": 18000,
+            }
+            for offset in (0, 18000, 36000)
+        ]
+        read_calls.extend([
+            {
+                "operation": "read_file",
+                "repository_id": repository_id,
+                "path": "assets/reference.bin",
+                "offset": offset,
+                "max_bytes": 12000,
+            }
+            for offset in (0, 12000, 24000)
+        ])
+        llm = GroupRepositoryToolLLM({member.id: read_calls})
+
+        async with sessions() as session:
+            session.add_all([
+                *agents,
+                _saved_workflow(agents),
+                WorkspaceRepository(
+                    id=repository_id,
+                    name="Shared large-read repository",
+                    description="A group repository used to test resumable reads.",
+                    scope="group",
+                    agent_ids=[agents[0].id, agents[1].id],
+                ),
+                WorkspaceRepositoryFile(
+                    id="shared-large-text",
+                    repository_id=repository_id,
+                    path="docs/large-unicode.md",
+                    mime_type="text/markdown",
+                    data=large_text_bytes,
+                    size_bytes=len(large_text_bytes),
+                    source_type="upload",
+                    uploader_name="Workspace user",
+                ),
+                WorkspaceRepositoryFile(
+                    id="shared-large-binary",
+                    repository_id=repository_id,
+                    path="assets/reference.bin",
+                    mime_type="application/octet-stream",
+                    data=binary_bytes,
+                    size_bytes=len(binary_bytes),
+                    source_type="upload",
+                    uploader_name="Workspace user",
+                ),
+            ])
+            await session.commit()
+
+            run = await AgentOrchestrator(llm).execute(
+                session,
+                RunCreate(agent_ids=[member.id], connections=[]),
+            )
+            assert run.status == "completed"
+
+            results = _tool_results(llm, member.id)
+            text_chunks = [
+                results[f"group-repository-{member.id}-{index}"]
+                for index in (1, 2, 3)
+            ]
+            assert [item["offset"] for item in text_chunks] == [0, 18000, 36000]
+            assert all(item["status"] == "read" for item in text_chunks)
+            assert all(item["bytes_returned"] <= 18000 for item in text_chunks)
+            assert [item["next_offset"] for item in text_chunks] == [18000, 36000, None]
+            assert [item["complete"] for item in text_chunks] == [False, False, True]
+            assert "".join(item["content"] for item in text_chunks) == large_text
+            assert sum(item["bytes_returned"] for item in text_chunks) == len(large_text_bytes)
+
+            binary_chunks = [
+                results[f"group-repository-{member.id}-{index}"]
+                for index in (4, 5, 6)
+            ]
+            assert all(item["status"] == "binary_chunk" for item in binary_chunks)
+            assert all(item["encoding"] == "base64" for item in binary_chunks)
+            assert all(item["bytes_returned"] <= 12000 for item in binary_chunks)
+            assert [item["next_offset"] for item in binary_chunks] == [12000, 24000, None]
+            assert [item["complete"] for item in binary_chunks] == [False, False, True]
+            decoded_binary = b"".join(
+                base64.b64decode(item["content_base64"], validate=True)
+                for item in binary_chunks
+            )
+            assert decoded_binary == binary_bytes
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
