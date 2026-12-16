@@ -2638,7 +2638,7 @@ class AgentOrchestrator:
                         "description": (
                             "Run a deterministic financial model for an investment, project, or business-building case using the cash flows and discount-rate assumption supplied by the user or independently researched evidence. "
                             "Returns NPV, detected IRR candidates, ROI, net profit, and simple/discounted payback. Cash flows must be evenly spaced and the discount rate is per period. "
-                            "Use this for evaluating and comparing scenarios, not for predicting market prices. State important assumptions and limitations. "
+                            "Use this for evaluating one case; use compare_investment_scenarios to compare multiple cases. This does not predict market prices. State important assumptions and limitations. "
                             "This tool is calculation-only: it does not recommend securities, place trades, transfer funds, make purchases, or authorize payments."
                         ),
                         "parameters": {
