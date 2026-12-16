@@ -875,13 +875,18 @@ async def _specialist_name_exists(session: AsyncSession, name: str) -> bool:
     """Compare normalized names without buffering the complete agent catalog."""
     normalized = unicodedata.normalize("NFKC", " ".join(name.split())).casefold()
     names = await session.stream_scalars(select(Agent.name))
-    async for existing in names:
-        candidate = unicodedata.normalize(
-            "NFKC", " ".join(str(existing or "").split())
-        ).casefold()
-        if candidate == normalized:
-            return True
-    return False
+    try:
+        async for existing in names:
+            candidate = unicodedata.normalize(
+                "NFKC", " ".join(str(existing or "").split())
+            ).casefold()
+            if candidate == normalized:
+                return True
+        return False
+    finally:
+        # A duplicate can be found before the cursor is exhausted. Explicitly
+        # close the streaming result so pooled connections are reusable promptly.
+        await names.close()
 
 
 async def create_specialist_agent(
