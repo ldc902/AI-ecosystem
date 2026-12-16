@@ -2320,6 +2320,8 @@ class AgentOrchestrator:
             model_context.append((
                 "Independent execution capability assessment",
                 "Plan toward the user's requested end state, not merely a conversational answer. "
+                "Do not treat this agent's display name or specialty as a capability ceiling; "
+                "plan to use any relevant permitted capability exposed in the execution phase. "
                 "Consider research, evaluation, software and product building, design and media "
                 "creation, writing and documentation (including complete email drafts), code "
                 "integration, connected services, verification, and durable artifact delivery where "

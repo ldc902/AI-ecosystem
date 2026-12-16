@@ -4197,6 +4197,8 @@ def test_autonomous_agent_policy_is_not_limited_to_provider_specific_trigger_phr
     assert "proactively use the relevant status or connection tool" in AUTONOMOUS_AGENT_POLICY
     assert "After each result, reassess the remaining goal" in AUTONOMOUS_AGENT_POLICY
     assert "Autonomy does not grant authority" in AUTONOMOUS_AGENT_POLICY
+    assert "Every agent is a general-purpose executor." in AUTONOMOUS_AGENT_POLICY
+    assert "not a capability ceiling" in AUTONOMOUS_AGENT_POLICY
 
 
 def test_connection_checks_are_driven_by_prerequisites_not_provider_phrasing():

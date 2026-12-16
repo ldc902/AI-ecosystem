@@ -186,6 +186,9 @@ def test_autonomous_execution_policy_is_injected_for_full_and_compact_model_cont
     assert "every recipient is explicitly supplied" in full
     assert "Drafting never sends" in compact
     assert "complete, ready-to-use email drafts" in AUTONOMOUS_AGENT_POLICY
+    assert "Every agent is a general-purpose executor." in full
+    assert "specialty, or role description, is a focus, not a capability ceiling" in full
+    assert "general-purpose executor" in compact
 
 
 def test_planning_modes_remain_last_after_global_kernel_policies(monkeypatch):
