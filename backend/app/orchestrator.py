@@ -61,6 +61,7 @@ from app.integration_permissions import (
     is_google_workspace_oauth_integration,
 )
 from app.media_assets import extract_mcp_media_assets, download_mcp_media_assets
+from app.affiliate_reporting import import_affiliate_report
 from app.financial_analysis import (
     analyze_affiliate_campaign_performance,
     analyze_affiliate_marketing_economics,
@@ -189,6 +190,7 @@ _AGENT_CAPABILITY_TOOL_GROUPS = (
         "Affiliate campaign reporting and commission reconciliation",
         frozenset({
             "analyze_affiliate_campaign_performance",
+            "import_affiliate_report",
         }),
     ),
     (
@@ -3003,6 +3005,55 @@ class AgentOrchestrator:
                         },
                     },
                 }
+                affiliate_report_import_definition = {
+                    "type": "function",
+                    "function": {
+                        "name": "import_affiliate_report",
+                        "description": (
+                            "Import a user-supplied CSV or JSON affiliate-network export and reconcile its totals for exactly one declared cohort and currency. "
+                            "First inspect the provider's current report documentation and map every canonical field to the exact export column; never guess column meanings. "
+                            "Required mapped metrics are sessions, clicks, conversions, orders, attributed_order_sales, gross_commissions, and approved_commissions. "
+                            "Optionally map paid_commissions, traffic_costs, fixed_costs, row_id, cohort_id, and currency. "
+                            "Duplicate row IDs, inconsistent cohort/currency values, invalid counts, commission ordering, and partial paid-commission rows are rejected. "
+                            "The report data is supplied by the user; this tool does not authenticate its source, call the network, or execute transactions."
+                        ),
+                        "parameters": {
+                            "type": "object",
+                            "properties": {
+                                "format": {"type": "string", "enum": ["csv", "json"]},
+                                "report_data": {"type": "string", "minLength": 1, "maxLength": 2000000, "description": "Raw CSV or JSON text supplied for this import; do not include credentials or access tokens."},
+                                "field_mapping": {
+                                    "type": "object",
+                                    "properties": {
+                                        "sessions": {"type": "string", "minLength": 1},
+                                        "clicks": {"type": "string", "minLength": 1},
+                                        "conversions": {"type": "string", "minLength": 1},
+                                        "orders": {"type": "string", "minLength": 1},
+                                        "attributed_order_sales": {"type": "string", "minLength": 1},
+                                        "gross_commissions": {"type": "string", "minLength": 1},
+                                        "approved_commissions": {"type": "string", "minLength": 1},
+                                        "paid_commissions": {"type": "string", "minLength": 1},
+                                        "traffic_costs": {"type": "string", "minLength": 1},
+                                        "fixed_costs": {"type": "string", "minLength": 1},
+                                        "row_id": {"type": "string", "minLength": 1},
+                                        "cohort_id": {"type": "string", "minLength": 1},
+                                        "currency": {"type": "string", "minLength": 1},
+                                    },
+                                    "required": ["sessions", "clicks", "conversions", "orders", "attributed_order_sales", "gross_commissions", "approved_commissions"],
+                                    "additionalProperties": False,
+                                },
+                                "cohort_id": {"type": "string", "minLength": 1, "maxLength": 120, "description": "Declared identity of this one attribution cohort; it must not combine overlapping campaigns or periods."},
+                                "currency": {"type": "string", "minLength": 1, "maxLength": 12, "description": "One currency code/label for every imported row; no conversion is performed."},
+                                "source_name": {"type": "string", "maxLength": 100},
+                                "report_id": {"type": "string", "maxLength": 120},
+                                "period_start": {"type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$"},
+                                "period_end": {"type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$"},
+                            },
+                            "required": ["format", "report_data", "field_mapping", "cohort_id", "currency"],
+                            "additionalProperties": False,
+                        },
+                    },
+                }
                 affiliate_performance_definition = {
                     "type": "function",
                     "function": {
@@ -3834,6 +3885,7 @@ class AgentOrchestrator:
                     business_economics_definition,
                     affiliate_economics_definition,
                     affiliate_performance_definition,
+                    affiliate_report_import_definition,
                     financial_analysis_definition,
                     financial_sensitivity_definition,
                     financial_comparison_definition,
@@ -7737,6 +7789,8 @@ class AgentOrchestrator:
                                             tool_result = analyze_affiliate_marketing_economics(arguments)
                                         elif tool_name == "analyze_affiliate_campaign_performance":
                                             tool_result = analyze_affiliate_campaign_performance(arguments)
+                                        elif tool_name == "import_affiliate_report":
+                                            tool_result = import_affiliate_report(arguments)
                                         elif tool_name == "analyze_investment_case":
                                             tool_result = analyze_investment_case(arguments)
                                         elif tool_name == "analyze_investment_sensitivity":

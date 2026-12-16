@@ -8755,3 +8755,110 @@ def test_every_agent_receives_and_can_execute_affiliate_campaign_performance():
             assert len({agent.role for agent in agents}) > 1
         await engine.dispose()
     asyncio.run(scenario())
+
+
+def test_every_agent_receives_and_can_execute_affiliate_report_import():
+    class AffiliateReportImportLLM:
+        def __init__(self):
+            self.turn = 0
+            self.tools = []
+            self.histories = []
+
+        @staticmethod
+        def result(call):
+            return {
+                "tool_calls": [call],
+                "assistant_message": {
+                    "role": "assistant", "content": None,
+                    "tool_calls": [{
+                        "id": call["id"], "type": "function",
+                        "function": {"name": call["name"], "arguments": call["arguments"]},
+                    }],
+                },
+            }
+
+        async def complete_with_tools(self, **kwargs):
+            self.tools = kwargs["tools"]
+            self.histories.append(list(kwargs["tool_history"]))
+            self.turn += 1
+            if self.turn == 1:
+                definition = next(
+                    item for item in kwargs["tools"]
+                    if item["function"]["name"] == "import_affiliate_report"
+                )
+                description = definition["function"]["description"]
+                assert "exact export column" in description
+                assert "does not authenticate its source" in description
+                return self.result({
+                    "id": "affiliate-report-import",
+                    "name": "import_affiliate_report",
+                    "arguments": json.dumps({
+                        "format": "csv",
+                        "report_data": (
+                            "sessions,clicks,conversions,orders,sales,gross,approved,paid\\n"
+                            "1000,100,10,10,1200,120,100,80\\n"
+                            "2000,200,20,20,2400,240,200,160"
+                        ),
+                        "field_mapping": {
+                            "sessions": "sessions", "clicks": "clicks",
+                            "conversions": "conversions", "orders": "orders",
+                            "attributed_order_sales": "sales",
+                            "gross_commissions": "gross",
+                            "approved_commissions": "approved",
+                            "paid_commissions": "paid",
+                        },
+                        "cohort_id": "nov-campaign",
+                        "currency": "USD",
+                    }),
+                })
+            tool_output = next(
+                item for item in kwargs["tool_history"] if item.get("role") == "tool"
+            )
+            imported = json.loads(tool_output["content"])
+            assert imported["status"] == "imported_and_reconciled"
+            assert imported["report_metadata"]["rows_imported"] == 2
+            assert imported["reconciliation"]["period_economics"]["operating_profit_on_approved_commissions"] == 300
+            assert imported["reconciliation"]["period_economics"]["cash_result_on_paid_commissions"] == 240
+            return {
+                "tool_calls": [],
+                "content": "Imported two report rows and reconciled 300 USD operating profit with 240 USD cash.",
+                "assistant_message": {
+                    "role": "assistant",
+                    "content": "The supplied affiliate report was imported and reconciled.",
+                },
+            }
+
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+        agents = _create_agents()
+        for agent in agents:
+            agent.query = (
+                "Import and reconcile this supplied CSV affiliate network report for "
+                "one campaign cohort. Sessions 3,000; approved commission 300 USD; paid 240 USD."
+            )
+        verified_agent_ids = set()
+        async with sessions() as session:
+            session.add_all(agents)
+            await session.commit()
+            for agent in agents:
+                llm = AffiliateReportImportLLM()
+                run = await AgentOrchestrator(llm).execute(
+                    session,
+                    RunCreate(agent_ids=[agent.id], operating_mode="unsupervised"),
+                )
+                assert run.status == "completed", agent.name
+                assert llm.turn == 2, agent.name
+                assert any(
+                    item["function"]["name"] == "import_affiliate_report"
+                    for item in llm.tools
+                ), agent.name
+                assert "300 USD operating profit" in run.result
+                assert "240 USD cash" in run.result
+                verified_agent_ids.add(agent.id)
+            assert verified_agent_ids == {agent.id for agent in agents}
+            assert len({agent.role for agent in agents}) > 1
+        await engine.dispose()
+
+    asyncio.run(scenario())
