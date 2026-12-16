@@ -731,7 +731,17 @@ class StubLLM:
                 "parent_agent_id": agent.parent_agent_id,
                 "common_agent_configuration": getattr(agent, "common_agent_configuration", ""),
                 "max_tokens": max_tokens,
-                "context": context or [],
+                # Keep legacy workflow assertions focused on collaborator
+                # handoffs; retain the full kernel context for dedicated tests.
+                "context": [
+                    item for item in (context or [])
+                    if item[0] not in {
+                        "Independent execution capability assessment",
+                        "Mandatory pre-action analysis and execution plan",
+                        "Current executable capability inventory",
+                    }
+                ],
+                "kernel_context": context or [],
                 "prompt": prompt,
                 "web_evidence": web_evidence or [],
                 "web_search_status": web_search_status,
@@ -6795,7 +6805,7 @@ def test_incomplete_model_plan_is_replaced_before_agent_work():
             assert llm.events[:2] == ["plan", "work"]
             plan_entries = [
                 value
-                for name, value in llm.calls[0]["context"]
+                for name, value in llm.calls[0]["kernel_context"]
                 if name == "Mandatory pre-action analysis and execution plan"
             ]
             assert len(plan_entries) == 1
@@ -7386,7 +7396,7 @@ def test_revision_feedback_is_injected_only_into_the_selected_agent():
     asyncio.run(scenario())
 
 
-def test_connected_agent_receives_source_agents_sanitized_private_working_memory():
+def test_connected_agent_does_not_receive_source_agents_private_working_memory():
     async def scenario():
         engine, sessions = _database()
         async with engine.begin() as connection:
@@ -7413,10 +7423,15 @@ def test_connected_agent_receives_source_agents_sanitized_private_working_memory
             )
             assert run.status == "completed"
             downstream_context = "\n".join(value for _, value in llm.calls[1]["context"])
-            assert "Bounded working memory shared by this agent" in downstream_context
-            assert "Prior analysis of battery recycling suppliers" in downstream_context
-            assert "Supplier Delta" in downstream_context
-            assert "private tool transcripts" in downstream_context
+            # Source-agent private conversation memory is never part of a
+            # downstream handoff, even when its contents look safe to share.
+            assert "Bounded working memory shared by this agent" not in downstream_context
+            assert "Prior analysis of battery recycling suppliers" not in downstream_context
+            assert "Supplier Delta" not in downstream_context
+            assert all(
+                "Private working memory from your own prior sessions" not in name
+                for name, _ in llm.calls[1]["context"]
+            )
         await engine.dispose()
     asyncio.run(scenario())
 
