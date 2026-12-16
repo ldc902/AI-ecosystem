@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.agent_core import (
     _insert_memory_entry_or_get_existing,
+    _specialist_name_exists,
     allocate_agent_budget,
     _currency,
     create_specialist_agent,
@@ -848,6 +849,43 @@ def test_specialist_creation_rejects_cyclic_parent_hierarchies():
                 select(Agent.id).where(Agent.name == "Cycle blocked specialist")
             ) is None
         await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_specialist_name_stream_closes_when_match_is_found_early():
+    class FakeScalarStream:
+        def __init__(self, values):
+            self.values = iter(values)
+            self.closed = False
+
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            try:
+                return next(self.values)
+            except StopIteration:
+                raise StopAsyncIteration
+
+        async def close(self):
+            self.closed = True
+
+    class FakeSession:
+        def __init__(self, values):
+            self.stream = FakeScalarStream(values)
+
+        async def stream_scalars(self, statement):
+            return self.stream
+
+    async def scenario():
+        session = FakeSession(["Straße specialist", "A later agent"])
+        assert await _specialist_name_exists(session, "STRASSE SPECIALIST")
+        assert session.stream.closed
+
+        session = FakeSession(["An unrelated agent"])
+        assert not await _specialist_name_exists(session, "Missing specialist")
+        assert session.stream.closed
 
     asyncio.run(scenario())
 
