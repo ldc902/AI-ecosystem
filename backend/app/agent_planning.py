@@ -27,12 +27,22 @@ def _has_sequential_strategy_steps(body: str) -> bool:
     if step_numbers != list(range(1, len(matches) + 1)):
         return False
 
+    normalized_steps: set[str] = set()
     for index, match in enumerate(matches):
         end = matches[index + 1].start() if index + 1 < len(matches) else len(body)
         step_text = body[match.end():end]
         words = re.findall(r"[^\W_][\w'-]*", step_text.casefold())
-        if len({word for word in words if len(word) >= 2}) < 2:
+        meaningful_words = [word for word in words if len(word) >= 2]
+        if len(set(meaningful_words)) < 2:
             return False
+
+        # A numbered list is not a strategy when it repeats the same action
+        # under different numbering or punctuation. Normalize before comparing
+        # so casing and formatting cannot make duplicate steps look distinct.
+        normalized_step = " ".join(meaningful_words)
+        if normalized_step in normalized_steps:
+            return False
+        normalized_steps.add(normalized_step)
     return True
 
 
