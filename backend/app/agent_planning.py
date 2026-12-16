@@ -55,10 +55,19 @@ def _task_plan_has_required_sections(plan: str | None) -> bool:
         if matched_heading is None and current_section is not None:
             section_bodies[current_section].append(line)
 
-    return all(
-        sum(character.isalnum() for character in " ".join(section_bodies[heading])) >= 8
-        for heading in TASK_PLAN_REQUIRED_SECTIONS
-    )
+    def has_substantive_body(heading: str) -> bool:
+        body = " ".join(section_bodies[heading])
+        # A minimum character count alone accepts filler such as repeated
+        # punctuation-free characters. Require distinct lexical content in
+        # every section while keeping short, legitimate answers usable.
+        words = re.findall(r"[^\\W_][\\w'-]*", body.casefold())
+        meaningful_words = {word for word in words if len(word) >= 2}
+        return (
+            sum(character.isalnum() for character in body) >= 8
+            and len(meaningful_words) >= 2
+        )
+
+    return all(has_substantive_body(heading) for heading in TASK_PLAN_REQUIRED_SECTIONS)
 
 
 def build_fallback_task_plan(prompt: str | None) -> str:
