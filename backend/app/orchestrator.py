@@ -62,6 +62,7 @@ from app.integration_permissions import (
 from app.media_assets import extract_mcp_media_assets, download_mcp_media_assets
 from app.financial_analysis import (
     analyze_investment_case,
+    analyze_investment_sensitivity,
     compare_investment_scenarios,
 )
 from app.openai_media import (
@@ -162,7 +163,11 @@ _AGENT_CAPABILITY_TOOL_GROUPS = (
     ),
     (
         "Financial research and scenario modelling",
-        frozenset({"analyze_investment_case", "compare_investment_scenarios"}),
+        frozenset({
+            "analyze_investment_case",
+            "analyze_investment_sensitivity",
+            "compare_investment_scenarios",
+        }),
     ),
     (
         "Repositories, shared knowledge and generated assets",
@@ -2678,6 +2683,56 @@ class AgentOrchestrator:
                         },
                     },
                 }
+                financial_sensitivity_definition = {
+                    "type": "function",
+                    "function": {
+                        "name": "analyze_investment_sensitivity",
+                        "description": (
+                            "Evaluate one supplied investment or project-building cash-flow case across 2-20 different periodic discount-rate assumptions. "
+                            "Returns a sorted sensitivity grid of NPV and discounted payback, plus the detected IRR candidates. "
+                            "Use this to test how dependent a case is on the discount-rate assumption; it does not predict market prices or future cash flows. "
+                            "This is calculation-only and cannot place trades, transfer funds, make purchases, or authorize payments."
+                        ),
+                        "parameters": {
+                            "type": "object",
+                            "properties": {
+                                "initial_investment": {
+                                    "type": "number",
+                                    "exclusiveMinimum": 0,
+                                    "maximum": 1000000000000000,
+                                },
+                                "cash_flows": {
+                                    "type": "array",
+                                    "minItems": 1,
+                                    "maxItems": 60,
+                                    "items": {
+                                        "type": "number",
+                                        "minimum": -1000000000000000,
+                                        "maximum": 1000000000000000,
+                                    },
+                                    "description": "Evenly spaced future net cash flows.",
+                                },
+                                "discount_rates": {
+                                    "type": "array",
+                                    "minItems": 2,
+                                    "maxItems": 20,
+                                    "items": {
+                                        "type": "number",
+                                        "minimum": -0.99,
+                                        "maximum": 10,
+                                    },
+                                    "description": "Unique decimal rates per period; 0.1 means 10%.",
+                                },
+                                "currency": {
+                                    "type": "string",
+                                    "maxLength": 12,
+                                },
+                            },
+                            "required": ["initial_investment", "cash_flows", "discount_rates"],
+                            "additionalProperties": False,
+                        },
+                    },
+                }
                 financial_comparison_definition = {
                     "type": "function",
                     "function": {
@@ -3538,6 +3593,7 @@ class AgentOrchestrator:
                 )
                 available_tools.extend([
                     financial_analysis_definition,
+                    financial_sensitivity_definition,
                     financial_comparison_definition,
                     discover_definition,
                     connect_definition,
@@ -7416,6 +7472,8 @@ class AgentOrchestrator:
                                                     )
                                         elif tool_name == "analyze_investment_case":
                                             tool_result = analyze_investment_case(arguments)
+                                        elif tool_name == "analyze_investment_sensitivity":
+                                            tool_result = analyze_investment_sensitivity(arguments)
                                         elif tool_name == "compare_investment_scenarios":
                                             tool_result = compare_investment_scenarios(arguments)
                                         elif tool_name == "discover_mcp_servers":
