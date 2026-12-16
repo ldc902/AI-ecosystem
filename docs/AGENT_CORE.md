@@ -35,6 +35,12 @@ Each agent owns a persistent private file repository, separate from shared workf
 The agent may inspect and create pull requests, submit an explicitly requested review, check CI, or merge when the original user task directly authorizes that operation. A merge now performs a fresh PR inspection, verifies the current head SHA, retrieves status contexts and check runs for that exact commit, and blocks closed, merged, draft, unmergeable, conflicted, blocked, behind, or unknown PR states. Failed, pending, incomplete, and unknown CI outcomes also block the merge before the write API is called. An empty check collection is treated as no CI configured, not a failure; GitHub branch protection still controls the final merge. This guards the final destructive action but does not yet automate a complete review-assignment/deployment lifecycle.
 
 
+### Explicitly guarded recovery of interrupted runs
+
+A worker that expires during execution retains its last confirmed per-tool checkpoint, including the current agent, tool transcript, unexecuted calls, completed workflow outputs, hand-offs, plan, counters, and metered usage. Lease recovery marks any connector action still in flight as `outcome_unknown` and does not restart the worker automatically.
+
+An owner can explicitly request continuation with `POST /api/v1/runs/{run_id}/resume`, but only for a run failed by worker-lease expiry. The endpoint validates the saved `RunCreate` request and workflow graph, checks the checkpoint structure, and locks the run before inspecting its action ledger. Any action still `started` or marked `outcome_unknown` blocks continuation with HTTP 409; the external service must be inspected first. Safe checkpoints are returned to the durable queue and claimed through the normal worker lease protocol. This is not a general retry endpoint: ordinary failed runs, malformed checkpoints, and uncertain remote side effects remain blocked. Successful independent review and supervised owner approval gates continue to apply after resumed execution.
+
 ## eco32 agent-kernel invariants
 
 - Every model invocation receives the canonical kernel initialization policy and the exact directive reference: https://github.com/ldc902/AI-ecosystem/blob/main/docs/ai_ecosystem.md. The policy is included in both the normal system prompt and its provider-token-limit compact form.

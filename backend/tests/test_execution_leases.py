@@ -3,11 +3,13 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
+from fastapi import HTTPException
+
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app import main
-from app.models import AgentToolAction, Base, RunRecord
+from app.models import Agent, AgentToolAction, Base, RunRecord
 from app.schemas import RunOut
 from app.orchestrator import (
     RUN_EXECUTION_LEASE_SECONDS,
@@ -1011,5 +1013,193 @@ def test_shutdown_drains_managed_run_tasks_before_disposing_engine(monkeypatch):
         assert order[-1] == "engine-disposed"
         assert queued_registry == {}
         assert paused_registry == {}
+
+    asyncio.run(scenario())
+
+
+
+def _resumable_checkpoint():
+    checkpoint = _checkpoint()
+    checkpoint["completed_agent_ids"] = []
+    checkpoint["outputs"] = {}
+    checkpoint["handoffs"] = {}
+    checkpoint["current_agent_id"] = "agent-a"
+    checkpoint["current_agent_state"] = {
+        "actual_prompt": "Review the service operating status.",
+        "task_plan": "1. Inspect the saved service status. 2. Verify the evidence. 3. Report findings.",
+        "tool_history": [
+            {"role": "assistant", "content": "Continue from the last confirmed tool result."}
+        ],
+        "pending_tool_calls": [],
+        "pending_tool_calls_counted": 0,
+    }
+    return checkpoint
+
+
+def _resume_agent():
+    return Agent(
+        id="agent-a",
+        name="Research agent",
+        role="Research",
+        query="Review the service operating status.",
+        model="stub/test-model",
+        system_prompt="Review service status.",
+        web_research_enabled=False,
+        max_research_searches=1,
+        research_instructions="",
+    )
+
+
+def test_explicit_resume_queues_only_a_valid_lease_expired_checkpoint(monkeypatch):
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        checkpoint = _resumable_checkpoint()
+        interrupted = _run(
+            "manually-resumed-run",
+            status="failed",
+            token=None,
+            expires_at=None,
+        )
+        interrupted.execution_state = checkpoint
+        interrupted.result = (
+            "The workflow worker lease expired. Execution was stopped without "
+            "automatic replay; the checkpoint was retained."
+        )
+        async with sessions() as session:
+            session.add_all([_resume_agent(), interrupted])
+            await session.commit()
+
+        queued = []
+        monkeypatch.setattr(
+            main,
+            "schedule_queued_run",
+            lambda run_id, payload: queued.append((run_id, payload)),
+        )
+        async with sessions() as session:
+            resumed = await main.resume_interrupted_run(
+                "manually-resumed-run",
+                session,
+            )
+
+        assert resumed.status == "queued"
+        assert resumed.result is None
+        assert resumed.execution_state == checkpoint
+        assert resumed.execution_lease_token is None
+        assert resumed.execution_lease_expires_at is None
+        assert len(queued) == 1
+        assert queued[0][0] == "manually-resumed-run"
+        assert queued[0][1].agent_ids == ["agent-a"]
+
+        async with sessions() as session:
+            persisted = await session.get(RunRecord, "manually-resumed-run")
+            assert persisted is not None
+            assert persisted.status == "queued"
+            assert persisted.execution_state == checkpoint
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_expired_run_resume_refuses_uncertain_actions_and_preserves_failure(monkeypatch):
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        interrupted = _run(
+            "uncertain-resume-run",
+            status="failed",
+            token=None,
+            expires_at=None,
+        )
+        interrupted.execution_state = _resumable_checkpoint()
+        interrupted.result = "The workflow worker lease expired; checkpoint retained."
+        async with sessions() as session:
+            session.add_all([
+                _resume_agent(),
+                interrupted,
+                AgentToolAction(
+                    id="unknown-resume-action",
+                    run_id="uncertain-resume-run",
+                    agent_id="agent-a",
+                    agent_name="Research agent",
+                    integration_id="external-service",
+                    integration_name="External service",
+                    tool_name="create_record",
+                    operation_id="createRecord",
+                    http_method="POST",
+                    path="/records",
+                    arguments={"name": "Possibly created"},
+                    status="outcome_unknown",
+                    error="The external service outcome is unknown.",
+                ),
+            ])
+            await session.commit()
+
+        queued = []
+        monkeypatch.setattr(
+            main,
+            "schedule_queued_run",
+            lambda run_id, payload: queued.append(run_id),
+        )
+        async with sessions() as session:
+            with pytest.raises(HTTPException) as error:
+                await main.resume_interrupted_run(
+                    "uncertain-resume-run",
+                    session,
+                )
+            assert error.value.status_code == 409
+            assert "outcome-unknown" in error.value.detail
+
+        async with sessions() as session:
+            persisted = await session.get(RunRecord, "uncertain-resume-run")
+            action = await session.get(AgentToolAction, "unknown-resume-action")
+            assert persisted is not None and persisted.status == "failed"
+            assert action is not None and action.status == "outcome_unknown"
+        assert queued == []
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_expired_run_resume_rejects_non_recovery_failures(monkeypatch):
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        failed = _run(
+            "ordinary-failed-run",
+            status="failed",
+            token=None,
+            expires_at=None,
+        )
+        failed.result = "A model provider rejected the request."
+        async with sessions() as session:
+            session.add_all([_resume_agent(), failed])
+            await session.commit()
+
+        queued = []
+        monkeypatch.setattr(
+            main,
+            "schedule_queued_run",
+            lambda run_id, payload: queued.append(run_id),
+        )
+        async with sessions() as session:
+            with pytest.raises(HTTPException) as error:
+                await main.resume_interrupted_run("ordinary-failed-run", session)
+            assert error.value.status_code == 409
+
+        async with sessions() as session:
+            persisted = await session.get(RunRecord, "ordinary-failed-run")
+            assert persisted is not None and persisted.status == "failed"
+        assert queued == []
+
+        await engine.dispose()
 
     asyncio.run(scenario())

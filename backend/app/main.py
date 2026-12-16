@@ -2016,6 +2016,124 @@ async def _queue_workflow_run(
     return run
 
 
+@app.post(
+    "/api/v1/runs/{run_id}/resume",
+    response_model=RunOut,
+    status_code=202,
+)
+async def resume_interrupted_run(
+    run_id: str,
+    session: AsyncSession = Depends(get_session),
+):
+    """Queue a lease-expired workflow only when its checkpoint is safe to continue."""
+    run = await session.scalar(
+        select(RunRecord)
+        .options(selectinload(RunRecord.steps))
+        .where(RunRecord.id == run_id)
+        .with_for_update()
+    )
+    if run is None:
+        raise HTTPException(status_code=404, detail="Run not found.")
+
+    if (
+        run.status != "failed"
+        or "worker lease expired" not in str(run.result or "").casefold()
+    ):
+        raise HTTPException(
+            status_code=409,
+            detail="Only a workflow stopped by worker-lease expiry can be resumed through this endpoint.",
+        )
+
+    checkpoint = run.execution_state
+    if not isinstance(checkpoint, dict):
+        raise HTTPException(
+            status_code=409,
+            detail="The interrupted workflow has no valid execution checkpoint.",
+        )
+    request_payload = checkpoint.get("request")
+    if not isinstance(request_payload, dict):
+        raise HTTPException(
+            status_code=409,
+            detail="The interrupted workflow is missing its saved request.",
+        )
+    if (
+        not isinstance(checkpoint.get("completed_agent_ids"), list)
+        or not isinstance(checkpoint.get("outputs"), dict)
+        or not isinstance(checkpoint.get("handoffs"), dict)
+    ):
+        raise HTTPException(
+            status_code=409,
+            detail="The interrupted workflow checkpoint is incomplete or malformed.",
+        )
+    current_agent_id = checkpoint.get("current_agent_id")
+    current_agent_state = checkpoint.get("current_agent_state")
+    if (
+        current_agent_id is not None
+        and (
+            not isinstance(current_agent_id, str)
+            or not isinstance(current_agent_state, dict)
+        )
+    ):
+        raise HTTPException(
+            status_code=409,
+            detail="The interrupted agent's execution state is incomplete.",
+        )
+    if current_agent_state is not None and not isinstance(current_agent_state, dict):
+        raise HTTPException(
+            status_code=409,
+            detail="The interrupted agent's execution state is malformed.",
+        )
+
+    try:
+        saved_request = RunCreate.model_validate(request_payload)
+        await _validate_workflow_request(session, saved_request)
+    except (ValueError, TypeError) as exc:
+        raise HTTPException(
+            status_code=409,
+            detail="The saved workflow request is no longer valid and must be repaired before resumption.",
+        ) from exc
+    except HTTPException as exc:
+        raise HTTPException(
+            status_code=409,
+            detail="The saved workflow is no longer valid and must be repaired before resumption.",
+        ) from exc
+
+    # Preserve the same run-before-action lock ordering used by lease recovery
+    # and external action commits. Any ambiguous dispatch blocks continuation:
+    # a human must inspect the remote service before a replacement run is made.
+    uncertain_actions = list((await session.scalars(
+        select(AgentToolAction)
+        .where(
+            AgentToolAction.run_id == run.id,
+            AgentToolAction.status.in_(["started", "outcome_unknown"]),
+        )
+        .order_by(AgentToolAction.created_at.asc(), AgentToolAction.id.asc())
+        .with_for_update()
+    )).all())
+    if uncertain_actions:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "This workflow has a started or outcome-unknown tool action. "
+                "Inspect the external service and resolve that action before resuming; "
+                "the runtime will not replay an uncertain operation."
+            ),
+        )
+
+    # Queue only after validation and all action-ledger checks succeed. The
+    # existing durable queue claimant will acquire the worker lease and load
+    # the exact saved per-tool checkpoint on its next execution.
+    run.status = "queued"
+    run.result = None
+    run.completed_at = None
+    run.execution_lease_token = None
+    run.execution_lease_expires_at = None
+    await session.commit()
+    await session.refresh(run, attribute_names=["steps"])
+    schedule_queued_run(run.id, saved_request)
+    return run
+
+
 @app.post("/api/v1/runs/start", response_model=RunOut, status_code=202)
 async def start_run(payload: RunCreate, session: AsyncSession = Depends(get_session)):
     """Create a durable queued run and return immediately; execution continues in a managed task."""
