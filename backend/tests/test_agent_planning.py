@@ -1,0 +1,119 @@
+from app.agent_planning import (
+    TASK_PLAN_REQUIRED_SECTIONS,
+    _task_plan_has_required_sections,
+    build_fallback_task_plan,
+)
+
+
+def test_fallback_plan_is_task_specific_and_contains_all_analysis_sections():
+    task = (
+        "Implement durable agent memory search, add regression tests for cross-agent "
+        "isolation, and commit the changes to eco32."
+    )
+
+    plan = build_fallback_task_plan(task)
+
+    assert _task_plan_has_required_sections(plan)
+    assert "Implement durable agent memory search" in plan
+    assert "regression tests for cross-agent isolation" in plan
+    assert "commit the changes to eco32" in plan
+    assert "Decompose the assigned task into concrete deliverables" in plan
+    assert "Validate every deliverable against its acceptance checks" in plan
+    for heading in TASK_PLAN_REQUIRED_SECTIONS:
+        assert f"{heading}:" in plan
+
+
+def test_fallback_plan_bounds_long_task_briefs_without_dropping_its_structure():
+    task = "Build and verify a durable agent capability. " * 100
+    plan = build_fallback_task_plan(task)
+
+    assert len(plan) < 7000
+    assert "[task brief truncated; the full request remains in execution context]" in plan
+    assert _task_plan_has_required_sections(plan)
+    for heading in TASK_PLAN_REQUIRED_SECTIONS:
+        assert f"{heading}:" in plan
+
+
+def test_fallback_plan_handles_missing_task_text_without_inventing_a_goal():
+    plan = build_fallback_task_plan("  \n ")
+
+    assert _task_plan_has_required_sections(plan)
+    assert "No explicit task text was available" in plan
+    assert "stop before execution if no actionable objective exists" in plan
+
+
+
+def test_plan_rejects_repeated_filler_even_when_every_heading_is_present():
+    filler = "\n".join(f"{heading}: xxxxxxxxxx" for heading in TASK_PLAN_REQUIRED_SECTIONS)
+
+    assert not _task_plan_has_required_sections(filler)
+
+
+def test_plan_accepts_short_but_distinct_substantive_sections():
+    sections = {
+        "Goal": "Ship durable memory.",
+        "Acceptance criteria": "Tests pass reliably.",
+        "Known constraints and context": "Preserve privacy boundaries.",
+        "Unknowns and prerequisites": "Check provider availability.",
+        "Ordered strategy": "1. Inspect source files. 2. Implement the kernel. 3. Verify regression tests.",
+        "Risks, permissions and approval gates": "Require explicit authorization.",
+        "Verification and completion criteria": "Run focused regression tests.",
+    }
+    plan = "\n".join(f"{heading}: {sections[heading]}" for heading in TASK_PLAN_REQUIRED_SECTIONS)
+
+    assert _task_plan_has_required_sections(plan)
+
+
+def test_plan_accepts_markdown_sections_with_multiline_bullets():
+    sections = []
+    for index, heading in enumerate(TASK_PLAN_REQUIRED_SECTIONS, start=1):
+        if heading == "Ordered strategy":
+            sections.append(
+                f"## {index}. {heading}\n"
+                "1. Inspect the assigned task carefully.\n"
+                "2. Verify the expected output independently."
+            )
+        else:
+            sections.append(
+                f"## {index}. {heading}\n"
+                "- First substantive point\n"
+                "- Second verified point"
+            )
+
+    assert _task_plan_has_required_sections("\n".join(sections))
+
+
+
+def test_plan_rejects_missing_or_misordered_execution_steps():
+    valid = build_fallback_task_plan("Add a memory regression test.")
+    assert _task_plan_has_required_sections(valid)
+
+    unnumbered = valid.replace(
+        "1. Decompose the assigned task",
+        "Decompose the assigned task",
+    )
+    assert not _task_plan_has_required_sections(unnumbered)
+
+    skipped_number = valid.replace(
+        "2. Map dependencies",
+        "3. Map dependencies",
+    )
+    assert not _task_plan_has_required_sections(skipped_number)
+
+    one_step = valid.replace(
+        "Ordered strategy: 1. Decompose the assigned task into concrete deliverables and observable acceptance checks. 2. Map dependencies and identify the facts, files, services, and permissions required for each deliverable. 3. Verify prerequisites and gather current evidence before relying on assumptions. 4. Execute the smallest authorized sequence incrementally, preserving completed work and recording outcomes. 5. Validate every deliverable against its acceptance checks and revise incomplete items.",
+        "Ordered strategy: 1. Inspect the assigned task and prepare its deliverables.",
+    )
+    assert not _task_plan_has_required_sections(one_step)
+
+
+def test_plan_rejects_duplicate_strategy_steps_even_when_numbered_sequentially():
+    plan = build_fallback_task_plan("Build and verify the requested feature.")
+    duplicated = plan.replace(
+        "2. Map dependencies and identify the facts, files, services, and permissions required for each deliverable.",
+        "2. DECOMPOSE the assigned task into concrete deliverables and observable acceptance checks!",
+    )
+
+    assert duplicated != plan
+    assert not _task_plan_has_required_sections(duplicated)
+
