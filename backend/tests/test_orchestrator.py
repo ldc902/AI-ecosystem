@@ -77,6 +77,10 @@ def test_agent_capability_inventory_lists_only_tools_exposed_to_this_agent():
             "description": "Model investment cash flows, NPV and IRR.",
         }},
         {"type": "function", "function": {
+            "name": "compare_investment_scenarios",
+            "description": "Compare alternative financial scenarios.",
+        }},
+        {"type": "function", "function": {
             "name": "billing_create_invoice",
             "description": "Create an invoice in the connected billing service.",
         }},
@@ -100,6 +104,7 @@ def test_agent_capability_inventory_lists_only_tools_exposed_to_this_agent():
     assert "Image, animation and video creation" in inventory
     assert "Financial research and scenario modelling" in inventory
     assert "analyze_investment_case" in inventory
+    assert "compare_investment_scenarios" in inventory
     assert "generate_workspace_video" in inventory
     assert "Permission-scoped connected MCP/OpenAPI operations" in inventory
     assert "billing_create_invoice (Billing Service)" in inventory
@@ -205,6 +210,116 @@ def test_every_agent_receives_and_can_execute_the_financial_scenario_tool():
             assert len(tool_outputs) == 1
             result = json.loads(tool_outputs[0]["content"])
             assert result["metrics"]["irr_status"] == "unique_detected"
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_agent_can_compare_multiple_investment_scenarios_with_the_kernel_tool():
+    class ScenarioComparisonLLM:
+        def __init__(self):
+            self.turn = 0
+            self.tools = []
+            self.histories = []
+
+        @staticmethod
+        def result(call):
+            return {
+                "tool_calls": [call],
+                "assistant_message": {
+                    "role": "assistant",
+                    "content": None,
+                    "tool_calls": [{
+                        "id": call["id"],
+                        "type": "function",
+                        "function": {
+                            "name": call["name"],
+                            "arguments": call["arguments"],
+                        },
+                    }],
+                },
+            }
+
+        async def complete_with_tools(self, **kwargs):
+            self.tools = kwargs["tools"]
+            self.histories.append(list(kwargs["tool_history"]))
+            self.turn += 1
+            if self.turn == 1:
+                definition = next(
+                    item for item in kwargs["tools"]
+                    if item["function"]["name"] == "compare_investment_scenarios"
+                )
+                assert "common discount rate" in definition["function"]["description"]
+                return self.result({
+                    "id": "compare-project-cases",
+                    "name": "compare_investment_scenarios",
+                    "arguments": json.dumps({
+                        "discount_rate": 0.1,
+                        "currency": "USD",
+                        "scenarios": [
+                            {
+                                "name": "Base case",
+                                "initial_investment": 100,
+                                "cash_flows": [60, 60],
+                            },
+                            {
+                                "name": "Expansion case",
+                                "initial_investment": 100,
+                                "cash_flows": [70, 70],
+                            },
+                        ],
+                    }),
+                })
+
+            tool_result = next(
+                item for item in kwargs["tool_history"]
+                if item.get("role") == "tool"
+            )
+            output = json.loads(tool_result["content"])
+            assert output["ranked_by_npv"][0]["name"] == "Expansion case"
+            assert output["ranked_by_npv"][1]["name"] == "Base case"
+            return {
+                "tool_calls": [],
+                "content": "The expansion case has the higher modeled NPV under the shared assumptions.",
+                "assistant_message": {
+                    "role": "assistant",
+                    "content": "The two supplied cases were compared.",
+                },
+            }
+
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        agent = _create_agents()[0]
+        agent.query = (
+            "Compare two project cash-flow scenarios at a 10% periodic discount rate: "
+            "Base case invests 100 USD and returns 60, 60; expansion invests 100 USD "
+            "and returns 70, 70. Show which has the higher NPV."
+        )
+        llm = ScenarioComparisonLLM()
+        async with sessions() as session:
+            session.add(agent)
+            await session.commit()
+            run = await AgentOrchestrator(llm).execute(
+                session,
+                RunCreate(agent_ids=[agent.id], operating_mode="unsupervised"),
+            )
+            assert run.status == "completed"
+            assert llm.turn == 2
+            assert "higher modeled NPV" in run.result
+            assert any(
+                item["function"]["name"] == "compare_investment_scenarios"
+                for item in llm.tools
+            )
+            result_message = next(
+                item for item in llm.histories[-1]
+                if item.get("role") == "tool"
+            )
+            result = json.loads(result_message["content"])
+            assert result["ranked_by_npv"][0]["npv"] > result["ranked_by_npv"][1]["npv"]
 
         await engine.dispose()
 
