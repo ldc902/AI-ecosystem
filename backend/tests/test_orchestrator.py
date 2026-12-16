@@ -94,7 +94,7 @@ def test_agent_capability_inventory_lists_only_tools_exposed_to_this_agent():
     assert "generate_workspace_video" in inventory
     assert "Permission-scoped connected MCP/OpenAPI operations" in inventory
     assert "billing_create_invoice (Billing Service)" in inventory
-    assert "execute trades" in inventory
+    assert "permission to trade" in inventory
     assert "invent a tool" in inventory
     assert "send_workspace_email" not in inventory
     assert "run_workspace_powershell" not in inventory
