@@ -870,6 +870,16 @@ async def remember_agent_turn(
     return entry
 
 
+async def _specialist_name_exists(session: AsyncSession, name: str) -> bool:
+    """Compare normalized names with Python casefold semantics across locales."""
+    names = await session.scalars(select(Agent.name))
+    normalized = name.casefold()
+    return any(
+        " ".join(str(existing or "").split()).casefold() == normalized
+        for existing in names
+    )
+
+
 async def create_specialist_agent(
     session: AsyncSession, *, parent: Agent, name: str, query: str,
     system_prompt: str, description: str = "",
@@ -894,10 +904,7 @@ async def create_specialist_agent(
         raise ValueError("The parent agent does not exist or is disabled.")
     parent = locked_parent
 
-    existing = await session.scalar(
-        select(Agent.id).where(func.lower(func.trim(Agent.name)) == name.casefold())
-    )
-    if existing is not None:
+    if await _specialist_name_exists(session, name):
         raise ValueError("An agent with this name already exists.")
     existing_children = list((await session.scalars(
         select(Agent).where(Agent.parent_agent_id == parent.id)
@@ -927,6 +934,11 @@ async def create_specialist_agent(
         if ancestor is None:
             raise ValueError("The specialist parent hierarchy contains a missing ancestor.")
     diagram = await _get_or_create_locked_workflow_diagram(session)
+    # The workspace graph lock serializes specialist creation across parents.
+    # Recheck after acquiring it so two concurrent requests cannot both pass
+    # the earlier preflight query and create the same normalized global name.
+    if await _specialist_name_exists(session, name):
+        raise ValueError("An agent with this name already exists.")
     node_ids = list(dict.fromkeys(diagram.node_ids or []))
     if parent.id not in node_ids:
         node_ids.append(parent.id)
