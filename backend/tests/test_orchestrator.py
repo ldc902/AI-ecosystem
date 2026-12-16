@@ -33,6 +33,7 @@ from app.orchestrator import (
     _workflow_run_lock_statement,
     _renew_run_execution_lease,
     _task_plan_has_required_sections,
+    _workflow_revision_scope,
 )
 from app.schemas import RunCreate, WorkflowConnection
 from app.products import BINARY_PRODUCT_FILE_PREFIX
@@ -7329,3 +7330,43 @@ def test_private_product_file_reads_are_resumable_for_large_text_and_binary_file
         await engine.dispose()
 
     asyncio.run(scenario())
+
+
+def test_workflow_revision_scope_recomputes_only_the_selected_branch_and_descendants():
+    agent_ids = ["research", "market", "finance", "writer", "publisher", "legal", "summary"]
+    connections = [
+        {"source_id": "research", "target_id": "market"},
+        {"source_id": "research", "target_id": "finance"},
+        {"source_id": "market", "target_id": "writer"},
+        {"source_id": "writer", "target_id": "publisher"},
+        {"source_id": "finance", "target_id": "legal"},
+    ]
+    direct, recompute = _workflow_revision_scope(
+        agent_ids, connections, preferred_target_ids=["market"]
+    )
+    assert direct == ["market"]
+    assert recompute == ["market", "writer", "publisher"]
+    assert not {"research", "finance", "legal", "summary"}.intersection(recompute)
+
+
+def test_workflow_revision_scope_falls_back_to_all_sink_agents_for_invalid_targets():
+    agent_ids = ["research", "market", "finance", "writer", "legal", "summary"]
+    connections = [
+        {"source_id": "research", "target_id": "market"},
+        {"source_id": "research", "target_id": "finance"},
+        {"source_id": "market", "target_id": "writer"},
+        {"source_id": "finance", "target_id": "legal"},
+    ]
+    direct, recompute = _workflow_revision_scope(
+        agent_ids, connections, preferred_target_ids=["not-in-workflow"]
+    )
+    assert direct == ["writer", "legal", "summary"]
+    assert recompute == ["writer", "legal", "summary"]
+
+
+def test_workflow_revision_scope_uses_linear_fallback_when_connections_are_absent():
+    direct, recompute = _workflow_revision_scope(
+        ["first", "second", "third"], None, preferred_target_ids=["second"]
+    )
+    assert direct == ["second"]
+    assert recompute == ["second", "third"]
