@@ -206,6 +206,72 @@ def analyze_investment_case(arguments: dict[str, Any]) -> dict[str, Any]:
 
 
 
+def analyze_investment_sensitivity(arguments: dict[str, Any]) -> dict[str, Any]:
+    """Calculate NPV and discounted payback across a bounded discount-rate grid."""
+    if not isinstance(arguments, dict):
+        raise ValueError("Arguments must be an object.")
+
+    raw_rates = arguments.get("discount_rates")
+    if not isinstance(raw_rates, list) or not 2 <= len(raw_rates) <= 20:
+        raise ValueError("discount_rates must contain 2-20 rates.")
+
+    rates = [
+        _finite_number(rate, f"discount_rates[{index}]")
+        for index, rate in enumerate(raw_rates)
+    ]
+    if any(not -0.99 <= rate <= 10 for rate in rates):
+        raise ValueError("Each discount rate must be between -0.99 and 10.")
+    if len(set(rates)) != len(rates):
+        raise ValueError("discount_rates must be unique.")
+
+    # Validate the cash flows and shared currency label once through the
+    # canonical single-case analysis path. IRR is independent of the discount
+    # rate used to calculate NPV, so it need not be recomputed for every point.
+    baseline = analyze_investment_case({
+        "initial_investment": arguments.get("initial_investment"),
+        "cash_flows": arguments.get("cash_flows"),
+        "discount_rate": rates[0],
+        "currency": arguments.get("currency"),
+    })
+    initial = baseline["assumptions"]["initial_investment"]
+    cash_flows = baseline["assumptions"]["future_net_cash_flows"]
+    points = []
+    for rate in sorted(rates):
+        npv_value = _npv(initial, cash_flows, rate)
+        discounted_payback = _payback_period(initial, cash_flows, rate)
+        if not math.isfinite(npv_value):
+            raise ValueError("A sensitivity NPV exceeds the supported finite numeric range.")
+        points.append({
+            "discount_rate_per_period": rate,
+            "npv": round(npv_value, 8),
+            "discounted_payback_period": (
+                round(discounted_payback, 8)
+                if discounted_payback is not None
+                else None
+            ),
+        })
+
+    return {
+        "status": "sensitivity_analyzed",
+        "currency": baseline["currency"],
+        "periods": baseline["periods"],
+        "irr_per_period": baseline["metrics"]["irr_per_period"],
+        "irr_candidates_per_period": baseline["metrics"]["irr_candidates_per_period"],
+        "irr_status": baseline["metrics"]["irr_status"],
+        "points": points,
+        "assumptions": {
+            **baseline["assumptions"],
+            "discount_rates_per_period": sorted(rates),
+        },
+        "interpretation": (
+            "Each point recomputes NPV and discounted payback using the same cash flows "
+            "and a different periodic discount-rate assumption. This is sensitivity "
+            "analysis, not a forecast or investment recommendation."
+        ),
+        "limitations": baseline["limitations"],
+    }
+
+
 def compare_investment_scenarios(arguments: dict[str, Any]) -> dict[str, Any]:
     """Compare 2-8 supplied scenarios on one common discount-rate and unit basis."""
     if not isinstance(arguments, dict):
