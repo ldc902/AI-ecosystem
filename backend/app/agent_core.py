@@ -28,9 +28,9 @@ WORKFLOW_MEMORY_RECALL_LIMIT = 8
 WORKFLOW_MEMORY_RECENT_RECALL_FLOOR = 2
 MAX_BUDGET_IDEMPOTENCY_KEY_LENGTH = 180
 _PRIVATE_TOOL_HISTORY_MARKER_RE = re.compile(
-    r"(?im)^[ \\t]*(?:(?:#{1,6}|[-*+])\\s*)?"
-    r"(?:\\*\\*|__)?Prior tool conversation(?:\\*\\*|__)?\\s*:"
-    r"(?:\\*\\*|__)?[ \\t]*(?:\\r\\n|\\n|\\r|$)"
+    r"(?im)^[ \t]*(?:(?:#{1,6}|[-*+])\s*)?"
+    r"(?:\*\*|__)?Prior tool conversation(?:\*\*|__)?\s*:"
+    r"(?:\*\*|__)?[ \t]*(?:\r\n|\n|\r|$)"
 )
 _MEMORY_STOP_WORDS = frozenset({
     "a", "an", "and", "are", "as", "at", "be", "been", "by", "for",

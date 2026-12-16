@@ -9,9 +9,9 @@ from app.agent_core import _shared_workflow_context
         "Prior tool conversation:\n",
         "Prior tool conversation:\r\n",
         "prior tool conversation:\n",
-        "### **Prior tool conversation:**\\n",
-        "- Prior tool conversation:\\n",
-        "Prior tool conversation:\\r",
+        "### **Prior tool conversation:**\n",
+        "- Prior tool conversation:\n",
+        "Prior tool conversation:\r",
         "  PRIOR TOOL CONVERSATION:  \r\n",
     ],
 )
