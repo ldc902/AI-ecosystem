@@ -77,6 +77,10 @@ def test_agent_capability_inventory_lists_only_tools_exposed_to_this_agent():
             "description": "Model investment cash flows, NPV and IRR.",
         }},
         {"type": "function", "function": {
+            "name": "analyze_investment_sensitivity",
+            "description": "Run NPV sensitivity analysis across discount rates.",
+        }},
+        {"type": "function", "function": {
             "name": "compare_investment_scenarios",
             "description": "Compare alternative financial scenarios.",
         }},
@@ -104,6 +108,7 @@ def test_agent_capability_inventory_lists_only_tools_exposed_to_this_agent():
     assert "Image, animation and video creation" in inventory
     assert "Financial research and scenario modelling" in inventory
     assert "analyze_investment_case" in inventory
+    assert "analyze_investment_sensitivity" in inventory
     assert "compare_investment_scenarios" in inventory
     assert "generate_workspace_video" in inventory
     assert "Permission-scoped connected MCP/OpenAPI operations" in inventory
@@ -210,6 +215,109 @@ def test_every_agent_receives_and_can_execute_the_financial_scenario_tool():
             assert len(tool_outputs) == 1
             result = json.loads(tool_outputs[0]["content"])
             assert result["metrics"]["irr_status"] == "unique_detected"
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_agent_can_run_investment_sensitivity_analysis_with_the_kernel_tool():
+    class InvestmentSensitivityLLM:
+        def __init__(self):
+            self.turn = 0
+            self.tools = []
+            self.histories = []
+
+        @staticmethod
+        def result(call):
+            return {
+                "tool_calls": [call],
+                "assistant_message": {
+                    "role": "assistant",
+                    "content": None,
+                    "tool_calls": [{
+                        "id": call["id"],
+                        "type": "function",
+                        "function": {
+                            "name": call["name"],
+                            "arguments": call["arguments"],
+                        },
+                    }],
+                },
+            }
+
+        async def complete_with_tools(self, **kwargs):
+            self.tools = kwargs["tools"]
+            self.histories.append(list(kwargs["tool_history"]))
+            self.turn += 1
+            if self.turn == 1:
+                definition = next(
+                    item for item in kwargs["tools"]
+                    if item["function"]["name"] == "analyze_investment_sensitivity"
+                )
+                assert "2-20" in definition["function"]["description"]
+                return self.result({
+                    "id": "project-rate-sensitivity",
+                    "name": "analyze_investment_sensitivity",
+                    "arguments": json.dumps({
+                        "initial_investment": 100,
+                        "cash_flows": [60, 60],
+                        "discount_rates": [0.05, 0.1, 0.2],
+                        "currency": "USD",
+                    }),
+                })
+
+            tool_result = next(
+                item for item in kwargs["tool_history"]
+                if item.get("role") == "tool"
+            )
+            output = json.loads(tool_result["content"])
+            assert [item["discount_rate_per_period"] for item in output["points"]] == [
+                0.05, 0.1, 0.2
+            ]
+            assert output["points"][0]["npv"] > output["points"][1]["npv"]
+            assert output["points"][1]["npv"] > output["points"][2]["npv"]
+            return {
+                "tool_calls": [],
+                "content": "The modeled NPV decreases as the discount-rate assumption rises.",
+                "assistant_message": {
+                    "role": "assistant",
+                    "content": "The requested sensitivity grid is complete.",
+                },
+            }
+
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        agent = _create_agents()[0]
+        agent.query = (
+            "Run a discount-rate sensitivity analysis for an investment of 100 USD "
+            "with future cash flows of 60 USD and 60 USD at rates of 5%, 10%, and 20%."
+        )
+        llm = InvestmentSensitivityLLM()
+        async with sessions() as session:
+            session.add(agent)
+            await session.commit()
+            run = await AgentOrchestrator(llm).execute(
+                session,
+                RunCreate(agent_ids=[agent.id], operating_mode="unsupervised"),
+            )
+            assert run.status == "completed"
+            assert llm.turn == 2
+            assert "NPV decreases" in run.result
+            assert any(
+                item["function"]["name"] == "analyze_investment_sensitivity"
+                for item in llm.tools
+            )
+            tool_result = next(
+                item for item in llm.histories[-1]
+                if item.get("role") == "tool"
+            )
+            model = json.loads(tool_result["content"])
+            assert model["irr_status"] == "unique_detected"
+            assert len(model["points"]) == 3
 
         await engine.dispose()
 
