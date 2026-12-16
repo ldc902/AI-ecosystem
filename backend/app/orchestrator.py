@@ -5317,7 +5317,7 @@ class AgentOrchestrator:
                                                     source_id for source_id in incoming.get(child.id, [])
                                                     if source_id != agent.id
                                                 ]
-                                                edge_pairs = [edge for edge in edge_pairs if edge != pair]
+                                                edge_pairs[:] = [edge for edge in edge_pairs if edge != pair]
                                             request.connections = [
                                                 WorkflowConnection(source_id=source_id, target_id=target_id)
                                                 for source_id, target_id in edge_pairs
@@ -5363,7 +5363,7 @@ class AgentOrchestrator:
                                                 if pair[0] not in incoming.setdefault(pair[1], []):
                                                     incoming[pair[1]].append(pair[0])
                                             else:
-                                                edge_pairs = [
+                                                edge_pairs[:] = [
                                                     edge for edge in edge_pairs if edge != pair
                                                 ]
                                                 outgoing[pair[0]] = [
@@ -8698,6 +8698,9 @@ class AgentOrchestrator:
                     handoff_memory,
                     task_plan=task_plan,
                 )
+            except RunExecutionLeaseLost:
+                # A stale worker must never turn lease loss into a normal failed step.
+                raise
             except ServiceAuthPause:
                 await persist_usage_events()
                 raise
