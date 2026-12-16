@@ -622,21 +622,62 @@ async def load_workflow_memory(
             )
         )
 
-    # Automatic context is deliberately recent-only. Older contributions
-    # remain available through the explicit search_workflow_memory tool, which
-    # returns a bounded, relevance-ranked result only when the agent asks for it.
+    # Keep a small recency floor while allowing task-relevant decisions to
+    # survive a busy workflow. The SQL query remains participant-scoped and
+    # bounded by the durable retention limit; private agent memory is never read.
     rows = list((await session.execute(
         statement.order_by(
             WorkflowMemoryEntry.updated_at.desc(),
             WorkflowMemoryEntry.id.desc(),
-        ).limit(WORKFLOW_MEMORY_RECALL_LIMIT)
+        ).limit(WORKFLOW_MEMORY_ENTRY_LIMIT)
     )).all())
     if not rows:
         return ""
 
+    recent_count = min(
+        WORKFLOW_MEMORY_RECENT_RECALL_FLOOR,
+        WORKFLOW_MEMORY_RECALL_LIMIT,
+        len(rows),
+    )
+    selected_rows = list(rows[:recent_count])
+    selected_ids = {entry.id for entry, _ in selected_rows}
+
+    if query and search_terms and len(selected_rows) < WORKFLOW_MEMORY_RECALL_LIMIT:
+        ranked_older = []
+        for entry, agent_name in rows[recent_count:]:
+            score = _memory_relevance_score(
+                str(query),
+                str(entry.task or ""),
+                _shared_workflow_context(entry.context_summary),
+                str(entry.response or ""),
+                terms=search_terms,
+            )
+            if score > 0:
+                ranked_older.append((
+                    score,
+                    _utc_datetime(entry.updated_at),
+                    str(entry.id),
+                    (entry, agent_name),
+                ))
+        ranked_older.sort(key=lambda item: (item[0], item[1], item[2]), reverse=True)
+        for _, _, _, row in ranked_older:
+            if len(selected_rows) >= WORKFLOW_MEMORY_RECALL_LIMIT:
+                break
+            if row[0].id not in selected_ids:
+                selected_rows.append(row)
+                selected_ids.add(row[0].id)
+
+    # Fill any unused recall slots with the newest remaining contributions.
+    for row in rows:
+        if len(selected_rows) >= WORKFLOW_MEMORY_RECALL_LIMIT:
+            break
+        if row[0].id not in selected_ids:
+            selected_rows.append(row)
+            selected_ids.add(row[0].id)
+
     # Chronological presentation makes recalled decisions easier to follow.
     ordered_rows = sorted(
-        rows,
+        selected_rows,
         key=lambda item: (_utc_datetime(item[0].updated_at), str(item[0].id)),
     )
     task_limit, context_limit, response_limit = _memory_field_limits(
