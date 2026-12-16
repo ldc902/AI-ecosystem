@@ -2023,6 +2023,7 @@ class AgentOrchestrator:
                 workflow_id="workspace",
                 agent_ids=request.agent_ids,
                 exclude_run_id=run.id,
+                query=actual_prompt,
             )
             if workflow_memory:
                 model_context.append((
@@ -2046,6 +2047,7 @@ class AgentOrchestrator:
                 workflow_id="workspace",
                 agent_ids=[agent.id],
                 exclude_run_id=run.id,
+                query=actual_prompt,
             )
             research_notes.append(
                 "Workflow automatic child-agent creation mode: "
