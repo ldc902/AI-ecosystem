@@ -511,7 +511,7 @@ async def load_agent_memory(
     candidates = list((await session.scalars(
         statement.order_by(
             AgentMemoryEntry.updated_at.desc(), AgentMemoryEntry.id.desc()
-        ).limit(MEMORY_ENTRY_LIMIT)
+        ).limit(MEMORY_ENTRY_RETENTION_LIMIT)
     )).all())
 
     # Always retain a small recent window for continuity. Use the remaining

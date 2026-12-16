@@ -168,10 +168,10 @@ def test_private_memory_recall_combines_recent_context_with_relevant_older_sessi
 
         async with sessions() as session:
             session.add(_agent("memory-search-agent", "Memory Search Agent"))
-            session.add_all([_run(f"memory-search-run-{index}") for index in range(8)])
+            session.add_all([_run(f"memory-search-run-{index}") for index in range(15)])
             await session.commit()
 
-            for index in range(8):
+            for index in range(15):
                 task = f"Routine platform status note {index}"
                 response = f"Routine baseline observation {index}"
                 if index == 0:
@@ -206,8 +206,9 @@ def test_private_memory_recall_combines_recent_context_with_relevant_older_sessi
                 query="Falcon quantization regression",
             )
             assert "Investigate Falcon model quantization regression" in english_recall
-            assert "Routine platform status note 7" in english_recall
-            assert "Routine platform status note 6" in english_recall
+            assert "Routine platform status note 14" in english_recall
+            assert "Routine platform status note 13" in english_recall
+            assert "Investigate Falcon model quantization regression" in english_recall
             assert "Routine platform status note 2" not in english_recall
 
             vietnamese_recall = await load_agent_memory(
@@ -221,7 +222,7 @@ def test_private_memory_recall_combines_recent_context_with_relevant_older_sessi
                 session,
                 agent_id="memory-search-agent",
             )
-            assert "Routine platform status note 7" in recent_only
+            assert "Routine platform status note 14" in recent_only
             assert "Investigate Falcon model quantization regression" not in recent_only
 
         await engine.dispose()
