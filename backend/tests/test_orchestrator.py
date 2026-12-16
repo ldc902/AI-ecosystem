@@ -229,6 +229,128 @@ def test_every_agent_receives_and_can_execute_the_financial_scenario_tool():
     asyncio.run(scenario())
 
 
+def test_provider_backed_tools_are_available_to_every_agent_profile_when_granted(monkeypatch):
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        agents = _create_agents()
+        for agent in agents:
+            agent.query = "Prepare a practical product launch plan and identify useful deliverables."
+
+        class CapabilityInventoryLLM:
+            def __init__(self):
+                self.tool_names = set()
+
+            async def complete_with_tools(self, **kwargs):
+                self.tool_names = {
+                    item["function"]["name"] for item in kwargs["tools"]
+                }
+                return {
+                    "tool_calls": [],
+                    "content": "I prepared the requested product launch plan.",
+                    "assistant_message": {
+                        "role": "assistant",
+                        "content": "I prepared the requested product launch plan.",
+                    },
+                }
+
+        monkeypatch.setattr("app.orchestrator.decrypt_secret", lambda value: "decrypted-provider-key")
+        verified_profiles = {}
+        async with sessions() as session:
+            session.add_all(agents)
+            _add_shared_native_provider_services(session, agents, grant_write=True)
+            await session.commit()
+
+            for agent in agents:
+                llm = CapabilityInventoryLLM()
+                run = await AgentOrchestrator(llm).execute(
+                    session,
+                    RunCreate(
+                        agent_ids=[agent.id],
+                        operating_mode="unsupervised",
+                    ),
+                )
+                assert run.status == "completed", agent.name
+                expected = {
+                    "generate_workspace_image",
+                    "generate_workspace_animation",
+                    "generate_workspace_video",
+                    "send_workspace_email",
+                }
+                assert expected.issubset(llm.tool_names), (
+                    agent.name,
+                    expected - llm.tool_names,
+                )
+                verified_profiles[agent.role] = llm.tool_names
+
+            assert len(verified_profiles) == len(agents)
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_provider_backed_write_tools_are_not_exposed_without_per_agent_grants(monkeypatch):
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        agent = _create_agents()[0]
+        agent.query = "Prepare a practical product launch plan and identify useful deliverables."
+
+        class CapabilityInventoryLLM:
+            def __init__(self):
+                self.tool_names = set()
+
+            async def complete_with_tools(self, **kwargs):
+                self.tool_names = {
+                    item["function"]["name"] for item in kwargs["tools"]
+                }
+                return {
+                    "tool_calls": [],
+                    "content": "I prepared the requested product launch plan.",
+                    "assistant_message": {
+                        "role": "assistant",
+                        "content": "I prepared the requested product launch plan.",
+                    },
+                }
+
+        monkeypatch.setattr("app.orchestrator.decrypt_secret", lambda value: "decrypted-provider-key")
+        async with sessions() as session:
+            session.add(agent)
+            _add_shared_native_provider_services(session, [agent], grant_write=False)
+            await session.commit()
+
+            llm = CapabilityInventoryLLM()
+            run = await AgentOrchestrator(llm).execute(
+                session,
+                RunCreate(
+                    agent_ids=[agent.id],
+                    operating_mode="unsupervised",
+                ),
+            )
+            assert run.status == "completed"
+            restricted = {
+                "generate_workspace_image",
+                "generate_workspace_animation",
+                "generate_workspace_video",
+                "send_workspace_email",
+            }
+            assert not restricted.intersection(llm.tool_names)
+            accesses = list((await session.scalars(
+                select(AgentIntegrationAccess).where(
+                    AgentIntegrationAccess.agent_id == agent.id
+                )
+            )).all())
+            assert len(accesses) == 3
+            assert all(item.allowed_write_operations == [] for item in accesses)
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
 def test_agent_can_run_investment_sensitivity_analysis_with_the_kernel_tool():
     class InvestmentSensitivityLLM:
         def __init__(self):
@@ -774,6 +896,77 @@ def _grant_native_plugin_actions(
             permissions_initialized=True,
         ),
     ])
+
+
+def _add_shared_native_provider_services(session, agents, *, grant_write: bool):
+    """Configure shared provider services and optionally grant every agent their writes."""
+    provider_specs = [
+        ("openai-provider", "openai", "OpenAI", "https://api.openai.com/v1"),
+        ("fal-provider", "fal", "fal.ai", "https://queue.fal.run"),
+        ("resend-provider", "resend", "Resend", "https://api.resend.com"),
+    ]
+    service_specs = [
+        (
+            "openai-image-generator",
+            "OpenAI GPT Image",
+            "https://api.openai.com/v1",
+            ["generate_workspace_image", "generate_workspace_animation"],
+        ),
+        (
+            "fal-video-generator",
+            "fal.ai Kling 4.0 video",
+            "https://queue.fal.run",
+            ["generate_workspace_video"],
+        ),
+        (
+            "resend-email-sender",
+            "Resend email",
+            "https://api.resend.com",
+            ["send_workspace_email"],
+        ),
+    ]
+    integrations = []
+    for integration_id, name, base_url, operation_ids in service_specs:
+        integrations.append(IntegrationConnection(
+            id=integration_id,
+            name=name,
+            base_url=base_url,
+            connector_type="builtin",
+            openapi_spec=None,
+            auth_type="none",
+            credential_header="Authorization",
+            credential_prefix="Bearer ",
+            allow_private_network=False,
+            enabled=True,
+            connection_status="connected",
+        ))
+    session.add_all([
+        *[
+            Provider(
+                id=provider_id,
+                provider_type=provider_type,
+                name=name,
+                api_base=api_base,
+                api_key_encrypted=f"encrypted-{provider_type}-key",
+                enabled=True,
+            )
+            for provider_id, provider_type, name, api_base in provider_specs
+        ],
+        *integrations,
+    ])
+    if grant_write:
+        for agent in agents:
+            for integration, service_spec in zip(integrations, service_specs):
+                operation_ids = service_spec[3]
+                session.add(AgentIntegrationAccess(
+                    id=f"access-{agent.id}-{integration.id}",
+                    integration_id=integration.id,
+                    agent_id=agent.id,
+                    allowed_operations=list(operation_ids),
+                    allowed_write_operations=list(operation_ids),
+                    allow_write=False,
+                    permissions_initialized=True,
+                ))
 
 
 def test_queued_run_executes_against_its_precreated_record():

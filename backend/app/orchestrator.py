@@ -4259,6 +4259,28 @@ class AgentOrchestrator:
                 def github_authentication_failed(error: Exception | str) -> bool:
                     return _github_reconnect_required(error)
 
+                # Provider-backed side-effect tools are visible only when this
+                # specific agent has the corresponding operation grant. Keep the
+                # execution-time permission guard below as defense in depth for
+                # stale model output, resumed runs, or hostile tool-call payloads.
+                permission_scoped_tools: list[dict] = []
+                for definition in available_tools:
+                    function = definition.get("function") or {}
+                    tool_name = str(function.get("name") or "")
+                    target = builtin_tool_permission_targets.get(tool_name)
+                    if target is not None:
+                        permission_reason = builtin_tool_permission_block_reason(
+                            agent.id, target[0], target[1]
+                        )
+                        if permission_reason:
+                            research_notes.append(
+                                f"Provider-backed capability '{tool_name}' was not exposed to this agent: "
+                                f"{permission_reason} No external action was performed."
+                            )
+                            continue
+                    permission_scoped_tools.append(definition)
+                available_tools = permission_scoped_tools
+
                 original_user_text = "\n".join(
                     part for part in (
                         str(run.prompt or ""),
