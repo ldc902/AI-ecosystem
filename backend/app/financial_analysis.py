@@ -148,7 +148,11 @@ def analyze_investment_case(arguments: dict[str, Any]) -> dict[str, Any]:
     npv_value = _npv(initial, cash_flows, discount_rate)
     total_future_cash_flow = math.fsum(cash_flows)
     total_profit = total_future_cash_flow - initial
-    roi_percent = total_profit / initial * 100.0
+    roi_percent = (total_profit / initial) * 100.0
+    if not math.isfinite(roi_percent):
+        raise ValueError(
+            "The derived ROI exceeds the supported finite numeric range; use a larger initial investment or smaller cash flows."
+        )
     irr_candidates = _find_irr_candidates(initial, cash_flows)
 
     if len(irr_candidates) == 1:
@@ -275,7 +279,7 @@ def compare_investment_scenarios(arguments: dict[str, Any]) -> dict[str, Any]:
         "cases": cases,
         "ranked_by_npv": ranked_by_npv,
         "comparison_basis": (
-            "All cases use the same periodic discount rate, currency/unit label, and number of evenly spaced periods. "
+            "All cases use the same periodic discount rate, currency/unit label, period duration, timing convention, and number of evenly spaced periods. "
             "NPV ranking is a mathematical comparison only, not an investment recommendation."
         ),
         "limitations": [
