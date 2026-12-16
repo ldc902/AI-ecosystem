@@ -357,6 +357,16 @@ def test_business_unit_economics_omits_customer_metrics_without_customer_assumpt
     assert result["customer_economics"]["estimated_lifetime_gross_profit"] is None
     assert result["customer_economics"]["ltv_to_cac_ratio"] is None
 
+    loss = analyze_business_unit_economics({
+        "price_per_unit": 10,
+        "variable_cost_per_unit": 12,
+        "fixed_cost_per_period": 0,
+        "units_sold_per_period": 1,
+    })
+    assert loss["period_economics"]["break_even_units"] == 0
+    assert loss["period_economics"]["operating_profit"] == -2
+    assert loss["period_economics"]["break_even_reached"] is False
+
 
 @pytest.mark.parametrize(
     "arguments, message",

@@ -503,7 +503,7 @@ def analyze_business_unit_economics(arguments: dict[str, Any]) -> dict[str, Any]
             ),
             "break_even_units": break_even_units,
             "break_even_revenue": round(break_even_revenue, 8) if break_even_revenue is not None else None,
-            "break_even_reached": units_sold >= break_even_units if break_even_units is not None else False,
+            "break_even_reached": operating_profit >= 0,
         },
         "customer_economics": {
             "units_per_customer_per_period": units_per_customer,
