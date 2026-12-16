@@ -872,13 +872,17 @@ async def remember_agent_turn(
     tool_history: list[dict] | None = None,
 ) -> AgentMemoryEntry:
     """Persist an idempotent, bounded memory record for one agent and workflow run."""
-    context_parts = [
-        f"{str(name)[:100]}: {str(value)[:(
-            4000 if str(name).strip() == "Mandatory pre-action analysis and execution plan"
+    context_parts = []
+    for name, value in (context or []):
+        context_name = str(name)[:100]
+        context_limit = (
+            4000
+            if context_name.strip() == "Mandatory pre-action analysis and execution plan"
             else 1200
-        )]}"
-        for name, value in (context or [])
-    ]
+        )
+        context_parts.append(
+            f"{context_name}: {str(value)[:context_limit]}"
+        )
     history_parts = []
     for message in (tool_history or [])[-12:]:
         if not isinstance(message, dict):
