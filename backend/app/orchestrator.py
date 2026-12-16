@@ -207,6 +207,30 @@ _AGENT_CAPABILITY_TOOL_GROUPS = (
 )
 
 
+def _checkpoint_agent_execution_state(
+    existing_state: dict | None,
+    *,
+    request: RunCreate,
+    completed_agent_ids: set[str],
+    outputs: dict[str, str],
+    handoffs: dict[str, str],
+    current_agent_id: str,
+    current_agent_state: dict,
+) -> dict:
+    """Build one durable workflow checkpoint without losing unrelated metadata."""
+    checkpoint = dict(existing_state or {})
+    checkpoint.update({
+        "version": 1,
+        "request": request.model_dump(mode="json"),
+        "completed_agent_ids": sorted(completed_agent_ids),
+        "outputs": dict(outputs),
+        "handoffs": dict(handoffs),
+        "current_agent_id": current_agent_id,
+        "current_agent_state": current_agent_state,
+    })
+    return checkpoint
+
+
 def _upsert_agent_context_section(
     context: list[tuple[str, str]],
     *,
@@ -4204,14 +4228,24 @@ class AgentOrchestrator:
                 )
                 output = ""
                 tool_mode_started = False
-                tool_execution_failed = False
-                tool_execution_error = ""
+                tool_execution_failed = bool(
+                    (resume_state or {}).get("tool_execution_failed", False)
+                )
+                tool_execution_error = str(
+                    (resume_state or {}).get("tool_execution_error") or ""
+                )
 
-                def build_pause_state(pending_calls: list[dict]) -> dict:
+                def build_pause_state(
+                    pending_calls: list[dict],
+                    *,
+                    pending_calls_counted: int | None = None,
+                ) -> dict:
                     return {
                         "actual_prompt": actual_prompt,
                         "context": [[name, contribution] for name, contribution in tool_context],
                         "autonomy_reassessment_used": autonomy_reassessment_used,
+                        "tool_execution_failed": tool_execution_failed,
+                        "tool_execution_error": tool_execution_error,
                         "web_evidence": [
                             {
                                 "source_id": source.source_id,
@@ -4231,7 +4265,11 @@ class AgentOrchestrator:
                         "tool_history": list(tool_history),
                         "task_plan": task_plan,
                         "pending_tool_calls": list(pending_calls),
-                        "pending_tool_calls_counted": 1 if pending_calls else 0,
+                        "pending_tool_calls_counted": (
+                            int(pending_calls_counted)
+                            if pending_calls_counted is not None
+                            else (1 if pending_calls else 0)
+                        ),
                         "direct_tool_call": direct_tool_call,
                         "direct_tool_result_as_final": direct_tool_result_as_final,
                         "tool_call_count": tool_call_count,
@@ -4241,6 +4279,31 @@ class AgentOrchestrator:
                         "generated_video_count": generated_video_count,
                         "generated_video_seconds": generated_video_seconds,
                     }
+
+                async def persist_agent_execution_checkpoint(
+                    pending_calls: list[dict],
+                ) -> None:
+                    """Commit confirmed tool progress before another action can begin."""
+                    await persist_usage_events()
+                    await _assert_run_execution_lease(
+                        session, run.id, execution_lease_token, lock=True
+                    )
+                    run.execution_state = _checkpoint_agent_execution_state(
+                        run.execution_state or execution_state,
+                        request=request,
+                        completed_agent_ids=completed_agent_ids,
+                        outputs=outputs,
+                        handoffs=handoffs,
+                        current_agent_id=agent.id,
+                        current_agent_state=build_pause_state(
+                            pending_calls,
+                            # Remaining calls in the model's batch have not yet
+                            # consumed a call slot. Recount them after a restart.
+                            pending_calls_counted=0,
+                        ),
+                    )
+                    await session.commit()
+
                 if (
                     resume_state is None
                     and local_only_powershell_task
@@ -8178,6 +8241,14 @@ class AgentOrchestrator:
                                 })
                                 if tool_fingerprint and not duplicate_tool_call_detected:
                                     completed_tool_call_results[tool_fingerprint] = tool_result_content
+                                # Keep the current agent's confirmed transcript and
+                                # the not-yet-dispatched remainder of a parallel tool
+                                # batch durable after every result. A worker failure
+                                # can then be diagnosed or resumed without forgetting
+                                # which actions already completed.
+                                await persist_agent_execution_checkpoint(
+                                    calls[call_index + 1:]
+                                )
                                 if duplicate_tool_call_detected:
                                     break
                             if duplicate_tool_call_detected:
@@ -8286,6 +8357,8 @@ class AgentOrchestrator:
                                     "The agent reached the maximum of 8 tool-enabled model turns without "
                                     "producing a final answer. No text-only fallback was attempted."
                                 )
+                    except RunExecutionLeaseLost:
+                        raise
                     except ServiceAuthPause:
                         raise
                     except Exception as tool_error:
