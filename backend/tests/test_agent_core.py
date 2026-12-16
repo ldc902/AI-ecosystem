@@ -7,6 +7,7 @@ from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.agent_core import (
+    _insert_memory_entry_or_get_existing,
     allocate_agent_budget,
     _currency,
     create_specialist_agent,
@@ -1234,3 +1235,94 @@ def test_private_and_shared_memory_budgets_keep_every_selected_entry():
         await engine.dispose()
 
     asyncio.run(scenario())
+
+
+def test_memory_upsert_recovers_duplicate_key_races_inside_savepoints():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        async with sessions() as session:
+            session.add(_agent("memory-race-agent", "Memory Race Agent"))
+            session.add(_run("memory-race-run"))
+            await session.commit()
+
+            private_existing = AgentMemoryEntry(
+                id="private-existing",
+                agent_id="memory-race-agent",
+                run_id="memory-race-run",
+                task="Original private task",
+                context_summary="Original private context",
+                response="Original private outcome",
+                status="completed",
+            )
+            session.add(private_existing)
+            await session.commit()
+
+            private_statement = select(AgentMemoryEntry).where(
+                AgentMemoryEntry.agent_id == "memory-race-agent",
+                AgentMemoryEntry.run_id == "memory-race-run",
+            )
+            private_result = await _insert_memory_entry_or_get_existing(
+                session,
+                candidate=AgentMemoryEntry(
+                    id="private-racer",
+                    agent_id="memory-race-agent",
+                    run_id="memory-race-run",
+                    task="Retry task",
+                    context_summary="Retry context",
+                    response="Retry outcome",
+                    status="completed",
+                ),
+                statement=private_statement,
+            )
+            assert private_result.id == "private-existing"
+            assert private_result.task == "Original private task"
+
+            shared_existing = WorkflowMemoryEntry(
+                id="shared-existing",
+                workflow_id="workspace",
+                agent_id="memory-race-agent",
+                run_id="memory-race-run",
+                task="Original shared task",
+                context_summary="Original shared context",
+                response="Original shared outcome",
+                status="completed",
+            )
+            session.add(shared_existing)
+            await session.commit()
+
+            shared_statement = select(WorkflowMemoryEntry).where(
+                WorkflowMemoryEntry.workflow_id == "workspace",
+                WorkflowMemoryEntry.agent_id == "memory-race-agent",
+                WorkflowMemoryEntry.run_id == "memory-race-run",
+            )
+            shared_result = await _insert_memory_entry_or_get_existing(
+                session,
+                candidate=WorkflowMemoryEntry(
+                    id="shared-racer",
+                    workflow_id="workspace",
+                    agent_id="memory-race-agent",
+                    run_id="memory-race-run",
+                    task="Retry shared task",
+                    context_summary="Retry shared context",
+                    response="Retry shared outcome",
+                    status="completed",
+                ),
+                statement=shared_statement,
+            )
+            assert shared_result.id == "shared-existing"
+            assert shared_result.task == "Original shared task"
+
+            # Both duplicate attempts roll back only their savepoints; the
+            # surrounding transaction remains usable.
+            shared_result.status = "reviewed"
+            await session.commit()
+            assert shared_result.status == "reviewed"
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
