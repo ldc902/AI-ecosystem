@@ -60,6 +60,7 @@ from app.integration_permissions import (
     is_google_workspace_oauth_integration,
 )
 from app.media_assets import extract_mcp_media_assets, download_mcp_media_assets
+from app.financial_analysis import analyze_investment_case
 from app.openai_media import (
     DEFAULT_IMAGE_MODEL, IMAGE_MODELS, generate_openai_images,
     supports_openai_image_generation,
@@ -155,6 +156,10 @@ _AGENT_CAPABILITY_TOOL_GROUPS = (
             "run_workspace_product_check",
             "run_workspace_powershell",
         }),
+    ),
+    (
+        "Financial research and scenario modelling",
+        frozenset({"analyze_investment_case"}),
     ),
     (
         "Repositories, shared knowledge and generated assets",
@@ -2623,6 +2628,53 @@ class AgentOrchestrator:
                 public_api_discovery_cache: dict[str, dict] = dict(
                     (resume_state or {}).get("public_api_discovery_cache") or {}
                 )
+                financial_analysis_definition = {
+                    "type": "function",
+                    "function": {
+                        "name": "analyze_investment_case",
+                        "description": (
+                            "Run a deterministic financial model for an investment, project, or business-building case using the cash flows and discount-rate assumption supplied by the user or independently researched evidence. "
+                            "Returns NPV, detected IRR candidates, ROI, net profit, and simple/discounted payback. Cash flows must be evenly spaced and the discount rate is per period. "
+                            "Use this for evaluating and comparing scenarios, not for predicting market prices. State important assumptions and limitations. "
+                            "This tool is calculation-only: it does not recommend securities, place trades, transfer funds, make purchases, or authorize payments."
+                        ),
+                        "parameters": {
+                            "type": "object",
+                            "properties": {
+                                "initial_investment": {
+                                    "type": "number",
+                                    "exclusiveMinimum": 0,
+                                    "maximum": 1000000000000000,
+                                    "description": "Initial outflow at period zero, in the same units as all future net cash flows.",
+                                },
+                                "cash_flows": {
+                                    "type": "array",
+                                    "minItems": 1,
+                                    "maxItems": 60,
+                                    "items": {
+                                        "type": "number",
+                                        "minimum": -1000000000000000,
+                                        "maximum": 1000000000000000,
+                                    },
+                                    "description": "One evenly spaced future net cash flow per period; negative values represent additional outflows.",
+                                },
+                                "discount_rate": {
+                                    "type": "number",
+                                    "minimum": -0.99,
+                                    "maximum": 10,
+                                    "description": "Discount rate as a decimal per period, e.g. 0.1 means 10% per period.",
+                                },
+                                "currency": {
+                                    "type": "string",
+                                    "maxLength": 12,
+                                    "description": "Optional currency or unit label; no currency conversion is performed.",
+                                },
+                            },
+                            "required": ["initial_investment", "cash_flows", "discount_rate"],
+                            "additionalProperties": False,
+                        },
+                    },
+                }
                 discover_definition = {
                     "type": "function",
                     "function": {
@@ -3420,6 +3472,7 @@ class AgentOrchestrator:
                     product_tools, request.allow_auto_spawn
                 )
                 available_tools.extend([
+                    financial_analysis_definition,
                     discover_definition,
                     connect_definition,
                     public_api_discover_definition,
@@ -7295,6 +7348,8 @@ class AgentOrchestrator:
                                                         "The image request may have been accepted. Inspect provider history before retrying; "
                                                         "the runtime did not automatically repeat it."
                                                     )
+                                        elif tool_name == "analyze_investment_case":
+                                            tool_result = analyze_investment_case(arguments)
                                         elif tool_name == "discover_mcp_servers":
                                             registry_results = await search_mcp_registry(
                                                 str(arguments.get("query") or ""),
