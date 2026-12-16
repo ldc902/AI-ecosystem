@@ -354,9 +354,9 @@ def test_workflow_executes_in_arrow_order_and_passes_answer_with_working_context
             assert first_handoff[0][0] == "Market brief"
             assert "## Answer produced by this cell" in first_handoff[0][1]
             assert "Answer from Market brief" in first_handoff[0][1]
-            assert "## Working context used by this cell" in first_handoff[0][1]
+            assert "## Task handled by this cell" in first_handoff[0][1]
             assert (
-                "### Original query\nAssess the battery recycling market."
+                "Assess the battery recycling market."
                 in first_handoff[0][1]
             )
 
