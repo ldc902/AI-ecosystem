@@ -94,6 +94,9 @@ def test_import_affiliate_report_supports_json_and_unknown_paid_amounts():
     assert report["commission_reconciliation"]["paid_commissions"] is None
     assert report["period_economics"]["cash_result_on_paid_commissions"] is None
     assert report["period_economics"]["operating_profit_on_approved_commissions"] == 4.0
+    assert result["import_integrity"]["traffic_costs_mapped"] is False
+    assert result["import_integrity"]["fixed_costs_mapped"] is False
+    assert any("Unmapped traffic costs" in item for item in result["limitations"])
 
 
 @pytest.mark.parametrize(
@@ -120,7 +123,7 @@ def test_import_affiliate_report_supports_json_and_unknown_paid_amounts():
             "different currency",
         ),
         (
-            CSV_HEADER + "\n" + CSV_ROWS.replace(",120,100,80,", ",120,125,80,", 1),
+            CSV_HEADER + "\n" + CSV_ROWS.replace(",120,100,80,", ",120,500,80,", 1),
             MAPPING,
             "approved_commissions must not exceed gross_commissions",
         ),

@@ -291,6 +291,9 @@ def import_affiliate_report(arguments: dict[str, Any]) -> dict[str, Any]:
             "row_currency_matches_declaration": True if "currency" in mapping else None,
             "partial_paid_commission_rows_rejected": True,
             "raw_report_retained": False,
+            "traffic_costs_mapped": "traffic_costs" in mapping,
+            "fixed_costs_mapped": "fixed_costs" in mapping,
+            "paid_commissions_reported": "paid_commissions" in mapping and paid_blank_rows == 0,
         },
         "reconciliation": reconciliation,
         "limitations": [
@@ -298,6 +301,7 @@ def import_affiliate_report(arguments: dict[str, Any]) -> dict[str, Any]:
             "Column meanings and reporting definitions must be checked against the provider's current documentation before mapping.",
             "Rows are aggregated as one declared attribution cohort. Do not combine overlapping date ranges, currencies, campaigns, or attribution windows.",
             "A paid-commission column is reported as unknown when all its rows are blank; mixed blank and populated payout rows are rejected.",
+            "Unmapped traffic costs or fixed costs are treated as zero; reported profit excludes any costs not mapped into the import.",
             "The importer does not fetch reports, create affiliate links, join programs, purchase traffic, send messages, or move money.",
         ],
     }
