@@ -1608,3 +1608,16 @@ def test_compact_system_prompt_preserves_kernel_guardrails_when_context_is_overs
         "Autonomy never grants authority: honor grants, approvals and safety boundaries; "
         "pause when required; never claim unverified success."
     )
+
+
+def test_autonomous_policy_prioritizes_real_artifacts_without_expanding_financial_authority():
+    policy = AUTONOMOUS_AGENT_POLICY.casefold()
+
+    assert "produce or update the actual artifact" in policy
+    assert "image, animation, video" in policy
+    assert "agent-owned, shared workspace, or asset collection" in policy
+    assert "run relevant validation" in policy
+    assert "do not substitute a plan or tutorial" in policy
+    assert "never infer authority to place trades" in policy
+    assert "transfer funds" in policy
+    assert "commit capital" in policy
