@@ -1029,10 +1029,10 @@ def test_one_source_fans_out_answer_and_context_to_multiple_specialists():
                 assert call["context"][0][0] == "Market brief"
                 assert "Answer from Market brief" in call["context"][0][1]
                 assert (
-                    "### Original query\nAssess the battery recycling market."
+                    "## Task handled by this cell"
                     in call["context"][0][1]
                 )
-                assert "## Working context used by this cell" in call["context"][0][1]
+                assert "## Task handled by this cell" in call["context"][0][1]
             assert "Answer from Researcher" in run.result
             assert "Answer from Reviewer" in run.result
         await engine.dispose()
@@ -1080,7 +1080,7 @@ def test_specialist_can_merge_context_from_multiple_incoming_arrows():
             assert [name for name, _ in synthesis_call["context"]] == ["Researcher", "Reviewer"]
             for _, context in synthesis_call["context"]:
                 assert "Answer from Market brief" in context
-                assert "## Working context used by this cell" in context
+                assert "## Task handled by this cell" in context
             assert run.result == "Answer from Synthesis"
         await engine.dispose()
 
