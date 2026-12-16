@@ -190,9 +190,8 @@ def _action_verb_forms(verb: str) -> tuple[str, ...]:
         forms.add(base[:-2] + "ying")
     elif base.endswith("e"):
         forms.add(base[:-1] + "ing")
-    elif re.search(r"[^aeiou][aeiou][^aeiouwxy]$", base):
-        # Double a final consonant in common stressed CVC forms (run/running,
-        # submit/submitting) without changing the operation's base identifier.
+    elif base in {"run", "set", "submit", "commit"}:
+        # These common action verbs double their final consonant in the gerund.
         forms.add(base + base[-1] + "ing")
     else:
         forms.add(base + "ing")
