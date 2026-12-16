@@ -888,13 +888,20 @@ async def create_specialist_agent(
         )
     depth = 0
     ancestor = parent
-    while ancestor is not None and ancestor.parent_agent_id:
+    visited_ancestors = {parent.id}
+    while ancestor.parent_agent_id:
+        ancestor_id = str(ancestor.parent_agent_id)
+        if ancestor_id in visited_ancestors:
+            raise ValueError("The specialist parent hierarchy contains a cycle.")
+        visited_ancestors.add(ancestor_id)
         depth += 1
-        ancestor = await session.get(Agent, ancestor.parent_agent_id)
-    if depth >= MAX_SPECIALIST_DEPTH:
-        raise ValueError(
-            f"Specialist nesting is limited to {MAX_SPECIALIST_DEPTH} child levels."
-        )
+        if depth >= MAX_SPECIALIST_DEPTH:
+            raise ValueError(
+                f"Specialist nesting is limited to {MAX_SPECIALIST_DEPTH} child levels."
+            )
+        ancestor = await session.get(Agent, ancestor_id)
+        if ancestor is None:
+            raise ValueError("The specialist parent hierarchy contains a missing ancestor.")
     diagram = await _get_or_create_locked_workflow_diagram(session)
     node_ids = list(dict.fromkeys(diagram.node_ids or []))
     if parent.id not in node_ids:

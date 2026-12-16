@@ -821,6 +821,36 @@ def test_specialist_agent_inherits_runtime_and_is_linked_to_parent():
     asyncio.run(scenario())
 
 
+
+def test_specialist_creation_rejects_cyclic_parent_hierarchies():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+        async with sessions() as session:
+            first = _agent("cycle-parent-a", "Cycle parent A")
+            second = _agent("cycle-parent-b", "Cycle parent B")
+            first.parent_agent_id = second.id
+            second.parent_agent_id = first.id
+            session.add_all([first, second])
+            await session.commit()
+
+            with pytest.raises(ValueError, match="parent hierarchy contains a cycle"):
+                await create_specialist_agent(
+                    session,
+                    parent=first,
+                    name="Cycle blocked specialist",
+                    query="Handle a task without entering a cyclic hierarchy.",
+                    system_prompt="You are a focused project specialist.",
+                )
+            assert await session.scalar(
+                select(Agent.id).where(Agent.name == "Cycle blocked specialist")
+            ) is None
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
 def test_specialist_creation_rejects_duplicate_names():
     async def scenario():
         engine, sessions = _database()
