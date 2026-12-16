@@ -1621,3 +1621,14 @@ def test_autonomous_policy_prioritizes_real_artifacts_without_expanding_financia
     assert "never infer authority to place trades" in policy
     assert "transfer funds" in policy
     assert "commit capital" in policy
+
+
+def test_autonomous_policy_requires_same_run_follow_through_after_service_connection():
+    policy = AUTONOMOUS_AGENT_POLICY.casefold()
+
+    assert "service discovery or connection is a prerequisite, not task completion" in policy
+    assert "newly exposed mcp/openapi operation schemas" in policy
+    assert "continue with the relevant permitted operation in the same run" in policy
+    assert "do not ask the user to restart the task" in policy
+    assert "pause at that boundary" in policy
+    assert "resume from the saved state" in policy
