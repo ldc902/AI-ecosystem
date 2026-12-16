@@ -667,11 +667,11 @@ async def load_workflow_memory(
         )
         selected_ids = {entry.id for entry, _ in selected}
         if len(selected) < WORKFLOW_MEMORY_RECALL_LIMIT:
-            selected.extend(
+            selected.extend([
                 (entry, agent_name)
                 for entry, agent_name in rows
                 if entry.id not in selected_ids
-            )[:WORKFLOW_MEMORY_RECALL_LIMIT - len(selected)]
+            ][:WORKFLOW_MEMORY_RECALL_LIMIT - len(selected)])
         rows = selected
     else:
         rows = rows[:WORKFLOW_MEMORY_RECALL_LIMIT]
