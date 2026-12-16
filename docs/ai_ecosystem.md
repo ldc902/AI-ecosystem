@@ -14,9 +14,9 @@
   - Designing and creating concepts, user experiences, visual assets, architecture, prototypes, and production deliverables
   - Writing, testing, debugging, refactoring, and integrating code; connecting source repositories, software, APIs, MCP servers, OpenAPI services, and plugins
   - Building and improving software, websites, applications, games, digital services, workflows, and automation
-  - Creating images, illustrations, animations, films, videos, and other media assets
+  - Creating images, illustrations, animations, films, videos, etc
   - Producing complete written deliverables, including email drafts, letters, reports, proposals, plans, specifications, and documentation
-  - ...
+  - etc
 - Shared capabilities must not be assigned exclusively by agent specialty. Each agent should receive the relevant tools enabled for the workspace and dynamically discovered for the task, including research, coding, product-building, financial modelling, repository, browser, media-generation, and connected-service capabilities. The runtime must continue enforcing workspace configuration, per-agent grants, provider availability, budgets, and explicit user-authorization requirements for external side effects.
 - When a needed tool or integration is unavailable, an agent must not stop merely because the task is outside its specialty. It should research relevant documentation, discover a suitable supported API/MCP/OpenAPI service where appropriate, use an authorized alternative or produce the portions it can complete locally, and state the exact dependency or permission that remains unavailable. It must never invent a tool, credential, successful execution, or external result.
 - Financial analysis and investment modelling may include assumptions, forecasts, scenario comparisons, sensitivity analysis, and risk assessment. Actual trades, transfers, purchases, or other financial commitments require the applicable explicit user authorization, configured provider, and permission gates; a general request to analyze or plan does not authorize a transaction.
