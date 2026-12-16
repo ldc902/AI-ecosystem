@@ -8795,8 +8795,8 @@ def test_every_agent_receives_and_can_execute_affiliate_report_import():
                     "arguments": json.dumps({
                         "format": "csv",
                         "report_data": (
-                            "sessions,clicks,conversions,orders,sales,gross,approved,paid\\n"
-                            "1000,100,10,10,1200,120,100,80\\n"
+                            "sessions,clicks,conversions,orders,sales,gross,approved,paid\n"
+                            "1000,100,10,10,1200,120,100,80\n"
                             "2000,200,20,20,2400,240,200,160"
                         ),
                         "field_mapping": {

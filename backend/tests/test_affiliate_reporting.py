@@ -108,7 +108,7 @@ def test_import_affiliate_report_supports_json_and_unknown_paid_amounts():
             "Duplicate report row ID",
         ),
         (
-            CSV_HEADER + "\n" + CSV_ROWS.replace(",160,40,5,5,day-2", ",,40,5,5,day-2"),
+            CSV_HEADER + "\n" + CSV_ROWS.replace(",160,40,5,day-2", ",,40,5,day-2"),
             MAPPING,
             "paid_commissions must be populated for every row",
         ),
