@@ -36,6 +36,8 @@ from app.orchestrator import (
     _workflow_revision_scope,
     _agent_capability_inventory,
     _upsert_agent_context_section,
+    _checkpoint_agent_execution_state,
+    RunExecutionLeaseLost,
     AGENT_BUDGET_TOOL_DESCRIPTION,
 )
 from app.schemas import RunCreate, WorkflowConnection
@@ -124,6 +126,116 @@ def test_capability_inventory_is_upserted_into_both_execution_contexts():
         assert matching_sections == [inventory]
         assert "No structured execution tools are currently exposed" in matching_sections[0]
         assert context[0] == ("Task", "Build and test the requested artifact.")
+
+
+def test_checkpoint_agent_execution_state_preserves_other_checkpoint_metadata():
+    request = RunCreate(agent_ids=["checkpoint-agent"], operating_mode="unsupervised")
+    current_agent_state = {
+        "tool_history": [
+            {"role": "assistant", "content": "inspect"},
+            {"role": "tool", "tool_call_id": "read-1", "content": '{"status":"read"}'},
+        ],
+        "pending_tool_calls": [],
+    }
+    checkpoint = _checkpoint_agent_execution_state(
+        {"scheduler_metadata": {"attempt": 3}, "review_notes": ["prior review"]},
+        request=request,
+        completed_agent_ids={"agent-b", "agent-a"},
+        outputs={"agent-a": "A is complete."},
+        handoffs={"agent-a": "A's sanitized handoff."},
+        current_agent_id="checkpoint-agent",
+        current_agent_state=current_agent_state,
+    )
+
+    assert checkpoint["scheduler_metadata"] == {"attempt": 3}
+    assert checkpoint["review_notes"] == ["prior review"]
+    assert checkpoint["completed_agent_ids"] == ["agent-a", "agent-b"]
+    assert checkpoint["outputs"] == {"agent-a": "A is complete."}
+    assert checkpoint["handoffs"] == {"agent-a": "A's sanitized handoff."}
+    assert checkpoint["current_agent_id"] == "checkpoint-agent"
+    assert checkpoint["current_agent_state"] == current_agent_state
+    assert checkpoint["request"]["agent_ids"] == ["checkpoint-agent"]
+
+
+def test_worker_interruption_retains_the_latest_confirmed_agent_tool_checkpoint():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        agent = Agent(
+            id="checkpoint-interruption-agent",
+            name="Checkpoint recovery agent",
+            role="Workspace engineer",
+            query="List my workspace products, then summarize the result.",
+            user_question="List my workspace products, then summarize the result.",
+            model="stub/test-model",
+            system_prompt="Use the workspace product listing tool.",
+            web_research_enabled=False,
+            max_research_searches=1,
+            research_instructions="",
+        )
+
+        class InterruptedToolLLM:
+            def __init__(self):
+                self.turn = 0
+
+            async def complete_with_tools(self, **kwargs):
+                self.turn += 1
+                if self.turn == 1:
+                    call = {
+                        "id": "checkpoint-list-products",
+                        "name": "list_workspace_products",
+                        "arguments": json.dumps({"limit": 3}),
+                    }
+                    return {
+                        "tool_calls": [call],
+                        "assistant_message": {
+                            "role": "assistant",
+                            "content": None,
+                            "tool_calls": [{
+                                "id": call["id"],
+                                "type": "function",
+                                "function": {
+                                    "name": call["name"],
+                                    "arguments": call["arguments"],
+                                },
+                            }],
+                        },
+                    }
+                raise RunExecutionLeaseLost("simulated worker interruption after a confirmed tool result")
+
+        llm = InterruptedToolLLM()
+        async with sessions() as session:
+            session.add(agent)
+            await session.commit()
+
+            with pytest.raises(RunExecutionLeaseLost, match="simulated worker interruption"):
+                await AgentOrchestrator(llm).execute(
+                    session,
+                    RunCreate(agent_ids=[agent.id], operating_mode="unsupervised"),
+                )
+
+            persisted_run = await session.scalar(
+                select(RunRecord).where(RunRecord.status == "running")
+            )
+            assert persisted_run is not None
+            checkpoint = persisted_run.execution_state
+            assert checkpoint["current_agent_id"] == agent.id
+            assert checkpoint["completed_agent_ids"] == []
+            state = checkpoint["current_agent_state"]
+            assert state["tool_call_count"] == 1
+            assert state["tool_turns_used"] == 1
+            assert state["pending_tool_calls"] == []
+            history = state["tool_history"]
+            assert [item["role"] for item in history] == ["assistant", "tool"]
+            assert history[-1]["tool_call_id"] == "checkpoint-list-products"
+            result = json.loads(history[-1]["content"])
+            assert result["products"] == []
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
 
 
 class StubLLM:
