@@ -196,8 +196,6 @@ async def _maintain_run_execution_lease(
             await asyncio.sleep(5)
 
 
-
-
 async def _assert_run_execution_lease(
     session: AsyncSession,
     run_id: str,

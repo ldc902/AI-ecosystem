@@ -180,9 +180,15 @@ def test_execution_lease_renewal_extends_only_the_current_unexpired_owner():
         )
         async with sessions() as session:
             renewed = await session.get(RunRecord, "lease-renew-active")
-            assert renewed.execution_lease_expires_at > now + timedelta(seconds=30)
+            renewed_expiry = renewed.execution_lease_expires_at
             unchanged = await session.get(RunRecord, "lease-renew-expired")
-            assert unchanged.execution_lease_expires_at <= now
+            unchanged_expiry = unchanged.execution_lease_expires_at
+            if renewed_expiry.tzinfo is None:
+                renewed_expiry = renewed_expiry.replace(tzinfo=timezone.utc)
+            if unchanged_expiry.tzinfo is None:
+                unchanged_expiry = unchanged_expiry.replace(tzinfo=timezone.utc)
+            assert renewed_expiry > now + timedelta(seconds=30)
+            assert unchanged_expiry <= now
 
         await engine.dispose()
 
