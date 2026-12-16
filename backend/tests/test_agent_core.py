@@ -896,7 +896,7 @@ def test_specialist_name_uniqueness_uses_unicode_casefold_and_normalized_whitesp
                 await create_specialist_agent(
                     session,
                     parent=parent,
-                    name="STRASSE specialist",
+                    name="ＳＴＲＡＳＳＥ specialist",
                     query="Prepare a technical review.",
                     system_prompt="You are a technical reviewer.",
                 )
