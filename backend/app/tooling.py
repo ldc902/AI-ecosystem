@@ -201,24 +201,34 @@ def _action_verb_forms(verb: str) -> tuple[str, ...]:
 def mcp_write_matches_task(query: str, operation: dict[str, Any]) -> bool:
     """Allow a side-effecting MCP tool only when the task names its capability."""
     task = " ".join(str(query or "").lower().split())
-    if not task or re.search(
-        r"\b(don't|do not|never|without|avoid)\b.{0,80}\b(send|publish|delete|purchase|buy|pay|deploy|upload|create|generate|modify|update|edit|share|submit|build|design|repair|fix|upgrade|integrate|connect)\b",
-        task,
-    ):
+    action_verbs = {
+        "create", "make", "build", "develop", "implement", "design", "prototype",
+        "generate", "produce", "draft", "compose", "render", "illustrate", "send",
+        "write", "upload", "publish", "deploy", "update", "edit", "modify", "change",
+        "revise", "delete", "remove", "submit", "share", "schedule", "book", "purchase",
+        "buy", "pay", "transfer", "commit", "push", "add", "set", "post", "run",
+        "execute", "repair", "fix", "upgrade", "improve", "refactor", "integrate",
+        "connect", "configure", "maintain", "install", "enable", "link",
+    }
+    negative_action_forms = sorted(
+        {
+            form
+            for verb in action_verbs
+            for form in _action_verb_forms(verb)
+        },
+        key=lambda value: (-len(value), value),
+    )
+    negative_action_pattern = (
+        r"\b(?:don't|do not|never|without|avoid)\b.{0,100}\b(?:"
+        + "|".join(re.escape(form) for form in negative_action_forms)
+        + r")\b"
+    )
+    if not task or re.search(negative_action_pattern, task):
         return False
 
     name = str(operation.get("name") or "").lower()
     description = str(operation.get("description") or "").lower()
     capability = name + " " + description
-    action_verbs = {
-        "create", "make", "build", "develop", "implement", "design", "prototype",
-        "generate", "produce", "draft", "compose", "render", "illustrate", "send",
-        "write", "upload", "publish", "deploy", "update", "edit", "delete",
-        "remove", "submit", "share", "schedule", "book", "purchase", "buy", "pay",
-        "transfer", "commit", "push", "add", "set", "post", "run", "execute",
-        "repair", "fix", "upgrade", "improve", "refactor", "integrate", "connect",
-        "configure", "maintain", "install", "enable", "link",
-    }
     has_action_verb = any(
         re.search(r"\b" + re.escape(form) + r"\b", task)
         for verb in action_verbs
