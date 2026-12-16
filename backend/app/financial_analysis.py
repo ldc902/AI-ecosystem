@@ -133,7 +133,10 @@ def analyze_investment_case(arguments: dict[str, Any]) -> dict[str, Any]:
     if not -0.99 <= discount_rate <= 10:
         raise ValueError("discount_rate must be between -0.99 and 10 (periodic decimal rate).")
 
-    currency = str(arguments.get("currency") or "").strip().upper()
+    raw_currency = arguments.get("currency")
+    if raw_currency is not None and not isinstance(raw_currency, str):
+        raise ValueError("currency must be a short alphanumeric label.")
+    currency = (raw_currency or "").strip().upper()
     if len(currency) > 12 or (currency and not currency.replace("-", "").isalnum()):
         raise ValueError("currency must be a short alphanumeric label.")
 
@@ -185,5 +188,90 @@ def analyze_investment_case(arguments: dict[str, Any]) -> dict[str, Any]:
             "Taxes, financing costs, inflation, terminal value, liquidity, market risk and execution costs are not inferred.",
             "IRR candidates are detected by sign changes within the searched rate interval; no detected root is not proof that no mathematical root exists.",
             "This is financial modelling, not a recommendation or an executed investment.",
+        ],
+    }
+
+
+
+def compare_investment_scenarios(arguments: dict[str, Any]) -> dict[str, Any]:
+    """Compare 2-8 supplied scenarios on one common discount-rate and unit basis."""
+    if not isinstance(arguments, dict):
+        raise ValueError("Arguments must be an object.")
+
+    raw_scenarios = arguments.get("scenarios")
+    if not isinstance(raw_scenarios, list) or not 2 <= len(raw_scenarios) <= 8:
+        raise ValueError("scenarios must contain 2-8 scenario objects.")
+
+    discount_rate = _finite_number(arguments.get("discount_rate"), "discount_rate")
+    if not -0.99 <= discount_rate <= 10:
+        raise ValueError("discount_rate must be between -0.99 and 10 (periodic decimal rate).")
+
+    raw_currency = arguments.get("currency")
+    if raw_currency is not None and not isinstance(raw_currency, str):
+        raise ValueError("currency must be a short alphanumeric label.")
+    currency = (raw_currency or "").strip().upper()
+    if len(currency) > 12 or (currency and not currency.replace("-", "").isalnum()):
+        raise ValueError("currency must be a short alphanumeric label.")
+
+    names: set[str] = set()
+    cases: list[dict[str, Any]] = []
+    common_periods: int | None = None
+    for index, scenario in enumerate(raw_scenarios):
+        if not isinstance(scenario, dict):
+            raise ValueError(f"scenarios[{index}] must be an object.")
+        name = scenario.get("name")
+        if not isinstance(name, str) or not 1 <= len(name.strip()) <= 100:
+            raise ValueError(f"scenarios[{index}].name must contain 1-100 characters.")
+        name = name.strip()
+        normalized_name = name.casefold()
+        if normalized_name in names:
+            raise ValueError("Scenario names must be unique, ignoring case.")
+        names.add(normalized_name)
+
+        analysis = analyze_investment_case({
+            "initial_investment": scenario.get("initial_investment"),
+            "cash_flows": scenario.get("cash_flows"),
+            "discount_rate": discount_rate,
+        })
+        periods = analysis["periods"]
+        if common_periods is None:
+            common_periods = periods
+        elif periods != common_periods:
+            raise ValueError(
+                "All scenarios must use the same number of evenly spaced periods for direct comparison."
+            )
+        cases.append({
+            "name": name,
+            "metrics": analysis["metrics"],
+        })
+
+    ranked = sorted(
+        cases,
+        key=lambda item: item["metrics"]["npv"],
+        reverse=True,
+    )
+    ranked_by_npv = [
+        {
+            "rank": index,
+            "name": item["name"],
+            "npv": item["metrics"]["npv"],
+        }
+        for index, item in enumerate(ranked, start=1)
+    ]
+    return {
+        "status": "compared",
+        "currency": currency or None,
+        "discount_rate_per_period": discount_rate,
+        "periods": common_periods,
+        "cases": cases,
+        "ranked_by_npv": ranked_by_npv,
+        "comparison_basis": (
+            "All cases use the same periodic discount rate, currency/unit label, and number of evenly spaced periods. "
+            "NPV ranking is a mathematical comparison only, not an investment recommendation."
+        ),
+        "limitations": [
+            "Results depend on the supplied assumptions and cash flows; no prices or future returns are predicted.",
+            "Differences in risk, liquidity, taxes, financing, timing within periods, and execution costs are not modelled.",
+            "This tool does not recommend securities, place trades, transfer funds, make purchases, or authorize payments.",
         ],
     }
