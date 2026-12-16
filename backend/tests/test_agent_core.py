@@ -856,17 +856,19 @@ def test_specialist_creation_rejects_cyclic_parent_hierarchies():
 def test_specialist_name_stream_closes_when_match_is_found_early():
     class FakeScalarStream:
         def __init__(self, values):
-            self.values = iter(values)
+            self.values = list(values)
+            self.index = 0
             self.closed = False
 
         def __aiter__(self):
             return self
 
         async def __anext__(self):
-            try:
-                return next(self.values)
-            except StopIteration:
+            if self.index >= len(self.values):
                 raise StopAsyncIteration
+            value = self.values[self.index]
+            self.index += 1
+            return value
 
         async def close(self):
             self.closed = True
