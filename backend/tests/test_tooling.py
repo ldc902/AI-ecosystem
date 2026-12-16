@@ -562,3 +562,95 @@ def test_animation_intent_helper_covers_motion_language_without_assuming_executi
     assert task_requests_animation("Create a seamless GIF loop.")
     assert task_requests_animation("Make a motion graphic for the launch.")
     assert not task_requests_animation("Create a still PNG logo.")
+
+
+
+@pytest.mark.parametrize(
+    ("task", "operation"),
+    [
+        (
+            "Build a digital service for coordinating local deliveries.",
+            {
+                "name": "create_or_update_product",
+                "description": (
+                    "Create or modify software products, digital services, websites, "
+                    "SaaS tools and application source code."
+                ),
+            },
+        ),
+        (
+            "Develop a workflow automation for invoice approvals.",
+            {
+                "name": "create_or_update_product",
+                "description": (
+                    "Create or modify a software product, workflow automation, "
+                    "integration and source code."
+                ),
+            },
+        ),
+        (
+            "Create a microservice for processing webhook events.",
+            {
+                "name": "create_or_update_product",
+                "description": (
+                    "Create or modify APIs, microservices, software integrations "
+                    "and project files."
+                ),
+            },
+        ),
+        (
+            "Sketch a character portrait for the game.",
+            {
+                "name": "generate_image",
+                "description": "Generate an image, illustration, artwork or graphic.",
+            },
+        ),
+        (
+            "Draw a mascot illustration.",
+            {
+                "name": "generate_image",
+                "description": "Generate an image, illustration, artwork or graphic.",
+            },
+        ),
+        (
+            "Paint a concept-art scene for the game.",
+            {
+                "name": "generate_image",
+                "description": "Generate an image, illustration, artwork or graphic.",
+            },
+        ),
+    ],
+)
+def test_general_purpose_product_and_visual_creation_intent(task, operation):
+    assert mcp_write_matches_task(task, operation) is True
+
+
+def test_general_purpose_creation_intent_does_not_authorize_research_or_negative_requests():
+    product_operation = {
+        "name": "create_or_update_product",
+        "description": (
+            "Create or modify software products, digital services, workflow automations "
+            "and software integrations."
+        ),
+    }
+    image_operation = {
+        "name": "generate_image",
+        "description": "Generate an image, illustration, artwork or graphic.",
+    }
+
+    assert not mcp_write_matches_task(
+        "Research how to build a digital service.",
+        product_operation,
+    )
+    assert not mcp_write_matches_task(
+        "Do not build a workflow automation.",
+        product_operation,
+    )
+    assert not mcp_write_matches_task(
+        "Research how to sketch a character portrait.",
+        image_operation,
+    )
+    assert not mcp_write_matches_task(
+        "Do not draw a mascot.",
+        image_operation,
+    )

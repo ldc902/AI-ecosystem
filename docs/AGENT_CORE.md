@@ -78,3 +78,15 @@ so a direct request to animate an asset is not accidentally treated as a still-i
 Informational questions such as researching how to animate, and explicit negative instructions
 such as "do not animate", do not authorize media-generation writes. This broadens capability
 discovery without weakening tool grants, current-task authorization, or external-action approval.
+
+
+## eco33 general-purpose product and design intent
+
+The shared side-effect intent matcher covers ordinary user language for creating digital
+services, SaaS tools, workflow automations, software integrations, and microservices, in
+addition to websites, apps, games, dashboards, and APIs. Visual creation also recognizes
+direct requests to draw, sketch, or paint, including character portraits and concept art.
+The internal product builder and image tool descriptions use the same broader vocabulary.
+These additions improve tool selection across agents without adding tool grants: informational
+research questions, ambiguous statements, and explicit negative instructions still do not
+authorize a write or media-generation action.

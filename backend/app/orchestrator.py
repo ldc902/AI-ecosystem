@@ -2944,7 +2944,8 @@ class AgentOrchestrator:
                             "name": "create_or_update_workspace_product",
                             "description": (
                                 "Create or revise a durable project in this agent's private product warehouse. "
-                                "Use this to build websites, web pages, mobile apps, games, dashboards, APIs, scripts, "
+                                "Use this to build websites, web pages, mobile apps, games, dashboards, APIs, digital services, "
+                                "SaaS tools, workflow automations, software integrations, microservices, utilities, scripts, "
                                 "product prototypes, source code, documentation and project files without requiring GitHub or an external account. "
                                 "Each agent has a separate warehouse: never list, read, or revise another agent's products. "
                                 "Omit product_id to create a new product. Supply product_id only when the user explicitly asks to revise "
@@ -3721,8 +3722,8 @@ class AgentOrchestrator:
                             "name": "generate_workspace_image",
                             "description": (
                                 "Generate an image from a text prompt using the workspace's already-configured official OpenAI Images API. "
-                                "Use this for explicitly requested logos, illustrations, artwork, product photos, posters, thumbnails, "
-                                "concept art, diagrams, and other image assets. The generated binary is automatically saved to the shared Assets collection "
+                                "Use this for explicitly requested drawings, sketches, paintings, logos, illustrations, artwork, character portraits, "
+                                "product photos, posters, thumbnails, concept art, diagrams, and other image assets. The generated binary is automatically saved to the shared Assets collection "
                                 "and becomes available to every agent. No new API key or manual integration setup is required. "
                                 "Only call this when the current user task requests image creation."
                             ),
@@ -7376,7 +7377,7 @@ class AgentOrchestrator:
                                                     {
                                                         "name": "generate_image",
                                                         "description": (
-                                                            "Generate an image picture photo logo illustration artwork poster thumbnail "
+                                                            "Generate an image picture photo logo illustration artwork drawing sketch painting portrait graphic poster thumbnail "
                                                             "diagram concept art product image animation animated GIF looping motion or short video clip."
                                                         ),
                                                     },
@@ -7996,7 +7997,8 @@ class AgentOrchestrator:
                                                     "name": "create_or_update_product",
                                                     "description": (
                                                         "Create or modify a software product, website, web page, landing page, web application, "
-                                                        "mobile app, game, dashboard, API, utility, source code, files, scripts or documentation."
+                                                        "mobile app, game, dashboard, API, digital service, SaaS tool, workflow automation, "
+                                                        "software integration, microservice, platform, utility, source code, files, scripts or documentation."
                                                     ),
                                                 },
                                             )
