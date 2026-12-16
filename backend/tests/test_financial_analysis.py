@@ -24,6 +24,35 @@ def test_investment_case_returns_core_cash_flow_metrics():
     assert metrics["discounted_payback_period"] == pytest.approx(1.91666667)
 
 
+def test_investment_case_handles_full_sixty_period_horizon_without_irr_underflow():
+    cash_flows = [0] * 59 + [200]
+    result = analyze_investment_case({
+        "initial_investment": 100,
+        "cash_flows": cash_flows,
+        "discount_rate": 0.1,
+    })
+
+    metrics = result["metrics"]
+    assert result["periods"] == 60
+    assert metrics["irr_status"] == "unique_detected"
+    assert metrics["irr_per_period"] == pytest.approx(2 ** (1 / 60) - 1, abs=1e-8)
+    assert metrics["irr_search_rate_bounds_per_period"] == {
+        "minimum": -0.99,
+        "maximum": 9999.0,
+    }
+
+
+def test_investment_case_supports_the_documented_negative_ninety_nine_percent_rate_floor():
+    result = analyze_investment_case({
+        "initial_investment": 100,
+        "cash_flows": [110],
+        "discount_rate": -0.99,
+    })
+
+    assert result["metrics"]["npv"] == pytest.approx(10900.0)
+    assert result["metrics"]["irr_status"] == "unique_detected"
+
+
 def test_investment_case_reports_multiple_irr_candidates_instead_of_choosing_one():
     result = analyze_investment_case({
         "initial_investment": 100,
