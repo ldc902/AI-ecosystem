@@ -60,7 +60,7 @@ def _task_plan_has_required_sections(plan: str | None) -> bool:
         # A minimum character count alone accepts filler such as repeated
         # punctuation-free characters. Require distinct lexical content in
         # every section while keeping short, legitimate answers usable.
-        words = re.findall(r"[^\\W_][\\w'-]*", body.casefold())
+        words = re.findall(r"[^\W_][\w'-]*", body.casefold())
         meaningful_words = {word for word in words if len(word) >= 2}
         return (
             sum(character.isalnum() for character in body) >= 8
