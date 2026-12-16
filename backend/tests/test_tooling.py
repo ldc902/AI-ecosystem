@@ -11,6 +11,7 @@ from app.tooling import (
     execute_openapi_operation,
     fetch_openapi_document,
     mcp_write_matches_task,
+    task_requests_animation,
     validate_openapi_spec,
 )
 
@@ -525,3 +526,39 @@ def test_make_a_commit_on_named_github_repository_matches_publish_intent():
     assert mcp_write_matches_task(exact_request, publisher) is True
     assert mcp_write_matches_task(explanatory_question, publisher) is False
 
+
+
+
+def test_media_write_intent_recognizes_animation_and_film_creation_verbs():
+    animation_operation = {
+        "name": "generate_animation",
+        "description": "Generate an animation, animated illustration, or motion graphic.",
+    }
+    video_operation = {
+        "name": "generate_video",
+        "description": "Generate a video, movie clip, or short film.",
+    }
+
+    assert mcp_write_matches_task(
+        "Animate this character as a short motion graphic.",
+        animation_operation,
+    )
+    assert mcp_write_matches_task(
+        "Film a short product introduction.",
+        video_operation,
+    )
+    assert not mcp_write_matches_task(
+        "Research how to animate a character.",
+        animation_operation,
+    )
+    assert not mcp_write_matches_task(
+        "Do not animate this character.",
+        animation_operation,
+    )
+
+
+def test_animation_intent_helper_covers_motion_language_without_assuming_execution():
+    assert task_requests_animation("Animate this logo.")
+    assert task_requests_animation("Create a seamless GIF loop.")
+    assert task_requests_animation("Make a motion graphic for the launch.")
+    assert not task_requests_animation("Create a still PNG logo.")

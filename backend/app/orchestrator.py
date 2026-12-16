@@ -50,7 +50,8 @@ from app.security import decrypt_secret
 from app.tooling import (
     build_agent_tool_catalog, execute_openapi_operation,
     has_integration_write_permission,
-    mcp_tool_is_read_only, mcp_write_matches_task, validate_openapi_spec,
+    mcp_tool_is_read_only, mcp_write_matches_task, task_requests_animation,
+    validate_openapi_spec,
 )
 from app.integration_permissions import (
     ensure_google_workspace_integration,
@@ -7368,10 +7369,7 @@ class AgentOrchestrator:
                                         elif tool_name in {"generate_workspace_image", "generate_workspace_animation"}:
                                             is_animation_tool = tool_name == "generate_workspace_animation"
                                             task_for_image = str(run.prompt or "") + "\n" + actual_prompt
-                                            animation_requested = any(
-                                                term in task_for_image.lower()
-                                                for term in ("gif", "animation", "animated", "loop", "looping")
-                                            )
+                                            animation_requested = task_requests_animation(task_for_image)
                                             image_intent_allowed = (
                                                 mcp_write_matches_task(
                                                     task_for_image,

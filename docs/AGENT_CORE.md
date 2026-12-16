@@ -67,3 +67,14 @@ Private product-warehouse file reads use the same bounded UTF-8 and Base64 chunk
 
 
 The shared chunk reader also uses stored MIME metadata to classify binary files. It defaults unknown (including missing legacy metadata) and application/binary media types to Base64 transport, even when the bytes happen to be valid UTF-8. It preserves UTF-8 reads for text media and recognized structured text types, including JSON/XML structured syntax suffixes such as `application/problem+json` and `application/atom+xml`, as well as JavaScript, YAML, TOML, and SVG. Product files retain their explicit binary marker override.
+
+
+## eco33 general-purpose media intent
+
+The shared task-intent matcher recognizes direct animation and film-making requests (including
+"animate", "film", and "motion graphic") when selecting permission-scoped MCP/OpenAPI write
+operations. The workspace image/animation gate uses the same animation-language recognizer,
+so a direct request to animate an asset is not accidentally treated as a still-image-only task.
+Informational questions such as researching how to animate, and explicit negative instructions
+such as "do not animate", do not authorize media-generation writes. This broadens capability
+discovery without weakening tool grants, current-task authorization, or external-action approval.

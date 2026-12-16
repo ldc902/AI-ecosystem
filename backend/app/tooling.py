@@ -27,6 +27,14 @@ def has_integration_write_permission(access: Any, operation_id: str) -> bool:
     )
 
 
+def task_requests_animation(query: str) -> bool:
+    """Recognize visual-motion language used by the shared media execution gates."""
+    normalized = " ".join(str(query or "").casefold().split())
+    return bool(re.search(
+        r"\b(?:gif|animation|animations|animate|animates|animating|animated|"
+        r"loop|looping|motion\s+graphics?)\b",
+        normalized,
+    ))
 
 
 def validate_openapi_spec(spec: dict[str, Any]) -> list[dict[str, Any]]:
@@ -203,7 +211,8 @@ def mcp_write_matches_task(query: str, operation: dict[str, Any]) -> bool:
     task = " ".join(str(query or "").lower().split())
     action_verbs = {
         "create", "make", "build", "develop", "implement", "design", "prototype",
-        "generate", "produce", "draft", "compose", "render", "illustrate", "send",
+        "generate", "produce", "animate", "film", "record", "capture",
+        "draft", "compose", "render", "illustrate", "send",
         "write", "upload", "publish", "deploy", "update", "edit", "modify", "change",
         "revise", "delete", "remove", "submit", "share", "schedule", "book", "purchase",
         "buy", "pay", "transfer", "commit", "push", "add", "set", "post", "run",
@@ -240,7 +249,7 @@ def mcp_write_matches_task(query: str, operation: dict[str, Any]) -> bool:
         return False
 
     action_groups = {
-        "create": {"create", "make", "build", "develop", "implement", "design", "prototype", "generate", "produce", "draft", "compose", "render", "illustrate", "write"},
+        "create": {"create", "make", "build", "develop", "implement", "design", "prototype", "generate", "produce", "animate", "film", "record", "capture", "draft", "compose", "render", "illustrate", "write"},
         "send": {"send", "transmit", "deliver", "submit"},
         "modify": {"update", "edit", "modify", "change", "revise", "repair", "fix", "upgrade", "improve", "refactor", "maintain"},
         "delete": {"delete", "remove", "destroy", "revoke"},
@@ -330,7 +339,7 @@ def mcp_write_matches_task(query: str, operation: dict[str, Any]) -> bool:
     groups = (
         (("email", "mail", "message", "inbox"), ("email", "mail", "message", "draft", "inbox")),
         (("image", "picture", "photo", "logo", "illustration", "artwork"), ("image", "picture", "photo", "logo", "illustration", "artwork", "render")),
-        (("video", "clip", "animation", "movie"), ("video", "clip", "animation", "movie", "render")),
+        (("video", "clip", "animation", "movie", "animate", "animated", "film", "motion graphic", "motion graphics"), ("video", "clip", "animation", "movie", "animate", "animated", "film", "motion", "render")),
         (("website", "web app", "web page", "landing page", "application", "app", "apps", "software", "product", "code", "repository", "repo", "game", "dashboard", "program", "script", "bot"), ("file", "code", "repo", "repository", "project", "website", "web page", "page", "application", "app", "software", "product", "game", "dashboard", "program", "script", "bot")),
     )
     for task_terms, tool_terms in groups:

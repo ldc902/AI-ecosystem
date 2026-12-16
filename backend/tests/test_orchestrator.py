@@ -1994,7 +1994,7 @@ def test_agent_generates_image_with_workspace_openai_key_and_saves_shared_asset(
             id="image-agent",
             name="Image creator",
             role="Visual designer",
-            query="Create a logo and an animated GIF loop for a battery recycling company.",
+            query="Create a logo and animate it as a battery-to-leaf motion graphic.",
             model="stub/test-model",
             system_prompt="You are a designer.",
             web_research_enabled=False,
