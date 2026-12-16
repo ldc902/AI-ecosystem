@@ -188,33 +188,41 @@ def test_every_agent_receives_and_can_execute_the_financial_scenario_tool():
         async with engine.begin() as connection:
             await connection.run_sync(Base.metadata.create_all)
 
-        agent = _create_agents()[0]
-        agent.query = (
-            "Model this project case: initial investment 100 USD, "
-            "future net cash flows 60 USD and 60 USD, discount rate 10% per period."
-        )
-        llm = InvestmentAnalysisLLM()
+        agents = _create_agents()
+        for agent in agents:
+            agent.query = (
+                "Model this project case: initial investment 100 USD, "
+                "future net cash flows 60 USD and 60 USD, discount rate 10% per period."
+            )
+
+        verified_agent_ids = set()
         async with sessions() as session:
-            session.add(agent)
+            session.add_all(agents)
             await session.commit()
-            run = await AgentOrchestrator(llm).execute(
-                session,
-                RunCreate(agent_ids=[agent.id], operating_mode="unsupervised"),
-            )
-            assert run.status == "completed"
-            assert llm.turn == 2
-            assert any(
-                item["function"]["name"] == "analyze_investment_case"
-                for item in llm.tools
-            )
-            assert "positive NPV" in run.result
-            tool_outputs = [
-                item for item in llm.histories[-1]
-                if item.get("role") == "tool"
-            ]
-            assert len(tool_outputs) == 1
-            result = json.loads(tool_outputs[0]["content"])
-            assert result["metrics"]["irr_status"] == "unique_detected"
+            for agent in agents:
+                llm = InvestmentAnalysisLLM()
+                run = await AgentOrchestrator(llm).execute(
+                    session,
+                    RunCreate(agent_ids=[agent.id], operating_mode="unsupervised"),
+                )
+                assert run.status == "completed", agent.name
+                assert llm.turn == 2, agent.name
+                assert any(
+                    item["function"]["name"] == "analyze_investment_case"
+                    for item in llm.tools
+                ), agent.name
+                assert "positive NPV" in run.result
+                tool_outputs = [
+                    item for item in llm.histories[-1]
+                    if item.get("role") == "tool"
+                ]
+                assert len(tool_outputs) == 1, agent.name
+                result = json.loads(tool_outputs[0]["content"])
+                assert result["metrics"]["irr_status"] == "unique_detected"
+                verified_agent_ids.add(agent.id)
+
+            assert verified_agent_ids == {agent.id for agent in agents}
+            assert len({agent.role for agent in agents}) > 1
 
         await engine.dispose()
 
