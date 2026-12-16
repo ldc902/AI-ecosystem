@@ -1,3 +1,5 @@
+import re
+
 import pytest
 
 from app.financial_analysis import (
@@ -131,7 +133,7 @@ def test_investment_case_reports_no_irr_when_cash_flows_never_recover_outlay():
     ],
 )
 def test_investment_case_rejects_invalid_or_ambiguous_inputs(arguments, message):
-    with pytest.raises(ValueError, match=message):
+    with pytest.raises(ValueError, match=re.escape(message)):
         analyze_investment_case(arguments)
 
 
@@ -158,7 +160,8 @@ def test_investment_sensitivity_returns_sorted_npv_and_payback_points():
     assert points[0]["npv"] == pytest.approx(11.56462585)
     assert points[1]["npv"] == pytest.approx(4.1322314)
     assert points[2]["npv"] == pytest.approx(-8.33333333)
-    assert all(point["discounted_payback_period"] is not None for point in points)
+    assert all(point["discounted_payback_period"] is not None for point in points[:2])
+    assert points[2]["discounted_payback_period"] is None
     assert "not a forecast" in result["interpretation"]
 
 
