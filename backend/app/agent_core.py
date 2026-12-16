@@ -27,7 +27,9 @@ WORKFLOW_MEMORY_ENTRY_LIMIT = 200
 WORKFLOW_MEMORY_RECALL_LIMIT = 8
 WORKFLOW_MEMORY_RECENT_RECALL_FLOOR = 2
 MAX_BUDGET_IDEMPOTENCY_KEY_LENGTH = 180
-_PRIVATE_TOOL_HISTORY_MARKER = "Prior tool conversation:\n"
+_PRIVATE_TOOL_HISTORY_MARKER_RE = re.compile(
+    r"(?im)^[ \t]*Prior tool conversation:[ \t]*(?:\r?\n|$)"
+)
 _MEMORY_STOP_WORDS = frozenset({
     "a", "an", "and", "are", "as", "at", "be", "been", "by", "for",
     "from", "how", "i", "in", "is", "it", "of", "on", "or", "our",
@@ -106,11 +108,11 @@ async def _insert_memory_entry_or_get_existing(
 
 
 def _shared_workflow_context(value: str | None) -> str:
-    """Hide agent-private tool transcripts, including legacy rows, from shared memory."""
+    """Hide private tool transcripts across legacy newline and capitalization variants."""
     text = str(value or "")
-    marker_at = text.find(_PRIVATE_TOOL_HISTORY_MARKER)
-    if marker_at >= 0:
-        text = text[:marker_at]
+    marker = _PRIVATE_TOOL_HISTORY_MARKER_RE.search(text)
+    if marker is not None:
+        text = text[:marker.start()]
     return text.strip()
 
 
