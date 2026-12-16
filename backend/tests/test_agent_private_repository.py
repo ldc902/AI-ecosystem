@@ -10,6 +10,7 @@ from app import main
 from app.agent_repository import (
     agent_private_repository_operation,
     get_or_create_agent_private_repository,
+    read_repository_file_chunk,
 )
 from app.models import Agent, Base, WorkspaceRepository, WorkspaceRepositoryFile
 from app.products import BINARY_PRODUCT_FILE_PREFIX
@@ -34,7 +35,53 @@ def _agent(agent_id: str) -> Agent:
     )
 
 
-def test_agent_private_repository_isolated_and_supports_workspace_owner_uploads():
+@pytest.mark.parametrize(
+    "mime_type",
+    ["application/problem+json", "application/atom+xml", "application/vnd.api+json"],
+)
+def test_repository_reader_preserves_structured_suffix_mime_types_as_text(mime_type):
+    payload = b'{"ok": true}'
+    item = WorkspaceRepositoryFile(
+        id="structured-text",
+        repository_id="repository",
+        path="response.data",
+        mime_type=mime_type,
+        data=payload,
+        size_bytes=len(payload),
+        source_type="upload",
+        uploader_name="Workspace user",
+    )
+
+    result = read_repository_file_chunk(item)
+
+    assert result["status"] == "read"
+    assert result["encoding"] == "utf-8"
+    assert result["content"] == payload.decode("utf-8")
+    assert result["complete"] is True
+
+
+def test_repository_reader_treats_missing_mime_as_binary_even_for_utf8_payload():
+    payload = b"legacy binary data that happens to be valid UTF-8"
+    item = WorkspaceRepositoryFile(
+        id="legacy-binary",
+        repository_id="repository",
+        path="payload.unknown",
+        mime_type="",
+        data=payload,
+        size_bytes=len(payload),
+        source_type="upload",
+        uploader_name="Workspace user",
+    )
+
+    result = read_repository_file_chunk(item)
+
+    assert result["status"] == "binary_chunk"
+    assert result["encoding"] == "base64"
+    assert base64.b64decode(result["content_base64"], validate=True) == payload
+    assert result["complete"] is True
+
+
+def test_agent_private_repository_isolated_and_supports_write_only_workspace_owner_uploads():
     async def scenario():
         engine, sessions = _database()
         async with engine.begin() as connection:
@@ -63,14 +110,10 @@ def test_agent_private_repository_isolated_and_supports_workspace_owner_uploads(
             summary = await main.upload_agent_private_repository_files(
                 owner.id, payload, session
             )
-            assert summary.scope == "agent"
-            assert summary.agent_ids == [owner.id]
-            assert summary.file_count == 4
-            assert summary.description == "Reference materials for this agent's private research."
-            assert {item.path for item in summary.files} >= {
-                "handbook/team/README.md",
-                "handbook/project/README.md",
-            }
+            assert summary.agent_id == owner.id
+            assert summary.files_uploaded == 4
+            assert summary.description_updated is True
+            assert "Only that agent" in summary.message
 
             owner_repository = await get_or_create_agent_private_repository(
                 session, agent_id=owner.id
@@ -100,15 +143,92 @@ def test_agent_private_repository_isolated_and_supports_workspace_owner_uploads(
             )
             assert read_result["status"] == "read"
             assert "Confidential brief" in read_result["content"]
+            assert read_result["complete"] is True
 
+            # Long UTF-8 text remains fully retrievable without splitting a
+            # multibyte code point at a chunk boundary.
+            large_text = ("漢字😀alpha\n" * 5000)
+            large_bytes = large_text.encode("utf-8")
+            await agent_private_repository_operation(
+                session,
+                agent_id=owner.id,
+                operation="write_file",
+                path="notes/large-unicode.txt",
+                content=large_text,
+            )
+            first_text_chunk = await agent_private_repository_operation(
+                session,
+                agent_id=owner.id,
+                operation="read_file",
+                path="notes/large-unicode.txt",
+                max_bytes=18000,
+            )
+            assert first_text_chunk["complete"] is False
+            assert first_text_chunk["truncated"] is True
+            assert first_text_chunk["bytes_returned"] <= 18000
+            assert first_text_chunk["next_offset"] is not None
+            text_chunks = [first_text_chunk["content"]]
+            next_offset = first_text_chunk["next_offset"]
+            while next_offset is not None:
+                text_chunk = await agent_private_repository_operation(
+                    session,
+                    agent_id=owner.id,
+                    operation="read_file",
+                    path="notes/large-unicode.txt",
+                    offset=next_offset,
+                    max_bytes=18000,
+                )
+                assert text_chunk["bytes_returned"] <= 18000
+                text_chunks.append(text_chunk["content"])
+                next_offset = text_chunk["next_offset"]
+            assert "".join(text_chunks) == large_text
+            assert len("".join(text_chunks).encode("utf-8")) == len(large_bytes)
+
+            with pytest.raises(ValueError, match="UTF-8 character boundary"):
+                await agent_private_repository_operation(
+                    session,
+                    agent_id=owner.id,
+                    operation="read_file",
+                    path="notes/large-unicode.txt",
+                    offset=1,
+                )
+
+            binary_source = b"\x00binary private source"
             binary_result = await agent_private_repository_operation(
                 session,
                 agent_id=owner.id,
                 operation="read_file",
                 path="binary/reference.bin",
+                max_bytes=4,
             )
-            assert binary_result["status"] == "binary"
-            assert binary_result["size_bytes"] == len(b"\x00binary private source")
+            assert binary_result["status"] == "binary_chunk"
+            assert binary_result["encoding"] == "base64"
+            assert binary_result["size_bytes"] == len(binary_source)
+            assert base64.b64decode(binary_result["content_base64"]) == binary_source[:4]
+            assert binary_result["bytes_returned"] == 4
+            assert binary_result["next_offset"] == 4
+            assert binary_result["complete"] is False
+
+            binary_result_tail = await agent_private_repository_operation(
+                session,
+                agent_id=owner.id,
+                operation="read_file",
+                path="binary/reference.bin",
+                offset=binary_result["next_offset"],
+                max_bytes=100,
+            )
+            assert base64.b64decode(binary_result_tail["content_base64"]) == binary_source[4:]
+            assert binary_result_tail["complete"] is True
+            assert binary_result_tail["next_offset"] is None
+
+            with pytest.raises(ValueError, match="offset"):
+                await agent_private_repository_operation(
+                    session,
+                    agent_id=owner.id,
+                    operation="read_file",
+                    path="binary/reference.bin",
+                    offset=len(binary_source) + 1,
+                )
 
             # A second agent gets its own empty repository and cannot discover or
             # read the first agent's file by guessing its path.
@@ -126,13 +246,17 @@ def test_agent_private_repository_isolated_and_supports_workspace_owner_uploads(
                     path="briefs/owner-upload.md",
                 )
 
-            # Owner downloads are served as private/no-store attachments.
-            response = await main.download_agent_private_repository_file(
-                owner.id, "briefs/owner-upload.md", session
-            )
-            body = b"".join([chunk async for chunk in response.body_iterator])
-            assert body == b"# Confidential brief\nOwner-provided context."
-            assert response.headers["Cache-Control"] == "private, no-store"
+            # Workspace users may contribute but cannot inspect or retrieve
+            # the agent-private file manifest or contents afterwards.
+            with pytest.raises(main.HTTPException) as manifest_error:
+                await main.get_agent_private_repository(owner.id)
+            assert manifest_error.value.status_code == 403
+
+            with pytest.raises(main.HTTPException) as download_error:
+                await main.download_agent_private_repository_file(
+                    owner.id, "briefs/owner-upload.md"
+                )
+            assert download_error.value.status_code == 403
 
             repositories = list((await session.scalars(
                 select(WorkspaceRepository).where(WorkspaceRepository.scope == "agent")
@@ -172,8 +296,8 @@ def test_agent_private_repository_description_can_be_updated_without_uploading_f
                 ),
                 session,
             )
-            assert initial.description == "Initial description."
-            assert initial.file_count == 1
+            assert initial.files_uploaded == 1
+            assert initial.description_updated is True
 
             updated = await main.upload_agent_private_repository_files(
                 owner.id,
@@ -182,9 +306,19 @@ def test_agent_private_repository_description_can_be_updated_without_uploading_f
                 ),
                 session,
             )
-            assert updated.description == "Updated description for the same private repository."
-            assert updated.file_count == 1
-            assert updated.files[0].path == "references/guide.md"
+            assert updated.files_uploaded == 0
+            assert updated.description_updated is True
+            repository = await get_or_create_agent_private_repository(
+                session, agent_id=owner.id
+            )
+            assert repository.description == "Updated description for the same private repository."
+            stored_files = list((await session.scalars(
+                select(WorkspaceRepositoryFile).where(
+                    WorkspaceRepositoryFile.repository_id == repository.id
+                )
+            )).all())
+            assert len(stored_files) == 1
+            assert stored_files[0].path == "references/guide.md"
 
             # Older clients that omit description leave the saved value unchanged.
             unchanged = await main.upload_agent_private_repository_files(
@@ -194,8 +328,15 @@ def test_agent_private_repository_description_can_be_updated_without_uploading_f
                 ),
                 session,
             )
-            assert unchanged.description == updated.description
-            assert unchanged.file_count == 2
+            assert unchanged.files_uploaded == 1
+            assert unchanged.description_updated is False
+            assert repository.description == "Updated description for the same private repository."
+            stored_files = list((await session.scalars(
+                select(WorkspaceRepositoryFile).where(
+                    WorkspaceRepositoryFile.repository_id == repository.id
+                )
+            )).all())
+            assert len(stored_files) == 2
 
         await engine.dispose()
 
@@ -429,9 +570,18 @@ def test_private_repository_tool_results_are_not_forwarded_to_adjacent_agents():
         },
     ]
 
+    # Raw tool transcripts stay within the originating agent, even when a
+    # tool result came from a shared repository. Successors receive the agent's
+    # distilled response and sanitized workflow memory instead.
     handoff_results = _tool_results_for_handoff(history)
-    assert handoff_results == ["SHARED_SENTINEL: subgroup/README.md"]
+    assert handoff_results == []
     assert private_content not in "\\n".join(handoff_results)
+    assert "SHARED_SENTINEL: subgroup/README.md" not in "\\n".join(handoff_results)
 
-    # Private results remain available in the originating agent's own history.
+    # Both private and shared raw results remain available in the originating
+    # agent's own history and are not copied into an adjacent agent's context.
     assert any(message.get("content") == private_content for message in history)
+    assert any(
+        message.get("content") == "SHARED_SENTINEL: subgroup/README.md"
+        for message in history
+    )

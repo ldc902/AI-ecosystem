@@ -198,13 +198,18 @@ def test_save_workflow_diagram_rejects_cycles():
         commit=AsyncMock(),
         refresh=AsyncMock(),
     )
-    payload = WorkflowDiagramUpdate(
+    # Pydantic now rejects cycles at request validation. Construct an
+    # otherwise valid payload directly here to retain defensive route coverage.
+    payload = WorkflowDiagramUpdate.model_construct(
         node_ids=["question-1", "specialist-1", "specialist-2"],
+        positions={},
+        scales={},
         connections=[
             WorkflowConnection(source_id="question-1", target_id="specialist-1"),
             WorkflowConnection(source_id="specialist-1", target_id="specialist-2"),
             WorkflowConnection(source_id="specialist-2", target_id="specialist-1"),
         ],
+        auto_spawn_enabled=True,
     )
 
     with pytest.raises(HTTPException) as error:

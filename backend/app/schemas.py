@@ -6,6 +6,8 @@ from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from app.currency import normalize_currency_code
+
 
 PROVIDER_PREFIX_PATTERN = re.compile(r"^[a-z][a-z0-9_]{1,79}$")
 
@@ -302,14 +304,50 @@ class WorkspaceAgentConfigurationOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
+MAX_WORKFLOW_AGENTS = 64
+MAX_WORKFLOW_CONNECTIONS = MAX_WORKFLOW_AGENTS * (MAX_WORKFLOW_AGENTS - 1) // 2
+
+
 class WorkflowConnection(BaseModel):
-    source_id: str
-    target_id: str
+    source_id: str = Field(min_length=1, max_length=36)
+    target_id: str = Field(min_length=1, max_length=36)
 
     @field_validator("source_id", "target_id")
     @classmethod
     def connection_ids_are_nonblank(cls, value: str) -> str:
         return _clean_text(value, "Connection agent ID")
+
+
+def _require_acyclic_workflow_connections(
+    node_ids: list[str],
+    connections: list[WorkflowConnection],
+) -> None:
+    """Reject directed cycles before a workflow diagram or run is persisted."""
+    adjacency: dict[str, list[str]] = {node_id: [] for node_id in node_ids}
+    indegree = {node_id: 0 for node_id in node_ids}
+    for connection in connections:
+        source_id = connection.source_id
+        target_id = connection.target_id
+        if source_id not in adjacency or target_id not in adjacency:
+            # Reference validation reports the more useful missing-node error.
+            continue
+        adjacency[source_id].append(target_id)
+        indegree[target_id] += 1
+
+    ready = [node_id for node_id in node_ids if indegree[node_id] == 0]
+    cursor = 0
+    visited = 0
+    while cursor < len(ready):
+        current_id = ready[cursor]
+        cursor += 1
+        visited += 1
+        for target_id in adjacency[current_id]:
+            indegree[target_id] -= 1
+            if indegree[target_id] == 0:
+                ready.append(target_id)
+
+    if visited != len(node_ids):
+        raise ValueError("Workflow arrows cannot contain a cycle.")
 
 
 class WorkflowDiagramPosition(BaseModel):
@@ -318,15 +356,18 @@ class WorkflowDiagramPosition(BaseModel):
 
 
 class WorkflowDiagramUpdate(BaseModel):
-    node_ids: list[str] = Field(default_factory=list)
-    positions: dict[str, WorkflowDiagramPosition] = Field(default_factory=dict)
-    scales: dict[str, float] = Field(default_factory=dict)
-    connections: list[WorkflowConnection] = Field(default_factory=list)
+    node_ids: list[str] = Field(default_factory=list, max_length=MAX_WORKFLOW_AGENTS)
+    positions: dict[str, WorkflowDiagramPosition] = Field(default_factory=dict, max_length=MAX_WORKFLOW_AGENTS)
+    scales: dict[str, float] = Field(default_factory=dict, max_length=MAX_WORKFLOW_AGENTS)
+    connections: list[WorkflowConnection] = Field(default_factory=list, max_length=MAX_WORKFLOW_CONNECTIONS)
+    auto_spawn_enabled: bool = True
 
     @field_validator("node_ids")
     @classmethod
     def diagram_node_ids_are_unique_and_nonblank(cls, value: list[str]) -> list[str]:
         cleaned = [_clean_text(item, "Diagram agent ID") for item in value]
+        if any(len(item) > 36 for item in cleaned):
+            raise ValueError("Diagram agent IDs cannot exceed 36 characters.")
         if len(set(cleaned)) != len(cleaned):
             raise ValueError("A box can only appear once in the saved diagram.")
         return cleaned
@@ -356,6 +397,7 @@ class WorkflowDiagramUpdate(BaseModel):
             if pair in seen:
                 raise ValueError("Duplicate arrows are not allowed.")
             seen.add(pair)
+        _require_acyclic_workflow_connections(self.node_ids, self.connections)
         return self
 
 
@@ -364,32 +406,49 @@ class WorkflowDiagramOut(BaseModel):
     positions: dict[str, WorkflowDiagramPosition]
     scales: dict[str, float]
     connections: list[WorkflowConnection]
+    auto_spawn_enabled: bool = True
     updated_at: datetime | None = None
     model_config = ConfigDict(from_attributes=True)
 
 
 class RunCreate(BaseModel):
-    agent_ids: list[str] = Field(min_length=1)
+    agent_ids: list[str] = Field(min_length=1, max_length=MAX_WORKFLOW_AGENTS)
     # None preserves compatibility with older clients that sent an ordered chain.
     # New diagram clients always send the explicit list, including an empty list.
-    connections: list[WorkflowConnection] | None = Field(default=None)
+    connections: list[WorkflowConnection] | None = Field(default=None, max_length=MAX_WORKFLOW_CONNECTIONS)
     # Accepted for older clients; current workflow execution uses each Agent.max_tokens.
     max_tokens: int = Field(default=1200, ge=64, le=4096)
+    # API/scheduled-workflow compatibility defaults to unsupervised; the primary UI defaults to supervised.
+    operating_mode: Literal["supervised", "unsupervised"] = "unsupervised"
+    allow_auto_spawn: bool = True
+    user_feedback: str | None = Field(default=None, max_length=12000)
+    # Only direct recipients see the feedback; downstream agents receive their
+    # updated handoffs through the ordinary workflow graph.
+    user_feedback_target_agent_ids: list[str] = Field(default_factory=list, max_length=64)
 
     @field_validator("agent_ids")
     @classmethod
     def agent_ids_are_unique_and_nonblank(cls, value: list[str]) -> list[str]:
         if any(not item.strip() for item in value):
             raise ValueError("Agent IDs cannot be blank.")
+        if any(len(item) > 36 for item in value):
+            raise ValueError("Agent IDs cannot exceed 36 characters.")
         if len(set(value)) != len(value):
             raise ValueError("An agent can only appear once in a workflow.")
         return value
 
     @model_validator(mode="after")
     def validate_workflow_connections(self):
+        allowed = set(self.agent_ids)
+        targets = self.user_feedback_target_agent_ids
+        if any(not str(item).strip() for item in targets):
+            raise ValueError("Revision feedback target agent IDs cannot be blank.")
+        if len(set(targets)) != len(targets):
+            raise ValueError("Revision feedback target agent IDs must be unique.")
+        if not set(targets).issubset(allowed):
+            raise ValueError("Revision feedback can only target agents in this workflow.")
         if self.connections is None:
             return self
-        allowed = set(self.agent_ids)
         seen: set[tuple[str, str]] = set()
         for connection in self.connections:
             pair = (connection.source_id, connection.target_id)
@@ -400,6 +459,18 @@ class RunCreate(BaseModel):
             if pair in seen:
                 raise ValueError("Duplicate arrows are not allowed.")
             seen.add(pair)
+        _require_acyclic_workflow_connections(self.agent_ids, self.connections)
+        return self
+
+
+class RunDecision(BaseModel):
+    approved: bool
+    feedback: str | None = Field(default=None, max_length=4000)
+
+    @model_validator(mode="after")
+    def revision_requires_feedback(self):
+        if not self.approved and not str(self.feedback or "").strip():
+            raise ValueError("Provide actionable feedback when requesting a revision.")
         return self
 
 
@@ -491,6 +562,7 @@ class RunOut(BaseModel):
     result: str | None
     created_at: datetime
     completed_at: datetime | None
+    execution_attempts: int = 0
     steps: list[AgentExecutionOut] = Field(default_factory=list)
     model_config = ConfigDict(from_attributes=True)
 
@@ -838,6 +910,15 @@ class WorkspaceRepositoryFilesUpload(BaseModel):
         return value.strip() if value is not None else None
 
 
+class AgentPrivateRepositoryUploadOut(BaseModel):
+    """Non-sensitive acknowledgement; never returns a private repository manifest."""
+
+    agent_id: str
+    files_uploaded: int
+    description_updated: bool
+    message: str
+
+
 class WorkspaceGoogleDriveImport(BaseModel):
     file_id: str = Field(min_length=5, max_length=200)
     path: str = Field(min_length=1, max_length=240)
@@ -895,10 +976,7 @@ class EcosystemBudgetUpdate(BaseModel):
     @field_validator("currency")
     @classmethod
     def validate_budget_currency(cls, value: str) -> str:
-        normalized = value.strip().upper()
-        if len(normalized) != 3 or not normalized.isalpha():
-            raise ValueError("Currency must be a three-letter ISO currency code.")
-        return normalized
+        return normalize_currency_code(value)
 
 
 class AgentBudgetLineOut(BaseModel):

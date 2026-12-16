@@ -18,13 +18,17 @@ import httpx
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, RedirectResponse, StreamingResponse
-from sqlalchemy import and_, delete, func, or_, select, text
+from sqlalchemy import and_, delete, func, or_, select, text, update
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.config import settings
-from app.agent_repository import get_or_create_agent_private_repository
+from app.agent_repository import (
+    get_or_create_agent_private_repository,
+    lock_agent_private_repository,
+    workspace_repository_lock_statement,
+)
 from app.database import SessionLocal, engine, get_session
 from app.models import (
     Agent, AgentAutonomySchedule, AgentBudgetAllocation, AgentExecution, AgentIntegrationAccess, AgentToolAction,
@@ -32,7 +36,12 @@ from app.models import (
     ServiceNotification, WorkflowDiagram, WorkspaceAgentConfiguration, WorkspaceAsset,
     WorkspaceProduct, WorkspaceRepository, WorkspaceRepositoryFile, WorkspaceOAuthAccount,
 )
-from app.orchestrator import AgentOrchestrator
+from app.orchestrator import (
+    AgentOrchestrator,
+    RUN_EXECUTION_LEASE_SECONDS,
+    _workflow_revision_scope,
+    _incomplete_workflow_step_summaries,
+)
 from app.integration_permissions import (
     ensure_google_workspace_integration,
     ensure_workspace_agent_accesses,
@@ -62,6 +71,7 @@ from app.schemas import (
     ProviderOut,
     ProviderUpdate,
     RunCreate,
+    RunDecision,
     RunOut,
     WorkflowDiagramOut,
     WorkflowDiagramUpdate,
@@ -78,6 +88,7 @@ from app.schemas import (
     WorkspaceRepositoryCreate,
     WorkspaceRepositoryFileOut,
     WorkspaceRepositoryFilesUpload,
+    AgentPrivateRepositoryUploadOut,
     WorkspaceRepositoryImport,
     WorkspaceGoogleDriveImport,
     WorkspaceRepositorySummaryOut,
@@ -147,7 +158,220 @@ _autonomy_scheduler_task: asyncio.Task | None = None
 _AUTONOMY_SCHEDULER_INTERVAL_SECONDS = 15
 _AUTONOMY_SCHEDULER_BATCH_SIZE = 20
 _AUTONOMY_MAX_ENABLED_SCHEDULES = 100
-_AUTONOMY_TERMINAL_RUN_STATES = {"completed", "failed", "cancelled"}
+_AUTONOMY_TERMINAL_RUN_STATES = {"completed", "failed", "cancelled", "review_failed"}
+_RUN_EXECUTION_LEASE_HEARTBEAT_SECONDS = 20
+_RUN_EXECUTION_RECOVERY_BATCH_SIZE = 50
+
+
+async def _renew_execution_lease_once(
+    run_id: str,
+    lease_token: str,
+    session_factory=None,
+    *,
+    now: datetime | None = None,
+    allow_unpersisted: bool = False,
+) -> bool:
+    """Extend a lease only while this worker still owns a running record."""
+    factory = session_factory or SessionLocal
+    current = _as_utc(now or datetime.now(timezone.utc))
+    async with factory() as session:
+        result = await session.execute(
+            update(RunRecord)
+            .where(
+                RunRecord.id == run_id,
+                RunRecord.status == "running",
+                RunRecord.execution_lease_token == lease_token,
+                RunRecord.execution_lease_expires_at > current,
+            )
+            .values(
+                execution_lease_expires_at=current
+                + timedelta(seconds=RUN_EXECUTION_LEASE_SECONDS)
+            )
+        )
+        await session.commit()
+        if result.rowcount == 1:
+            return True
+        current_state = (
+            await session.execute(
+                select(RunRecord.status, RunRecord.execution_lease_token)
+                .where(RunRecord.id == run_id)
+            )
+        ).one_or_none()
+        if current_state is None:
+            return allow_unpersisted
+        status, current_token = current_state
+        # Execution setup happens before the durable claim. Keep waiting while
+        # this record is still queued; stop immediately if another worker owns
+        # it or the run has moved to a different lifecycle state.
+        return (
+            status in {
+                "queued",
+                "waiting_for_connection",
+                "waiting_for_auth",
+            }
+            and current_token is None
+        )
+
+
+async def _execution_lease_heartbeat(
+    run_id: str,
+    lease_token: str,
+    session_factory=None,
+    *,
+    allow_unpersisted: bool = False,
+) -> None:
+    """Keep an owned run alive using an independent, short database transaction."""
+    while True:
+        await asyncio.sleep(_RUN_EXECUTION_LEASE_HEARTBEAT_SECONDS)
+        try:
+            still_owned = await _renew_execution_lease_once(
+                run_id,
+                lease_token,
+                session_factory,
+                allow_unpersisted=allow_unpersisted,
+            )
+            if not still_owned:
+                return
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            # A transient heartbeat failure should be retried; the expiry
+            # watchdog remains the fail-safe if the database stays unavailable.
+            logger.exception("Could not renew workflow execution lease for %s", run_id)
+
+
+async def _fail_owned_run(
+    run_id: str,
+    lease_token: str,
+    error: Exception | str,
+    *,
+    allow_queued: bool = False,
+) -> None:
+    """Finalize a failed worker without overwriting another worker's claim."""
+    async with SessionLocal() as session:
+        run = await session.scalar(
+            select(RunRecord)
+            .where(RunRecord.id == run_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+        owns_running_run = (
+            run is not None
+            and run.status == "running"
+            and run.execution_lease_token == lease_token
+        )
+        unclaimed_queue = (
+            run is not None
+            and allow_queued
+            and run.status == "queued"
+            and run.execution_lease_token is None
+        )
+        if owns_running_run or unclaimed_queue:
+            in_flight_actions = list((await session.scalars(
+                select(AgentToolAction)
+                .where(
+                    AgentToolAction.run_id == run_id,
+                    AgentToolAction.status == "started",
+                )
+                .with_for_update()
+            )).all())
+            for action in in_flight_actions:
+                action.status = "outcome_unknown"
+                action.error = (
+                    "The workflow worker failed while this action was in progress. "
+                    "The remote service may have completed it; inspect service state before retrying."
+                )
+                action.completed_at = datetime.now(timezone.utc)
+            run.status = "failed"
+            run.result = "Workflow execution failed: " + str(error)[:1800]
+            run.completed_at = datetime.now(timezone.utc)
+            run.execution_lease_token = None
+            run.execution_lease_expires_at = None
+            # Keep the saved request/checkpoint for diagnosis; never erase the
+            # only durable recovery evidence when a worker fails.
+            await session.commit()
+
+
+async def recover_expired_running_runs(
+    session_factory=None,
+    *,
+    now: datetime | None = None,
+    limit: int = _RUN_EXECUTION_RECOVERY_BATCH_SIZE,
+) -> list[str]:
+    """Fail expired or long-abandoned legacy workers without replaying external actions."""
+    factory = session_factory or SessionLocal
+    current = _as_utc(now or datetime.now(timezone.utc))
+    async with factory() as session:
+        expired = list((await session.scalars(
+            select(RunRecord)
+            .where(
+                RunRecord.status == "running",
+                or_(
+                    and_(
+                        RunRecord.execution_lease_token.is_not(None),
+                        RunRecord.execution_lease_expires_at.is_not(None),
+                        RunRecord.execution_lease_expires_at <= current,
+                    ),
+                    # A token without an expiry is not a valid renewable lease.
+                    # Recover it immediately rather than leaving the run stuck forever.
+                    and_(
+                        RunRecord.execution_lease_token.is_not(None),
+                        RunRecord.execution_lease_expires_at.is_(None),
+                    ),
+                    and_(
+                        RunRecord.execution_lease_token.is_(None),
+                        RunRecord.created_at <= current - timedelta(hours=6),
+                    ),
+                ),
+            )
+            .order_by(
+                func.coalesce(
+                    RunRecord.execution_lease_expires_at,
+                    RunRecord.created_at,
+                ).asc(),
+                RunRecord.id.asc(),
+            )
+            .limit(max(1, min(int(limit), 200)))
+            .with_for_update(skip_locked=True)
+        )).all())
+        recovered_ids: list[str] = []
+        for run in expired:
+            # Connector action starts are committed before the remote call. If
+            # the worker expires before recording a result, retain an explicit
+            # uncertain outcome instead of presenting the action as a failure.
+            in_flight_actions = list((await session.scalars(
+                select(AgentToolAction)
+                .where(
+                    AgentToolAction.run_id == run.id,
+                    AgentToolAction.status == "started",
+                )
+                .with_for_update()
+            )).all())
+            for action in in_flight_actions:
+                action.status = "outcome_unknown"
+                action.error = (
+                    "The workflow worker lease expired while this action was in progress. "
+                    "The remote service may have completed it; inspect service state before retrying."
+                )
+                action.completed_at = current
+
+            # The durable checkpoint is retained. We intentionally do not
+            # requeue here because an external operation may have succeeded just
+            # before the worker died but before its result was checkpointed.
+            run.status = "failed"
+            run.result = (
+                "The workflow worker lease expired. Execution was stopped without "
+                "automatic replay because the outcome of the last external action "
+                "may be uncertain. The checkpoint and execution trace were retained; "
+                "inspect external service state before submitting a replacement run."
+            )
+            run.completed_at = current
+            run.execution_lease_token = None
+            run.execution_lease_expires_at = None
+            recovered_ids.append(run.id)
+        if recovered_ids:
+            await session.commit()
+        return recovered_ids
 
 
 def _finish_queued_run(run_id: str, task: asyncio.Task) -> None:
@@ -162,18 +386,53 @@ def _finish_queued_run(run_id: str, task: asyncio.Task) -> None:
 
 
 async def _execute_queued_run(run_id: str, payload: RunCreate) -> None:
-    async with SessionLocal() as session:
+    lease_token = str(uuid4())
+    heartbeat = asyncio.create_task(
+        _execution_lease_heartbeat(run_id, lease_token),
+        name=f"workflow-lease-heartbeat-{run_id}",
+    )
+    try:
+        async with SessionLocal() as session:
+            try:
+                await orchestrator.execute(
+                    session,
+                    payload,
+                    queued_run_id=run_id,
+                    queued_run_lease_token=lease_token,
+                )
+            except Exception as exc:
+                logger.exception("Could not execute queued workflow %s", run_id)
+                await session.rollback()
+                await _fail_owned_run(
+                    run_id,
+                    lease_token,
+                    exc,
+                    allow_queued=True,
+                )
+    finally:
+        heartbeat.cancel()
+        await asyncio.gather(heartbeat, return_exceptions=True)
+
+
+async def _resume_paused_run(run_id: str) -> None:
+    lease_token = str(uuid4())
+    heartbeat = asyncio.create_task(
+        _execution_lease_heartbeat(run_id, lease_token),
+        name=f"workflow-resume-lease-heartbeat-{run_id}",
+    )
+    try:
         try:
-            await orchestrator.execute(session, payload, queued_run_id=run_id)
+            await orchestrator.resume_waiting_run(
+                run_id,
+                SessionLocal,
+                worker_lease_token=lease_token,
+            )
         except Exception as exc:
-            logger.exception("Could not execute queued workflow %s", run_id)
-            run = await session.get(RunRecord, run_id)
-            if run is not None and run.status in {"queued", "running"}:
-                run.status = "failed"
-                run.result = "Workflow execution failed: " + str(exc)[:1800]
-                run.execution_state = None
-                run.completed_at = datetime.now(timezone.utc)
-                await session.commit()
+            logger.exception("Automatic resume failed for paused workflow %s", run_id)
+            await _fail_owned_run(run_id, lease_token, exc)
+    finally:
+        heartbeat.cancel()
+        await asyncio.gather(heartbeat, return_exceptions=True)
 
 
 def schedule_queued_run(run_id: str, payload: RunCreate) -> None:
@@ -238,7 +497,7 @@ def schedule_paused_run_resume(run_id: str | None) -> None:
     if existing is not None and not existing.done():
         return
     task = asyncio.create_task(
-        orchestrator.resume_waiting_run(run_id, SessionLocal),
+        _resume_paused_run(run_id),
         name=f"resume-paused-run-{run_id}",
     )
     _paused_run_resume_tasks[run_id] = task
@@ -397,9 +656,10 @@ async def process_due_autonomy_schedules(
 
 
 async def _autonomy_scheduler_loop() -> None:
-    """Poll durable schedules; database state, not this task, is the source of truth."""
+    """Poll durable schedules and reap abandoned execution leases."""
     while True:
         try:
+            await recover_expired_running_runs()
             await process_due_autonomy_schedules()
         except asyncio.CancelledError:
             raise
@@ -458,7 +718,10 @@ async def lifespan(_: FastAPI):
         async with engine.begin() as connection:
             await connection.run_sync(Base.metadata.create_all)
     await seed_providers()
-    asyncio.create_task(resume_ready_waiting_runs())
+    await recover_expired_running_runs()
+    # Complete the recovery scan before startup returns. Each waiting-run task
+    # is retained by schedule_paused_run_resume once it has been scheduled.
+    await resume_ready_waiting_runs()
     await resume_queued_runs()
     _autonomy_scheduler_task = asyncio.create_task(
         _autonomy_scheduler_loop(),
@@ -471,6 +734,21 @@ async def lifespan(_: FastAPI):
             _autonomy_scheduler_task.cancel()
             await asyncio.gather(_autonomy_scheduler_task, return_exceptions=True)
             _autonomy_scheduler_task = None
+
+        # Stop managed workflow workers while the database engine is still
+        # available. Their cancellation handlers preserve checkpoints and mark
+        # any in-flight external actions outcome_unknown rather than replaying.
+        managed_run_tasks = list(dict.fromkeys(
+            list(_queued_run_tasks.values())
+            + list(_paused_run_resume_tasks.values())
+        ))
+        for task in managed_run_tasks:
+            task.cancel()
+        if managed_run_tasks:
+            await asyncio.gather(*managed_run_tasks, return_exceptions=True)
+        _queued_run_tasks.clear()
+        _paused_run_resume_tasks.clear()
+
         await engine.dispose()
 
 
@@ -1155,6 +1433,7 @@ async def get_workflow_diagram(session: AsyncSession = Depends(get_session)):
             positions={},
             scales={},
             connections=[],
+            auto_spawn_enabled=True,
             updated_at=None,
         )
     return diagram
@@ -1214,6 +1493,7 @@ async def save_workflow_diagram(
     diagram.connections = [
         connection.model_dump() for connection in payload.connections
     ]
+    diagram.auto_spawn_enabled = payload.auto_spawn_enabled
     diagram.updated_at = datetime.now(timezone.utc)
     await session.commit()
     await session.refresh(diagram)
@@ -1413,6 +1693,8 @@ async def delete_agent_run_history(
         "running",
         "waiting_for_connection",
         "waiting_for_auth",
+        "awaiting_user_approval",
+        "awaiting_agent_revision",
     )
     active_runs = list(
         (
@@ -1539,6 +1821,8 @@ async def delete_all_agent_run_history(
         "running",
         "waiting_for_connection",
         "waiting_for_auth",
+        "awaiting_user_approval",
+        "awaiting_agent_revision",
     )
     active_run_ids = set(
         (
@@ -1596,12 +1880,30 @@ async def delete_all_agent_run_history(
 
 @app.post("/api/v1/runs", response_model=RunOut, status_code=201)
 async def create_run(payload: RunCreate, session: AsyncSession = Depends(get_session)):
+    run_id = str(uuid4())
+    lease_token = str(uuid4())
+    heartbeat = asyncio.create_task(
+        _execution_lease_heartbeat(
+            run_id,
+            lease_token,
+            allow_unpersisted=True,
+        ),
+        name=f"workflow-direct-lease-heartbeat-{run_id}",
+    )
     try:
-        return await orchestrator.execute(session, payload)
+        return await orchestrator.execute(
+            session,
+            payload,
+            worker_lease_token=lease_token,
+            preallocated_run_id=run_id,
+        )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except RuntimeError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
+    finally:
+        heartbeat.cancel()
+        await asyncio.gather(heartbeat, return_exceptions=True)
 
 
 async def _validate_workflow_request(
@@ -1714,6 +2016,203 @@ async def _queue_workflow_run(
     return run
 
 
+def _validate_interrupted_workflow_checkpoint(
+    checkpoint: dict,
+    saved_request: RunCreate,
+) -> None:
+    """Reject incompatible or internally inconsistent resume state before returning it to workers."""
+    version = checkpoint.get("version")
+    if type(version) is not int or version != 1:
+        raise ValueError(
+            "The workflow checkpoint version is missing or unsupported."
+        )
+
+    agent_ids = set(saved_request.agent_ids)
+    completed = checkpoint.get("completed_agent_ids")
+    outputs = checkpoint.get("outputs")
+    handoffs = checkpoint.get("handoffs")
+
+    if not isinstance(completed, list) or any(
+        not isinstance(item, str) or not item for item in completed
+    ):
+        raise ValueError("Completed workflow agent IDs must be a list of nonblank IDs.")
+    if len(completed) != len(set(completed)) or not set(completed).issubset(agent_ids):
+        raise ValueError("Completed workflow agents do not match the saved workflow graph.")
+
+    for label, values in (("outputs", outputs), ("handoffs", handoffs)):
+        if not isinstance(values, dict):
+            raise ValueError(f"Workflow checkpoint {label} must be an object.")
+        if any(
+            not isinstance(agent_id, str)
+            or agent_id not in completed
+            or not isinstance(value, str)
+            for agent_id, value in values.items()
+        ):
+            raise ValueError(
+                f"Workflow checkpoint {label} must contain text for completed agents only."
+            )
+
+    current_agent_id = checkpoint.get("current_agent_id")
+    current_state = checkpoint.get("current_agent_state")
+    if current_agent_id is None:
+        if current_state is not None:
+            raise ValueError("A current agent execution state has no matching agent ID.")
+        return
+    if (
+        not isinstance(current_agent_id, str)
+        or current_agent_id not in agent_ids
+        or current_agent_id in completed
+        or not isinstance(current_state, dict)
+    ):
+        raise ValueError("The current agent execution state does not match the saved workflow.")
+
+    for label in ("tool_history", "pending_tool_calls"):
+        value = current_state.get(label, [])
+        if not isinstance(value, list) or any(not isinstance(item, dict) for item in value):
+            raise ValueError(f"The interrupted agent's {label} must be a list of objects.")
+
+    pending_counted = current_state.get("pending_tool_calls_counted", 0)
+    pending_calls = current_state.get("pending_tool_calls", [])
+    if (
+        isinstance(pending_counted, bool)
+        or not isinstance(pending_counted, int)
+        or pending_counted < 0
+        or pending_counted > len(pending_calls)
+    ):
+        raise ValueError("The interrupted agent's pending tool-call counter is invalid.")
+
+    for counter_name in (
+        "tool_call_count",
+        "tool_turns_used",
+        "generated_image_count",
+        "sent_email_count",
+        "generated_video_count",
+        "generated_video_seconds",
+    ):
+        counter = current_state.get(counter_name, 0)
+        if isinstance(counter, bool) or not isinstance(counter, int) or counter < 0:
+            raise ValueError(f"The interrupted agent's {counter_name} counter is invalid.")
+
+
+@app.post(
+    "/api/v1/runs/{run_id}/resume",
+    response_model=RunOut,
+    status_code=202,
+)
+async def resume_interrupted_run(
+    run_id: str,
+    session: AsyncSession = Depends(get_session),
+):
+    """Queue a lease-expired workflow only when its checkpoint is safe to continue."""
+    run = await session.scalar(
+        select(RunRecord)
+        .options(selectinload(RunRecord.steps))
+        .where(RunRecord.id == run_id)
+        .with_for_update()
+    )
+    if run is None:
+        raise HTTPException(status_code=404, detail="Run not found.")
+
+    if (
+        run.status != "failed"
+        or "worker lease expired" not in str(run.result or "").casefold()
+    ):
+        raise HTTPException(
+            status_code=409,
+            detail="Only a workflow stopped by worker-lease expiry can be resumed through this endpoint.",
+        )
+
+    checkpoint = run.execution_state
+    if not isinstance(checkpoint, dict):
+        raise HTTPException(
+            status_code=409,
+            detail="The interrupted workflow has no valid execution checkpoint.",
+        )
+    request_payload = checkpoint.get("request")
+    if not isinstance(request_payload, dict):
+        raise HTTPException(
+            status_code=409,
+            detail="The interrupted workflow is missing its saved request.",
+        )
+    if (
+        not isinstance(checkpoint.get("completed_agent_ids"), list)
+        or not isinstance(checkpoint.get("outputs"), dict)
+        or not isinstance(checkpoint.get("handoffs"), dict)
+    ):
+        raise HTTPException(
+            status_code=409,
+            detail="The interrupted workflow checkpoint is incomplete or malformed.",
+        )
+    current_agent_id = checkpoint.get("current_agent_id")
+    current_agent_state = checkpoint.get("current_agent_state")
+    if (
+        current_agent_id is not None
+        and (
+            not isinstance(current_agent_id, str)
+            or not isinstance(current_agent_state, dict)
+        )
+    ):
+        raise HTTPException(
+            status_code=409,
+            detail="The interrupted agent's execution state is incomplete.",
+        )
+    if current_agent_state is not None and not isinstance(current_agent_state, dict):
+        raise HTTPException(
+            status_code=409,
+            detail="The interrupted agent's execution state is malformed.",
+        )
+
+    try:
+        saved_request = RunCreate.model_validate(request_payload)
+        _validate_interrupted_workflow_checkpoint(checkpoint, saved_request)
+        await _validate_workflow_request(session, saved_request)
+    except (ValueError, TypeError) as exc:
+        raise HTTPException(
+            status_code=409,
+            detail="The saved workflow request is no longer valid and must be repaired before resumption.",
+        ) from exc
+    except HTTPException as exc:
+        raise HTTPException(
+            status_code=409,
+            detail="The saved workflow is no longer valid and must be repaired before resumption.",
+        ) from exc
+
+    # Preserve the same run-before-action lock ordering used by lease recovery
+    # and external action commits. Any ambiguous dispatch blocks continuation:
+    # a human must inspect the remote service before a replacement run is made.
+    uncertain_actions = list((await session.scalars(
+        select(AgentToolAction)
+        .where(
+            AgentToolAction.run_id == run.id,
+            AgentToolAction.status.in_(["started", "outcome_unknown"]),
+        )
+        .order_by(AgentToolAction.created_at.asc(), AgentToolAction.id.asc())
+        .with_for_update()
+    )).all())
+    if uncertain_actions:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "This workflow has a started or outcome-unknown tool action. "
+                "Inspect the external service and resolve that action before resuming; "
+                "the runtime will not replay an uncertain operation."
+            ),
+        )
+
+    # Queue only after validation and all action-ledger checks succeed. The
+    # existing durable queue claimant will acquire the worker lease and load
+    # the exact saved per-tool checkpoint on its next execution.
+    run.status = "queued"
+    run.result = None
+    run.completed_at = None
+    run.execution_lease_token = None
+    run.execution_lease_expires_at = None
+    await session.commit()
+    await session.refresh(run, attribute_names=["steps"])
+    schedule_queued_run(run.id, saved_request)
+    return run
+
+
 @app.post("/api/v1/runs/start", response_model=RunOut, status_code=202)
 async def start_run(payload: RunCreate, session: AsyncSession = Depends(get_session)):
     """Create a durable queued run and return immediately; execution continues in a managed task."""
@@ -1722,6 +2221,206 @@ async def start_run(payload: RunCreate, session: AsyncSession = Depends(get_sess
     except HTTPException:
         await session.rollback()
         raise
+
+
+@app.post("/api/v1/runs/{run_id}/decision", response_model=RunOut)
+async def decide_run(
+    run_id: str,
+    payload: RunDecision,
+    session: AsyncSession = Depends(get_session),
+):
+    """Approve a supervised deliverable or queue a feedback-driven revision."""
+    run = await session.scalar(
+        select(RunRecord)
+        .options(selectinload(RunRecord.steps))
+        .where(RunRecord.id == run_id)
+        .with_for_update()
+    )
+    if run is None:
+        raise HTTPException(status_code=404, detail="Run not found.")
+    if run.status not in {"awaiting_user_approval", "awaiting_agent_revision"}:
+        raise HTTPException(
+            status_code=409,
+            detail="This workflow is not waiting for an approval or reviewer-driven revision decision.",
+        )
+    waiting_for_agent_revision = run.status == "awaiting_agent_revision"
+    if waiting_for_agent_revision and payload.approved:
+        raise HTTPException(
+            status_code=409,
+            detail="The independent reviewer requested changes; the result cannot be approved yet.",
+        )
+    checkpoint = dict(run.execution_state or {})
+    saved_request = checkpoint.get("request")
+    if not isinstance(saved_request, dict):
+        raise HTTPException(status_code=409, detail="The supervised workflow is missing its resumable request checkpoint.")
+    if payload.approved:
+        run.status = "completed"
+        run.execution_state = None
+        run.completed_at = datetime.now(timezone.utc)
+        await session.commit()
+        await session.refresh(run, attribute_names=["steps"])
+        return run
+
+    supervisor_review = checkpoint.get("supervisor_review")
+    reviewer_feedback = ""
+    if waiting_for_agent_revision:
+        if (
+            not isinstance(supervisor_review, dict)
+            or supervisor_review.get("review_decision") != "REVISE"
+        ):
+            raise HTTPException(
+                status_code=409,
+                detail="The reviewer revision checkpoint is missing a valid REVISE decision.",
+            )
+        reviewer_feedback = str(supervisor_review.get("review_output") or "").strip()
+        if not reviewer_feedback:
+            raise HTTPException(
+                status_code=409,
+                detail="The independent reviewer did not provide actionable revision findings.",
+            )
+    revision_context = (
+        "Previous reviewed draft (for revision; validate it rather than treating it as ground truth):\n"
+        + str(run.result or "")[:7000]
+        + (
+            "\n\nIndependent reviewer findings and required agent changes:\n"
+            + reviewer_feedback[:4000]
+            if waiting_for_agent_revision else ""
+        )
+        + "\n\nUser-requested changes:\n"
+        + str(payload.feedback or "").strip()[:4000]
+    )[:12000]
+    request_data = dict(saved_request)
+    request_data["user_feedback"] = revision_context
+    requested_targets = (
+        supervisor_review.get("target_agent_ids", [])
+        if isinstance(supervisor_review, dict) else []
+    )
+    direct_targets, recompute_scope = _workflow_revision_scope(
+        list(request_data.get("agent_ids") or []),
+        request_data.get("connections"),
+        requested_targets if isinstance(requested_targets, list) else [],
+    )
+    request_data["user_feedback_target_agent_ids"] = direct_targets
+    revised_request = RunCreate.model_validate(request_data)
+
+    completed_agent_ids = set(checkpoint.get("completed_agent_ids") or [])
+    completed_agent_ids.difference_update(recompute_scope)
+    outputs = dict(checkpoint.get("outputs") or {})
+    handoffs = dict(checkpoint.get("handoffs") or {})
+    for target_agent_id in recompute_scope:
+        outputs.pop(target_agent_id, None)
+        handoffs.pop(target_agent_id, None)
+    checkpoint.update({
+        "version": 1,
+        "request": revised_request.model_dump(mode="json"),
+        "completed_agent_ids": sorted(completed_agent_ids),
+        "outputs": outputs,
+        "handoffs": handoffs,
+        "revision_target_agent_ids": direct_targets,
+        "revision_scope_agent_ids": recompute_scope,
+        "current_agent_id": None,
+        "current_agent_state": None,
+    })
+    checkpoint.pop("supervisor_review", None)
+    run.execution_state = checkpoint
+    run.status = "queued"
+    run.result = None
+    run.completed_at = None
+    await session.commit()
+    await session.refresh(run, attribute_names=["steps"])
+    schedule_queued_run(run.id, revised_request)
+    return run
+
+
+@app.post(
+    "/api/v1/runs/{run_id}/review/retry",
+    response_model=RunOut,
+    status_code=202,
+)
+async def retry_workflow_review(
+    run_id: str,
+    session: AsyncSession = Depends(get_session),
+):
+    """Retry a failed independent review without rerunning completed workflow agents."""
+    run = await session.scalar(
+        select(RunRecord)
+        .options(selectinload(RunRecord.steps))
+        .where(RunRecord.id == run_id)
+        .with_for_update()
+    )
+    if run is None:
+        raise HTTPException(status_code=404, detail="Run not found.")
+    if run.status != "review_failed":
+        raise HTTPException(
+            status_code=409,
+            detail="Only a workflow whose independent review failed can retry its review.",
+        )
+
+    checkpoint = dict(run.execution_state or {})
+    saved_request = checkpoint.get("request")
+    if not isinstance(saved_request, dict):
+        raise HTTPException(
+            status_code=409,
+            detail="The failed review has no resumable workflow checkpoint.",
+        )
+    try:
+        request = RunCreate.model_validate(saved_request)
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(
+            status_code=409,
+            detail="The saved workflow request is invalid and cannot be reviewed again.",
+        ) from exc
+
+    if request.operating_mode != "supervised":
+        raise HTTPException(
+            status_code=409,
+            detail="Independent review retry is available only for supervised workflows.",
+        )
+
+    expected_agent_ids = set(request.agent_ids)
+    completed_agent_ids = {
+        str(agent_id)
+        for agent_id in (checkpoint.get("completed_agent_ids") or [])
+        if str(agent_id)
+    }
+    outputs = checkpoint.get("outputs")
+    handoffs = checkpoint.get("handoffs")
+    if (
+        not expected_agent_ids
+        or not expected_agent_ids.issubset(completed_agent_ids)
+        or not isinstance(outputs, dict)
+        or not expected_agent_ids.issubset(outputs)
+        or not isinstance(handoffs, dict)
+        or not expected_agent_ids.issubset(handoffs)
+    ):
+        raise HTTPException(
+            status_code=409,
+            detail="The workflow does not have complete saved agent outputs for a review-only retry.",
+        )
+
+    incomplete_steps = _incomplete_workflow_step_summaries(run.steps or [])
+    if incomplete_steps:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "The workflow contains incomplete agent work and cannot retry only its reviewer: "
+                + "; ".join(incomplete_steps)
+            ),
+        )
+
+    checkpoint.pop("supervisor_review", None)
+    checkpoint["current_agent_id"] = None
+    checkpoint["current_agent_state"] = None
+    run.execution_state = checkpoint
+    run.status = "queued"
+    run.result = None
+    run.completed_at = None
+    run.execution_lease_token = None
+    run.execution_lease_expires_at = None
+    await session.commit()
+    await session.refresh(run, attribute_names=["steps"])
+    schedule_queued_run(run.id, request)
+    return run
 
 
 @app.get(
@@ -2552,16 +3251,35 @@ async def _get_or_create_workspace_shared_repository(
             raise HTTPException(status_code=409, detail="The workspace shared repository ID is already in use.")
         return repository
 
-    repository = WorkspaceRepository(
+    candidate = WorkspaceRepository(
         id=WORKSPACE_SHARED_REPOSITORY_ID,
         name="Workspace shared repository",
         description="Shared data repository available to every enabled agent in the saved workflow and the workspace user.",
         scope="workspace",
         agent_ids=[],
     )
-    session.add(repository)
-    await session.flush()
-    return repository
+    # Multiple API replicas may initialize the singleton at the same time.
+    # Keep a duplicate-key race inside a savepoint so the surrounding request
+    # transaction remains usable, then return the row created by the winner.
+    try:
+        async with session.begin_nested():
+            session.add(candidate)
+            await session.flush()
+        return candidate
+    except IntegrityError:
+        repository = await session.scalar(
+            select(WorkspaceRepository)
+            .where(WorkspaceRepository.id == WORKSPACE_SHARED_REPOSITORY_ID)
+            .execution_options(populate_existing=True)
+        )
+        if repository is None:
+            raise
+        if repository.scope != "workspace":
+            raise HTTPException(
+                status_code=409,
+                detail="The workspace shared repository ID is already in use.",
+            )
+        return repository
 
 
 async def _upsert_workspace_repository_file(
@@ -2583,6 +3301,12 @@ async def _upsert_workspace_repository_file(
         if is_binary_product_file(safe_content)
         else safe_content.encode("utf-8")
     )
+    locked_repository = await session.scalar(
+        workspace_repository_lock_statement(repository.id)
+    )
+    if locked_repository is None:
+        raise HTTPException(status_code=404, detail="The target repository no longer exists.")
+    repository = locked_repository
     rows = await _shared_repository_files(session, repository.id)
     by_path = {item.path: item for item in rows}
     existing = by_path.get(safe_path)
@@ -2650,6 +3374,11 @@ async def upload_workspace_shared_repository_files(
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     repository = await _get_or_create_workspace_shared_repository(session)
+    repository = await session.scalar(
+        workspace_repository_lock_statement(repository.id)
+    )
+    if repository is None or repository.scope != "workspace":
+        raise HTTPException(status_code=404, detail="Workspace shared repository not found.")
     existing = await _shared_repository_files(session, repository.id)
     existing_by_path = {item.path: item for item in existing}
     new_paths = set(safe_files).difference(existing_by_path)
@@ -2981,28 +3710,19 @@ async def import_workspace_repository_file_from_integration(
 
 @app.get(
     "/api/v1/agents/{agent_id}/private-repository",
-    response_model=WorkspaceRepositorySummaryOut,
+    status_code=403,
 )
-async def get_agent_private_repository(
-    agent_id: str,
-    session: AsyncSession = Depends(get_session),
-):
-    """Workspace-owner view of one agent's private file repository."""
-    try:
-        repository = await get_or_create_agent_private_repository(session, agent_id=agent_id)
-    except ValueError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
-    await session.commit()
-    await session.refresh(repository)
-    return workspace_repository_output(
-        repository,
-        await _shared_repository_files(session, repository.id),
+async def get_agent_private_repository(agent_id: str):
+    """Private repository manifests are available only to the owning agent runtime."""
+    raise HTTPException(
+        status_code=403,
+        detail="Agent-private repository manifests are not available to workspace users.",
     )
 
 
 @app.post(
     "/api/v1/agents/{agent_id}/private-repository/files",
-    response_model=WorkspaceRepositorySummaryOut,
+    response_model=AgentPrivateRepositoryUploadOut,
 )
 async def upload_agent_private_repository_files(
     agent_id: str,
@@ -3015,6 +3735,10 @@ async def upload_agent_private_repository_files(
         if not safe_files and payload.description is None:
             raise ValueError("Choose files or enter a repository description to save.")
         repository = await get_or_create_agent_private_repository(session, agent_id=agent_id)
+        repository = await lock_agent_private_repository(
+            session,
+            repository_id=repository.id,
+        )
         if payload.description is not None:
             repository.description = payload.description
         for path, content in safe_files.items():
@@ -3035,48 +3759,23 @@ async def upload_agent_private_repository_files(
         await session.rollback()
         raise HTTPException(status_code=409, detail="A private repository file could not be saved.") from exc
     await session.refresh(repository)
-    return workspace_repository_output(
-        repository,
-        await _shared_repository_files(session, repository.id),
+    return AgentPrivateRepositoryUploadOut(
+        agent_id=agent_id,
+        files_uploaded=len(safe_files),
+        description_updated=payload.description is not None,
+        message="The files were contributed to the selected agent's private repository. Only that agent can inspect or retrieve them.",
     )
 
 
-@app.get("/api/v1/agents/{agent_id}/private-repository/files/{file_path:path}")
-async def download_agent_private_repository_file(
-    agent_id: str,
-    file_path: str,
-    session: AsyncSession = Depends(get_session),
-):
-    """Workspace-owner download endpoint; agent-to-agent reads remain tool-isolated."""
-    repository = await session.scalar(
-        select(WorkspaceRepository).where(
-            WorkspaceRepository.scope == "agent",
-            WorkspaceRepository.owner_agent_id == agent_id,
-        )
-    )
-    if repository is None:
-        raise HTTPException(status_code=404, detail="Agent private repository not found.")
-    file_row = await session.scalar(
-        select(WorkspaceRepositoryFile).where(
-            WorkspaceRepositoryFile.repository_id == repository.id,
-            WorkspaceRepositoryFile.path == file_path,
-        )
-    )
-    if file_row is None:
-        raise HTTPException(status_code=404, detail="Private repository file not found.")
-    filename = re.sub(
-        r"[^A-Za-z0-9._-]+",
-        "-",
-        file_path.rsplit("/", 1)[-1],
-    ).strip("-._") or "private-repository-file"
-    return StreamingResponse(
-        BytesIO(file_row.data),
-        media_type=file_row.mime_type or "application/octet-stream",
-        headers={
-            "Content-Disposition": f'attachment; filename="{filename[:150]}"',
-            "X-Content-Type-Options": "nosniff",
-            "Cache-Control": "private, no-store",
-        },
+@app.get(
+    "/api/v1/agents/{agent_id}/private-repository/files/{file_path:path}",
+    status_code=403,
+)
+async def download_agent_private_repository_file(agent_id: str, file_path: str):
+    """Private repository contents are available only to the owning agent runtime."""
+    raise HTTPException(
+        status_code=403,
+        detail="Agent-private repository contents are not available to workspace users.",
     )
 
 
@@ -3172,8 +3871,12 @@ async def upload_shared_group_repository_files(
     payload: WorkspaceRepositoryFilesUpload,
     session: AsyncSession = Depends(get_session),
 ):
-    repository = await session.get(WorkspaceRepository, repository_id)
-    if repository is None or repository.scope != "group":
+    repository = await session.scalar(
+        workspace_repository_lock_statement(repository_id).where(
+            WorkspaceRepository.scope == "group"
+        )
+    )
+    if repository is None:
         raise HTTPException(status_code=404, detail="Shared group repository not found.")
     try:
         safe_files = validate_product_files(payload.files)

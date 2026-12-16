@@ -1,0 +1,287 @@
+import re
+
+import pytest
+
+from app.financial_analysis import (
+    analyze_investment_case,
+    analyze_investment_sensitivity,
+    compare_investment_scenarios,
+)
+
+
+def test_investment_case_returns_core_cash_flow_metrics():
+    result = analyze_investment_case({
+        "initial_investment": 100,
+        "cash_flows": [60, 60],
+        "discount_rate": 0.1,
+        "currency": "usd",
+    })
+
+    assert result["status"] == "modeled"
+    assert result["currency"] == "USD"
+    assert result["periods"] == 2
+    metrics = result["metrics"]
+    assert metrics["npv"] == pytest.approx(4.1322314)
+    assert metrics["irr_per_period"] == pytest.approx(0.1306623863)
+    assert metrics["irr_status"] == "unique_detected"
+    assert metrics["roi_percent"] == pytest.approx(20.0)
+    assert metrics["net_profit"] == pytest.approx(20.0)
+    assert metrics["undiscounted_payback_period"] == pytest.approx(1.66666667)
+    assert metrics["discounted_payback_period"] == pytest.approx(1.91666667)
+
+
+def test_investment_case_rejects_roi_that_cannot_be_represented_as_a_finite_number():
+    with pytest.raises(ValueError, match="derived ROI exceeds the supported finite numeric range"):
+        analyze_investment_case({
+            "initial_investment": 1e-308,
+            "cash_flows": [1e15],
+            "discount_rate": 0.1,
+        })
+
+
+def test_investment_case_rejects_non_string_currency_label():
+    with pytest.raises(ValueError, match="currency must be a short alphanumeric label"):
+        analyze_investment_case({
+            "initial_investment": 100,
+            "cash_flows": [120],
+            "discount_rate": 0.1,
+            "currency": 123,
+        })
+
+
+def test_investment_case_handles_full_sixty_period_horizon_without_irr_underflow():
+    cash_flows = [0] * 59 + [200]
+    result = analyze_investment_case({
+        "initial_investment": 100,
+        "cash_flows": cash_flows,
+        "discount_rate": 0.1,
+    })
+
+    metrics = result["metrics"]
+    assert result["periods"] == 60
+    assert metrics["irr_status"] == "unique_detected"
+    assert metrics["irr_per_period"] == pytest.approx(2 ** (1 / 60) - 1, abs=1e-8)
+    assert metrics["irr_search_rate_bounds_per_period"] == {
+        "minimum": -0.99,
+        "maximum": 9999.0,
+    }
+
+
+def test_investment_case_supports_the_documented_negative_ninety_nine_percent_rate_floor():
+    result = analyze_investment_case({
+        "initial_investment": 100,
+        "cash_flows": [110],
+        "discount_rate": -0.99,
+    })
+
+    assert result["metrics"]["npv"] == pytest.approx(10900.0)
+    assert result["metrics"]["irr_status"] == "unique_detected"
+
+
+def test_investment_case_reports_multiple_irr_candidates_instead_of_choosing_one():
+    result = analyze_investment_case({
+        "initial_investment": 100,
+        "cash_flows": [230, -132],
+        "discount_rate": 0.1,
+    })
+
+    assert result["metrics"]["irr_status"] == "multiple_detected"
+    assert result["metrics"]["irr_per_period"] is None
+    assert result["metrics"]["irr_candidates_per_period"] == pytest.approx([0.1, 0.2])
+
+
+def test_investment_case_reports_no_irr_when_cash_flows_never_recover_outlay():
+    result = analyze_investment_case({
+        "initial_investment": 100,
+        "cash_flows": [-10, -20, -30],
+        "discount_rate": 0.1,
+    })
+
+    assert result["metrics"]["irr_status"] == "no_sign_change_root_detected"
+    assert result["metrics"]["irr_candidates_per_period"] == []
+    assert result["metrics"]["undiscounted_payback_period"] is None
+    assert result["metrics"]["discounted_payback_period"] is None
+
+
+@pytest.mark.parametrize(
+    "arguments, message",
+    [
+        (
+            {"initial_investment": True, "cash_flows": [10], "discount_rate": 0.1},
+            "initial_investment must be a finite number",
+        ),
+        (
+            {"initial_investment": 0, "cash_flows": [10], "discount_rate": 0.1},
+            "initial_investment must be greater than zero",
+        ),
+        (
+            {"initial_investment": 100, "cash_flows": [], "discount_rate": 0.1},
+            "cash_flows must contain",
+        ),
+        (
+            {"initial_investment": 100, "cash_flows": [10], "discount_rate": -1},
+            "discount_rate must be between",
+        ),
+        (
+            {"initial_investment": 100, "cash_flows": [float("nan")], "discount_rate": 0.1},
+            "cash_flows[0] must be a finite number",
+        ),
+        (
+            {"initial_investment": 100, "cash_flows": [10], "discount_rate": 0.1, "currency": "USD$"},
+            "currency must be a short alphanumeric label",
+        ),
+    ],
+)
+def test_investment_case_rejects_invalid_or_ambiguous_inputs(arguments, message):
+    with pytest.raises(ValueError, match=re.escape(message)):
+        analyze_investment_case(arguments)
+
+
+
+def test_investment_sensitivity_returns_sorted_npv_and_payback_points():
+    result = analyze_investment_sensitivity({
+        "initial_investment": 100,
+        "cash_flows": [60, 60],
+        "discount_rates": [0.2, 0.05, 0.1],
+        "currency": "USD",
+    })
+
+    assert result["status"] == "sensitivity_analyzed"
+    assert result["currency"] == "USD"
+    assert result["periods"] == 2
+    assert result["irr_status"] == "unique_detected"
+    assert result["irr_per_period"] == pytest.approx(0.1306623863)
+    points = result["points"]
+    assert [point["discount_rate_per_period"] for point in points] == [0.05, 0.1, 0.2]
+    assert [point["npv"] for point in points] == sorted(
+        [point["npv"] for point in points],
+        reverse=True,
+    )
+    assert points[0]["npv"] == pytest.approx(11.56462585)
+    assert points[1]["npv"] == pytest.approx(4.1322314)
+    assert points[2]["npv"] == pytest.approx(-8.33333333)
+    assert all(point["discounted_payback_period"] is not None for point in points[:2])
+    assert points[2]["discounted_payback_period"] is None
+    assert "not a forecast" in result["interpretation"]
+
+
+@pytest.mark.parametrize(
+    "discount_rates, message",
+    [
+        ([0.1], "discount_rates must contain 2-20"),
+        ([0.1, 0.1], "discount_rates must be unique"),
+        ([-1, 0.1], "Each discount rate must be between"),
+        ([0.1, float("inf")], "discount_rates[1] must be a finite number"),
+        ([0.1] * 21, "discount_rates must contain 2-20"),
+    ],
+)
+def test_investment_sensitivity_rejects_invalid_rate_grids(discount_rates, message):
+    with pytest.raises(ValueError, match=re.escape(message)):
+        analyze_investment_sensitivity({
+            "initial_investment": 100,
+            "cash_flows": [60, 60],
+            "discount_rates": discount_rates,
+        })
+
+
+def test_investment_scenario_comparison_ranks_cases_on_a_common_basis():
+    result = compare_investment_scenarios({
+        "discount_rate": 0.1,
+        "currency": "USD",
+        "scenarios": [
+            {
+                "name": "Base case",
+                "initial_investment": 100,
+                "cash_flows": [60, 60],
+            },
+            {
+                "name": "Expansion case",
+                "initial_investment": 100,
+                "cash_flows": [70, 70],
+            },
+        ],
+    })
+
+    assert result["status"] == "compared"
+    assert result["currency"] == "USD"
+    assert result["periods"] == 2
+    assert result["cases"][0]["metrics"]["npv"] == pytest.approx(4.1322314)
+    assert [
+        (item["rank"], item["name"])
+        for item in result["ranked_by_npv"]
+    ] == [(1, "Expansion case"), (2, "Base case")]
+    assert result["ranked_by_npv"][0]["npv"] == pytest.approx(21.48760331)
+    assert result["ranked_by_npv"][1]["npv"] == pytest.approx(4.1322314)
+    assert "not an investment recommendation" in result["comparison_basis"]
+
+
+def test_scenario_ranking_keeps_equal_npv_cases_tied():
+    result = compare_investment_scenarios({
+        "discount_rate": 0.1,
+        "scenarios": [
+            {"name": "Base A", "initial_investment": 100, "cash_flows": [60, 60]},
+            {"name": "Base B", "initial_investment": 100, "cash_flows": [60, 60]},
+            {"name": "Conservative", "initial_investment": 100, "cash_flows": [50, 50]},
+        ],
+    })
+
+    assert [
+        (item["rank"], item["name"])
+        for item in result["ranked_by_npv"]
+    ] == [
+        (1, "Base A"),
+        (1, "Base B"),
+        (3, "Conservative"),
+    ]
+
+
+@pytest.mark.parametrize(
+    "arguments, message",
+    [
+        (
+            {
+                "discount_rate": 0.1,
+                "scenarios": [{
+                    "name": "Only case",
+                    "initial_investment": 100,
+                    "cash_flows": [120],
+                }],
+            },
+            "scenarios must contain 2-8",
+        ),
+        (
+            {
+                "discount_rate": 0.1,
+                "scenarios": [
+                    {"name": "Base", "initial_investment": 100, "cash_flows": [120]},
+                    {"name": "base", "initial_investment": 110, "cash_flows": [130]},
+                ],
+            },
+            "Scenario names must be unique",
+        ),
+        (
+            {
+                "discount_rate": 0.1,
+                "scenarios": [
+                    {"name": "One", "initial_investment": 100, "cash_flows": [120]},
+                    {"name": "Two", "initial_investment": 100, "cash_flows": [60, 60]},
+                ],
+            },
+            "same number of evenly spaced periods",
+        ),
+        (
+            {
+                "discount_rate": 0.1,
+                "currency": {},
+                "scenarios": [
+                    {"name": "One", "initial_investment": 100, "cash_flows": [120]},
+                    {"name": "Two", "initial_investment": 100, "cash_flows": [130]},
+                ],
+            },
+            "currency must be a short alphanumeric label",
+        ),
+    ],
+)
+def test_investment_scenario_comparison_rejects_incomparable_inputs(arguments, message):
+    with pytest.raises(ValueError, match=message):
+        compare_investment_scenarios(arguments)
