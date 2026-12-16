@@ -630,8 +630,8 @@ def test_worker_interruption_retains_the_latest_confirmed_agent_tool_checkpoint(
             id="checkpoint-interruption-agent",
             name="Checkpoint recovery agent",
             role="Workspace engineer",
-            query="List my workspace products, then summarize the result.",
-            user_question="List my workspace products, then summarize the result.",
+            query="Assess the supplied investment case, then summarize the result.",
+            user_question="Assess the supplied investment case, then summarize the result.",
             model="stub/test-model",
             system_prompt="Use the workspace product listing tool.",
             web_research_enabled=False,
@@ -6193,7 +6193,10 @@ def test_specialists_spawned_by_agents_execute_recursively_in_the_same_run():
 
             assert run.status == "completed", (
                 run.result,
-                [(step.agent_name, step.status, step.error) for step in run.steps],
+                [
+                    (step.agent_name, step.status, step.error, step.output, step.input_summary[-2000:])
+                    for step in run.steps
+                ],
             )
             assert len(run.steps) == 3
             assert [step.agent_name for step in run.steps] == [
@@ -7502,7 +7505,10 @@ def test_parent_can_establish_a_dependency_to_its_direct_child_during_a_run():
             run = await AgentOrchestrator(llm).execute(session, request)
             assert run.status == "completed", (
                 run.result,
-                [(step.agent_name, step.status, step.error) for step in run.steps],
+                [
+                    (step.agent_name, step.status, step.error, step.output, step.input_summary[-2000:])
+                    for step in run.steps
+                ],
             )
             assert [call["agent_id"] for call in llm.calls] == [parent.id, parent.id, child.id]
             child_context = llm.calls[-1]["context"]
@@ -7718,7 +7724,10 @@ def test_parent_can_manage_dependency_between_its_direct_children_during_a_run()
 
             assert run.status == "completed", (
                 run.result,
-                [(step.agent_name, step.status, step.error) for step in run.steps],
+                [
+                    (step.agent_name, step.status, step.error, step.output, step.input_summary[-2000:])
+                    for step in run.steps
+                ],
             )
             assert [step.agent_name for step in run.steps] == [
                 parent.name, first.name, second.name,
