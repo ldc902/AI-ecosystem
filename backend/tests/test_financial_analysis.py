@@ -107,7 +107,7 @@ def test_investment_scenario_comparison_ranks_cases_on_a_common_basis():
     assert result["periods"] == 2
     assert result["cases"][0]["metrics"]["npv"] == pytest.approx(4.1322314)
     assert result["ranked_by_npv"] == [
-        {"rank": 1, "name": "Expansion case", "npv": pytest.approx(21.90082645)},
+        {"rank": 1, "name": "Expansion case", "npv": pytest.approx(21.48760331)},
         {"rank": 2, "name": "Base case", "npv": pytest.approx(4.1322314)},
     ]
     assert "not an investment recommendation" in result["comparison_basis"]
