@@ -7,7 +7,7 @@
 - A shared repository for a group of agents in the workflow: allows a group of agents in the workflow to share and use the data in the repository. The repository can be created automatically (by an agent) or manually (by a user). Data in each repository can be contributed by agents or users
 - When an agent receives a query, it must first analyze, evaluate, and develop a plan, strategy, etc., for the purpose, requirements, problem, etc., of the query before proceeding with subsequent actions
 - Each agent must retain the context and query history of its own workflow and working session
-- Each agent must be capable of operating independently and proactively when receiving a query, and must be able to execute most tasks, including:
+- Each agent must be capable of operating independently and proactively when receiving a query, and must be able to execute most tasks, such us:
   - Analyzing, evaluating, and developing plans and strategies
   - Investing and building
   - Designing and creating
