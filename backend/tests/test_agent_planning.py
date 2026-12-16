@@ -105,3 +105,15 @@ def test_plan_rejects_missing_or_misordered_execution_steps():
         "Ordered strategy: 1. Inspect the assigned task and prepare its deliverables.",
     )
     assert not _task_plan_has_required_sections(one_step)
+
+
+def test_plan_rejects_duplicate_strategy_steps_even_when_numbered_sequentially():
+    plan = build_fallback_task_plan("Build and verify the requested feature.")
+    duplicated = plan.replace(
+        "2. Map dependencies and identify the facts, files, services, and permissions required for each deliverable.",
+        "2. DECOMPOSE the assigned task into concrete deliverables and observable acceptance checks!",
+    )
+
+    assert duplicated != plan
+    assert not _task_plan_has_required_sections(duplicated)
+
