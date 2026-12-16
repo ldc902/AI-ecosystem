@@ -521,7 +521,7 @@ def test_downstream_handoff_uses_sanitized_shared_memory_not_private_memory():
     asyncio.run(scenario())
 
 
-def test_handoff_includes_task_question_and_complete_agent_operating_context():
+def test_handoff_shares_task_and_result_without_exposing_agent_private_configuration():
     async def scenario():
         engine, sessions = _database()
         async with engine.begin() as connection:
@@ -557,10 +557,10 @@ def test_handoff_includes_task_question_and_complete_agent_operating_context():
             assert run.status == "completed"
             assert "Supplemental user question:\nAlso compare the regulatory risks and state your assumptions." in llm.calls[0]["prompt"]
             handoff = llm.calls[1]["context"][0][1]
-            for expected in (
-                "Answer from Market brief",
-                "Prepare an initial battery recycling assessment.",
-                "Also compare the regulatory risks and state your assumptions.",
+            assert "Answer from Market brief" in handoff
+            assert "Prepare an initial battery recycling assessment." in handoff
+            assert "Also compare the regulatory risks and state your assumptions." in handoff
+            for private_value in (
                 "Research lead with compliance responsibility",
                 "Authored instructions: distinguish facts from estimates.",
                 "Per-agent default context: prioritize primary sources.",
@@ -569,7 +569,7 @@ def test_handoff_includes_task_question_and_complete_agent_operating_context():
                 "### agent.query (raw configured query)",
                 "### user_question (supplemental or legacy question)",
             ):
-                assert expected in handoff
+                assert private_value not in handoff
 
         await engine.dispose()
 
