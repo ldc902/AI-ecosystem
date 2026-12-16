@@ -85,6 +85,10 @@ def test_agent_capability_inventory_lists_only_tools_exposed_to_this_agent():
             "description": "Compare alternative financial scenarios.",
         }},
         {"type": "function", "function": {
+            "name": "analyze_business_unit_economics",
+            "description": "Calculate business margins, break-even and customer lifetime value.",
+        }},
+        {"type": "function", "function": {
             "name": "billing_create_invoice",
             "description": "Create an invoice in the connected billing service.",
         }},
@@ -107,6 +111,8 @@ def test_agent_capability_inventory_lists_only_tools_exposed_to_this_agent():
     assert "create_or_update_workspace_product" in inventory
     assert "Image, animation and video creation" in inventory
     assert "Financial research and scenario modelling" in inventory
+    assert "Business, revenue and unit economics modelling" in inventory
+    assert "analyze_business_unit_economics" in inventory
     assert "analyze_investment_case" in inventory
     assert "analyze_investment_sensitivity" in inventory
     assert "compare_investment_scenarios" in inventory
@@ -224,6 +230,121 @@ def test_every_agent_receives_and_can_execute_the_financial_scenario_tool():
             assert verified_agent_ids == {agent.id for agent in agents}
             assert len({agent.role for agent in agents}) > 1
 
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_every_agent_receives_and_can_execute_business_unit_economics():
+    class BusinessEconomicsLLM:
+        def __init__(self):
+            self.turn = 0
+            self.tools = []
+            self.histories = []
+
+        @staticmethod
+        def result(call):
+            return {
+                "tool_calls": [call],
+                "assistant_message": {
+                    "role": "assistant",
+                    "content": None,
+                    "tool_calls": [{
+                        "id": call["id"],
+                        "type": "function",
+                        "function": {
+                            "name": call["name"],
+                            "arguments": call["arguments"],
+                        },
+                    }],
+                },
+            }
+
+        async def complete_with_tools(self, **kwargs):
+            self.tools = kwargs["tools"]
+            self.histories.append(list(kwargs["tool_history"]))
+            self.turn += 1
+            if self.turn == 1:
+                definition = next(
+                    item for item in kwargs["tools"]
+                    if item["function"]["name"] == "analyze_business_unit_economics"
+                )
+                assert "never promise earnings" in AUTONOMOUS_AGENT_POLICY
+                assert "not a demand or earnings forecast" in definition["function"]["description"]
+                return self.result({
+                    "id": "business-unit-economics",
+                    "name": "analyze_business_unit_economics",
+                    "arguments": json.dumps({
+                        "price_per_unit": 50,
+                        "variable_cost_per_unit": 20,
+                        "fixed_cost_per_period": 900,
+                        "units_sold_per_period": 40,
+                        "units_per_customer_per_period": 2,
+                        "customer_acquisition_cost": 60,
+                        "customer_lifetime_periods": 12,
+                        "currency": "USD",
+                    }),
+                })
+
+            tool_result = next(
+                item for item in kwargs["tool_history"]
+                if item.get("role") == "tool"
+            )
+            output = json.loads(tool_result["content"])
+            assert output["period_economics"]["operating_profit"] == 300
+            assert output["customer_economics"]["ltv_to_cac_ratio"] == 12
+            return {
+                "tool_calls": [],
+                "content": "The supplied assumptions produce a modelled operating profit of 300 USD per period.",
+                "assistant_message": {
+                    "role": "assistant",
+                    "content": "The business unit economics were calculated.",
+                },
+            }
+
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        agents = _create_agents()
+        for agent in agents:
+            agent.query = (
+                "Evaluate the economics of a product: price 50 USD per unit, "
+                "variable cost 20 USD, fixed costs 900 USD per month, "
+                "40 sales per month, customer acquisition cost 60 USD, "
+                "2 units per customer per month, and 12-month customer lifetime."
+            )
+
+        verified_agent_ids = set()
+        async with sessions() as session:
+            session.add_all(agents)
+            await session.commit()
+            for agent in agents:
+                llm = BusinessEconomicsLLM()
+                run = await AgentOrchestrator(llm).execute(
+                    session,
+                    RunCreate(agent_ids=[agent.id], operating_mode="unsupervised"),
+                )
+                assert run.status == "completed", agent.name
+                assert llm.turn == 2, agent.name
+                assert any(
+                    item["function"]["name"] == "analyze_business_unit_economics"
+                    for item in llm.tools
+                ), agent.name
+                assert "modelled operating profit" in run.result
+                tool_outputs = [
+                    item for item in llm.histories[-1]
+                    if item.get("role") == "tool"
+                ]
+                assert len(tool_outputs) == 1, agent.name
+                output = json.loads(tool_outputs[0]["content"])
+                assert output["period_economics"]["break_even_units"] == 30
+                assert output["customer_economics"]["ltv_to_cac_ratio"] == 12
+                verified_agent_ids.add(agent.id)
+
+            assert verified_agent_ids == {agent.id for agent in agents}
+            assert len({agent.role for agent in agents}) > 1
         await engine.dispose()
 
     asyncio.run(scenario())

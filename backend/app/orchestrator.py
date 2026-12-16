@@ -62,6 +62,7 @@ from app.integration_permissions import (
 )
 from app.media_assets import extract_mcp_media_assets, download_mcp_media_assets
 from app.financial_analysis import (
+    analyze_business_unit_economics,
     analyze_investment_case,
     analyze_investment_sensitivity,
     compare_investment_scenarios,
@@ -168,6 +169,12 @@ _AGENT_CAPABILITY_TOOL_GROUPS = (
             "analyze_investment_case",
             "analyze_investment_sensitivity",
             "compare_investment_scenarios",
+        }),
+    ),
+    (
+        "Business, revenue and unit economics modelling",
+        frozenset({
+            "analyze_business_unit_economics",
         }),
     ),
     (
@@ -2826,6 +2833,80 @@ class AgentOrchestrator:
                         },
                     },
                 }
+                business_economics_definition = {
+                    "type": "function",
+                    "function": {
+                        "name": "analyze_business_unit_economics",
+                        "description": (
+                            "Calculate business unit economics from explicit assumptions supplied by the user or supported research. "
+                            "Returns per-unit contribution and gross margin, period revenue and operating profit, break-even units and revenue, "
+                            "and (when supplied) customer acquisition payback, estimated lifetime gross profit, and LTV-to-CAC. "
+                            "Use this to evaluate pricing, a product, a service, or a business model and to identify which assumptions need validation. "
+                            "This is a deterministic calculation, not a demand or earnings forecast, investment recommendation, or guarantee of profit. "
+                            "It does not buy advertising, invoice or charge customers, invest funds, transfer money, or authorize payments."
+                        ),
+                        "parameters": {
+                            "type": "object",
+                            "properties": {
+                                "price_per_unit": {
+                                    "type": "number",
+                                    "exclusiveMinimum": 0,
+                                    "maximum": 1000000000000000,
+                                    "description": "Selling price for one unit, in the chosen currency.",
+                                },
+                                "variable_cost_per_unit": {
+                                    "type": "number",
+                                    "minimum": 0,
+                                    "maximum": 1000000000000000,
+                                    "description": "Variable cost to deliver one unit, in the same currency.",
+                                },
+                                "fixed_cost_per_period": {
+                                    "type": "number",
+                                    "minimum": 0,
+                                    "maximum": 1000000000000000,
+                                    "description": "Total fixed operating costs for the same period used by units_sold_per_period.",
+                                },
+                                "units_sold_per_period": {
+                                    "type": "number",
+                                    "minimum": 0,
+                                    "maximum": 1000000000000000,
+                                    "description": "Supplied sales volume for the period. This is an assumption, not a forecast.",
+                                },
+                                "units_per_customer_per_period": {
+                                    "type": "number",
+                                    "minimum": 0,
+                                    "maximum": 1000000000000000,
+                                    "default": 1,
+                                    "description": "Average units bought by one customer in a period; used for customer contribution.",
+                                },
+                                "customer_acquisition_cost": {
+                                    "type": "number",
+                                    "minimum": 0,
+                                    "maximum": 1000000000000000,
+                                    "description": "Optional acquisition cost per customer in the same currency.",
+                                },
+                                "customer_lifetime_periods": {
+                                    "type": "number",
+                                    "exclusiveMinimum": 0,
+                                    "maximum": 1200,
+                                    "description": "Optional assumed customer lifetime in periods, using the same period as per-customer contribution.",
+                                },
+                                "currency": {
+                                    "type": "string",
+                                    "maxLength": 12,
+                                    "description": "Optional currency or unit label. No conversion is performed.",
+                                },
+                            },
+                            "required": [
+                                "price_per_unit",
+                                "variable_cost_per_unit",
+                                "fixed_cost_per_period",
+                                "units_sold_per_period",
+                            ],
+                            "additionalProperties": False,
+                        },
+                    },
+                }
                 discover_definition = {
                     "type": "function",
                     "function": {
@@ -3624,6 +3705,7 @@ class AgentOrchestrator:
                     product_tools, request.allow_auto_spawn
                 )
                 available_tools.extend([
+                    business_economics_definition,
                     financial_analysis_definition,
                     financial_sensitivity_definition,
                     financial_comparison_definition,
@@ -7521,6 +7603,8 @@ class AgentOrchestrator:
                                                         "The image request may have been accepted. Inspect provider history before retrying; "
                                                         "the runtime did not automatically repeat it."
                                                     )
+                                        elif tool_name == "analyze_business_unit_economics":
+                                            tool_result = analyze_business_unit_economics(arguments)
                                         elif tool_name == "analyze_investment_case":
                                             tool_result = analyze_investment_case(arguments)
                                         elif tool_name == "analyze_investment_sensitivity":

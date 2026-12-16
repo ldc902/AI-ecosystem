@@ -361,3 +361,179 @@ def compare_investment_scenarios(arguments: dict[str, Any]) -> dict[str, Any]:
             "This tool does not recommend securities, place trades, transfer funds, make purchases, or authorize payments.",
         ],
     }
+
+
+
+def analyze_business_unit_economics(arguments: dict[str, Any]) -> dict[str, Any]:
+    """Model supplied per-unit, operating-cost, break-even and customer economics.
+
+    This is a transparent arithmetic model, not a revenue forecast, business
+    recommendation, promise of earnings, investment instruction, or payment.
+    """
+    if not isinstance(arguments, dict):
+        raise ValueError("Arguments must be an object.")
+
+    price = _finite_number(arguments.get("price_per_unit"), "price_per_unit")
+    variable_cost = _finite_number(arguments.get("variable_cost_per_unit"), "variable_cost_per_unit")
+    fixed_cost = _finite_number(arguments.get("fixed_cost_per_period"), "fixed_cost_per_period")
+    units_sold = _finite_number(arguments.get("units_sold_per_period"), "units_sold_per_period")
+    units_per_customer = _finite_number(
+        arguments.get("units_per_customer_per_period", 1),
+        "units_per_customer_per_period",
+    )
+
+    if price <= 0:
+        raise ValueError("price_per_unit must be greater than zero.")
+    if variable_cost < 0:
+        raise ValueError("variable_cost_per_unit must not be negative.")
+    if fixed_cost < 0:
+        raise ValueError("fixed_cost_per_period must not be negative.")
+    if units_sold < 0:
+        raise ValueError("units_sold_per_period must not be negative.")
+    if units_per_customer < 0:
+        raise ValueError("units_per_customer_per_period must not be negative.")
+
+    acquisition_raw = arguments.get("customer_acquisition_cost")
+    acquisition_cost = (
+        _finite_number(acquisition_raw, "customer_acquisition_cost")
+        if acquisition_raw is not None
+        else None
+    )
+    if acquisition_cost is not None and acquisition_cost < 0:
+        raise ValueError("customer_acquisition_cost must not be negative.")
+
+    lifetime_raw = arguments.get("customer_lifetime_periods")
+    lifetime_periods = (
+        _finite_number(lifetime_raw, "customer_lifetime_periods")
+        if lifetime_raw is not None
+        else None
+    )
+    if lifetime_periods is not None and not 0 < lifetime_periods <= 1200:
+        raise ValueError("customer_lifetime_periods must be greater than zero and at most 1200.")
+
+    raw_currency = arguments.get("currency")
+    if raw_currency is not None and not isinstance(raw_currency, str):
+        raise ValueError("currency must be a short alphanumeric label.")
+    currency = (raw_currency or "").strip().upper()
+    if len(currency) > 12 or (currency and not currency.replace("-", "").isalnum()):
+        raise ValueError("currency must be a short alphanumeric label.")
+
+    def bounded_amount(value: float, field: str) -> float:
+        if not math.isfinite(value) or abs(value) > _MAX_ABSOLUTE_AMOUNT:
+            raise ValueError(f"Derived {field} exceeds the supported finite amount.")
+        return value
+
+    contribution_per_unit = price - variable_cost
+    revenue = bounded_amount(price * units_sold, "revenue")
+    variable_cost_total = bounded_amount(variable_cost * units_sold, "variable costs")
+    gross_profit = bounded_amount(revenue - variable_cost_total, "gross profit")
+    operating_profit = bounded_amount(gross_profit - fixed_cost, "operating profit")
+    contribution_margin_percent = contribution_per_unit / price * 100.0
+    operating_margin_percent = operating_profit / revenue * 100.0 if revenue > 0 else None
+
+    if fixed_cost == 0:
+        break_even_units = 0
+    elif contribution_per_unit > 0:
+        break_even_units = math.ceil(fixed_cost / contribution_per_unit)
+    else:
+        break_even_units = None
+    break_even_revenue = (
+        bounded_amount(break_even_units * price, "break-even revenue")
+        if break_even_units is not None
+        else None
+    )
+
+    contribution_per_customer = bounded_amount(
+        contribution_per_unit * units_per_customer,
+        "per-customer contribution",
+    )
+    lifetime_gross_profit = (
+        bounded_amount(
+            contribution_per_customer * lifetime_periods,
+            "estimated lifetime gross profit",
+        )
+        if lifetime_periods is not None
+        else None
+    )
+    acquisition_payback_periods = None
+    if acquisition_cost is not None:
+        if acquisition_cost == 0:
+            acquisition_payback_periods = 0.0
+        elif contribution_per_customer > 0:
+            acquisition_payback_periods = acquisition_cost / contribution_per_customer
+            if not math.isfinite(acquisition_payback_periods):
+                raise ValueError("Derived customer acquisition payback exceeds the supported finite range.")
+
+    ltv_to_cac = (
+        lifetime_gross_profit / acquisition_cost
+        if lifetime_gross_profit is not None and acquisition_cost is not None and acquisition_cost > 0
+        else None
+    )
+    if ltv_to_cac is not None and not math.isfinite(ltv_to_cac):
+        raise ValueError("Derived LTV-to-CAC ratio exceeds the supported finite range.")
+
+    return {
+        "status": "modeled",
+        "currency": currency or None,
+        "unit_economics": {
+            "price_per_unit": price,
+            "variable_cost_per_unit": variable_cost,
+            "contribution_margin_per_unit": round(contribution_per_unit, 8),
+            "contribution_margin_percent": round(contribution_margin_percent, 8),
+            "gross_margin_percent": round(contribution_margin_percent, 8),
+        },
+        "period_economics": {
+            "units_sold": units_sold,
+            "revenue": round(revenue, 8),
+            "variable_costs": round(variable_cost_total, 8),
+            "gross_profit": round(gross_profit, 8),
+            "fixed_costs": fixed_cost,
+            "operating_profit": round(operating_profit, 8),
+            "operating_profit_margin_percent": (
+                round(operating_margin_percent, 8)
+                if operating_margin_percent is not None
+                else None
+            ),
+            "break_even_units": break_even_units,
+            "break_even_revenue": round(break_even_revenue, 8) if break_even_revenue is not None else None,
+            "break_even_reached": units_sold >= break_even_units if break_even_units is not None else False,
+        },
+        "customer_economics": {
+            "units_per_customer_per_period": units_per_customer,
+            "contribution_per_customer_per_period": round(contribution_per_customer, 8),
+            "customer_acquisition_cost": acquisition_cost,
+            "acquisition_payback_periods": (
+                round(acquisition_payback_periods, 8)
+                if acquisition_payback_periods is not None
+                else None
+            ),
+            "customer_lifetime_periods": lifetime_periods,
+            "estimated_lifetime_gross_profit": (
+                round(lifetime_gross_profit, 8)
+                if lifetime_gross_profit is not None
+                else None
+            ),
+            "ltv_to_cac_ratio": round(ltv_to_cac, 8) if ltv_to_cac is not None else None,
+        },
+        "assumptions": {
+            "all_costs_and_revenue_use_the_same_currency": True,
+            "fixed_costs_and_sales_share_one_period": True,
+            "customer_units_and_lifetime_use_the_same_period": True,
+            "customer_lifetime_value_uses_undiscounted_contribution": True,
+            "break_even_units_are_rounded_up_to_whole_units": True,
+            "currency_is_a_label_not_a_conversion": True,
+        },
+        "interpretation": (
+            "These results are arithmetic outputs from the supplied unit price, variable cost, "
+            "fixed cost, sales volume, and optional customer assumptions. A positive modelled "
+            "operating profit is not evidence that future sales will occur or that the business "
+            "will be profitable in practice."
+        ),
+        "limitations": [
+            "No sales, demand, conversion, churn, retention, market-size, or customer-growth forecast is inferred.",
+            "Taxes, financing, owner compensation, refunds, discounts, payment fees, inventory timing, working capital, and one-off costs are excluded unless reflected in supplied costs.",
+            "LTV uses undiscounted contribution and the supplied customer lifetime; it is not a guaranteed customer value.",
+            "LTV-to-CAC is omitted unless both customer lifetime and a positive acquisition cost are supplied.",
+            "This calculation does not invest funds, buy advertising, invoice or charge customers, execute payments, or guarantee earnings.",
+        ],
+    }

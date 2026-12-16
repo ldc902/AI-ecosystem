@@ -3,6 +3,7 @@ import re
 import pytest
 
 from app.financial_analysis import (
+    analyze_business_unit_economics,
     analyze_investment_case,
     analyze_investment_sensitivity,
     compare_investment_scenarios,
@@ -285,3 +286,121 @@ def test_scenario_ranking_keeps_equal_npv_cases_tied():
 def test_investment_scenario_comparison_rejects_incomparable_inputs(arguments, message):
     with pytest.raises(ValueError, match=message):
         compare_investment_scenarios(arguments)
+
+
+
+def test_business_unit_economics_calculates_margin_break_even_and_customer_value():
+    result = analyze_business_unit_economics({
+        "price_per_unit": 50,
+        "variable_cost_per_unit": 20,
+        "fixed_cost_per_period": 900,
+        "units_sold_per_period": 40,
+        "units_per_customer_per_period": 2,
+        "customer_acquisition_cost": 60,
+        "customer_lifetime_periods": 12,
+        "currency": "usd",
+    })
+
+    assert result["status"] == "modeled"
+    assert result["currency"] == "USD"
+    assert result["unit_economics"]["contribution_margin_per_unit"] == 30
+    assert result["unit_economics"]["contribution_margin_percent"] == 60
+    period = result["period_economics"]
+    assert period["revenue"] == 2000
+    assert period["variable_costs"] == 800
+    assert period["gross_profit"] == 1200
+    assert period["operating_profit"] == 300
+    assert period["operating_profit_margin_percent"] == 15
+    assert period["break_even_units"] == 30
+    assert period["break_even_revenue"] == 1500
+    assert period["break_even_reached"] is True
+
+    customer = result["customer_economics"]
+    assert customer["contribution_per_customer_per_period"] == 60
+    assert customer["acquisition_payback_periods"] == 1
+    assert customer["estimated_lifetime_gross_profit"] == 720
+    assert customer["ltv_to_cac_ratio"] == 12
+
+
+def test_business_unit_economics_handles_unprofitable_units_and_unreachable_break_even():
+    result = analyze_business_unit_economics({
+        "price_per_unit": 10,
+        "variable_cost_per_unit": 12,
+        "fixed_cost_per_period": 100,
+        "units_sold_per_period": 50,
+        "customer_acquisition_cost": 20,
+        "customer_lifetime_periods": 6,
+    })
+
+    assert result["period_economics"]["operating_profit"] == -200
+    assert result["period_economics"]["break_even_units"] is None
+    assert result["period_economics"]["break_even_revenue"] is None
+    assert result["period_economics"]["break_even_reached"] is False
+    assert result["customer_economics"]["acquisition_payback_periods"] is None
+    assert result["customer_economics"]["estimated_lifetime_gross_profit"] == -12
+    assert result["customer_economics"]["ltv_to_cac_ratio"] == -0.6
+
+
+def test_business_unit_economics_omits_customer_metrics_without_customer_assumptions():
+    result = analyze_business_unit_economics({
+        "price_per_unit": 25,
+        "variable_cost_per_unit": 5,
+        "fixed_cost_per_period": 0,
+        "units_sold_per_period": 0,
+    })
+
+    assert result["period_economics"]["revenue"] == 0
+    assert result["period_economics"]["operating_profit_margin_percent"] is None
+    assert result["period_economics"]["break_even_units"] == 0
+    assert result["period_economics"]["break_even_reached"] is True
+    assert result["customer_economics"]["customer_acquisition_cost"] is None
+    assert result["customer_economics"]["estimated_lifetime_gross_profit"] is None
+    assert result["customer_economics"]["ltv_to_cac_ratio"] is None
+
+
+@pytest.mark.parametrize(
+    "arguments, message",
+    [
+        (
+            {"price_per_unit": True, "variable_cost_per_unit": 1, "fixed_cost_per_period": 1, "units_sold_per_period": 1},
+            "price_per_unit must be a finite number",
+        ),
+        (
+            {"price_per_unit": 0, "variable_cost_per_unit": 1, "fixed_cost_per_period": 1, "units_sold_per_period": 1},
+            "price_per_unit must be greater than zero",
+        ),
+        (
+            {"price_per_unit": 10, "variable_cost_per_unit": -1, "fixed_cost_per_period": 1, "units_sold_per_period": 1},
+            "variable_cost_per_unit must not be negative",
+        ),
+        (
+            {"price_per_unit": 10, "variable_cost_per_unit": 1, "fixed_cost_per_period": -1, "units_sold_per_period": 1},
+            "fixed_cost_per_period must not be negative",
+        ),
+        (
+            {"price_per_unit": 10, "variable_cost_per_unit": 1, "fixed_cost_per_period": 1, "units_sold_per_period": -1},
+            "units_sold_per_period must not be negative",
+        ),
+        (
+            {"price_per_unit": 10, "variable_cost_per_unit": 1, "fixed_cost_per_period": 1, "units_sold_per_period": 1, "customer_lifetime_periods": 1201},
+            "customer_lifetime_periods must be greater than zero and at most 1200",
+        ),
+        (
+            {"price_per_unit": 10, "variable_cost_per_unit": 1, "fixed_cost_per_period": 1, "units_sold_per_period": 1, "currency": "USD$"},
+            "currency must be a short alphanumeric label",
+        ),
+    ],
+)
+def test_business_unit_economics_rejects_invalid_assumptions(arguments, message):
+    with pytest.raises(ValueError, match=re.escape(message)):
+        analyze_business_unit_economics(arguments)
+
+
+def test_business_unit_economics_rejects_derived_amount_overflow():
+    with pytest.raises(ValueError, match="Derived revenue exceeds the supported finite amount"):
+        analyze_business_unit_economics({
+            "price_per_unit": 1e15,
+            "variable_cost_per_unit": 0,
+            "fixed_cost_per_period": 0,
+            "units_sold_per_period": 1e15,
+        })

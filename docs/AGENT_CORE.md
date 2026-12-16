@@ -90,3 +90,21 @@ The internal product builder and image tool descriptions use the same broader vo
 These additions improve tool selection across agents without adding tool grants: informational
 research questions, ambiguous statements, and explicit negative instructions still do not
 authorize a write or media-generation action.
+
+
+## eco33 business revenue and unit-economics kernel
+
+Every agent receives the deterministic `analyze_business_unit_economics` calculation tool.
+It derives per-unit contribution and margin, period revenue and operating profit, whole-unit
+break-even volume and revenue, and optional customer acquisition payback and lifetime
+gross-profit/LTV-to-CAC metrics from explicit inputs. Results expose assumptions and
+limitations; missing customer inputs produce null customer metrics rather than invented
+values. Inputs are bounded and non-finite values, invalid costs, and derived amount overflow
+are rejected.
+
+This is a general business-building capability, not a guarantee of earnings or a demand
+forecast. Agents should research relevant market and customer evidence, label all estimates,
+and propose validation experiments. Business planning never authorizes advertising spend,
+purchases, trades, invoices, customer charges, payments, or transfers; such side effects still
+require the matching configured service, explicit task authorization, and permission/approval
+gates.

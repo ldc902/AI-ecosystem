@@ -189,6 +189,10 @@ def test_autonomous_execution_policy_is_injected_for_full_and_compact_model_cont
     assert "Every agent is a general-purpose executor." in full
     assert "configured specialty, or role description is a focus, not a capability ceiling" in full
     assert "general-purpose executor" in compact
+    assert "never promise earnings" in full
+    assert "never promise earnings" in compact
+    assert "Revenue planning does not authorize" in full
+    assert "Revenue planning never authorizes" in compact
 
 
 def test_planning_modes_remain_last_after_global_kernel_policies(monkeypatch):
