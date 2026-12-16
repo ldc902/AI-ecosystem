@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+import unicodedata
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 from uuid import uuid4
@@ -873,9 +874,11 @@ async def remember_agent_turn(
 async def _specialist_name_exists(session: AsyncSession, name: str) -> bool:
     """Compare normalized names with Python casefold semantics across locales."""
     names = await session.scalars(select(Agent.name))
-    normalized = name.casefold()
+    normalized = unicodedata.normalize("NFKC", " ".join(name.split())).casefold()
     return any(
-        " ".join(str(existing or "").split()).casefold() == normalized
+        unicodedata.normalize(
+            "NFKC", " ".join(str(existing or "").split())
+        ).casefold() == normalized
         for existing in names
     )
 
