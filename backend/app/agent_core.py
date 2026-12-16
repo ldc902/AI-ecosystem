@@ -16,6 +16,7 @@ from app.models import (
     Agent, AgentBudgetAllocation, AgentMemoryEntry, AgentUsageRecord, BudgetTransaction,
     EcosystemBudget, WorkflowDiagram, WorkflowMemoryEntry,
 )
+from app.schemas import MAX_WORKFLOW_AGENTS, MAX_WORKFLOW_CONNECTIONS
 
 MEMORY_ENTRY_LIMIT = 12
 MEMORY_RECALL_LIMIT = 6
@@ -898,6 +899,15 @@ async def create_specialist_agent(
     node_ids = list(dict.fromkeys(diagram.node_ids or []))
     if parent.id not in node_ids:
         node_ids.append(parent.id)
+    if len(node_ids) >= MAX_WORKFLOW_AGENTS:
+        raise ValueError(
+            f"A workflow can contain at most {MAX_WORKFLOW_AGENTS} agents, including dynamically created specialists."
+        )
+    connections = list(diagram.connections or [])
+    if len(connections) >= MAX_WORKFLOW_CONNECTIONS:
+        raise ValueError(
+            f"A workflow can contain at most {MAX_WORKFLOW_CONNECTIONS} dependency connections."
+        )
     child = Agent(
         id=str(uuid4()), parent_agent_id=parent.id, name=name,
         description=description, query=query, model=parent.model,
@@ -912,7 +922,6 @@ async def create_specialist_agent(
     linked = True
     node_ids.append(child.id)
     diagram.node_ids = node_ids
-    connections = list(diagram.connections or [])
     if not any(
         edge.get("source_id") == parent.id and edge.get("target_id") == child.id
         for edge in connections if isinstance(edge, dict)

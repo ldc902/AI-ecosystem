@@ -11,7 +11,7 @@ from sqlalchemy.dialects import postgresql
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.llm import AUTONOMOUS_AGENT_POLICY, ResearchDecision
-from app.agent_core import remember_agent_turn
+from app.agent_core import create_specialist_agent, remember_agent_turn
 from app.models import (
     Agent, AgentExecution, AgentIntegrationAccess, AgentMemoryEntry, AgentToolAction, AgentUsageRecord, Base,
     IntegrationConnection, Provider, RunRecord, ServiceNotification, WorkflowDiagram,
@@ -6938,6 +6938,88 @@ def test_parent_can_manage_dependency_between_its_direct_children_during_a_run()
             }
             assert "manage_specialist_dependency" in parent_tool_names
 
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+
+def test_dynamic_specialist_creation_cannot_exceed_workflow_node_capacity():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+        async with sessions() as session:
+            parent = Agent(
+                id="capacity-parent",
+                name="Capacity parent",
+                role="Coordinator",
+                query="Coordinate bounded work.",
+                model="openai/gpt-4o-mini",
+                system_prompt="Coordinate work safely.",
+                enabled=True,
+            )
+            session.add(parent)
+            session.add(WorkflowDiagram(
+                id="workspace",
+                node_ids=[parent.id] + [f"existing-agent-{i}" for i in range(63)],
+                connections=[],
+            ))
+            await session.commit()
+            with pytest.raises(ValueError, match="at most 64 agents"):
+                await create_specialist_agent(
+                    session,
+                    parent=parent,
+                    name="One agent too many",
+                    query="Perform a bounded specialist task.",
+                    system_prompt="Focus on the assigned specialist task.",
+                )
+            diagram = await session.get(WorkflowDiagram, "workspace")
+            assert len(diagram.node_ids) == 64
+            assert await session.scalar(
+                select(Agent.id).where(Agent.name == "One agent too many")
+            ) is None
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_dynamic_specialist_creation_cannot_exceed_workflow_edge_capacity():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+        async with sessions() as session:
+            parent = Agent(
+                id="edge-capacity-parent",
+                name="Edge capacity parent",
+                role="Coordinator",
+                query="Coordinate bounded work.",
+                model="openai/gpt-4o-mini",
+                system_prompt="Coordinate work safely.",
+                enabled=True,
+            )
+            session.add(parent)
+            session.add(WorkflowDiagram(
+                id="workspace",
+                node_ids=[parent.id],
+                connections=[
+                    {"source_id": f"agent-{i}", "target_id": f"agent-{i+1}"}
+                    for i in range(2016)
+                ],
+            ))
+            await session.commit()
+            with pytest.raises(ValueError, match="at most 2016 dependency connections"):
+                await create_specialist_agent(
+                    session,
+                    parent=parent,
+                    name="Edge overflow specialist",
+                    query="Perform a bounded specialist task.",
+                    system_prompt="Focus on the assigned specialist task.",
+                )
+            assert await session.scalar(
+                select(Agent.id).where(Agent.name == "Edge overflow specialist")
+            ) is None
         await engine.dispose()
 
     asyncio.run(scenario())
