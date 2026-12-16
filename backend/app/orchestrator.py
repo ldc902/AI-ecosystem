@@ -135,6 +135,161 @@ AGENT_BUDGET_TOOL_DESCRIPTION = (
 )
 
 
+_AGENT_CAPABILITY_TOOL_GROUPS = (
+    (
+        "Research, public browsing and service discovery",
+        frozenset({
+            "browser_open_public_page",
+            "discover_mcp_servers",
+            "connect_mcp_server",
+            "discover_public_apis",
+            "connect_public_api",
+        }),
+    ),
+    (
+        "Software, code and digital-product engineering",
+        frozenset({
+            "create_or_update_workspace_product",
+            "list_workspace_products",
+            "read_workspace_product_file",
+            "run_workspace_product_check",
+            "run_workspace_powershell",
+        }),
+    ),
+    (
+        "Repositories, shared knowledge and generated assets",
+        frozenset({
+            "agent_private_repository_operation",
+            "workspace_group_repository_operation",
+            "search_workflow_memory",
+            "list_workspace_assets",
+        }),
+    ),
+    (
+        "Source control and GitHub delivery",
+        frozenset({
+            "git_workspace_operation",
+            "github_repository_operation",
+            "publish_workspace_product_to_github",
+            "publish_product",
+        }),
+    ),
+    (
+        "Image, animation and video creation",
+        frozenset({
+            "generate_workspace_image",
+            "generate_workspace_animation",
+            "generate_workspace_video",
+            "generate_image",
+            "generate_video",
+        }),
+    ),
+    (
+        "Communications and connected workspace applications",
+        frozenset({
+            "google_workspace_operation",
+            "send_workspace_email",
+            "send_email",
+        }),
+    ),
+    (
+        "Workflow delegation, scheduling and budget operations",
+        frozenset({
+            "create_specialist_agent",
+            "manage_specialist_connection",
+            "manage_specialist_dependency",
+            "create_recurring_workflow_schedule",
+            "get_ecosystem_budget",
+            "allocate_agent_budget",
+            "record_budget_expense",
+        }),
+    ),
+)
+
+
+def _agent_capability_inventory(
+    available_tools: list[dict],
+    tool_lookup: dict[str, dict] | None = None,
+) -> str:
+    """Describe only the executable tool schemas exposed to this agent now."""
+    descriptions: dict[str, str] = {}
+    for definition in available_tools or []:
+        if not isinstance(definition, dict):
+            continue
+        function = definition.get("function")
+        if not isinstance(function, dict):
+            continue
+        name = str(function.get("name") or "").strip()
+        if name:
+            descriptions[name] = str(function.get("description") or "").strip()
+
+    if not descriptions:
+        return (
+            "No structured execution tools are currently exposed to this agent. "
+            "Do not claim to have performed external actions or created artifacts; "
+            "complete work through reasoning and supplied evidence, or explain the "
+            "specific capability or authorization that is missing."
+        )
+
+    remaining = set(descriptions)
+    sections: list[tuple[str, list[str]]] = []
+    for label, names in _AGENT_CAPABILITY_TOOL_GROUPS:
+        matches = sorted(remaining.intersection(names))
+        if matches:
+            sections.append((label, matches))
+            remaining.difference_update(matches)
+
+    connected_tools: list[str] = []
+    for name in sorted(remaining):
+        metadata = (tool_lookup or {}).get(name)
+        if not isinstance(metadata, dict):
+            continue
+        integration = metadata.get("integration")
+        integration_name = str(getattr(integration, "name", "") or "").strip()
+        connected_tools.append(
+            f"{name} ({integration_name})" if integration_name else name
+        )
+        remaining.discard(name)
+    if connected_tools:
+        sections.append(("Permission-scoped connected MCP/OpenAPI operations", connected_tools))
+
+    if remaining:
+        sections.append(("Other task-specific tools exposed for this run", sorted(remaining)))
+
+    lines = [
+        "Executable capability inventory for this agent and this run",
+        (
+            "This inventory is derived from the exact function schemas supplied to you. "
+            "It describes available mechanisms; it does not grant extra permissions. "
+            "Use the corresponding tool schema as the source of truth for inputs and limits."
+        ),
+    ]
+    for label, names in sections:
+        lines.append(f"{label}: " + ", ".join(names[:40]))
+    lines.extend([
+        (
+            "Execution approach: map the requested end state to the smallest useful set "
+            "of listed tools; discover an MCP service or public API only when a required "
+            "capability is absent; then verify the resulting artifact or state with an "
+            "available read, build, test, or review operation."
+        ),
+        (
+            "Capability and safety boundaries: never invent a tool, credential, completed "
+            "action, or external result. Respect each tool's schema, agent scope, connector "
+            "grants, workspace-owner approval gates, and the user's explicit authorization. "
+            "Researching or modelling an investment is not permission to trade, transfer "
+            "funds, make purchases, or execute payments; those actions require a specifically "
+            "connected and authorized service and task authorization."
+        ),
+        (
+            "When a capability is not exposed or cannot be authorized, state the precise "
+            "blocker and provide the best safe partial result instead of pretending the "
+            "task was completed."
+        ),
+    ])
+    return "\n".join(lines)
+
+
 def _workflow_run_lock_statement(run_id: str):
     """Lock and refresh a run before claiming it for one execution worker."""
     return (
@@ -2103,6 +2258,19 @@ class AgentOrchestrator:
 
             # Every agent task begins with a no-tools planning phase. The plan is
             # checkpointed so an auth pause cannot discard it or repeat it on resume.
+            # The planner must distinguish the work required from capabilities that
+            # will need discovery, credentials, or approval in the subsequent phase.
+            model_context.append((
+                "Independent execution capability assessment",
+                "Plan toward the user's requested end state, not merely a conversational answer. "
+                "Consider research, evaluation, software and product building, design and media "
+                "creation, code integration, connected services, verification, and durable artifact "
+                "delivery where relevant. This is a no-tools planning phase: do not assume that a "
+                "specific tool, credential, service, budget, or permission is available. Identify "
+                "dependencies and verification criteria, and specify a safe fallback for any "
+                "capability that may be unavailable. The execution phase will expose the exact "
+                "tools and permissions that this agent can actually use."
+            ))
             task_plan = str((resume_state or {}).get("task_plan") or "").strip()
             planner = getattr(self.llm, "plan_task", None)
             if not task_plan:
@@ -3900,6 +4068,18 @@ class AgentOrchestrator:
                 pending_tool_calls: list[dict] = list((resume_state or {}).get("pending_tool_calls") or [])
                 pending_tool_calls_counted = int((resume_state or {}).get("pending_tool_calls_counted", 0))
                 tool_context = list(model_context)
+                capability_context_label = "Current executable capability inventory"
+
+                def refresh_agent_capability_context() -> None:
+                    inventory = _agent_capability_inventory(available_tools, tool_lookup)
+                    for index, (label, _) in enumerate(tool_context):
+                        if label == capability_context_label:
+                            tool_context[index] = (capability_context_label, inventory)
+                            break
+                    else:
+                        tool_context.append((capability_context_label, inventory))
+
+                refresh_agent_capability_context()
                 # Every agent receives its own isolated persistent repository.
                 # Ensure it exists before the model is called and expose only that
                 # agent's file manifest in its private context; neither file bytes
@@ -4456,6 +4636,9 @@ class AgentOrchestrator:
                     tool_mode_started = True
                     try:
                         while tool_turns_used < 8 or pending_tool_calls:
+                            # Refresh after MCP/OpenAPI connections so newly exposed
+                            # operations are visible on the very next model decision.
+                            refresh_agent_capability_context()
                             if pending_tool_calls:
                                 calls = pending_tool_calls
                                 pending_tool_calls = []
