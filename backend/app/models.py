@@ -1,7 +1,7 @@
 from datetime import datetime, timezone
 from decimal import Decimal
 from uuid import uuid4
-from sqlalchemy import JSON, Boolean, CheckConstraint, DateTime, ForeignKey, Index, Integer, LargeBinary, Numeric, String, Text, UniqueConstraint, false, true, func
+from sqlalchemy import JSON, Boolean, CheckConstraint, DateTime, ForeignKey, Index, Integer, LargeBinary, Numeric, String, Text, UniqueConstraint, false, func
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship, validates
 
 def utcnow() -> datetime:
@@ -69,18 +69,12 @@ Index(
 
 class RunRecord(Base):
     __tablename__ = "runs"
-    __table_args__ = (
-        Index("ix_runs_created_at", "created_at"),
-        Index("ix_runs_status_lease_expiry", "status", "execution_lease_expires_at"),
-    )
+    __table_args__ = (Index("ix_runs_created_at", "created_at"),)
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
     prompt: Mapped[str] = mapped_column(Text)
     strategy: Mapped[str] = mapped_column(String(30))
     status: Mapped[str] = mapped_column(String(30), default="queued")
     execution_state: Mapped[dict | None] = mapped_column(JSON, nullable=True)
-    execution_lease_token: Mapped[str | None] = mapped_column(String(64), nullable=True)
-    execution_lease_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    execution_attempts: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
     result: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
@@ -117,7 +111,6 @@ class WorkflowDiagram(Base):
     positions: Mapped[dict[str, dict[str, float]]] = mapped_column(JSON, default=dict, nullable=False)
     scales: Mapped[dict[str, float]] = mapped_column(JSON, default=dict, nullable=False)
     connections: Mapped[list[dict[str, str]]] = mapped_column(JSON, default=list, nullable=False)
-    auto_spawn_enabled: Mapped[bool] = mapped_column(Boolean, default=True, server_default=true(), nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
 
 
@@ -187,13 +180,6 @@ class AgentToolAction(Base):
     __table_args__ = (
         Index("ix_agent_tool_actions_status_created", "status", "created_at"),
         Index("ix_agent_tool_actions_run_id", "run_id"),
-        Index(
-            "uq_agent_tool_actions_run_agent_invocation",
-            "run_id",
-            "agent_id",
-            "invocation_fingerprint",
-            unique=True,
-        ),
     )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
@@ -207,7 +193,6 @@ class AgentToolAction(Base):
     http_method: Mapped[str] = mapped_column(String(12))
     path: Mapped[str] = mapped_column(String(1000))
     arguments: Mapped[dict] = mapped_column(JSON, default=dict, nullable=False)
-    invocation_fingerprint: Mapped[str | None] = mapped_column(String(64), nullable=True)
     status: Mapped[str] = mapped_column(String(30), default="started", nullable=False)
     result: Mapped[str | None] = mapped_column(Text, nullable=True)
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
