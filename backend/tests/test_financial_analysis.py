@@ -163,6 +163,26 @@ def test_investment_scenario_comparison_ranks_cases_on_a_common_basis():
     assert "not an investment recommendation" in result["comparison_basis"]
 
 
+def test_scenario_ranking_keeps_equal_npv_cases_tied():
+    result = compare_investment_scenarios({
+        "discount_rate": 0.1,
+        "scenarios": [
+            {"name": "Base A", "initial_investment": 100, "cash_flows": [60, 60]},
+            {"name": "Base B", "initial_investment": 100, "cash_flows": [60, 60]},
+            {"name": "Conservative", "initial_investment": 100, "cash_flows": [50, 50]},
+        ],
+    })
+
+    assert [
+        (item["rank"], item["name"])
+        for item in result["ranked_by_npv"]
+    ] == [
+        (1, "Base A"),
+        (1, "Base B"),
+        (3, "Conservative"),
+    ]
+
+
 @pytest.mark.parametrize(
     "arguments, message",
     [
