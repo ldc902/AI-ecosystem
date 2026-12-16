@@ -312,6 +312,12 @@ async def recover_expired_running_runs(
                         RunRecord.execution_lease_expires_at.is_not(None),
                         RunRecord.execution_lease_expires_at <= current,
                     ),
+                    # A token without an expiry is not a valid renewable lease.
+                    # Recover it immediately rather than leaving the run stuck forever.
+                    and_(
+                        RunRecord.execution_lease_token.is_not(None),
+                        RunRecord.execution_lease_expires_at.is_(None),
+                    ),
                     and_(
                         RunRecord.execution_lease_token.is_(None),
                         RunRecord.created_at <= current - timedelta(hours=6),

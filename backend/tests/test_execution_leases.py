@@ -108,6 +108,12 @@ def test_expired_worker_leases_fail_safely_and_preserve_checkpoints():
                     expires_at=now + timedelta(seconds=30),
                 ),
                 _run(
+                    "missing-expiry-run",
+                    token="orphaned-token",
+                    expires_at=None,
+                    created_at=now - timedelta(minutes=2),
+                ),
+                _run(
                     "legacy-running-run",
                     token=None,
                     expires_at=None,
@@ -126,10 +132,15 @@ def test_expired_worker_leases_fail_safely_and_preserve_checkpoints():
             sessions,
             now=now,
         )
-        assert set(recovered) == {"expired-run", "stale-legacy-run"}
+        assert set(recovered) == {
+            "expired-run",
+            "missing-expiry-run",
+            "stale-legacy-run",
+        }
 
         async with sessions() as session:
             expired = await session.get(RunRecord, "expired-run")
+            missing_expiry = await session.get(RunRecord, "missing-expiry-run")
             active = await session.get(RunRecord, "active-run")
             legacy = await session.get(RunRecord, "legacy-running-run")
             stale_legacy = await session.get(RunRecord, "stale-legacy-run")
@@ -161,6 +172,11 @@ def test_expired_worker_leases_fail_safely_and_preserve_checkpoints():
             assert "execution_lease_expires_at" not in public_run.model_dump()
             assert expired.execution_lease_token is None
             assert expired.execution_lease_expires_at is None
+            assert missing_expiry is not None
+            assert missing_expiry.status == "failed"
+            assert missing_expiry.execution_state == checkpoint
+            assert missing_expiry.execution_lease_token is None
+            assert missing_expiry.execution_lease_expires_at is None
             assert uncertain_action is not None
             assert uncertain_action.status == "outcome_unknown"
             assert "inspect service state before retrying" in uncertain_action.error.lower()
