@@ -700,7 +700,7 @@ def analyze_affiliate_marketing_economics(arguments: dict[str, Any]) -> dict[str
         "interpretation": (
             "These are deterministic outputs from the supplied affiliate traffic, conversion, "
             "order-value, commission, approval, and cost assumptions. They are not actual affiliate "
-            "network earnings, a traffic forecast, or evidence that a program will approve or pay commissions."
+            "network earnings. This is not a forecast or evidence that a program will approve or pay commissions."
         ),
         "limitations": [
             "No traffic volume, click-through, conversion, product price, attribution, or customer demand is forecast.",

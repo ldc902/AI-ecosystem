@@ -2920,7 +2920,7 @@ class AgentOrchestrator:
                         "name": "analyze_affiliate_marketing_economics",
                         "description": (
                             "Model an affiliate-marketing funnel using explicit assumptions or supported research. "
-                            "Returns expected clicks and conversions, estimated order sales, gross and approval-adjusted commissions, "
+                            "Returns expected clicks and conversions, estimated order sales, gross and estimated approved commissions, "
                             "earnings per click, traffic and fixed costs, operating profit, and break-even sessions. "
                             "Use this to compare content, traffic, offer, and affiliate-program scenarios; label assumptions and validate them against actual network reporting. "
                             "Fractional funnel counts are expected values, not actual orders. This is not a forecast or guarantee and does not create links, join programs, buy traffic, or pay commissions."
