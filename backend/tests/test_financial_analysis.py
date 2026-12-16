@@ -1,6 +1,10 @@
 import pytest
 
-from app.financial_analysis import analyze_investment_case, compare_investment_scenarios
+from app.financial_analysis import (
+    analyze_investment_case,
+    analyze_investment_sensitivity,
+    compare_investment_scenarios,
+)
 
 
 def test_investment_case_returns_core_cash_flow_metrics():
@@ -130,6 +134,51 @@ def test_investment_case_rejects_invalid_or_ambiguous_inputs(arguments, message)
     with pytest.raises(ValueError, match=message):
         analyze_investment_case(arguments)
 
+
+
+def test_investment_sensitivity_returns_sorted_npv_and_payback_points():
+    result = analyze_investment_sensitivity({
+        "initial_investment": 100,
+        "cash_flows": [60, 60],
+        "discount_rates": [0.2, 0.05, 0.1],
+        "currency": "USD",
+    })
+
+    assert result["status"] == "sensitivity_analyzed"
+    assert result["currency"] == "USD"
+    assert result["periods"] == 2
+    assert result["irr_status"] == "unique_detected"
+    assert result["irr_per_period"] == pytest.approx(0.1306623863)
+    points = result["points"]
+    assert [point["discount_rate_per_period"] for point in points] == [0.05, 0.1, 0.2]
+    assert [point["npv"] for point in points] == sorted(
+        [point["npv"] for point in points],
+        reverse=True,
+    )
+    assert points[0]["npv"] == pytest.approx(11.56462585)
+    assert points[1]["npv"] == pytest.approx(4.1322314)
+    assert points[2]["npv"] == pytest.approx(-8.33333333)
+    assert all(point["discounted_payback_period"] is not None for point in points)
+    assert "not a forecast" in result["interpretation"]
+
+
+@pytest.mark.parametrize(
+    "discount_rates, message",
+    [
+        ([0.1], "discount_rates must contain 2-20"),
+        ([0.1, 0.1], "discount_rates must be unique"),
+        ([-1, 0.1], "Each discount rate must be between"),
+        ([0.1, float("inf")], "discount_rates[1] must be a finite number"),
+        ([0.1] * 21, "discount_rates must contain 2-20"),
+    ],
+)
+def test_investment_sensitivity_rejects_invalid_rate_grids(discount_rates, message):
+    with pytest.raises(ValueError, match=message):
+        analyze_investment_sensitivity({
+            "initial_investment": 100,
+            "cash_flows": [60, 60],
+            "discount_rates": discount_rates,
+        })
 
 
 def test_investment_scenario_comparison_ranks_cases_on_a_common_basis():
