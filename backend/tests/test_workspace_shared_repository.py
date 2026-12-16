@@ -515,3 +515,109 @@ def test_google_drive_repository_import_requires_drive_read_only_scope():
         await engine.dispose()
 
     asyncio.run(scenario())
+
+
+
+def test_workspace_shared_repository_initialization_is_idempotent():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        async with sessions() as session:
+            first = await main._get_or_create_workspace_shared_repository(session)
+            await session.commit()
+            second = await main._get_or_create_workspace_shared_repository(session)
+
+            assert first.id == "workspace-shared-repo"
+            assert second.id == first.id
+            assert second.scope == "workspace"
+            assert second.name == "Workspace shared repository"
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+class _WorkspaceRepositoryInsertRaceSession:
+    """Exercise the duplicate-key recovery branch without requiring two DB replicas."""
+
+    def __init__(self, existing):
+        self.existing = existing
+        self.added = None
+        self.savepoint_rolled_back = False
+        self.lookup_statement = None
+
+    async def get(self, model, repository_id):
+        assert model is WorkspaceRepository
+        assert repository_id == "workspace-shared-repo"
+        return None
+
+    def begin_nested(self):
+        return self
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, exception_type, exception, traceback):
+        self.savepoint_rolled_back = exception_type is not None
+        return False
+
+    def add(self, repository):
+        self.added = repository
+
+    async def flush(self):
+        from sqlalchemy.exc import IntegrityError
+
+        raise IntegrityError(
+            "INSERT INTO workspace_repositories",
+            {},
+            RuntimeError("duplicate primary key from concurrent initializer"),
+        )
+
+    async def scalar(self, statement):
+        self.lookup_statement = statement
+        return self.existing
+
+
+def test_workspace_shared_repository_initialization_recovers_concurrent_insert():
+    async def scenario():
+        winner = WorkspaceRepository(
+            id="workspace-shared-repo",
+            name="Workspace shared repository",
+            description="Created by the competing API worker.",
+            scope="workspace",
+            agent_ids=[],
+        )
+        session = _WorkspaceRepositoryInsertRaceSession(winner)
+
+        recovered = await main._get_or_create_workspace_shared_repository(session)
+
+        assert recovered is winner
+        assert session.added.id == "workspace-shared-repo"
+        assert session.savepoint_rolled_back is True
+        assert session.lookup_statement is not None
+
+    asyncio.run(scenario())
+
+
+def test_workspace_shared_repository_id_collision_with_private_scope_is_rejected():
+    async def scenario():
+        conflicting = WorkspaceRepository(
+            id="workspace-shared-repo",
+            name="Unexpected private repository",
+            description="The fixed singleton ID is already occupied.",
+            scope="agent",
+            owner_agent_id="other-agent",
+            agent_ids=["other-agent"],
+        )
+        session = _WorkspaceRepositoryInsertRaceSession(conflicting)
+
+        with pytest.raises(HTTPException) as issue:
+            await main._get_or_create_workspace_shared_repository(session)
+
+        assert issue.value.status_code == 409
+        assert "already in use" in issue.value.detail
+        assert session.savepoint_rolled_back is True
+
+    asyncio.run(scenario())

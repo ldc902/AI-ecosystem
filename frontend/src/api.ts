@@ -174,6 +174,13 @@ export type WorkspaceRepositorySummary = {
   updated_at: string;
 };
 
+export type AgentPrivateRepositoryUploadResult = {
+  agent_id: string;
+  files_uploaded: number;
+  description_updated: boolean;
+  message: string;
+};
+
 export type WorkspaceAgentConfiguration = {
   id: string;
   common_context: string;
@@ -220,6 +227,7 @@ export type WorkflowDiagram = {
   positions: Record<string, { x: number; y: number }>;
   scales: Record<string, number>;
   connections: WorkflowConnection[];
+  auto_spawn_enabled: boolean;
   updated_at: string | null;
 };
 
@@ -274,7 +282,13 @@ export type Run = {
   result: string | null;
   created_at: string;
   completed_at: string | null;
+  execution_attempts: number;
   steps: AgentExecution[];
+};
+
+export type RunDecision = {
+  approved: boolean;
+  feedback?: string;
 };
 
 export type Capabilities = {
@@ -506,40 +520,21 @@ export const api = {
     }
     return response.blob();
   },
-  agentPrivateRepository: (agentId: string) =>
-    request<WorkspaceRepositorySummary>(
-      "/agents/" + encodeURIComponent(agentId) + "/private-repository"
-    ),
   uploadAgentPrivateRepositoryFiles: (
     agentId: string,
     files: Record<string, string>,
     description?: string
   ) =>
-    request<WorkspaceRepositorySummary>(
+    request<AgentPrivateRepositoryUploadResult>(
       "/agents/" + encodeURIComponent(agentId) + "/private-repository/files",
-      { method: "POST", body: JSON.stringify({ files, description }) }
-    ),
-  downloadAgentPrivateRepositoryFile: async (agentId: string, path: string): Promise<Blob> => {
-    const headers = new Headers();
-    const token = getAppKey();
-    if (token) headers.set("Authorization", "Bearer " + token);
-    const encodedPath = path.split("/").map(encodeURIComponent).join("/");
-    const response = await fetch(
-      "/api/v1/agents/" + encodeURIComponent(agentId) + "/private-repository/files/" + encodedPath,
-      { headers }
-    );
-    if (!response.ok) {
-      let message = "Could not download the private repository file (" + response.status + ").";
-      try {
-        const body = await response.json();
-        if (typeof body?.detail === "string") message = body.detail;
-      } catch {
-        // Retain the HTTP status error for non-JSON responses.
+      {
+        method: "POST",
+        body: JSON.stringify({
+          files,
+          ...(description !== undefined ? { description } : {})
+        })
       }
-      throw new Error(message);
-    }
-    return response.blob();
-  },
+    ),
   sharedRepositories: () => request<WorkspaceRepositorySummary[]>("/shared-repositories?limit=100"),
   createSharedRepository: (body: {
     name: string;
@@ -617,6 +612,21 @@ export const api = {
     }
     return response.blob();
   },
-  run: (body: { agent_ids: string[]; connections: WorkflowConnection[] }) =>
-    request<Run>("/runs/start", { method: "POST", body: JSON.stringify(body) })
+  run: (body: {
+    agent_ids: string[];
+    connections: WorkflowConnection[];
+    operating_mode?: "supervised" | "unsupervised";
+    allow_auto_spawn?: boolean;
+  }) => request<Run>("/runs/start", { method: "POST", body: JSON.stringify(body) }),
+  decideRun: (id: string, body: RunDecision) =>
+    request<Run>("/runs/" + encodeURIComponent(id) + "/decision", {
+      method: "POST",
+      body: JSON.stringify(body)
+    }),
+  resumeInterruptedRun: (id: string) =>
+    request<Run>("/runs/" + encodeURIComponent(id) + "/resume", { method: "POST" }),
+  retryRunReview: (id: string) =>
+    request<Run>("/runs/" + encodeURIComponent(id) + "/review/retry", {
+      method: "POST"
+    })
 };

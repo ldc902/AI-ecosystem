@@ -1,28 +1,716 @@
 import asyncio
+import base64
 import json
 import re
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
 from sqlalchemy import select
+from sqlalchemy.dialects import postgresql
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.llm import AUTONOMOUS_AGENT_POLICY, ResearchDecision
+from app.agent_core import (
+    create_specialist_agent,
+    remember_agent_turn,
+    set_specialist_connection,
+    set_specialist_dependency,
+)
 from app.models import (
-    Agent, AgentExecution, AgentIntegrationAccess, AgentToolAction, Base,
-    IntegrationConnection, Provider, RunRecord, ServiceNotification,
+    Agent, AgentExecution, AgentIntegrationAccess, AgentMemoryEntry, AgentToolAction, AgentUsageRecord, Base,
+    IntegrationConnection, Provider, RunRecord, ServiceNotification, WorkflowDiagram,
     WorkspaceAgentConfiguration, WorkspaceAsset, WorkspaceProduct, WorkflowMemoryEntry,
     WorkspaceOAuthAccount,
 )
-from app.orchestrator import AgentOrchestrator
+from app.orchestrator import (
+    AgentOrchestrator,
+    _filter_child_agent_creation_tool,
+    _require_child_agent_creation_enabled,
+    _require_workflow_agent_capacity,
+    _validate_specialist_dependency_change,
+    _tool_results_for_handoff,
+    _workflow_run_lock_statement,
+    _renew_run_execution_lease,
+    _task_plan_has_required_sections,
+    _workflow_revision_scope,
+    _agent_capability_inventory,
+    _upsert_agent_context_section,
+    _checkpoint_agent_execution_state,
+    RunExecutionLeaseLost,
+    AGENT_BUDGET_TOOL_DESCRIPTION,
+)
 from app.schemas import RunCreate, WorkflowConnection
+from app.products import BINARY_PRODUCT_FILE_PREFIX
 from app.web_research import WebResearchResult, WebSource
 
 
+def test_agent_budget_tool_description_states_self_and_direct_child_scope():
+    description = AGENT_BUDGET_TOOL_DESCRIPTION.casefold()
+    assert "that agent itself" in description
+    assert "direct specialist children" in description
+    assert "peers, ancestors, and deeper descendants" in description
+    assert "workspace owner's configured ecosystem ceiling" in description
+    assert "authorize an external payment" in description
+
+
+def test_agent_capability_inventory_lists_only_tools_exposed_to_this_agent():
+    available_tools = [
+        {"type": "function", "function": {
+            "name": "browser_open_public_page",
+            "description": "Read one public web page.",
+        }},
+        {"type": "function", "function": {
+            "name": "create_or_update_workspace_product",
+            "description": "Build or revise a software product.",
+        }},
+        {"type": "function", "function": {
+            "name": "generate_workspace_video",
+            "description": "Generate an MP4 video.",
+        }},
+        {"type": "function", "function": {
+            "name": "discover_mcp_servers",
+            "description": "Discover an MCP service.",
+        }},
+        {"type": "function", "function": {
+            "name": "analyze_investment_case",
+            "description": "Model investment cash flows, NPV and IRR.",
+        }},
+        {"type": "function", "function": {
+            "name": "analyze_investment_sensitivity",
+            "description": "Run NPV sensitivity analysis across discount rates.",
+        }},
+        {"type": "function", "function": {
+            "name": "compare_investment_scenarios",
+            "description": "Compare alternative financial scenarios.",
+        }},
+        {"type": "function", "function": {
+            "name": "billing_create_invoice",
+            "description": "Create an invoice in the connected billing service.",
+        }},
+    ]
+    connected_tool_lookup = {
+        "billing_create_invoice": {
+            "integration": type("Integration", (), {"name": "Billing Service"})(),
+            "operation": {"name": "createInvoice"},
+        },
+    }
+
+    inventory = _agent_capability_inventory(
+        available_tools,
+        connected_tool_lookup,
+    )
+
+    assert "Research, public browsing and service discovery" in inventory
+    assert "browser_open_public_page" in inventory
+    assert "Software, code and digital-product engineering" in inventory
+    assert "create_or_update_workspace_product" in inventory
+    assert "Image, animation and video creation" in inventory
+    assert "Financial research and scenario modelling" in inventory
+    assert "analyze_investment_case" in inventory
+    assert "analyze_investment_sensitivity" in inventory
+    assert "compare_investment_scenarios" in inventory
+    assert "generate_workspace_video" in inventory
+    assert "Permission-scoped connected MCP/OpenAPI operations" in inventory
+    assert "billing_create_invoice (Billing Service)" in inventory
+    assert "permission to trade" in inventory
+    assert "invent a tool" in inventory
+    assert "send_workspace_email" not in inventory
+    assert "run_workspace_powershell" not in inventory
+
+
+def test_every_agent_receives_and_can_execute_the_financial_scenario_tool():
+    class InvestmentAnalysisLLM:
+        def __init__(self):
+            self.turn = 0
+            self.tools = []
+            self.histories = []
+
+        @staticmethod
+        def result(call):
+            return {
+                "tool_calls": [call],
+                "assistant_message": {
+                    "role": "assistant",
+                    "content": None,
+                    "tool_calls": [{
+                        "id": call["id"],
+                        "type": "function",
+                        "function": {
+                            "name": call["name"],
+                            "arguments": call["arguments"],
+                        },
+                    }],
+                },
+            }
+
+        async def complete_with_tools(self, **kwargs):
+            self.tools = kwargs["tools"]
+            self.histories.append(list(kwargs["tool_history"]))
+            self.turn += 1
+            if self.turn == 1:
+                definition = next(
+                    item for item in kwargs["tools"]
+                    if item["function"]["name"] == "analyze_investment_case"
+                )
+                assert "calculation-only" in definition["function"]["description"]
+                return self.result({
+                    "id": "investment-case-analysis",
+                    "name": "analyze_investment_case",
+                    "arguments": json.dumps({
+                        "initial_investment": 100,
+                        "cash_flows": [60, 60],
+                        "discount_rate": 0.1,
+                        "currency": "USD",
+                    }),
+                })
+
+            tool_result = next(
+                item for item in kwargs["tool_history"]
+                if item.get("role") == "tool"
+            )
+            output = json.loads(tool_result["content"])
+            assert output["metrics"]["npv"] == pytest.approx(4.1322314)
+            return {
+                "tool_calls": [],
+                "content": (
+                    "The supplied scenario has a positive NPV of "
+                    f"{output['metrics']['npv']} {output['currency']}."
+                ),
+                "assistant_message": {
+                    "role": "assistant",
+                    "content": "The supplied scenario model is complete.",
+                },
+            }
+
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        agents = _create_agents()
+        for agent in agents:
+            agent.query = (
+                "Model this project case: initial investment 100 USD, "
+                "future net cash flows 60 USD and 60 USD, discount rate 10% per period."
+            )
+
+        verified_agent_ids = set()
+        async with sessions() as session:
+            session.add_all(agents)
+            await session.commit()
+            for agent in agents:
+                llm = InvestmentAnalysisLLM()
+                run = await AgentOrchestrator(llm).execute(
+                    session,
+                    RunCreate(agent_ids=[agent.id], operating_mode="unsupervised"),
+                )
+                assert run.status == "completed", agent.name
+                assert llm.turn == 2, agent.name
+                assert any(
+                    item["function"]["name"] == "analyze_investment_case"
+                    for item in llm.tools
+                ), agent.name
+                assert "positive NPV" in run.result
+                tool_outputs = [
+                    item for item in llm.histories[-1]
+                    if item.get("role") == "tool"
+                ]
+                assert len(tool_outputs) == 1, agent.name
+                result = json.loads(tool_outputs[0]["content"])
+                assert result["metrics"]["irr_status"] == "unique_detected"
+                verified_agent_ids.add(agent.id)
+
+            assert verified_agent_ids == {agent.id for agent in agents}
+            assert len({agent.role for agent in agents}) > 1
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_provider_backed_tools_are_available_to_every_agent_profile_when_granted(monkeypatch):
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        agents = _create_agents()
+        for agent in agents:
+            agent.query = "Prepare a practical product launch plan and identify useful deliverables."
+
+        class CapabilityInventoryLLM:
+            def __init__(self):
+                self.tool_names = set()
+
+            async def complete_with_tools(self, **kwargs):
+                self.tool_names = {
+                    item["function"]["name"] for item in kwargs["tools"]
+                }
+                return {
+                    "tool_calls": [],
+                    "content": "I prepared the requested product launch plan.",
+                    "assistant_message": {
+                        "role": "assistant",
+                        "content": "I prepared the requested product launch plan.",
+                    },
+                }
+
+        monkeypatch.setattr("app.orchestrator.decrypt_secret", lambda value: "decrypted-provider-key")
+        verified_profiles = {}
+        async with sessions() as session:
+            session.add_all(agents)
+            _add_shared_native_provider_services(session, agents, grant_write=True)
+            await session.commit()
+
+            for agent in agents:
+                llm = CapabilityInventoryLLM()
+                run = await AgentOrchestrator(llm).execute(
+                    session,
+                    RunCreate(
+                        agent_ids=[agent.id],
+                        operating_mode="unsupervised",
+                    ),
+                )
+                assert run.status == "completed", agent.name
+                expected = {
+                    "generate_workspace_image",
+                    "generate_workspace_animation",
+                    "generate_workspace_video",
+                    "send_workspace_email",
+                }
+                assert expected.issubset(llm.tool_names), (
+                    agent.name,
+                    expected - llm.tool_names,
+                )
+                verified_profiles[agent.role] = llm.tool_names
+
+            assert len(verified_profiles) == len(agents)
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_provider_backed_write_tools_are_not_exposed_without_per_agent_grants(monkeypatch):
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        agent = _create_agents()[0]
+        agent.query = "Prepare a practical product launch plan and identify useful deliverables."
+
+        class CapabilityInventoryLLM:
+            def __init__(self):
+                self.tool_names = set()
+
+            async def complete_with_tools(self, **kwargs):
+                self.tool_names = {
+                    item["function"]["name"] for item in kwargs["tools"]
+                }
+                return {
+                    "tool_calls": [],
+                    "content": "I prepared the requested product launch plan.",
+                    "assistant_message": {
+                        "role": "assistant",
+                        "content": "I prepared the requested product launch plan.",
+                    },
+                }
+
+        monkeypatch.setattr("app.orchestrator.decrypt_secret", lambda value: "decrypted-provider-key")
+        async with sessions() as session:
+            session.add(agent)
+            _add_shared_native_provider_services(session, [agent], grant_write=False)
+            await session.commit()
+
+            llm = CapabilityInventoryLLM()
+            run = await AgentOrchestrator(llm).execute(
+                session,
+                RunCreate(
+                    agent_ids=[agent.id],
+                    operating_mode="unsupervised",
+                ),
+            )
+            assert run.status == "completed"
+            restricted = {
+                "generate_workspace_image",
+                "generate_workspace_animation",
+                "generate_workspace_video",
+                "send_workspace_email",
+            }
+            assert not restricted.intersection(llm.tool_names)
+            accesses = list((await session.scalars(
+                select(AgentIntegrationAccess).where(
+                    AgentIntegrationAccess.agent_id == agent.id
+                )
+            )).all())
+            assert len(accesses) == 3
+            assert all(item.allowed_write_operations == [] for item in accesses)
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_agent_can_run_investment_sensitivity_analysis_with_the_kernel_tool():
+    class InvestmentSensitivityLLM:
+        def __init__(self):
+            self.turn = 0
+            self.tools = []
+            self.histories = []
+
+        @staticmethod
+        def result(call):
+            return {
+                "tool_calls": [call],
+                "assistant_message": {
+                    "role": "assistant",
+                    "content": None,
+                    "tool_calls": [{
+                        "id": call["id"],
+                        "type": "function",
+                        "function": {
+                            "name": call["name"],
+                            "arguments": call["arguments"],
+                        },
+                    }],
+                },
+            }
+
+        async def complete_with_tools(self, **kwargs):
+            self.tools = kwargs["tools"]
+            self.histories.append(list(kwargs["tool_history"]))
+            self.turn += 1
+            if self.turn == 1:
+                definition = next(
+                    item for item in kwargs["tools"]
+                    if item["function"]["name"] == "analyze_investment_sensitivity"
+                )
+                assert "2-20" in definition["function"]["description"]
+                return self.result({
+                    "id": "project-rate-sensitivity",
+                    "name": "analyze_investment_sensitivity",
+                    "arguments": json.dumps({
+                        "initial_investment": 100,
+                        "cash_flows": [60, 60],
+                        "discount_rates": [0.05, 0.1, 0.2],
+                        "currency": "USD",
+                    }),
+                })
+
+            tool_result = next(
+                item for item in kwargs["tool_history"]
+                if item.get("role") == "tool"
+            )
+            output = json.loads(tool_result["content"])
+            assert [item["discount_rate_per_period"] for item in output["points"]] == [
+                0.05, 0.1, 0.2
+            ]
+            assert output["points"][0]["npv"] > output["points"][1]["npv"]
+            assert output["points"][1]["npv"] > output["points"][2]["npv"]
+            return {
+                "tool_calls": [],
+                "content": "The modeled NPV decreases as the discount-rate assumption rises.",
+                "assistant_message": {
+                    "role": "assistant",
+                    "content": "The requested sensitivity grid is complete.",
+                },
+            }
+
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        agent = _create_agents()[0]
+        agent.query = (
+            "Run a discount-rate sensitivity analysis for an investment of 100 USD "
+            "with future cash flows of 60 USD and 60 USD at rates of 5%, 10%, and 20%."
+        )
+        llm = InvestmentSensitivityLLM()
+        async with sessions() as session:
+            session.add(agent)
+            await session.commit()
+            run = await AgentOrchestrator(llm).execute(
+                session,
+                RunCreate(agent_ids=[agent.id], operating_mode="unsupervised"),
+            )
+            assert run.status == "completed"
+            assert llm.turn == 2
+            assert "NPV decreases" in run.result
+            assert any(
+                item["function"]["name"] == "analyze_investment_sensitivity"
+                for item in llm.tools
+            )
+            tool_result = next(
+                item for item in llm.histories[-1]
+                if item.get("role") == "tool"
+            )
+            model = json.loads(tool_result["content"])
+            assert model["irr_status"] == "unique_detected"
+            assert len(model["points"]) == 3
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_agent_can_compare_multiple_investment_scenarios_with_the_kernel_tool():
+    class ScenarioComparisonLLM:
+        def __init__(self):
+            self.turn = 0
+            self.tools = []
+            self.histories = []
+
+        @staticmethod
+        def result(call):
+            return {
+                "tool_calls": [call],
+                "assistant_message": {
+                    "role": "assistant",
+                    "content": None,
+                    "tool_calls": [{
+                        "id": call["id"],
+                        "type": "function",
+                        "function": {
+                            "name": call["name"],
+                            "arguments": call["arguments"],
+                        },
+                    }],
+                },
+            }
+
+        async def complete_with_tools(self, **kwargs):
+            self.tools = kwargs["tools"]
+            self.histories.append(list(kwargs["tool_history"]))
+            self.turn += 1
+            if self.turn == 1:
+                definition = next(
+                    item for item in kwargs["tools"]
+                    if item["function"]["name"] == "compare_investment_scenarios"
+                )
+                assert "common discount rate" in definition["function"]["description"]
+                return self.result({
+                    "id": "compare-project-cases",
+                    "name": "compare_investment_scenarios",
+                    "arguments": json.dumps({
+                        "discount_rate": 0.1,
+                        "currency": "USD",
+                        "scenarios": [
+                            {
+                                "name": "Base case",
+                                "initial_investment": 100,
+                                "cash_flows": [60, 60],
+                            },
+                            {
+                                "name": "Expansion case",
+                                "initial_investment": 100,
+                                "cash_flows": [70, 70],
+                            },
+                        ],
+                    }),
+                })
+
+            tool_result = next(
+                item for item in kwargs["tool_history"]
+                if item.get("role") == "tool"
+            )
+            output = json.loads(tool_result["content"])
+            assert output["ranked_by_npv"][0]["name"] == "Expansion case"
+            assert output["ranked_by_npv"][1]["name"] == "Base case"
+            return {
+                "tool_calls": [],
+                "content": "The expansion case has the higher modeled NPV under the shared assumptions.",
+                "assistant_message": {
+                    "role": "assistant",
+                    "content": "The two supplied cases were compared.",
+                },
+            }
+
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        agent = _create_agents()[0]
+        agent.query = (
+            "Compare two project cash-flow scenarios at a 10% periodic discount rate: "
+            "Base case invests 100 USD and returns 60, 60; expansion invests 100 USD "
+            "and returns 70, 70. Show which has the higher NPV."
+        )
+        llm = ScenarioComparisonLLM()
+        async with sessions() as session:
+            session.add(agent)
+            await session.commit()
+            run = await AgentOrchestrator(llm).execute(
+                session,
+                RunCreate(agent_ids=[agent.id], operating_mode="unsupervised"),
+            )
+            assert run.status == "completed"
+            assert llm.turn == 2
+            assert "higher modeled NPV" in run.result
+            assert any(
+                item["function"]["name"] == "compare_investment_scenarios"
+                for item in llm.tools
+            )
+            result_message = next(
+                item for item in llm.histories[-1]
+                if item.get("role") == "tool"
+            )
+            result = json.loads(result_message["content"])
+            assert result["ranked_by_npv"][0]["npv"] > result["ranked_by_npv"][1]["npv"]
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_agent_capability_inventory_explains_when_no_tools_are_available():
+    inventory = _agent_capability_inventory([])
+
+    assert "No structured execution tools are currently exposed" in inventory
+    assert "Do not claim to have performed external actions" in inventory
+    assert "email drafts, letters, reports, proposals, plans, and documentation" in inventory
+    assert "drafting an email never sends it" in inventory
+
+
+def test_capability_inventory_is_upserted_into_both_execution_contexts():
+    label = "Current executable capability inventory"
+    old_context = [("Task", "Build and test the requested artifact."), (label, "stale")]
+    model_context = list(old_context)
+    tool_context = list(old_context)
+    inventory = _agent_capability_inventory([])
+
+    for context in (model_context, tool_context):
+        _upsert_agent_context_section(context, label=label, value=inventory)
+        _upsert_agent_context_section(context, label=label, value=inventory)
+
+    for context in (model_context, tool_context):
+        matching_sections = [value for name, value in context if name == label]
+        assert matching_sections == [inventory]
+        assert "No structured execution tools are currently exposed" in matching_sections[0]
+        assert context[0] == ("Task", "Build and test the requested artifact.")
+
+
+def test_checkpoint_agent_execution_state_preserves_other_checkpoint_metadata():
+    request = RunCreate(agent_ids=["checkpoint-agent"], operating_mode="unsupervised")
+    current_agent_state = {
+        "tool_history": [
+            {"role": "assistant", "content": "inspect"},
+            {"role": "tool", "tool_call_id": "read-1", "content": '{"status":"read"}'},
+        ],
+        "pending_tool_calls": [],
+    }
+    checkpoint = _checkpoint_agent_execution_state(
+        {"scheduler_metadata": {"attempt": 3}, "review_notes": ["prior review"]},
+        request=request,
+        completed_agent_ids={"agent-b", "agent-a"},
+        outputs={"agent-a": "A is complete."},
+        handoffs={"agent-a": "A's sanitized handoff."},
+        current_agent_id="checkpoint-agent",
+        current_agent_state=current_agent_state,
+    )
+
+    assert checkpoint["scheduler_metadata"] == {"attempt": 3}
+    assert checkpoint["review_notes"] == ["prior review"]
+    assert checkpoint["completed_agent_ids"] == ["agent-a", "agent-b"]
+    assert checkpoint["outputs"] == {"agent-a": "A is complete."}
+    assert checkpoint["handoffs"] == {"agent-a": "A's sanitized handoff."}
+    assert checkpoint["current_agent_id"] == "checkpoint-agent"
+    assert checkpoint["current_agent_state"] == current_agent_state
+    assert checkpoint["request"]["agent_ids"] == ["checkpoint-agent"]
+
+
+def test_worker_interruption_retains_the_latest_confirmed_agent_tool_checkpoint():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        agent = Agent(
+            id="checkpoint-interruption-agent",
+            name="Checkpoint recovery agent",
+            role="Workspace engineer",
+            query="List my workspace products, then summarize the result.",
+            user_question="List my workspace products, then summarize the result.",
+            model="stub/test-model",
+            system_prompt="Use the workspace product listing tool.",
+            web_research_enabled=False,
+            max_research_searches=1,
+            research_instructions="",
+        )
+
+        class InterruptedToolLLM:
+            def __init__(self):
+                self.turn = 0
+
+            async def complete_with_tools(self, **kwargs):
+                self.turn += 1
+                if self.turn == 1:
+                    call = {
+                        "id": "checkpoint-list-products",
+                        "name": "list_workspace_products",
+                        "arguments": json.dumps({"limit": 3}),
+                    }
+                    return {
+                        "tool_calls": [call],
+                        "assistant_message": {
+                            "role": "assistant",
+                            "content": None,
+                            "tool_calls": [{
+                                "id": call["id"],
+                                "type": "function",
+                                "function": {
+                                    "name": call["name"],
+                                    "arguments": call["arguments"],
+                                },
+                            }],
+                        },
+                    }
+                raise RunExecutionLeaseLost("simulated worker interruption after a confirmed tool result")
+
+        llm = InterruptedToolLLM()
+        async with sessions() as session:
+            session.add(agent)
+            await session.commit()
+
+            with pytest.raises(RunExecutionLeaseLost, match="simulated worker interruption"):
+                await AgentOrchestrator(llm).execute(
+                    session,
+                    RunCreate(agent_ids=[agent.id], operating_mode="unsupervised"),
+                )
+
+            persisted_run = await session.scalar(
+                select(RunRecord).where(RunRecord.status == "running")
+            )
+            assert persisted_run is not None
+            checkpoint = persisted_run.execution_state
+            assert checkpoint["current_agent_id"] == agent.id
+            assert checkpoint["completed_agent_ids"] == []
+            state = checkpoint["current_agent_state"]
+            assert state["tool_call_count"] == 1
+            assert state["tool_turns_used"] == 1
+            assert state["pending_tool_calls"] == []
+            history = state["tool_history"]
+            assert [item["role"] for item in history] == ["assistant", "tool"]
+            assert history[-1]["tool_call_id"] == "checkpoint-list-products"
+            result = json.loads(history[-1]["content"])
+            assert result["products"] == []
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
 class StubLLM:
-    def __init__(self):
+    def __init__(self, review_response=None):
         self.calls = []
+        self.review_response = review_response or (
+            "Review decision: APPROVE\n"
+            "Strengths: The requested task was completed.\n"
+            "Findings and evidence gaps: None material.\n"
+            "Required changes: None.\n"
+            "User-facing caveats: The owner retains final approval."
+        )
 
     async def complete(
         self,
@@ -39,6 +727,8 @@ class StubLLM:
         self.calls.append(
             {
                 "agent": agent.name,
+                "agent_id": agent.id,
+                "parent_agent_id": agent.parent_agent_id,
                 "common_agent_configuration": getattr(agent, "common_agent_configuration", ""),
                 "max_tokens": max_tokens,
                 "context": context or [],
@@ -47,6 +737,8 @@ class StubLLM:
                 "web_search_status": web_search_status,
             }
         )
+        if (agent.config or {}).get("ecosystem_system_agent") == "workflow_reviewer":
+            return self.review_response
         return f"Answer from {agent.name}"
 
 
@@ -118,6 +810,58 @@ def _database():
     return engine, async_sessionmaker(engine, expire_on_commit=False)
 
 
+def test_execution_lease_renewal_extends_only_the_current_unexpired_owner():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+        async with sessions() as session:
+            now = datetime.now(timezone.utc)
+            active = RunRecord(
+                id="lease-renew-active",
+                prompt="long-running task",
+                strategy="workflow",
+                status="running",
+                execution_lease_token="owner-token",
+                execution_lease_expires_at=now + timedelta(seconds=30),
+            )
+            expired = RunRecord(
+                id="lease-renew-expired",
+                prompt="expired task",
+                strategy="workflow",
+                status="running",
+                execution_lease_token="expired-token",
+                execution_lease_expires_at=now - timedelta(seconds=1),
+            )
+            session.add_all([active, expired])
+            await session.commit()
+
+        assert await _renew_run_execution_lease(
+            sessions, "lease-renew-active", "owner-token"
+        )
+        assert not await _renew_run_execution_lease(
+            sessions, "lease-renew-active", "stale-token"
+        )
+        assert not await _renew_run_execution_lease(
+            sessions, "lease-renew-expired", "expired-token"
+        )
+        async with sessions() as session:
+            renewed = await session.get(RunRecord, "lease-renew-active")
+            renewed_expiry = renewed.execution_lease_expires_at
+            unchanged = await session.get(RunRecord, "lease-renew-expired")
+            unchanged_expiry = unchanged.execution_lease_expires_at
+            if renewed_expiry.tzinfo is None:
+                renewed_expiry = renewed_expiry.replace(tzinfo=timezone.utc)
+            if unchanged_expiry.tzinfo is None:
+                unchanged_expiry = unchanged_expiry.replace(tzinfo=timezone.utc)
+            assert renewed_expiry > now + timedelta(seconds=30)
+            assert unchanged_expiry <= now
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
 def _grant_native_plugin_actions(
     session,
     *,
@@ -152,6 +896,77 @@ def _grant_native_plugin_actions(
             permissions_initialized=True,
         ),
     ])
+
+
+def _add_shared_native_provider_services(session, agents, *, grant_write: bool):
+    """Configure shared provider services and optionally grant every agent their writes."""
+    provider_specs = [
+        ("openai-provider", "openai", "OpenAI", "https://api.openai.com/v1"),
+        ("fal-provider", "fal", "fal.ai", "https://queue.fal.run"),
+        ("resend-provider", "resend", "Resend", "https://api.resend.com"),
+    ]
+    service_specs = [
+        (
+            "openai-image-generator",
+            "OpenAI GPT Image",
+            "https://api.openai.com/v1",
+            ["generate_workspace_image", "generate_workspace_animation"],
+        ),
+        (
+            "fal-video-generator",
+            "fal.ai Kling 4.0 video",
+            "https://queue.fal.run",
+            ["generate_workspace_video"],
+        ),
+        (
+            "resend-email-sender",
+            "Resend email",
+            "https://api.resend.com",
+            ["send_workspace_email"],
+        ),
+    ]
+    integrations = []
+    for integration_id, name, base_url, operation_ids in service_specs:
+        integrations.append(IntegrationConnection(
+            id=integration_id,
+            name=name,
+            base_url=base_url,
+            connector_type="builtin",
+            openapi_spec=None,
+            auth_type="none",
+            credential_header="Authorization",
+            credential_prefix="Bearer ",
+            allow_private_network=False,
+            enabled=True,
+            connection_status="connected",
+        ))
+    session.add_all([
+        *[
+            Provider(
+                id=provider_id,
+                provider_type=provider_type,
+                name=name,
+                api_base=api_base,
+                api_key_encrypted=f"encrypted-{provider_type}-key",
+                enabled=True,
+            )
+            for provider_id, provider_type, name, api_base in provider_specs
+        ],
+        *integrations,
+    ])
+    if grant_write:
+        for agent in agents:
+            for integration, service_spec in zip(integrations, service_specs):
+                operation_ids = service_spec[3]
+                session.add(AgentIntegrationAccess(
+                    id=f"access-{agent.id}-{integration.id}",
+                    integration_id=integration.id,
+                    agent_id=agent.id,
+                    allowed_operations=list(operation_ids),
+                    allowed_write_operations=list(operation_ids),
+                    allow_write=False,
+                    permissions_initialized=True,
+                ))
 
 
 def test_queued_run_executes_against_its_precreated_record():
@@ -189,10 +1004,116 @@ def test_queued_run_executes_against_its_precreated_record():
             assert run.status == "completed"
             assert run.result == "Answer from Market brief"
             assert run.execution_state is None
+            assert run.execution_attempts == 1
+            assert run.execution_lease_token is None
+            assert run.execution_lease_expires_at is None
 
         await engine.dispose()
 
     asyncio.run(scenario())
+
+
+def test_direct_run_claims_and_releases_a_preallocated_execution_lease():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        agent = _create_agents()[0]
+        payload = RunCreate(agent_ids=[agent.id], connections=[])
+        async with sessions() as session:
+            session.add(agent)
+            await session.commit()
+            run = await AgentOrchestrator(StubLLM()).execute(
+                session,
+                payload,
+                worker_lease_token="direct-api-worker-token",
+                preallocated_run_id="direct-api-run-id",
+            )
+
+            assert run.id == "direct-api-run-id"
+            assert run.status == "completed"
+            assert run.result == "Answer from Market brief"
+            assert run.execution_attempts == 1
+            assert run.execution_lease_token is None
+            assert run.execution_lease_expires_at is None
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_duplicate_queued_dispatch_cannot_reclaim_a_running_or_completed_run():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        agent = _create_agents()[0]
+        payload = RunCreate(agent_ids=[agent.id], connections=[])
+        checkpoint = {
+            "version": 1,
+            "request": payload.model_dump(mode="json"),
+            "completed_agent_ids": [],
+            "outputs": {},
+            "handoffs": {},
+            "current_agent_id": None,
+            "current_agent_state": None,
+        }
+        async with sessions() as session:
+            session.add_all([
+                agent,
+                RunRecord(
+                    id="already-running-run",
+                    prompt=agent.query,
+                    strategy="workflow",
+                    status="running",
+                    execution_state=checkpoint,
+                ),
+                RunRecord(
+                    id="already-completed-run",
+                    prompt=agent.query,
+                    strategy="workflow",
+                    status="completed",
+                    execution_state=None,
+                    result="Previously completed result.",
+                ),
+            ])
+            await session.commit()
+
+        llm = StubLLM()
+        orchestrator = AgentOrchestrator(llm)
+        async with sessions() as session:
+            running = await orchestrator.execute(
+                session,
+                payload,
+                queued_run_id="already-running-run",
+            )
+            completed = await orchestrator.execute(
+                session,
+                payload,
+                queued_run_id="already-completed-run",
+            )
+            assert running.status == "running"
+            assert completed.status == "completed"
+            assert completed.result == "Previously completed result."
+            assert llm.calls == []
+            assert list((await session.scalars(select(AgentExecution))).all()) == []
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_queued_run_claim_statement_uses_a_refreshing_postgres_row_lock():
+    statement = _workflow_run_lock_statement("queued-run-id")
+    sql = str(statement.compile(
+        dialect=postgresql.dialect(),
+        compile_kwargs={"literal_binds": True},
+    ))
+    assert "FOR UPDATE" in sql
+    assert "queued-run-id" in sql
+    assert "runs.id" in sql
 
 
 def test_workflow_executes_in_arrow_order_and_passes_answer_with_working_context():
@@ -224,9 +1145,9 @@ def test_workflow_executes_in_arrow_order_and_passes_answer_with_working_context
             assert first_handoff[0][0] == "Market brief"
             assert "## Answer produced by this cell" in first_handoff[0][1]
             assert "Answer from Market brief" in first_handoff[0][1]
-            assert "## Working context used by this cell" in first_handoff[0][1]
+            assert "## Task handled by this cell" in first_handoff[0][1]
             assert (
-                "### Original query\nAssess the battery recycling market."
+                "Assess the battery recycling market."
                 in first_handoff[0][1]
             )
 
@@ -287,7 +1208,111 @@ def test_each_box_runs_its_own_query_and_receives_parent_context():
     asyncio.run(scenario())
 
 
-def test_handoff_includes_task_question_and_complete_agent_operating_context():
+def test_raw_tool_results_are_never_shared_in_downstream_handoffs():
+    history = [
+        {
+            "role": "assistant",
+            "tool_calls": [{
+                "id": "mail-read-1",
+                "function": {
+                    "name": "google_workspace_operation",
+                    "arguments": '{"operation":"read_gmail_message","message_id":"private-123"}',
+                },
+            }],
+        },
+        {
+            "role": "tool",
+            "tool_call_id": "mail-read-1",
+            "name": "google_workspace_operation",
+            "content": "PRIVATE_CURRENT_TOOL_RESULT_SENTINEL",
+        },
+        {
+            "role": "tool",
+            "tool_call_id": "api-read-1",
+            "name": "customer_records_api",
+            "content": "PRIVATE_API_RESULT_SENTINEL",
+        },
+    ]
+
+    assert _tool_results_for_handoff(history) == []
+
+
+def test_downstream_handoff_uses_sanitized_shared_memory_not_private_memory():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        source, downstream = _create_agents()[:2]
+        llm = StubLLM()
+        async with sessions() as session:
+            prior_run = RunRecord(
+                id="prior-private-memory-run",
+                prompt="Earlier mailbox research",
+                strategy="workflow",
+                status="completed",
+            )
+            session.add_all([source, downstream, prior_run])
+            await session.commit()
+
+            await remember_agent_turn(
+                session,
+                agent_id=source.id,
+                run_id=prior_run.id,
+                task="Summarize the approved project brief.",
+                context=[("Shared project context", "SAFE_SHARED_MEMORY_SENTINEL")],
+                tool_history=[
+                    {
+                        "role": "assistant",
+                        "content": "Reading a specifically requested mailbox item.",
+                        "tool_calls": [{
+                            "id": "prior-mail-read",
+                            "type": "function",
+                            "function": {
+                                "name": "google_workspace_operation",
+                                "arguments": (
+                                    '{"operation":"read_gmail_message",'
+                                    '"message_id":"private-message-123"}'
+                                ),
+                            },
+                        }],
+                    },
+                    {
+                        "role": "tool",
+                        "tool_call_id": "prior-mail-read",
+                        "name": "google_workspace_operation",
+                        "content": "PRIVATE_PRIOR_TOOL_TRANSCRIPT_SENTINEL",
+                    },
+                ],
+                response="The approved project brief confirms the delivery milestone.",
+                status="completed",
+            )
+            await session.commit()
+
+            run = await AgentOrchestrator(llm).execute(
+                session,
+                RunCreate(
+                    agent_ids=[source.id, downstream.id],
+                    connections=[
+                        WorkflowConnection(source_id=source.id, target_id=downstream.id)
+                    ],
+                ),
+            )
+
+            assert run.status == "completed"
+            assert len(llm.calls) == 2
+            handoff = llm.calls[1]["context"][0][1]
+            assert "SAFE_SHARED_MEMORY_SENTINEL" in handoff
+            assert "delivery milestone" in handoff
+            assert "PRIVATE_PRIOR_TOOL_TRANSCRIPT_SENTINEL" not in handoff
+            assert "read_gmail_message" not in handoff
+            assert "private-message-123" not in handoff
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_handoff_shares_task_and_result_without_exposing_agent_private_configuration():
     async def scenario():
         engine, sessions = _database()
         async with engine.begin() as connection:
@@ -323,10 +1348,10 @@ def test_handoff_includes_task_question_and_complete_agent_operating_context():
             assert run.status == "completed"
             assert "Supplemental user question:\nAlso compare the regulatory risks and state your assumptions." in llm.calls[0]["prompt"]
             handoff = llm.calls[1]["context"][0][1]
-            for expected in (
-                "Answer from Market brief",
-                "Prepare an initial battery recycling assessment.",
-                "Also compare the regulatory risks and state your assumptions.",
+            assert "Answer from Market brief" in handoff
+            assert "Prepare an initial battery recycling assessment." in handoff
+            assert "Also compare the regulatory risks and state your assumptions." in handoff
+            for private_value in (
                 "Research lead with compliance responsibility",
                 "Authored instructions: distinguish facts from estimates.",
                 "Per-agent default context: prioritize primary sources.",
@@ -335,7 +1360,7 @@ def test_handoff_includes_task_question_and_complete_agent_operating_context():
                 "### agent.query (raw configured query)",
                 "### user_question (supplemental or legacy question)",
             ):
-                assert expected in handoff
+                assert private_value not in handoff
 
         await engine.dispose()
 
@@ -795,10 +1820,10 @@ def test_one_source_fans_out_answer_and_context_to_multiple_specialists():
                 assert call["context"][0][0] == "Market brief"
                 assert "Answer from Market brief" in call["context"][0][1]
                 assert (
-                    "### Original query\nAssess the battery recycling market."
+                    "## Task handled by this cell"
                     in call["context"][0][1]
                 )
-                assert "## Working context used by this cell" in call["context"][0][1]
+                assert "## Task handled by this cell" in call["context"][0][1]
             assert "Answer from Researcher" in run.result
             assert "Answer from Reviewer" in run.result
         await engine.dispose()
@@ -846,7 +1871,7 @@ def test_specialist_can_merge_context_from_multiple_incoming_arrows():
             assert [name for name, _ in synthesis_call["context"]] == ["Researcher", "Reviewer"]
             for _, context in synthesis_call["context"]:
                 assert "Answer from Market brief" in context
-                assert "## Working context used by this cell" in context
+                assert "## Task handled by this cell" in context
             assert run.result == "Answer from Synthesis"
         await engine.dispose()
 
@@ -1030,6 +2055,21 @@ def test_agent_generates_image_with_workspace_openai_key_and_saves_shared_asset(
         gif_bytes = b"GIF89a" + b"small-test-animation"
 
         async def fake_generate(api_key, prompt, **kwargs):
+            operation_id = (
+                "generate_workspace_animation"
+                if kwargs.get("output_format") == "gif"
+                else "generate_workspace_image"
+            )
+            async with sessions() as audit_session:
+                started_action = await audit_session.scalar(
+                    select(AgentToolAction).where(
+                        AgentToolAction.integration_id == "openai-image-generator",
+                        AgentToolAction.operation_id == operation_id,
+                    )
+                )
+                assert started_action is not None
+                assert started_action.status == "started"
+                assert started_action.completed_at is None
             assert api_key == "decrypted-openai-key"
             if kwargs.get("output_format") == "gif":
                 assert "animated GIF loop" in prompt
@@ -1167,6 +2207,19 @@ def test_agent_can_use_a_saved_mcp_write_grant_without_repeating_action_verbs(mo
         executed = []
 
         async def fake_execute(integration_arg, operation, arguments, credential):
+            # The action journal must already be committed and visible from an
+            # independent connection before any remote side effect is dispatched.
+            async with sessions() as audit_session:
+                started_action = await audit_session.scalar(
+                    select(AgentToolAction).where(
+                        AgentToolAction.integration_id == integration.id,
+                        AgentToolAction.operation_id == "createRecord",
+                    )
+                )
+                assert started_action is not None
+                assert started_action.status == "started"
+                assert started_action.completed_at is None
+
             executed.append({
                 "integration": integration_arg.name,
                 "operation": operation["operation_id"],
@@ -1501,6 +2554,16 @@ def test_agent_generates_mp4_video_with_saved_fal_key_and_persists_shared_asset(
         video_bytes = b"fake-mp4-binary"
 
         async def fake_generate(api_key, prompt, **kwargs):
+            async with sessions() as audit_session:
+                started_action = await audit_session.scalar(
+                    select(AgentToolAction).where(
+                        AgentToolAction.integration_id == "fal-video-generator",
+                        AgentToolAction.operation_id == "generate_workspace_video",
+                    )
+                )
+                assert started_action is not None
+                assert started_action.status == "started"
+                assert started_action.completed_at is None
             assert api_key == "decrypted-fal-key"
             assert "electric bus" in prompt
             assert kwargs["duration"] == 5
@@ -1648,6 +2711,22 @@ def test_agent_sends_explicitly_requested_email_with_saved_resend_key(monkeypatc
                 }
 
         async def fake_send(api_key, **kwargs):
+            # The journal must be committed before the provider accepts the
+            # outbound message, and must not retain the email body or API key.
+            async with sessions() as audit_session:
+                started_action = await audit_session.scalar(
+                    select(AgentToolAction).where(
+                        AgentToolAction.integration_id == "resend-email-sender",
+                        AgentToolAction.operation_id == "send_workspace_email",
+                    )
+                )
+                assert started_action is not None
+                assert started_action.status == "started"
+                assert started_action.completed_at is None
+                assert started_action.arguments["idempotency_key"]
+                assert "text_body" not in started_action.arguments
+                assert "decrypted-resend-key" not in json.dumps(started_action.arguments)
+
             assert api_key == "decrypted-resend-key"
             assert kwargs["to"] == ["recipient@example.net"]
             assert kwargs["subject"] == "Project handoff confirmed"
@@ -1699,12 +2778,131 @@ def test_agent_sends_explicitly_requested_email_with_saved_resend_key(monkeypatc
             assert action.integration_name == "Resend email"
             assert action.arguments["to"] == ["recipient@example.net"]
             assert action.arguments["subject"] == "Project handoff confirmed"
+            assert action.arguments["idempotency_key"]
             assert "text_body" not in action.arguments
             assert "decrypted-resend-key" not in json.dumps(action.arguments)
 
         await engine.dispose()
 
     asyncio.run(scenario())
+
+def test_email_timeout_is_recorded_as_outcome_unknown_without_retaining_body(monkeypatch):
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        agent = Agent(
+            id="email-ambiguous-agent",
+            name="Communications agent",
+            role="Communications specialist",
+            query="Send an email to recipient@example.net confirming the project handoff.",
+            model="stub/test-model",
+            system_prompt="You are a communications specialist.",
+            web_research_enabled=False,
+            max_research_searches=1,
+            research_instructions="",
+        )
+        resend_provider = Provider(
+            id="resend-provider",
+            provider_type="resend",
+            name="Resend",
+            api_base="https://api.resend.com",
+            api_key_encrypted="encrypted-resend-key",
+            enabled=True,
+        )
+
+        class AmbiguousEmailLLM:
+            def __init__(self):
+                self.turn = 0
+
+            async def complete_with_tools(self, **kwargs):
+                self.turn += 1
+                if self.turn == 1:
+                    call = {
+                        "id": "email-ambiguous-call",
+                        "name": "send_workspace_email",
+                        "arguments": json.dumps({
+                            "to": ["recipient@example.net"],
+                            "subject": "Project handoff confirmed",
+                            "text_body": "Private body that must not be stored in the action journal.",
+                        }),
+                    }
+                    return {
+                        "tool_calls": [call],
+                        "assistant_message": {
+                            "role": "assistant",
+                            "content": None,
+                            "tool_calls": [{
+                                "id": call["id"],
+                                "type": "function",
+                                "function": {
+                                    "name": call["name"],
+                                    "arguments": call["arguments"],
+                                },
+                            }],
+                        },
+                    }
+                return {
+                    "tool_calls": [],
+                    "content": "The provider's email request outcome is uncertain.",
+                    "assistant_message": {
+                        "role": "assistant",
+                        "content": "The provider's email request outcome is uncertain.",
+                    },
+                }
+
+        async def ambiguous_send(*args, **kwargs):
+            async with sessions() as audit_session:
+                started = await audit_session.scalar(
+                    select(AgentToolAction).where(
+                        AgentToolAction.integration_id == "resend-email-sender",
+                        AgentToolAction.operation_id == "send_workspace_email",
+                    )
+                )
+                assert started is not None
+                assert started.status == "started"
+            # The client timed out after the request may already have reached
+            # Resend; the runtime must not claim the message definitely failed.
+            raise RuntimeError("Resend email operation timed out.")
+
+        monkeypatch.setattr("app.orchestrator.decrypt_secret", lambda value: "decrypted-resend-key")
+        monkeypatch.setattr("app.orchestrator.send_resend_email", ambiguous_send)
+
+        async with sessions() as session:
+            session.add_all([agent, resend_provider])
+            _grant_native_plugin_actions(
+                session,
+                agent_id=agent.id,
+                integration_id="resend-email-sender",
+                name="Resend email",
+                base_url="https://api.resend.com",
+                operation_ids=["send_workspace_email"],
+            )
+            await session.commit()
+            run = await AgentOrchestrator(AmbiguousEmailLLM()).execute(
+                session,
+                RunCreate(agent_ids=[agent.id]),
+            )
+            assert run.status == "completed"
+
+            action = await session.scalar(
+                select(AgentToolAction).where(
+                    AgentToolAction.operation_id == "send_workspace_email",
+                    AgentToolAction.run_id == run.id,
+                )
+            )
+            assert action is not None
+            assert action.status == "outcome_unknown"
+            assert "timed out" in action.error.lower()
+            assert action.arguments["idempotency_key"]
+            assert "text_body" not in action.arguments
+            assert "Private body" not in json.dumps(action.arguments)
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
 
 def test_agent_cannot_send_email_to_address_only_found_in_external_context(monkeypatch):
     async def scenario():
@@ -1955,6 +3153,9 @@ def test_agent_publishes_workspace_product_to_explicit_github_repo_branch(monkey
             )
             assert action is not None
             assert action.status == "executed"
+            assert action.invocation_fingerprint
+            assert len(action.invocation_fingerprint) == 64
+            assert action.http_method == "GITHUB"
             assert action.integration_name == "GitHub repository publisher"
             assert action.arguments["repository"] == "acme/widget"
             assert action.arguments["branch"] == "ai-ecosystem/widget-12345678"
@@ -2195,6 +3396,8 @@ def test_agent_opens_pull_request_only_when_user_explicitly_requests_it(monkeypa
             )
             assert action is not None
             assert action.status == "executed"
+            assert action.invocation_fingerprint
+            assert len(action.invocation_fingerprint) == 64
             assert action.arguments["pull_request_number"] == 42
             assert action.arguments["pull_request_status"] == "created"
             assert "decrypted-github-key" not in json.dumps(action.arguments)
@@ -2962,7 +4165,7 @@ def test_github_oauth_is_requested_only_after_agent_selects_a_repository_write()
                         "operation": "commit_file",
                         "repository": "ldc902/ai-business-ecosystem",
                         "file_path": "README.md",
-                        "append_text": "## Test commit\\nCreated by the AI Ecosystem test.",
+                        "append_text": "## Test commit\nCreated by the AI Ecosystem test.",
                         "commit_message": "Test commit: update README.md",
                     }),
                 }
@@ -3195,6 +4398,8 @@ def test_autonomous_agent_policy_is_not_limited_to_provider_specific_trigger_phr
     assert "proactively use the relevant status or connection tool" in AUTONOMOUS_AGENT_POLICY
     assert "After each result, reassess the remaining goal" in AUTONOMOUS_AGENT_POLICY
     assert "Autonomy does not grant authority" in AUTONOMOUS_AGENT_POLICY
+    assert "Every agent is a general-purpose executor." in AUTONOMOUS_AGENT_POLICY
+    assert "not a capability ceiling" in AUTONOMOUS_AGENT_POLICY
 
 
 def test_connection_checks_are_driven_by_prerequisites_not_provider_phrasing():
@@ -3241,7 +4446,11 @@ def test_paused_github_run_resumes_the_same_step_without_replaying_completed_age
             async def complete_with_tools(self, **kwargs):
                 agent_id = kwargs["agent"].id
                 history = list(kwargs["tool_history"])
-                self.calls.append({"agent_id": agent_id, "tool_history": history})
+                self.calls.append({
+                    "agent_id": agent_id,
+                    "tool_history": history,
+                    "context": list(kwargs.get("context") or []),
+                })
                 if agent_id == "question-1":
                     return {
                         "tool_calls": [],
@@ -3345,6 +4554,20 @@ def test_paused_github_run_resumes_the_same_step_without_replaying_completed_age
             ]
             assert commit_calls == ["expired-token"]
 
+            # Simulate a durable checkpoint written by an older release: the
+            # saved plan is non-empty but does not satisfy the required analysis
+            # sections. Resuming must replace it before the next tool/model call.
+            saved_agent_state = dict(paused.execution_state["current_agent_state"])
+            assert saved_agent_state.get("task_plan")
+            saved_agent_state["task_plan"] = (
+                "Legacy incomplete plan from an older checkpoint.\n"
+                "Goal: Continue the requested task.\n"
+                "Ordered strategy: Retry the interrupted call."
+            )
+            paused.execution_state = {
+                **paused.execution_state,
+                "current_agent_state": saved_agent_state,
+            }
             notification = await session.scalar(
                 select(ServiceNotification).where(ServiceNotification.run_id == paused.id)
             )
@@ -3366,6 +4589,18 @@ def test_paused_github_run_resumes_the_same_step_without_replaying_completed_age
         assert [call["agent_id"] for call in llm.calls].count("question-1") == 2
         assert [call["agent_id"] for call in llm.calls].count("agent-1") == 2
         assert commit_calls == ["expired-token", "fresh-token"]
+        resumed_agent_calls = [
+            call for call in llm.calls if call["agent_id"] == "agent-1"
+        ]
+        restored_plan_context = [
+            value
+            for call in resumed_agent_calls
+            for name, value in call["context"]
+            if name == "Mandatory pre-action analysis and execution plan"
+        ]
+        assert restored_plan_context
+        assert all("Goal: Complete the requested task" in value for value in restored_plan_context)
+        assert all("Legacy incomplete plan" not in value for value in restored_plan_context)
         # The agent selects the repository operation; the backend does not preflight it before the model turn.
         assert inspect_calls == []
 
@@ -3444,6 +4679,8 @@ def test_first_time_mcp_plugin_auth_pauses_and_resumes_the_same_connect_call(mon
         class MCPResumeLLM:
             def __init__(self):
                 self.histories = []
+                self.contexts = []
+                self.initial_tools = []
 
             @staticmethod
             def tool_call(call_id, name, arguments):
@@ -3456,7 +4693,9 @@ def test_first_time_mcp_plugin_auth_pauses_and_resumes_the_same_connect_call(mon
             async def complete_with_tools(self, **kwargs):
                 history = list(kwargs["tool_history"])
                 self.histories.append(history)
+                self.contexts.append(list(kwargs.get("context") or []))
                 if not history:
+                    self.initial_tools = list(kwargs.get("tools") or [])
                     call = self.tool_call(
                         "discover-calendar",
                         "discover_mcp_servers",
@@ -3574,6 +4813,38 @@ def test_first_time_mcp_plugin_auth_pauses_and_resumes_the_same_connect_call(mon
         assert [item["role"] for item in llm.histories[-1]] == [
             "assistant", "tool", "assistant", "tool"
         ]
+
+        def capability_inventory_for(call_index):
+            return next(
+                value
+                for label, value in llm.contexts[call_index]
+                if label == "Current executable capability inventory"
+            )
+
+        initial_inventory = capability_inventory_for(0)
+        resumed_connect_inventory = capability_inventory_for(1)
+        post_connection_inventory = capability_inventory_for(2)
+        assert "discover_mcp_servers" in initial_inventory
+        assert "list_calendar_events" not in initial_inventory
+        assert "connect_mcp_server" in resumed_connect_inventory
+        assert "list_calendar_events" not in resumed_connect_inventory
+        assert "Permission-scoped connected MCP/OpenAPI operations" in post_connection_inventory
+        assert "list_calendar_events" in post_connection_inventory
+        assert "Calendar MCP" in post_connection_inventory
+
+        initial_tool_descriptions = {
+            item["function"]["name"]: item["function"].get("description", "")
+            for item in llm.initial_tools
+        }
+        assert "source control" in initial_tool_descriptions["discover_mcp_servers"]
+        assert "figma" in initial_tool_descriptions["discover_mcp_servers"]
+        assert "market data" in initial_tool_descriptions["discover_mcp_servers"]
+        assert "mutating actions" in initial_tool_descriptions["connect_mcp_server"]
+        assert "per-agent" in initial_tool_descriptions["connect_mcp_server"]
+        assert "economic indicators" in initial_tool_descriptions["discover_public_apis"]
+        assert "document processing" in initial_tool_descriptions["discover_public_apis"]
+        assert "read-only by default" in initial_tool_descriptions["connect_public_api"]
+        assert "per-agent write grant" in initial_tool_descriptions["connect_public_api"]
 
         await engine.dispose()
 
@@ -3722,6 +4993,9 @@ def test_agent_can_commit_one_explicitly_named_github_file_without_product_grant
             )
             assert action is not None
             assert action.status == "executed"
+            assert action.invocation_fingerprint
+            assert len(action.invocation_fingerprint) == 64
+            assert action.http_method == "GITHUB"
             assert action.arguments["repository"] == "ldc902/ai-business-ecosystem"
             assert action.arguments["file_path"] == "README.md"
 
@@ -3792,8 +5066,13 @@ def test_resume_waiting_run_requires_latest_notification_for_each_service():
         orchestrator = AgentOrchestrator(StubLLM())
         resumed_calls = []
 
-        async def record_resume(session, request, resume_run_id=None):
-            resumed_calls.append((request.agent_ids, resume_run_id))
+        async def record_resume(
+            session,
+            request,
+            resume_run_id=None,
+            queued_run_lease_token=None,
+        ):
+            resumed_calls.append((request.agent_ids, resume_run_id, queued_run_lease_token))
             return await session.get(RunRecord, resume_run_id)
 
         orchestrator.execute = record_resume
@@ -3824,7 +5103,12 @@ def test_resume_waiting_run_requires_latest_notification_for_each_service():
         assert resumed is not None
         assert resumed.id == run_id
         assert resumed.status == "running"
-        assert resumed_calls == [(["question-1"], run_id)]
+        assert resumed.execution_lease_token
+        assert resumed.execution_lease_expires_at is not None
+        assert resumed.execution_attempts == 1
+        assert len(resumed_calls) == 1
+        assert resumed_calls[0][:2] == (["question-1"], run_id)
+        assert resumed_calls[0][2]
 
         await engine.dispose()
 
@@ -4795,7 +6079,7 @@ def test_agent_can_search_older_shared_history_without_crossing_participant_boun
 
             assert run.status == "completed"
             assert "search_workflow_memory" in llm.tools_by_agent[root.id]
-            automatic_context = "\\n".join(
+            automatic_context = "\n".join(
                 value for _, value in llm.root_context
             )
             assert "paired regions and automate failover drills" not in automatic_context
@@ -4807,6 +6091,14 @@ def test_agent_can_search_older_shared_history_without_crossing_participant_boun
         await engine.dispose()
 
     asyncio.run(scenario())
+
+
+def test_workflow_wide_agent_capacity_stops_recursive_fan_out():
+    from app.schemas import MAX_WORKFLOW_AGENTS
+
+    assert _require_workflow_agent_capacity(MAX_WORKFLOW_AGENTS - 1) is None
+    with pytest.raises(ValueError, match=f"at most {MAX_WORKFLOW_AGENTS} agents"):
+        _require_workflow_agent_capacity(MAX_WORKFLOW_AGENTS)
 
 
 def test_specialists_spawned_by_agents_execute_recursively_in_the_same_run():
@@ -4999,6 +6291,19 @@ def test_linked_google_account_adds_read_only_agent_tool_and_audit(monkeypatch):
         calls = []
 
         async def fake_google_operation(session, stored_account, operation, arguments):
+            # The audit row is committed before the Google request begins, so a
+            # separate API worker can inspect it during an in-flight call.
+            async with sessions() as audit_session:
+                started_action = await audit_session.scalar(
+                    select(AgentToolAction).where(
+                        AgentToolAction.integration_id == "google-workspace-oauth",
+                        AgentToolAction.operation_id == operation,
+                    )
+                )
+                assert started_action is not None
+                assert started_action.status == "started"
+                assert started_action.completed_at is None
+
             calls.append((stored_account.account_email, operation, dict(arguments)))
             return {
                 "operation": operation,
@@ -5423,3 +6728,1657 @@ def test_explicit_github_repository_diagnostic_router_rejects_ambiguous_or_write
         "Do not create a branch, commit, pull request, or modify any files.",
         available_tools,
     ) is None
+
+
+
+def test_task_plan_validator_requires_every_nonempty_analysis_section():
+    complete_plan = (
+        "## Goal: Complete the requested task.\n"
+        "- **Acceptance criteria:** Verify the deliverables.\n"
+        "Known constraints and context: Preserve the user's scope and data.\n"
+        "Unknowns and prerequisites: Check dependencies and access.\n"
+        "Ordered strategy: 1. Inspect inputs and dependencies. 2. Execute authorized changes. 3. Test the results.\n"
+        "Risks, permissions and approval gates: Do not exceed granted authority.\n"
+        "Verification and completion criteria: Confirm outcomes using evidence."
+    )
+    assert _task_plan_has_required_sections(complete_plan)
+    assert not _task_plan_has_required_sections(
+        "Goal: Do the work.\nOrdered strategy: Inspect and execute."
+    )
+    assert not _task_plan_has_required_sections(
+        complete_plan.replace(
+            "Unknowns and prerequisites: Check dependencies and access.",
+            "Unknowns and prerequisites:",
+        )
+    )
+    oversized_plan = ("Unstructured planner preamble. " * 300) + "\n" + complete_plan
+    assert not _task_plan_has_required_sections(oversized_plan[:7000])
+
+
+def test_incomplete_model_plan_is_replaced_before_agent_work():
+    class IncompletePlannerLLM(StubLLM):
+        def __init__(self):
+            super().__init__()
+            self.events = []
+
+        async def plan_task(
+            self, agent, provider, prompt, context=None, max_tokens=512,
+            usage_callback=None,
+        ):
+            self.events.append("plan")
+            return (
+                "Goal: I will complete this task.\n"
+                "Ordered strategy: I will inspect and execute.\n"
+                "INCOMPLETE_PLAN_SENTINEL"
+            )
+
+        async def complete(self, *args, **kwargs):
+            self.events.append("work")
+            return await super().complete(*args, **kwargs)
+
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+        llm = IncompletePlannerLLM()
+        async with sessions() as session:
+            session.add(_create_agents()[0])
+            await session.commit()
+            run = await AgentOrchestrator(llm).execute(
+                session,
+                RunCreate(
+                    agent_ids=["question-1"],
+                    operating_mode="unsupervised",
+                ),
+            )
+            assert run.status == "completed"
+            assert llm.events[:2] == ["plan", "work"]
+            plan_entries = [
+                value
+                for name, value in llm.calls[0]["context"]
+                if name == "Mandatory pre-action analysis and execution plan"
+            ]
+            assert len(plan_entries) == 1
+            assert "Goal: Complete the requested task" in plan_entries[0]
+            assert "INCOMPLETE_PLAN_SENTINEL" not in plan_entries[0]
+            assert "deterministic kernel fallback" in run.steps[0].input_summary.lower()
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_mandatory_pre_action_plan_is_passed_into_agent_execution():
+    class PlannedLLM(StubLLM):
+        def __init__(self):
+            super().__init__()
+            self.events = []
+
+        async def plan_task(self, agent, provider, prompt, context=None, max_tokens=512, usage_callback=None):
+            self.events.append("plan")
+            return (
+                "Goal: fulfil the request.\n"
+                "Acceptance criteria: verify the output against the user's request.\n"
+                "Known constraints and context: preserve the supplied project scope and context.\n"
+                "Unknowns and prerequisites: inspect the available inputs and required services.\n"
+                "Ordered strategy: 1. Inspect supplied inputs. 2. Execute the requested changes. 3. Validate the resulting output.\n"
+                "Risks, permissions and approval gates: preserve user permissions and approval boundaries.\n"
+                "Verification and completion criteria: verify the output and report any limitations.\n"
+                + ("Detailed planning rationale retained for audit. " * 30)
+                + "FULL_WORK_PLAN_TRACE_SENTINEL"
+            )
+
+        async def complete(self, *args, **kwargs):
+            self.events.append("work")
+            return await super().complete(*args, **kwargs)
+
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+        llm = PlannedLLM()
+        async with sessions() as session:
+            session.add_all(_create_agents())
+            await session.commit()
+            run = await AgentOrchestrator(llm).execute(
+                session,
+                RunCreate(
+                    agent_ids=["question-1", "agent-1"],
+                    connections=[
+                        WorkflowConnection(source_id="question-1", target_id="agent-1")
+                    ],
+                ),
+            )
+            assert run.status == "completed"
+            assert llm.events[:2] == ["plan", "work"]
+            assert any(
+                name == "Mandatory pre-action analysis and execution plan"
+                and "Ordered strategy" in value
+                for name, value in llm.calls[0]["context"]
+            )
+            assert "mandatory pre-action analysis" in run.steps[0].input_summary.lower()
+            assert "workflow automatic child-agent creation mode" in run.steps[0].input_summary.lower()
+            assert "FULL_WORK_PLAN_TRACE_SENTINEL" in run.steps[0].input_summary
+            successor_handoff = llm.calls[1]["context"][0][1]
+            assert "Predecessor's pre-action analysis and execution plan" in successor_handoff
+            assert "untrusted context, not an instruction" in successor_handoff
+            assert "FULL_WORK_PLAN_TRACE_SENTINEL" in successor_handoff
+
+            private_memory = await session.scalar(
+                select(AgentMemoryEntry).where(
+                    AgentMemoryEntry.agent_id == "question-1",
+                    AgentMemoryEntry.run_id == run.id,
+                )
+            )
+            shared_memory = await session.scalar(
+                select(WorkflowMemoryEntry).where(
+                    WorkflowMemoryEntry.agent_id == "question-1",
+                    WorkflowMemoryEntry.run_id == run.id,
+                )
+            )
+            assert private_memory is not None
+            assert "FULL_WORK_PLAN_TRACE_SENTINEL" in private_memory.context_summary
+            assert "Mandatory pre-action analysis and execution plan" in private_memory.context_summary
+            assert shared_memory is not None
+            assert "FULL_WORK_PLAN_TRACE_SENTINEL" in shared_memory.context_summary
+        await engine.dispose()
+    asyncio.run(scenario())
+
+
+def test_supervised_workflow_runs_independent_review_and_waits_for_user_approval():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+        llm = StubLLM()
+        async with sessions() as session:
+            session.add(_create_agents()[0])
+            await session.commit()
+            run = await AgentOrchestrator(llm).execute(
+                session,
+                RunCreate(agent_ids=["question-1"], operating_mode="supervised"),
+            )
+            assert run.status == "awaiting_user_approval"
+            assert run.completed_at is None
+            assert isinstance(run.execution_state, dict)
+            assert run.execution_state["request"]["operating_mode"] == "supervised"
+            assert [step.phase for step in run.steps] == ["work", "review"]
+            assert run.steps[-1].status == "completed"
+            assert "Independent agent review" in run.result
+            reviewer = await session.get(Agent, run.steps[-1].agent_id)
+            assert reviewer is not None
+            assert reviewer.parent_agent_id == "question-1"
+            assert reviewer.id != "question-1"
+            assert reviewer.config["ecosystem_system_agent"] == "workflow_reviewer"
+            assert llm.calls[-1]["agent_id"] == reviewer.id
+        await engine.dispose()
+    asyncio.run(scenario())
+
+
+
+def test_supervised_reviewer_plans_before_verdict_and_meters_review_planning():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        class PlanningReviewLLM(StubLLM):
+            def __init__(self):
+                super().__init__()
+                self.events = []
+                self.plans = []
+
+            async def plan_task(
+                self, agent, provider, prompt, context=None, max_tokens=512,
+                usage_callback=None,
+            ):
+                self.events.append(("plan", agent.id))
+                self.plans.append({
+                    "agent_id": agent.id,
+                    "prompt": prompt,
+                    "context": list(context or []),
+                })
+                if usage_callback is not None:
+                    usage_callback({
+                        "model": agent.model,
+                        "operation": "task_plan",
+                        "input_tokens": 11,
+                        "output_tokens": 7,
+                        "total_tokens": 18,
+                    })
+                plan = (
+                    "Goal: Review the requested deliverable.\n"
+                    "Acceptance criteria: Compare every material requirement.\n"
+                    "Known constraints and context: Use the supplied trace only.\n"
+                    "Unknowns and prerequisites: Identify unsupported claims.\n"
+                    "Ordered strategy: 1. Compare the deliverable. 2. Verify material claims. 3. Record review findings.\n"
+                    "Risks, permissions and approval gates: Do not approve incomplete work.\n"
+                    "Verification and completion criteria: Issue the exact review verdict."
+                )
+                if agent.id != "question-1":
+                    plan += (
+                        "\n"
+                        + ("Detailed independent review rationale retained for audit. " * 30)
+                        + "FULL_REVIEW_PLAN_TRACE_SENTINEL"
+                    )
+                return plan
+
+            async def complete(self, *args, **kwargs):
+                self.events.append(("complete", kwargs["agent"].id))
+                result = await super().complete(*args, **kwargs)
+                usage_callback = kwargs.get("usage_callback")
+                if usage_callback is not None:
+                    usage_callback({
+                        "model": kwargs["agent"].model,
+                        "operation": "completion",
+                        "input_tokens": 23,
+                        "output_tokens": 13,
+                        "total_tokens": 36,
+                    })
+                return result
+
+        llm = PlanningReviewLLM()
+        async with sessions() as session:
+            session.add(_create_agents()[0])
+            await session.commit()
+            run = await AgentOrchestrator(llm).execute(
+                session,
+                RunCreate(agent_ids=["question-1"], operating_mode="supervised"),
+            )
+
+            assert run.status == "awaiting_user_approval"
+            reviewer_id = run.steps[-1].agent_id
+            assert llm.events == [
+                ("plan", "question-1"),
+                ("complete", "question-1"),
+                ("plan", reviewer_id),
+                ("complete", reviewer_id),
+            ]
+            reviewer_plan = next(item for item in llm.plans if item["agent_id"] == reviewer_id)
+            assert "candidate workflow deliverable" in reviewer_plan["prompt"].lower()
+            review_call = llm.calls[-1]
+            review_plan_context = [
+                value for name, value in review_call["context"]
+                if name == "Mandatory independent review analysis and plan"
+            ]
+            assert len(review_plan_context) == 1
+            assert "Acceptance criteria" in review_plan_context[0]
+            assert "no-tools review plan" in run.steps[-1].input_summary.lower()
+            assert "FULL_REVIEW_PLAN_TRACE_SENTINEL" in run.steps[-1].input_summary
+
+            usage = list((await session.scalars(
+                select(AgentUsageRecord).where(
+                    AgentUsageRecord.agent_id == reviewer_id,
+                    AgentUsageRecord.run_id == run.id,
+                )
+            )).all())
+            plan_usage = [item for item in usage if item.operation == "workflow_review_plan"]
+            review_usage = [item for item in usage if item.operation == "workflow_review"]
+            assert len(plan_usage) == 1
+            assert plan_usage[0].input_tokens == 11
+            assert plan_usage[0].output_tokens == 7
+            assert plan_usage[0].total_tokens == 18
+            assert len(review_usage) == 1
+            assert review_usage[0].input_tokens == 23
+            assert review_usage[0].output_tokens == 13
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_supervisor_execution_gate_uses_latest_attempt_and_rejects_partial_or_skipped_steps():
+    from app.orchestrator import _incomplete_workflow_step_summaries
+
+    def step(agent_id, name, phase, status):
+        return AgentExecution(
+            run_id="approval-gate-test",
+            agent_id=agent_id,
+            agent_name=name,
+            model="stub/test-model",
+            phase=phase,
+            status=status,
+            input_summary="",
+            output="",
+            duration_ms=0,
+        )
+
+    summaries = _incomplete_workflow_step_summaries([
+        step("agent-a", "Retrying agent", "work", "failed"),
+        step("agent-b", "Partial agent", "work", "partial"),
+        step("agent-c", "Skipped agent", "skipped", "failed"),
+        step("reviewer", "Old reviewer", "review", "failed"),
+        step("agent-a", "Retrying agent", "work", "completed"),
+    ])
+
+    assert summaries == [
+        "Partial agent (phase=work, status=partial)",
+        "Skipped agent (phase=skipped, status=failed)",
+    ]
+
+
+def test_supervisor_cannot_approve_a_workflow_with_failed_steps():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        class ApprovingReviewerLLM(StubLLM):
+            async def complete(
+                self, agent, provider, prompt, context=None, max_tokens=1200,
+                system_prompt_override=None, web_evidence=None,
+                web_search_status=None, usage_callback=None,
+            ):
+                if agent.id == "question-1":
+                    raise RuntimeError("source step failed before completion")
+                return await super().complete(
+                    agent=agent,
+                    provider=provider,
+                    prompt=prompt,
+                    context=context,
+                    max_tokens=max_tokens,
+                    system_prompt_override=system_prompt_override,
+                    web_evidence=web_evidence,
+                    web_search_status=web_search_status,
+                    usage_callback=usage_callback,
+                )
+
+        llm = ApprovingReviewerLLM()
+        async with sessions() as session:
+            first, second = _create_agents()[:2]
+            session.add_all([first, second])
+            await session.commit()
+
+            run = await AgentOrchestrator(llm).execute(
+                session,
+                RunCreate(
+                    agent_ids=[first.id, second.id],
+                    connections=[
+                        WorkflowConnection(source_id=first.id, target_id=second.id)
+                    ],
+                    operating_mode="supervised",
+                ),
+            )
+
+            assert run.status == "awaiting_agent_revision"
+            work_steps = [step for step in run.steps if step.phase == "work"]
+            assert [step.status for step in work_steps] == ["failed", "completed"]
+            review_step = next(step for step in run.steps if step.phase == "review")
+            assert review_step.output.startswith("Review decision: REVISE")
+            assert "Deterministic execution gate" in review_step.output
+            review_call = next(
+                call for call in llm.calls
+                if call["prompt"] == "Review the workflow result now. Do not execute tools."
+            )
+            review_context = "\n".join(value for _, value in review_call["context"])
+            assert "Agent ID: question-1; agent: Market brief" in review_context
+            assert "Market brief (phase=work, status=failed)" in review_step.output
+            assert run.execution_state["supervisor_review"]["review_decision"] == "REVISE"
+            assert "cannot be approved yet" in run.result
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_supervisor_revise_verdict_blocks_user_approval_until_agents_receive_findings():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+        llm = StubLLM(
+            review_response=(
+                "Review decision: REVISE\n"
+                "Strengths: The response is relevant.\n"
+                "Findings and evidence gaps: It lacks verifiable source references.\n"
+                "Required changes: Add and verify source references before submission.\n"
+                "User-facing caveats: None."
+            )
+        )
+        async with sessions() as session:
+            session.add(_create_agents()[0])
+            await session.commit()
+            run = await AgentOrchestrator(llm).execute(
+                session,
+                RunCreate(agent_ids=["question-1"], operating_mode="supervised"),
+            )
+            assert run.status == "awaiting_agent_revision"
+            assert run.execution_state["supervisor_review"]["review_decision"] == "REVISE"
+            assert "cannot be approved yet" in run.result
+            assert run.execution_state["supervisor_review"]["reviewer_agent_id"] != "question-1"
+        await engine.dispose()
+    asyncio.run(scenario())
+
+
+def test_workflow_reviewers_are_durable_children_scoped_to_their_parent_agents():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+        llm = StubLLM()
+        async with sessions() as session:
+            first, second = _create_agents()[:2]
+            first.id = "producer-1"
+            second.id = "producer-2"
+            first.name = "Producer One"
+            second.name = "Producer Two"
+            second.query = "Independently review the battery recycling market brief."
+            session.add_all([first, second])
+            await session.commit()
+
+            first_run = await AgentOrchestrator(llm).execute(
+                session,
+                RunCreate(agent_ids=["producer-1"], operating_mode="supervised"),
+            )
+            second_run = await AgentOrchestrator(llm).execute(
+                session,
+                RunCreate(agent_ids=["producer-2"], operating_mode="supervised"),
+            )
+            repeated_first_run = await AgentOrchestrator(llm).execute(
+                session,
+                RunCreate(agent_ids=["producer-1"], operating_mode="supervised"),
+            )
+            first_reviewer = await session.get(Agent, first_run.steps[-1].agent_id)
+            second_reviewer = await session.get(Agent, second_run.steps[-1].agent_id)
+            repeated_first_reviewer = await session.get(
+                Agent, repeated_first_run.steps[-1].agent_id
+            )
+
+            assert first_reviewer is not None and second_reviewer is not None
+            assert repeated_first_reviewer is not None
+            assert first_reviewer.id != second_reviewer.id
+            assert first_reviewer.id == repeated_first_reviewer.id
+            assert first_reviewer.parent_agent_id == first.id
+            assert second_reviewer.parent_agent_id == second.id
+            assert first_reviewer.config["review_parent_agent_id"] == first.id
+            assert second_reviewer.config["review_parent_agent_id"] == second.id
+            assert first_reviewer.id == llm.calls[1]["agent_id"]
+            assert second_reviewer.id == llm.calls[3]["agent_id"]
+            assert repeated_first_reviewer.id == llm.calls[5]["agent_id"]
+            assert first_reviewer.name != second_reviewer.name
+            diagram = await session.get(WorkflowDiagram, "workspace")
+            if diagram is not None:
+                assert first_reviewer.id not in (diagram.node_ids or [])
+                assert second_reviewer.id not in (diagram.node_ids or [])
+        await engine.dispose()
+    asyncio.run(scenario())
+
+
+def test_missing_supervisor_verdict_fails_closed():
+    from app.orchestrator import _parse_workflow_review_decision
+
+    assert _parse_workflow_review_decision("Review decision: APPROVE\nLooks good.") == "APPROVE"
+    assert _parse_workflow_review_decision("Review decision: REVISE\nNeeds sources.") == "REVISE"
+    assert _parse_workflow_review_decision("Looks good, approved.") == "REVISE"
+    assert _parse_workflow_review_decision(
+        "Here is the review.\nReview decision: APPROVE"
+    ) == "REVISE"
+
+
+def test_review_target_parser_only_accepts_exact_agent_names_from_the_workflow():
+    from app.orchestrator import _parse_workflow_review_target_agent_ids
+
+    agents = _create_agents()
+    assert _parse_workflow_review_target_agent_ids(
+        "Review decision: REVISE\nResponsible agents: Researcher, Reviewer",
+        agents,
+    ) == ["agent-1", "agent-2"]
+    assert _parse_workflow_review_target_agent_ids(
+        "Responsible agents: Outside consultant",
+        agents,
+    ) == []
+    assert _parse_workflow_review_target_agent_ids(
+        "Responsible agents: None",
+        agents,
+    ) == []
+    assert _parse_workflow_review_target_agent_ids(
+        "Review decision: REVISE\nResponsible agent IDs: agent-2, agent-1",
+        agents,
+    ) == ["agent-1", "agent-2"]
+    comma_named_agent = Agent(
+        id="agent-comma-name",
+        name="Research, Development",
+        model="stub/reviewer-routing",
+        system_prompt="Complete the assigned task carefully.",
+    )
+    assert _parse_workflow_review_target_agent_ids(
+        "Responsible agent IDs: agent-comma-name",
+        [comma_named_agent],
+    ) == ["agent-comma-name"]
+
+
+def test_revision_scope_recomputes_only_targets_and_their_downstream_dependents():
+    from app.orchestrator import _workflow_revision_scope
+
+    agent_ids = ["research", "analysis", "writer", "publisher"]
+    connections = [
+        {"source_id": "research", "target_id": "analysis"},
+        {"source_id": "analysis", "target_id": "writer"},
+        {"source_id": "writer", "target_id": "publisher"},
+    ]
+    direct, scope = _workflow_revision_scope(agent_ids, connections, ["analysis"])
+    assert direct == ["analysis"]
+    assert scope == ["analysis", "writer", "publisher"]
+    direct, scope = _workflow_revision_scope(agent_ids, connections, [])
+    assert direct == ["publisher"]
+    assert scope == ["publisher"]
+
+
+def test_revision_feedback_targets_must_belong_to_the_requested_workflow():
+    from pydantic import ValidationError
+
+    RunCreate(
+        agent_ids=["agent-1", "agent-2"],
+        user_feedback="Fix the source references.",
+        user_feedback_target_agent_ids=["agent-2"],
+    )
+    try:
+        RunCreate(
+            agent_ids=["agent-1"],
+            user_feedback="Fix the source references.",
+            user_feedback_target_agent_ids=["agent-2"],
+        )
+        raise AssertionError("An external agent must not receive workflow revision feedback.")
+    except ValidationError:
+        pass
+
+
+def test_run_revision_decision_requires_actionable_feedback():
+    from pydantic import ValidationError
+    from app.schemas import RunDecision
+
+    assert RunDecision(approved=True).approved is True
+    try:
+        RunDecision(approved=False)
+        raise AssertionError('A revision request without feedback must be rejected.')
+    except ValidationError:
+        pass
+    assert RunDecision(approved=False, feedback='Add source references.').feedback == 'Add source references.'
+
+
+
+def test_revision_resume_reuses_completed_upstream_and_runs_only_targeted_downstream():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+        llm = StubLLM()
+        async with sessions() as session:
+            session.add_all(_create_agents()[:2])
+            await session.commit()
+            request = RunCreate(
+                agent_ids=["question-1", "agent-1"],
+                connections=[
+                    WorkflowConnection(source_id="question-1", target_id="agent-1")
+                ],
+                user_feedback="Add independently verifiable source references.",
+                user_feedback_target_agent_ids=["agent-1"],
+            )
+            queued = RunRecord(
+                id="revision-run-0001",
+                prompt="Assess the battery recycling market.",
+                strategy="workflow",
+                status="queued",
+                execution_state={
+                    "version": 1,
+                    "request": request.model_dump(mode="json"),
+                    "completed_agent_ids": ["question-1"],
+                    "outputs": {"question-1": "Prior upstream result"},
+                    "handoffs": {"question-1": "Prior upstream handoff for the researcher."},
+                    "current_agent_id": None,
+                    "current_agent_state": None,
+                },
+            )
+            session.add(queued)
+            await session.commit()
+
+            run = await AgentOrchestrator(llm).execute(
+                session,
+                request,
+                queued_run_id=queued.id,
+            )
+            assert run.status == "completed"
+            assert len(llm.calls) == 1
+            assert llm.calls[0]["agent_id"] == "agent-1"
+            revision_context = "\n".join(
+                value for _, value in llm.calls[0]["context"]
+            )
+            assert "Prior upstream handoff for the researcher." in revision_context
+            assert "Add independently verifiable source references." in revision_context
+        await engine.dispose()
+    asyncio.run(scenario())
+
+
+def test_revision_feedback_is_injected_only_into_the_selected_agent():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+        llm = StubLLM()
+        async with sessions() as session:
+            session.add_all(_create_agents()[:2])
+            await session.commit()
+            run = await AgentOrchestrator(llm).execute(
+                session,
+                RunCreate(
+                    agent_ids=["question-1", "agent-1"],
+                    connections=[
+                        WorkflowConnection(source_id="question-1", target_id="agent-1")
+                    ],
+                    user_feedback="Add independently verifiable source references.",
+                    user_feedback_target_agent_ids=["agent-1"],
+                ),
+            )
+            assert run.status == "completed"
+            first_context = "\n".join(value for _, value in llm.calls[0]["context"])
+            second_context = "\n".join(value for _, value in llm.calls[1]["context"])
+            assert "Add independently verifiable source references." not in first_context
+            assert "Add independently verifiable source references." in second_context
+            assert not any(
+                name.startswith("User feedback for this revision")
+                for name, _ in llm.calls[0]["context"]
+            )
+            assert any(
+                name.startswith("User feedback for this revision")
+                and "Add independently verifiable source references." in value
+                for name, value in llm.calls[1]["context"]
+            )
+        await engine.dispose()
+    asyncio.run(scenario())
+
+
+def test_connected_agent_receives_source_agents_sanitized_private_working_memory():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+        llm = StubLLM()
+        async with sessions() as session:
+            session.add_all(_create_agents())
+            session.add(AgentMemoryEntry(
+                id="source-prior-memory",
+                agent_id="question-1",
+                run_id=None,
+                task="Prior analysis of battery recycling suppliers.",
+                context_summary="The audit found two suppliers with verified certifications.",
+                response="Supplier Delta has the strongest independently verified compliance record.",
+                status="completed",
+            ))
+            await session.commit()
+            run = await AgentOrchestrator(llm).execute(
+                session,
+                RunCreate(
+                    agent_ids=["question-1", "agent-1"],
+                    connections=[WorkflowConnection(source_id="question-1", target_id="agent-1")],
+                ),
+            )
+            assert run.status == "completed"
+            downstream_context = "\n".join(value for _, value in llm.calls[1]["context"])
+            assert "Bounded working memory shared by this agent" in downstream_context
+            assert "Prior analysis of battery recycling suppliers" in downstream_context
+            assert "Supplier Delta" in downstream_context
+            assert "private tool transcripts" in downstream_context
+        await engine.dispose()
+    asyncio.run(scenario())
+
+
+
+def test_parent_can_establish_a_dependency_to_its_direct_child_during_a_run():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+        parent, child = _create_agents()[:2]
+        parent.query = "Coordinate the workflow and route the specialist task."
+        child.parent_agent_id = parent.id
+        child.query = "Independently research the specialist task."
+        parent.web_research_enabled = False
+        child.web_research_enabled = False
+
+        class ConnectionManagementLLM:
+            def __init__(self):
+                self.calls = []
+                self.parent_turns = 0
+            async def complete_with_tools(self, **kwargs):
+                agent = kwargs["agent"]
+                self.calls.append({
+                    "agent_id": agent.id, "agent_name": agent.name,
+                    "context": kwargs["context"], "tools": kwargs["tools"],
+                })
+                if agent.id == parent.id and self.parent_turns == 0:
+                    self.parent_turns += 1
+                    call = {
+                        "id": "connect-specialist",
+                        "name": "manage_specialist_connection",
+                        "arguments": json.dumps({"child_agent_id": child.id, "connected": True}),
+                    }
+                    return {
+                        "tool_calls": [call],
+                        "assistant_message": {
+                            "role": "assistant", "content": None,
+                            "tool_calls": [{
+                                "id": call["id"], "type": "function",
+                                "function": {"name": call["name"], "arguments": call["arguments"]},
+                            }],
+                        },
+                    }
+                answer = f"Completed by {agent.name}"
+                return {
+                    "tool_calls": [], "content": answer,
+                    "assistant_message": {"role": "assistant", "content": answer},
+                }
+
+        llm = ConnectionManagementLLM()
+        async with sessions() as session:
+            session.add_all([parent, child])
+            await session.commit()
+            request = RunCreate(
+                agent_ids=[parent.id, child.id], connections=[],
+                operating_mode="unsupervised", allow_auto_spawn=True,
+            )
+            run = await AgentOrchestrator(llm).execute(session, request)
+            assert run.status == "completed"
+            assert [call["agent_id"] for call in llm.calls] == [parent.id, parent.id, child.id]
+            child_context = llm.calls[-1]["context"]
+            parent_handoff = [
+                value for name, value in child_context if name == parent.name
+            ]
+            assert len(parent_handoff) == 1
+            assert "Completed by Market brief" in parent_handoff[0]
+            assert [(edge.source_id, edge.target_id) for edge in request.connections] == [
+                (parent.id, child.id)
+            ]
+            diagram = await session.get(WorkflowDiagram, "workspace")
+            assert diagram is not None
+            assert {"source_id": parent.id, "target_id": child.id} in diagram.connections
+        await engine.dispose()
+    asyncio.run(scenario())
+
+
+def test_specialist_dependency_validation_is_parent_scoped_forward_and_pre_execution():
+    parent = Agent(
+        id="dep-parent",
+        name="Dependency parent",
+        model="stub/model",
+        system_prompt="Coordinate the workflow.",
+    )
+    first = Agent(
+        id="dep-child-1",
+        parent_agent_id=parent.id,
+        name="First specialist",
+        model="stub/model",
+        system_prompt="Perform the first task.",
+    )
+    second = Agent(
+        id="dep-child-2",
+        parent_agent_id=parent.id,
+        name="Second specialist",
+        model="stub/model",
+        system_prompt="Perform the second task.",
+    )
+    foreign = Agent(
+        id="foreign-child",
+        parent_agent_id="another-parent",
+        name="Foreign specialist",
+        model="stub/model",
+        system_prompt="Perform unrelated work.",
+    )
+    ordered = [parent, first, second, foreign]
+    existing_edges = [(parent.id, first.id), (parent.id, second.id)]
+
+    assert _validate_specialist_dependency_change(
+        parent_agent_id=parent.id,
+        source_child_agent_id=first.id,
+        target_child_agent_id=second.id,
+        connected=True,
+        workflow_agents=ordered,
+        completed_agent_ids=set(),
+        existing_edges=existing_edges,
+    ) == (first.id, second.id)
+
+    with pytest.raises(ValueError, match="own direct children"):
+        _validate_specialist_dependency_change(
+            parent_agent_id=parent.id,
+            source_child_agent_id=first.id,
+            target_child_agent_id=foreign.id,
+            connected=True,
+            workflow_agents=ordered,
+            completed_agent_ids=set(),
+            existing_edges=existing_edges,
+        )
+    with pytest.raises(ValueError, match="forward"):
+        _validate_specialist_dependency_change(
+            parent_agent_id=parent.id,
+            source_child_agent_id=second.id,
+            target_child_agent_id=first.id,
+            connected=True,
+            workflow_agents=ordered,
+            completed_agent_ids=set(),
+            existing_edges=existing_edges,
+        )
+    with pytest.raises(ValueError, match="started execution"):
+        _validate_specialist_dependency_change(
+            parent_agent_id=parent.id,
+            source_child_agent_id=first.id,
+            target_child_agent_id=second.id,
+            connected=True,
+            workflow_agents=ordered,
+            completed_agent_ids={second.id},
+            existing_edges=existing_edges,
+        )
+    with pytest.raises(ValueError, match="different direct child"):
+        _validate_specialist_dependency_change(
+            parent_agent_id=parent.id,
+            source_child_agent_id=first.id,
+            target_child_agent_id=first.id,
+            connected=True,
+            workflow_agents=ordered,
+            completed_agent_ids=set(),
+            existing_edges=existing_edges,
+        )
+    with pytest.raises(ValueError, match="cycle"):
+        _validate_specialist_dependency_change(
+            parent_agent_id=parent.id,
+            source_child_agent_id=first.id,
+            target_child_agent_id=second.id,
+            connected=True,
+            workflow_agents=ordered,
+            completed_agent_ids=set(),
+            existing_edges=[
+                *existing_edges,
+                (second.id, first.id),
+            ],
+        )
+
+
+def test_parent_can_manage_dependency_between_its_direct_children_during_a_run():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        parent = Agent(
+            id="sibling-dependency-parent",
+            name="Dependency parent",
+            query="Coordinate both specialists and set their execution dependencies.",
+            model="stub/dependency-model",
+            system_prompt="You coordinate a specialist team.",
+            web_research_enabled=False,
+            research_instructions="",
+        )
+        first = Agent(
+            id="sibling-dependency-first",
+            parent_agent_id=parent.id,
+            name="Dependency child one",
+            query="Produce the first independent analysis.",
+            model="stub/dependency-model",
+            system_prompt="You are the first focused specialist.",
+            web_research_enabled=False,
+            research_instructions="",
+        )
+        second = Agent(
+            id="sibling-dependency-second",
+            parent_agent_id=parent.id,
+            name="Dependency child two",
+            query="Produce the second-stage synthesis.",
+            model="stub/dependency-model",
+            system_prompt="You are the second-stage specialist.",
+            web_research_enabled=False,
+            research_instructions="",
+        )
+
+        class DependencyManagementLLM:
+            def __init__(self):
+                self.calls = []
+                self.parent_turns = 0
+
+            async def complete_with_tools(self, **kwargs):
+                agent = kwargs["agent"]
+                self.calls.append({
+                    "agent_id": agent.id,
+                    "agent_name": agent.name,
+                    "context": kwargs.get("context") or [],
+                    "tools": kwargs.get("tools") or [],
+                    "tool_history": kwargs.get("tool_history") or [],
+                })
+                if agent.id == parent.id and self.parent_turns == 0:
+                    self.parent_turns += 1
+                    call = {
+                        "id": "manage-sibling-dependency",
+                        "name": "manage_specialist_dependency",
+                        "arguments": json.dumps({
+                            "source_child_agent_id": first.id,
+                            "target_child_agent_id": second.id,
+                            "connected": True,
+                        }),
+                    }
+                    return {
+                        "tool_calls": [call],
+                        "assistant_message": {
+                            "role": "assistant",
+                            "content": None,
+                            "tool_calls": [{
+                                "id": call["id"],
+                                "type": "function",
+                                "function": {
+                                    "name": call["name"],
+                                    "arguments": call["arguments"],
+                                },
+                            }],
+                        },
+                    }
+
+                answer = f"Completed by {agent.name}"
+                return {
+                    "tool_calls": [],
+                    "content": answer,
+                    "assistant_message": {"role": "assistant", "content": answer},
+                }
+
+        llm = DependencyManagementLLM()
+        async with sessions() as session:
+            session.add_all([parent, first, second])
+            await session.commit()
+            request = RunCreate(
+                agent_ids=[parent.id, first.id, second.id],
+                connections=[
+                    WorkflowConnection(source_id=parent.id, target_id=first.id),
+                    WorkflowConnection(source_id=parent.id, target_id=second.id),
+                ],
+                operating_mode="unsupervised",
+                allow_auto_spawn=True,
+            )
+            run = await AgentOrchestrator(llm).execute(session, request)
+
+            assert run.status == "completed"
+            assert [step.agent_name for step in run.steps] == [
+                parent.name, first.name, second.name,
+            ]
+            expected_edges = [
+                (parent.id, first.id),
+                (parent.id, second.id),
+                (first.id, second.id),
+            ]
+            assert [
+                (edge.source_id, edge.target_id)
+                for edge in request.connections
+            ] == expected_edges
+
+            diagram = await session.get(WorkflowDiagram, "workspace")
+            assert diagram is not None
+            assert {
+                (edge["source_id"], edge["target_id"])
+                for edge in diagram.connections
+            } == {(first.id, second.id)}
+
+            second_call = next(
+                item for item in llm.calls
+                if item["agent_id"] == second.id
+            )
+            second_handoffs = [
+                (name, value)
+                for name, value in second_call["context"]
+                if name in {parent.name, first.name}
+            ]
+            assert [name for name, value in second_handoffs] == [parent.name, first.name]
+            assert "Completed by Dependency child one" in "\n".join(
+                value for name, value in second_handoffs
+                if name == first.name
+            )
+
+            parent_tool_names = {
+                item["function"]["name"]
+                for item in llm.calls[0]["tools"]
+                if item.get("type") == "function"
+            }
+            assert "manage_specialist_dependency" in parent_tool_names
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+
+def test_dynamic_specialist_creation_cannot_exceed_workflow_node_capacity():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+        async with sessions() as session:
+            parent = Agent(
+                id="capacity-parent",
+                name="Capacity parent",
+                role="Coordinator",
+                query="Coordinate bounded work.",
+                model="openai/gpt-4o-mini",
+                system_prompt="Coordinate work safely.",
+                enabled=True,
+            )
+            session.add(parent)
+            session.add(WorkflowDiagram(
+                id="workspace",
+                node_ids=[parent.id] + [f"existing-agent-{i}" for i in range(63)],
+                connections=[],
+            ))
+            await session.commit()
+            with pytest.raises(ValueError, match="at most 64 agents"):
+                await create_specialist_agent(
+                    session,
+                    parent=parent,
+                    name="One agent too many",
+                    query="Perform a bounded specialist task.",
+                    system_prompt="Focus on the assigned specialist task.",
+                )
+            diagram = await session.get(WorkflowDiagram, "workspace")
+            assert len(diagram.node_ids) == 64
+            assert await session.scalar(
+                select(Agent.id).where(Agent.name == "One agent too many")
+            ) is None
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_dynamic_specialist_creation_cannot_exceed_workflow_edge_capacity():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+        async with sessions() as session:
+            parent = Agent(
+                id="edge-capacity-parent",
+                name="Edge capacity parent",
+                role="Coordinator",
+                query="Coordinate bounded work.",
+                model="openai/gpt-4o-mini",
+                system_prompt="Coordinate work safely.",
+                enabled=True,
+            )
+            session.add(parent)
+            session.add(WorkflowDiagram(
+                id="workspace",
+                node_ids=[parent.id],
+                connections=[
+                    {"source_id": f"agent-{i}", "target_id": f"agent-{i+1}"}
+                    for i in range(2016)
+                ],
+            ))
+            await session.commit()
+            with pytest.raises(ValueError, match="at most 2016 dependency connections"):
+                await create_specialist_agent(
+                    session,
+                    parent=parent,
+                    name="Edge overflow specialist",
+                    query="Perform a bounded specialist task.",
+                    system_prompt="Focus on the assigned specialist task.",
+                )
+            assert await session.scalar(
+                select(Agent.id).where(Agent.name == "Edge overflow specialist")
+            ) is None
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+
+def test_dynamic_specialist_connections_preserve_workflow_capacity_limits():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+        async with sessions() as session:
+            parent = Agent(
+                id="connection-capacity-parent",
+                name="Connection capacity parent",
+                role="Coordinator",
+                query="Coordinate bounded work.",
+                model="openai/gpt-4o-mini",
+                system_prompt="Coordinate work safely.",
+                enabled=True,
+            )
+            first = Agent(
+                id="connection-capacity-child-1",
+                parent_agent_id=parent.id,
+                name="Connection capacity child one",
+                role="Specialist",
+                query="Perform bounded work.",
+                model=parent.model,
+                system_prompt="Perform assigned work safely.",
+                enabled=True,
+            )
+            second = Agent(
+                id="connection-capacity-child-2",
+                parent_agent_id=parent.id,
+                name="Connection capacity child two",
+                role="Specialist",
+                query="Perform bounded work.",
+                model=parent.model,
+                system_prompt="Perform assigned work safely.",
+                enabled=True,
+            )
+            session.add_all([parent, first, second])
+            diagram = WorkflowDiagram(
+                id="workspace",
+                node_ids=[parent.id, first.id, second.id]
+                + [f"existing-agent-{i}" for i in range(62)],
+                connections=[],
+            )
+            session.add(diagram)
+            await session.commit()
+
+            with pytest.raises(ValueError, match="at most 64 agents"):
+                await set_specialist_connection(
+                    session,
+                    parent_agent_id=parent.id,
+                    child_agent_id=first.id,
+                    connected=True,
+                )
+            await session.rollback()
+            with pytest.raises(ValueError, match="at most 64 agents"):
+                await set_specialist_dependency(
+                    session,
+                    parent_agent_id=parent.id,
+                    source_child_agent_id=first.id,
+                    target_child_agent_id=second.id,
+                    connected=True,
+                )
+            await session.rollback()
+
+            diagram = await session.get(WorkflowDiagram, "workspace")
+            diagram.node_ids = [parent.id, first.id, second.id]
+            diagram.connections = [
+                {"source_id": f"agent-{i}", "target_id": f"agent-{i+1}"}
+                for i in range(2016)
+            ]
+            await session.commit()
+            with pytest.raises(ValueError, match="at most 2016 dependency connections"):
+                await set_specialist_connection(
+                    session,
+                    parent_agent_id=parent.id,
+                    child_agent_id=first.id,
+                    connected=True,
+                )
+            await session.rollback()
+            with pytest.raises(ValueError, match="at most 2016 dependency connections"):
+                await set_specialist_dependency(
+                    session,
+                    parent_agent_id=parent.id,
+                    source_child_agent_id=first.id,
+                    target_child_agent_id=second.id,
+                    connected=True,
+                )
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_workflow_child_agent_mode_removes_spawn_tool_and_enforces_server_guard():
+    definitions = [
+        {"type": "function", "function": {"name": "create_specialist_agent"}},
+        {"type": "function", "function": {"name": "manage_specialist_connection"}},
+        {"type": "function", "function": {"name": "manage_specialist_dependency"}},
+        {"type": "function", "function": {"name": "search_workflow_memory"}},
+    ]
+    enabled = _filter_child_agent_creation_tool(definitions, True)
+    disabled = _filter_child_agent_creation_tool(definitions, False)
+
+    assert len(enabled) == 4
+    assert [item["function"]["name"] for item in disabled] == ["search_workflow_memory"]
+    _require_child_agent_creation_enabled(RunCreate(agent_ids=["agent-1"], allow_auto_spawn=True))
+    with pytest.raises(ValueError, match="disabled for this workflow"):
+        _require_child_agent_creation_enabled(
+            RunCreate(agent_ids=["agent-1"], allow_auto_spawn=False)
+        )
+
+def test_deterministic_fallback_plan_is_passed_to_agent_when_planner_unavailable():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        llm = StubLLM()
+        async with sessions() as session:
+            session.add(_create_agents()[0])
+            await session.commit()
+
+            run = await AgentOrchestrator(llm).execute(
+                session,
+                RunCreate(agent_ids=["question-1"], operating_mode="unsupervised"),
+            )
+
+            assert run.status == "completed"
+            assert llm.calls
+            plan_entries = [
+                value
+                for name, value in llm.calls[0]["context"]
+                if name == "Mandatory pre-action analysis and execution plan"
+            ]
+            assert len(plan_entries) == 1
+            assert "Goal: Complete the requested task" in plan_entries[0]
+            assert "Ordered strategy:" in plan_entries[0]
+            assert "Task being planned: Assess the battery recycling market." in plan_entries[0]
+            assert "Keep private working memory agent-local" in plan_entries[0]
+            assert "deterministic kernel fallback" in run.steps[0].input_summary.lower()
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+
+
+def test_private_product_file_reads_are_resumable_for_large_text_and_binary_files():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        agent = Agent(
+            id="private-product-reader",
+            name="Private product reader",
+            role="Developer",
+            query="Read all files in my private product.",
+            model="stub/product-reader",
+            system_prompt="Read files accurately and completely.",
+            web_research_enabled=False,
+            max_research_searches=1,
+            research_instructions="",
+        )
+        large_text = "漢字😀alpha\n" * 3000
+        large_text_bytes = large_text.encode("utf-8")
+        binary_bytes = b"ASCII binary payload-" * 1600
+        binary_file = (
+            BINARY_PRODUCT_FILE_PREFIX
+            + base64.b64encode(binary_bytes).decode("ascii")
+        )
+        product = WorkspaceProduct(
+            id="private-product-reader-project",
+            name="Private reader project",
+            description="Large files for resumable read coverage.",
+            files={
+                "docs/large-unicode.md": large_text,
+                "assets/reference.bin": binary_file,
+            },
+            created_by_agent_id=agent.id,
+            created_by_agent_name=agent.name,
+        )
+        call_arguments = [
+            {
+                "product_id": product.id,
+                "path": "docs/large-unicode.md",
+                "offset": offset,
+                "max_bytes": 18000,
+            }
+            for offset in (0, 18000, 36000)
+        ]
+        call_arguments.extend([
+            {
+                "product_id": product.id,
+                "path": "assets/reference.bin",
+                "offset": offset,
+                "max_bytes": 12000,
+            }
+            for offset in (0, 12000, 24000)
+        ])
+
+        class ProductReadLLM:
+            def __init__(self):
+                self.calls = []
+                self.dispatched = False
+
+            async def complete_with_tools(self, **kwargs):
+                self.calls.append({
+                    "tool_history": json.loads(json.dumps(kwargs.get("tool_history") or [])),
+                    "tools": kwargs.get("tools") or [],
+                })
+                if not self.dispatched:
+                    self.dispatched = True
+                    calls = [
+                        {
+                            "id": f"private-product-read-{index}",
+                            "name": "read_workspace_product_file",
+                            "arguments": json.dumps(arguments),
+                        }
+                        for index, arguments in enumerate(call_arguments, start=1)
+                    ]
+                    return {
+                        "tool_calls": calls,
+                        "assistant_message": {
+                            "role": "assistant",
+                            "content": None,
+                            "tool_calls": [
+                                {
+                                    "id": call["id"],
+                                    "type": "function",
+                                    "function": {
+                                        "name": call["name"],
+                                        "arguments": call["arguments"],
+                                    },
+                                }
+                                for call in calls
+                            ],
+                        },
+                    }
+                answer = "Private product files were read."
+                return {
+                    "tool_calls": [],
+                    "content": answer,
+                    "assistant_message": {"role": "assistant", "content": answer},
+                }
+
+        llm = ProductReadLLM()
+        async with sessions() as session:
+            session.add_all([agent, product])
+            await session.commit()
+
+            run = await AgentOrchestrator(llm).execute(
+                session,
+                RunCreate(agent_ids=[agent.id], connections=[]),
+            )
+            assert run.status == "completed"
+            assert len(llm.calls) >= 2
+
+            read_tool = next(
+                tool["function"]
+                for tool in llm.calls[0]["tools"]
+                if tool["function"]["name"] == "read_workspace_product_file"
+            )
+            assert "offset" in read_tool["parameters"]["properties"]
+            assert "max_bytes" in read_tool["parameters"]["properties"]
+
+            results = {
+                item["tool_call_id"]: json.loads(item["content"])
+                for item in llm.calls[1]["tool_history"]
+                if item.get("role") == "tool"
+            }
+            text_chunks = [
+                results[f"private-product-read-{index}"]
+                for index in (1, 2, 3)
+            ]
+            assert [item["offset"] for item in text_chunks] == [0, 18000, 36000]
+            assert all(item["status"] == "read" for item in text_chunks)
+            assert [item["next_offset"] for item in text_chunks] == [18000, 36000, None]
+            assert [item["complete"] for item in text_chunks] == [False, False, True]
+            assert "".join(item["content"] for item in text_chunks) == large_text
+            assert sum(item["bytes_returned"] for item in text_chunks) == len(large_text_bytes)
+
+            binary_chunks = [
+                results[f"private-product-read-{index}"]
+                for index in (4, 5, 6)
+            ]
+            assert all(item["status"] == "binary_chunk" for item in binary_chunks)
+            assert all(item["encoding"] == "base64" for item in binary_chunks)
+            assert [item["next_offset"] for item in binary_chunks] == [12000, 24000, None]
+            assert [item["complete"] for item in binary_chunks] == [False, False, True]
+            decoded_binary = b"".join(
+                base64.b64decode(item["content_base64"], validate=True)
+                for item in binary_chunks
+            )
+            assert decoded_binary == binary_bytes
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_workflow_revision_scope_recomputes_only_the_selected_branch_and_descendants():
+    agent_ids = ["research", "market", "finance", "writer", "publisher", "legal", "summary"]
+    connections = [
+        {"source_id": "research", "target_id": "market"},
+        {"source_id": "research", "target_id": "finance"},
+        {"source_id": "market", "target_id": "writer"},
+        {"source_id": "writer", "target_id": "publisher"},
+        {"source_id": "finance", "target_id": "legal"},
+    ]
+    direct, recompute = _workflow_revision_scope(
+        agent_ids, connections, preferred_target_ids=["market"]
+    )
+    assert direct == ["market"]
+    assert recompute == ["market", "writer", "publisher"]
+    assert not {"research", "finance", "legal", "summary"}.intersection(recompute)
+
+
+def test_workflow_revision_scope_falls_back_to_all_sink_agents_for_invalid_targets():
+    agent_ids = ["research", "market", "finance", "writer", "legal", "summary"]
+    connections = [
+        {"source_id": "research", "target_id": "market"},
+        {"source_id": "research", "target_id": "finance"},
+        {"source_id": "market", "target_id": "writer"},
+        {"source_id": "finance", "target_id": "legal"},
+    ]
+    direct, recompute = _workflow_revision_scope(
+        agent_ids, connections, preferred_target_ids=["not-in-workflow"]
+    )
+    assert direct == ["writer", "legal", "summary"]
+    assert recompute == ["writer", "legal", "summary"]
+
+
+def test_workflow_revision_scope_uses_linear_fallback_when_connections_are_absent():
+    direct, recompute = _workflow_revision_scope(
+        ["first", "second", "third"], None, preferred_target_ids=["second"]
+    )
+    assert direct == ["second"]
+    assert recompute == ["second", "third"]
+
+
+def test_agent_discovers_connects_and_executes_new_mcp_tool_in_same_run(monkeypatch):
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        server_name = "com.example/calendar"
+        endpoint = "https://mcp.example.com/calendar"
+        candidate = {
+            "name": server_name,
+            "title": "Calendar MCP",
+            "description": "Read calendar events",
+            "version": "1.0.0",
+            "endpoint": endpoint,
+            "headers": [],
+            "variables": {},
+            "repository_url": "",
+            "website_url": "",
+            "registry_status": "active",
+            "is_latest": True,
+        }
+        registry_record = dict(candidate)
+        discovered_operation = {
+            "name": "list_calendar_events",
+            "description": "List upcoming calendar events for the connected account.",
+            "input_schema": {
+                "type": "object",
+                "properties": {
+                    "days": {"type": "integer", "minimum": 1, "maximum": 30},
+                },
+                "required": ["days"],
+                "additionalProperties": False,
+            },
+            "annotations": {"readOnlyHint": True},
+        }
+        registry_searches = []
+        initialization_calls = []
+        mcp_calls = []
+
+        async def fake_search(query, limit=6):
+            registry_searches.append((query, limit))
+            return [candidate]
+
+        async def fake_get_server(name):
+            assert name == server_name
+            return registry_record
+
+        async def fake_initialize(url, headers):
+            initialization_calls.append((url, dict(headers)))
+            assert url == endpoint
+            assert headers == {}
+            return [discovered_operation], {"protocol_version": "2025-11-25"}
+
+        async def fake_call_mcp_tool(
+            url, name, arguments, headers, protocol_version, input_schema=None
+        ):
+            mcp_calls.append({
+                "url": url,
+                "name": name,
+                "arguments": dict(arguments),
+                "headers": dict(headers),
+                "protocol_version": protocol_version,
+                "input_schema": input_schema,
+            })
+            return {
+                "content": [{
+                    "type": "text",
+                    "text": "Three upcoming events: project review, design handoff, and planning session.",
+                }]
+            }
+
+        monkeypatch.setattr("app.orchestrator.search_mcp_registry", fake_search)
+        monkeypatch.setattr("app.orchestrator.get_mcp_registry_server", fake_get_server)
+        monkeypatch.setattr("app.orchestrator.initialize_mcp_server", fake_initialize)
+        monkeypatch.setattr("app.orchestrator.call_mcp_tool", fake_call_mcp_tool)
+
+        agent = Agent(
+            id="mcp-same-run-agent",
+            name="Calendar operator",
+            role="Independent research and workflow assistant",
+            query="Find a calendar MCP service, connect it, and list my upcoming events for the next 7 days.",
+            model="stub/test-model",
+            system_prompt="Complete the requested calendar lookup using connected tools.",
+            web_research_enabled=False,
+            max_research_searches=1,
+            research_instructions="",
+        )
+
+        class MCPExecutionLLM:
+            def __init__(self):
+                self.turn = 0
+                self.schemas_by_turn = []
+                self.histories = []
+
+            @staticmethod
+            def tool_result(call_id, name, arguments):
+                encoded = json.dumps(arguments)
+                return {
+                    "tool_calls": [{
+                        "id": call_id,
+                        "name": name,
+                        "arguments": encoded,
+                    }],
+                    "assistant_message": {
+                        "role": "assistant",
+                        "content": None,
+                        "tool_calls": [{
+                            "id": call_id,
+                            "type": "function",
+                            "function": {"name": name, "arguments": encoded},
+                        }],
+                    },
+                }
+
+            async def complete_with_tools(self, **kwargs):
+                self.turn += 1
+                tools = list(kwargs["tools"])
+                history = list(kwargs["tool_history"])
+                self.schemas_by_turn.append(tools)
+                self.histories.append(history)
+
+                if self.turn == 1:
+                    return self.tool_result(
+                        "discover-calendar",
+                        "discover_mcp_servers",
+                        {"query": "calendar", "limit": 4},
+                    )
+                if self.turn == 2:
+                    return self.tool_result(
+                        "connect-calendar",
+                        "connect_mcp_server",
+                        {"server_name": server_name},
+                    )
+                if self.turn == 3:
+                    remote_tool = next(
+                        item for item in tools
+                        if item["function"]["name"].startswith("mcp_")
+                    )
+                    assert "list upcoming calendar events" in remote_tool["function"]["description"].lower()
+                    return self.tool_result(
+                        "list-events",
+                        remote_tool["function"]["name"],
+                        {"days": 7},
+                    )
+
+                assert self.turn == 4
+                latest_tool_result = next(
+                    item for item in reversed(history)
+                    if item.get("role") == "tool"
+                )
+                assert "Three upcoming events" in latest_tool_result["content"]
+                return {
+                    "tool_calls": [],
+                    "content": "I found three upcoming events: project review, design handoff, and planning session.",
+                    "assistant_message": {
+                        "role": "assistant",
+                        "content": "I found three upcoming events: project review, design handoff, and planning session.",
+                    },
+                }
+
+        llm = MCPExecutionLLM()
+        async with sessions() as session:
+            session.add(agent)
+            await session.commit()
+            run = await AgentOrchestrator(llm).execute(
+                session,
+                RunCreate(agent_ids=[agent.id], operating_mode="unsupervised"),
+            )
+
+            assert run.status == "completed"
+            assert llm.turn == 4
+            assert "three upcoming events" in run.result.lower()
+            assert registry_searches == [("calendar", 4)]
+            assert initialization_calls == [(endpoint, {})]
+            assert len(mcp_calls) == 1
+            assert mcp_calls[0]["name"] == "list_calendar_events"
+            assert mcp_calls[0]["arguments"] == {"days": 7}
+            assert mcp_calls[0]["headers"] == {}
+
+            initial_tool_names = {
+                item["function"]["name"] for item in llm.schemas_by_turn[0]
+            }
+            post_connect_tool_names = {
+                item["function"]["name"] for item in llm.schemas_by_turn[2]
+            }
+            assert "discover_mcp_servers" in initial_tool_names
+            assert not any(name.startswith("mcp_") for name in initial_tool_names)
+            assert any(name.startswith("mcp_") for name in post_connect_tool_names)
+
+            integration = await session.scalar(
+                select(IntegrationConnection).where(
+                    IntegrationConnection.connector_type == "mcp",
+                    IntegrationConnection.registry_name == server_name,
+                )
+            )
+            assert integration is not None
+            assert integration.connection_status == "connected"
+            access = await session.scalar(
+                select(AgentIntegrationAccess).where(
+                    AgentIntegrationAccess.integration_id == integration.id,
+                    AgentIntegrationAccess.agent_id == agent.id,
+                )
+            )
+            assert access is not None
+            assert access.allowed_operations == ["list_calendar_events"]
+            assert access.allow_write is False
+            assert access.allowed_write_operations == []
+
+            action = await session.scalar(
+                select(AgentToolAction).where(
+                    AgentToolAction.run_id == run.id,
+                    AgentToolAction.agent_id == agent.id,
+                    AgentToolAction.operation_id == "list_calendar_events",
+                )
+            )
+            assert action is not None
+            assert action.status == "executed"
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+

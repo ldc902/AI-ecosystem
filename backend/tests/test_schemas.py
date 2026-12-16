@@ -1,7 +1,30 @@
 import pytest
 from pydantic import ValidationError
 
-from app.schemas import AgentCreate, AgentUpdate, IntegrationCreate, ProviderCreate, ProviderUpdate, RunCreate, WorkflowConnection, WorkflowDiagramOut, WorkflowDiagramUpdate, WorkspaceProductGitAutomationUpdate
+from app.schemas import (
+    MAX_WORKFLOW_AGENTS,
+    MAX_WORKFLOW_CONNECTIONS,
+    AgentCreate,
+    AgentUpdate,
+    EcosystemBudgetUpdate,
+    IntegrationCreate,
+    ProviderCreate,
+    ProviderUpdate,
+    RunCreate,
+    WorkflowConnection,
+    WorkflowDiagramOut,
+    WorkflowDiagramUpdate,
+    WorkspaceProductGitAutomationUpdate,
+)
+
+
+def test_ecosystem_budget_requires_a_real_iso_4217_currency_code():
+    assert EcosystemBudgetUpdate(total_limit="100", currency="usd").currency == "USD"
+    assert EcosystemBudgetUpdate(total_limit="100", currency="eur").currency == "EUR"
+
+    for invalid in ("ÅBC", "US1", "US", "USDD", "ZZZ"):
+        with pytest.raises(ValidationError):
+            EcosystemBudgetUpdate(total_limit="100", currency=invalid)
 
 
 def test_agent_requires_provider_prefixed_model():
@@ -185,6 +208,52 @@ def test_provider_api_key_can_be_cleared_but_not_updated_ambiguously():
         ProviderUpdate(api_key="   ")
 
 
+def test_run_agent_count_has_a_hard_workflow_wide_limit():
+    accepted = RunCreate(
+        agent_ids=[f"agent-{index}" for index in range(MAX_WORKFLOW_AGENTS)]
+    )
+    assert len(accepted.agent_ids) == MAX_WORKFLOW_AGENTS
+
+    with pytest.raises(ValidationError):
+        RunCreate(
+            agent_ids=[f"agent-{index}" for index in range(MAX_WORKFLOW_AGENTS + 1)]
+        )
+
+
+def test_workflow_graph_payloads_are_bounded_to_the_runtime_capacity():
+    agent_ids = [f"agent-{index}" for index in range(MAX_WORKFLOW_AGENTS)]
+    connections = [
+        WorkflowConnection(source_id=agent_ids[source], target_id=agent_ids[target])
+        for source in range(MAX_WORKFLOW_AGENTS)
+        for target in range(source + 1, MAX_WORKFLOW_AGENTS)
+    ]
+    assert len(connections) == MAX_WORKFLOW_CONNECTIONS
+
+    diagram = WorkflowDiagramUpdate(
+        node_ids=agent_ids,
+        positions={
+            agent_id: {"x": index * 10, "y": 0}
+            for index, agent_id in enumerate(agent_ids)
+        },
+        scales={agent_id: 1.0 for agent_id in agent_ids},
+        connections=connections,
+    )
+    run = RunCreate(agent_ids=agent_ids, connections=connections)
+    assert len(diagram.node_ids) == MAX_WORKFLOW_AGENTS
+    assert len(diagram.connections) == MAX_WORKFLOW_CONNECTIONS
+    assert len(run.connections) == MAX_WORKFLOW_CONNECTIONS
+
+    with pytest.raises(ValidationError):
+        WorkflowDiagramUpdate(node_ids=agent_ids + ["agent-overflow"])
+    with pytest.raises(ValidationError):
+        RunCreate(
+            agent_ids=agent_ids,
+            connections=connections + [connections[0]],
+        )
+    with pytest.raises(ValidationError):
+        WorkflowConnection(source_id="x" * 37, target_id="agent-1")
+
+
 def test_run_requires_an_ordered_workflow_and_defaults_output_tokens():
     run = RunCreate(agent_ids=["question-1", "specialist-1"])
     assert run.agent_ids == ["question-1", "specialist-1"]
@@ -199,6 +268,31 @@ def test_blank_prompts_and_duplicate_agents_are_rejected():
     with pytest.raises(ValidationError):
         RunCreate(agent_ids=["agent-1", "   "])
 
+
+
+
+def test_run_rejects_cyclic_connections_before_execution():
+    with pytest.raises(ValidationError, match="cycle"):
+        RunCreate(
+            agent_ids=["agent-a", "agent-b", "agent-c"],
+            connections=[
+                WorkflowConnection(source_id="agent-a", target_id="agent-b"),
+                WorkflowConnection(source_id="agent-b", target_id="agent-c"),
+                WorkflowConnection(source_id="agent-c", target_id="agent-a"),
+            ],
+        )
+
+
+def test_saved_workflow_diagram_rejects_cyclic_connections():
+    with pytest.raises(ValidationError, match="cycle"):
+        WorkflowDiagramUpdate(
+            node_ids=["agent-a", "agent-b", "agent-c"],
+            connections=[
+                WorkflowConnection(source_id="agent-a", target_id="agent-b"),
+                WorkflowConnection(source_id="agent-b", target_id="agent-c"),
+                WorkflowConnection(source_id="agent-c", target_id="agent-a"),
+            ],
+        )
 
 
 def test_run_accepts_explicit_fan_out_connections():
@@ -376,3 +470,16 @@ def test_workspace_product_git_automation_requires_push_for_draft_prs():
     )
     assert enabled.git_auto_push_enabled is True
     assert enabled.git_auto_draft_pr_enabled is True
+
+
+
+def test_workflow_auto_spawn_mode_defaults_on_and_can_be_disabled():
+    diagram = WorkflowDiagramUpdate()
+    disabled_diagram = WorkflowDiagramUpdate(auto_spawn_enabled=False)
+    legacy_run = RunCreate(agent_ids=["agent-1"])
+    disabled_run = RunCreate(agent_ids=["agent-1"], allow_auto_spawn=False)
+
+    assert diagram.auto_spawn_enabled is True
+    assert disabled_diagram.auto_spawn_enabled is False
+    assert legacy_run.allow_auto_spawn is True
+    assert disabled_run.allow_auto_spawn is False

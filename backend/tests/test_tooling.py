@@ -402,6 +402,115 @@ def test_openapi_binary_media_response_respects_size_limit(monkeypatch):
     assert "media_content" not in result
     assert "too large" in result["body"]
 
+
+@pytest.mark.parametrize(
+    ("task", "operation"),
+    [
+        (
+            "Continue building a website for the research team.",
+            {
+                "name": "create_or_update_product",
+                "description": "Create or modify a software product, website, application, and source code.",
+            },
+        ),
+        (
+            "Keep designing a mobile app prototype.",
+            {
+                "name": "create_or_update_product",
+                "description": "Create or modify a software product, website, mobile app, and source code.",
+            },
+        ),
+        (
+            "Finish creating a game dashboard.",
+            {
+                "name": "create_or_update_product",
+                "description": "Create or modify a software product, game, and dashboard.",
+            },
+        ),
+        (
+            "Continue upgrading the existing software product.",
+            {
+                "name": "create_or_update_product",
+                "description": "Create or modify a software product, website, and source code.",
+            },
+        ),
+        (
+            "Continue developing a software application.",
+            {
+                "name": "create_or_update_product",
+                "description": "Create or modify a software product, website, application, and source code.",
+            },
+        ),
+        (
+            "Keep refactoring the application's source code.",
+            {
+                "name": "create_or_update_product",
+                "description": "Create or modify a software product, application, and source code.",
+            },
+        ),
+        (
+            "Keep repairing the application's source code.",
+            {
+                "name": "create_or_update_product",
+                "description": "Create or modify a software product, application, and source code.",
+            },
+        ),
+        (
+            "Continue installing the team's design plugin.",
+            {
+                "name": "install_plugin",
+                "description": "Install and connect a software plugin.",
+            },
+        ),
+    ],
+)
+def test_product_write_intent_accepts_explicit_continuation_and_gerund_requests(task, operation):
+    assert mcp_write_matches_task(task, operation) is True
+
+
+def test_product_write_intent_still_rejects_explanatory_and_ambiguous_requests():
+    operation = {
+        "name": "create_or_update_product",
+        "description": "Create or modify a software product, website, and source code.",
+    }
+    assert mcp_write_matches_task(
+        "Explain how to continue building a website.",
+        operation,
+    ) is False
+    assert mcp_write_matches_task(
+        "I am building a website for my team.",
+        operation,
+    ) is False
+    assert mcp_write_matches_task(
+        "Please research website builders and explain the options.",
+        operation,
+    ) is False
+
+
+def test_product_write_intent_respects_explicit_negative_instructions():
+    operation = {
+        "name": "create_or_update_product",
+        "description": "Create or modify a software product, website, and source code.",
+    }
+    assert mcp_write_matches_task(
+        "Continue building a website, but do not create or modify any files.",
+        operation,
+    ) is False
+
+def test_plugin_write_intent_respects_negative_gerund_and_continuation_instructions():
+    operation = {
+        "name": "install_plugin",
+        "description": "Install and connect a software plugin.",
+    }
+    assert mcp_write_matches_task(
+        "Continue installing the plugin, but do not install or connect it.",
+        operation,
+    ) is False
+    assert mcp_write_matches_task(
+        "Keep connecting the integration, but never connect it without approval.",
+        operation,
+    ) is False
+
 def test_make_a_commit_on_named_github_repository_matches_publish_intent():
     publisher = {
         "name": "publish_workspace_product_to_github",
