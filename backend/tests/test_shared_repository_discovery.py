@@ -145,3 +145,63 @@ def test_shared_repository_discovery_requires_current_and_saved_membership_for_w
         await engine.dispose()
 
     asyncio.run(scenario())
+
+
+def test_group_repository_discovery_requires_enabled_saved_and_current_membership():
+    async def scenario():
+        engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+        sessions = async_sessionmaker(engine, expire_on_commit=False)
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        now = datetime.now(timezone.utc)
+        async with sessions() as session:
+            repository = _repository(
+                "restricted-group",
+                now,
+                ["target-agent", "other-agent"],
+            )
+            session.add(repository)
+            await session.commit()
+
+            removed_from_saved = await _list_shared_repositories_for_agent(
+                session,
+                agent_id="target-agent",
+                saved_workflow_agent_ids={"other-agent"},
+                current_workflow_agent_ids={"target-agent"},
+                limit=10,
+                offset=0,
+            )
+            omitted_from_run = await _list_shared_repositories_for_agent(
+                session,
+                agent_id="target-agent",
+                saved_workflow_agent_ids={"target-agent"},
+                current_workflow_agent_ids={"other-agent"},
+                limit=10,
+                offset=0,
+            )
+            disabled_agent = await _list_shared_repositories_for_agent(
+                session,
+                agent_id="target-agent",
+                saved_workflow_agent_ids=set(),
+                current_workflow_agent_ids={"target-agent"},
+                limit=10,
+                offset=0,
+            )
+            eligible = await _list_shared_repositories_for_agent(
+                session,
+                agent_id="target-agent",
+                saved_workflow_agent_ids={"target-agent"},
+                current_workflow_agent_ids={"target-agent"},
+                limit=10,
+                offset=0,
+            )
+
+            assert removed_from_saved == ([], False)
+            assert omitted_from_run == ([], False)
+            assert disabled_agent == ([], False)
+            assert eligible == ([repository], False)
+
+        await engine.dispose()
+
+    asyncio.run(scenario())

@@ -1480,6 +1480,8 @@ async def _list_shared_repositories_for_agent(
             allowed = (
                 repository.scope == "group"
                 and agent_id in (repository.agent_ids or [])
+                and agent_id in saved_ids
+                and agent_id in current_ids
             ) or (
                 repository.scope == "workspace"
                 and agent_id in saved_ids
@@ -5181,7 +5183,12 @@ class AgentOrchestrator:
                                                     if repository is None:
                                                         raise ValueError("The shared repository no longer exists.")
                                                 if repository.scope == "group":
-                                                    is_repository_member = agent.id in (repository.agent_ids or [])
+                                                    is_repository_member = (
+                                                        agent.id in (repository.agent_ids or [])
+                                                        and agent.id in saved_workflow_ids
+                                                        and agent.id in set(request.agent_ids or [])
+                                                        and agent.enabled
+                                                    )
                                                 elif repository.scope == "workspace":
                                                     is_repository_member = (
                                                         agent.id in saved_workflow_ids
