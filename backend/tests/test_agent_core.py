@@ -53,7 +53,7 @@ def _database():
     return engine, sessions
 
 
-def test_resumed_memory_uses_last_updated_time_for_recall_and_retention():
+def test_resumed_memory_uses_last_updated_time_for_recall_without_pruning_durable_history():
     async def scenario():
         engine, sessions = _database()
         async with engine.begin() as connection:
@@ -128,9 +128,9 @@ def test_resumed_memory_uses_last_updated_time_for_recall_and_retention():
                 )
             )).all())
             private_run_ids = {row.run_id for row in private_rows}
-            assert len(private_rows) == 12
+            assert len(private_rows) == 13
             assert "resume-run-0" in private_run_ids
-            assert "resume-run-11" not in private_run_ids
+            assert "resume-run-11" in private_run_ids
 
             private_memory = await load_agent_memory(
                 session, agent_id="agent-resume"
@@ -277,7 +277,8 @@ def test_private_agent_memory_is_persisted_bounded_and_isolated():
             rows = list((await session.scalars(
                 select(AgentMemoryEntry).where(AgentMemoryEntry.agent_id == "agent-a")
             )).all())
-            assert len(rows) == 12
+            assert len(rows) == 15
+            assert {row.run_id for row in rows} == {f"run-{index}" for index in range(15)}
             await remember_agent_turn(
                 session,
                 agent_id="agent-a",

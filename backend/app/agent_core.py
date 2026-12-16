@@ -20,6 +20,7 @@ from app.models import (
 from app.schemas import MAX_WORKFLOW_AGENTS, MAX_WORKFLOW_CONNECTIONS
 
 MEMORY_ENTRY_LIMIT = 12
+MEMORY_ENTRY_RETENTION_LIMIT = 200
 MEMORY_RECALL_LIMIT = 6
 MAX_SPECIALISTS_PER_AGENT = 8
 MAX_SPECIALIST_DEPTH = 4
@@ -853,7 +854,7 @@ async def remember_agent_turn(
         select(AgentMemoryEntry.id).where(AgentMemoryEntry.agent_id == agent_id)
         .order_by(
             AgentMemoryEntry.updated_at.desc(), AgentMemoryEntry.id.desc()
-        ).offset(MEMORY_ENTRY_LIMIT)
+        ).offset(MEMORY_ENTRY_RETENTION_LIMIT)
     )).all())
     if stale_ids:
         await session.execute(delete(AgentMemoryEntry).where(AgentMemoryEntry.id.in_(stale_ids)))
