@@ -2628,9 +2628,11 @@ class AgentOrchestrator:
                     "function": {
                         "name": "discover_mcp_servers",
                         "description": (
-                            "Search the official public MCP Registry for a service or capability. "
-                            "Use this when the task needs an external service or tool not already connected. "
-                            "The registry search matches server names, so use concise terms such as email, image, video, browser, github, or database."
+                            "Search the official public MCP Registry for a service or capability not already available in this agent's current tools. "
+                            "The registry search primarily matches server names: use a concise vendor or service term, and retry with a close synonym if the first search is empty. "
+                            "Search across software development and delivery (git, github, gitlab, source control, coding, continuous integration, cloud, deployment, package registry), "
+                            "design and media (figma, design, image, video, audio, game), documentation and research (docs, browser, search, knowledge), "
+                            "business operations (calendar, email, CRM, payments, storage, database, analytics), and finance (financial data, market data)."
                         ),
                         "parameters": {
                             "type": "object",
@@ -2658,9 +2660,10 @@ class AgentOrchestrator:
                     "function": {
                         "name": "discover_public_apis",
                         "description": (
-                            "Search the public APIs.guru OpenAPI directory for a REST API when a needed capability is not available through existing tools or MCP. "
-                            "This is a broad catalogue of public API specifications. The connect step checks the current specification and imports only endpoints that do not require authentication. "
-                            "Use concise service or capability names such as geocoding, weather, currency, calendar, translation, text analysis, or public datasets."
+                            "Search the public APIs.guru OpenAPI directory for a REST API when a needed capability is not available through current tools or MCP. "
+                            "Search with capability terms such as maps or geocoding, weather, currency, financial or market data, economic indicators, analytics, public datasets, "
+                            "translation, text or document processing, image or video metadata, calendars, storage, payments, or CRM; retry with a vendor or service synonym when useful. "
+                            "The connect step checks the current specification and imports only public HTTPS endpoints that explicitly require no authentication."
                         ),
                         "parameters": {
                             "type": "object",
@@ -2687,9 +2690,10 @@ class AgentOrchestrator:
                     "function": {
                         "name": "connect_public_api",
                         "description": (
-                            "Automatically connect this agent to an APIs.guru candidate returned by discover_public_apis. "
-                            "No API key or manual setup is needed. Only public HTTPS servers and explicitly unauthenticated GET/POST/PUT/PATCH/DELETE operations are imported. "
-                            "Any operation that declares credentials or a secret parameter is excluded. The connection is shared with every agent in the workspace."
+                            "Connect this agent to an APIs.guru candidate returned by discover_public_apis. No API key or manual setup is needed. "
+                            "Only public HTTPS servers and operations explicitly declaring no authentication are imported; operations declaring credentials or secret parameters are excluded. "
+                            "The integration may be shared at workspace level, but operation access is agent-scoped and read-only by default. "
+                            "Discovery or connection never grants write permission: mutating actions require an explicit per-agent write grant and authorization in the current task."
                         ),
                         "parameters": {
                             "type": "object",
@@ -2710,9 +2714,10 @@ class AgentOrchestrator:
                     "function": {
                         "name": "connect_mcp_server",
                         "description": (
-                            "Automatically connect this agent to an MCP server previously returned by discover_mcp_servers. "
-                            "This imports its remote tools into the current run. Only public HTTPS Streamable HTTP servers "
-                            "with no missing secret or tenant configuration can be auto-connected."
+                            "Connect this agent to an MCP server previously returned by discover_mcp_servers and import its remote tools into the current run. "
+                            "Only public HTTPS Streamable HTTP servers with no missing secret or tenant configuration can be auto-connected; "
+                            "when owner credentials or setup are required, pause for that input rather than inventing credentials. "
+                            "Discovery or connection does not itself grant permission for mutating actions; continue to enforce the agent's operation grants and current-task authorization."
                         ),
                         "parameters": {
                             "type": "object",
