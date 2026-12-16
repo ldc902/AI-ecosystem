@@ -3,6 +3,7 @@ import re
 import pytest
 
 from app.financial_analysis import (
+    analyze_affiliate_campaign_performance,
     analyze_affiliate_marketing_economics,
     analyze_business_unit_economics,
     analyze_investment_case,
@@ -544,4 +545,81 @@ def test_affiliate_marketing_economics_rejects_derived_amount_and_ratio_overflow
             "average_order_value": 1,
             "commission_rate": 1,
             "fixed_cost_per_period": 10,
+        })
+
+
+
+def test_affiliate_campaign_performance_reconciles_actual_commission_and_cash_states():
+    result = analyze_affiliate_campaign_performance({
+        "sessions": 50000, "clicks": 2500, "conversions": 100, "orders": 100,
+        "attributed_order_sales": 12000, "gross_commissions": 1200,
+        "approved_commissions": 1080, "paid_commissions": 900,
+        "traffic_costs": 200, "fixed_costs": 100, "currency": "usd",
+    })
+    assert result["status"] == "observed"
+    assert result["data_basis"] == "actual_reported_metrics"
+    assert result["currency"] == "USD"
+    assert result["funnel_metrics"]["click_through_rate_percent"] == 5
+    assert result["funnel_metrics"]["click_to_conversion_rate_percent"] == 4
+    assert result["funnel_metrics"]["average_order_value"] == 120
+    assert result["commission_reconciliation"]["approval_rate_percent"] == 90
+    assert result["commission_reconciliation"]["payout_rate_percent"] == pytest.approx(83.33333333)
+    assert result["commission_reconciliation"]["unpaid_approved_commissions"] == 180
+    assert result["commission_reconciliation"]["gross_earnings_per_click"] == 0.48
+    assert result["commission_reconciliation"]["approved_earnings_per_click"] == 0.432
+    assert result["commission_reconciliation"]["paid_earnings_per_click"] == 0.36
+    period = result["period_economics"]
+    assert period["total_costs"] == 300
+    assert period["operating_profit_on_approved_commissions"] == 780
+    assert period["cash_result_on_paid_commissions"] == 600
+    assert period["return_on_costs_percent"] == 260
+    assert period["cash_return_on_costs_percent"] == 200
+    assert period["approved_commission_per_thousand_sessions"] == 21.6
+    assert period["break_even_sessions_at_observed_unit_economics"] == 5682
+    assert period["break_even_reached_on_approved_commissions"] is True
+    assert period["cash_positive_on_paid_commissions"] is True
+
+
+def test_affiliate_campaign_performance_does_not_treat_approved_commissions_as_cash():
+    result = analyze_affiliate_campaign_performance({
+        "sessions": 1000, "clicks": 10, "conversions": 1, "orders": 1,
+        "attributed_order_sales": 100, "gross_commissions": 10,
+        "approved_commissions": 10, "traffic_costs": 20, "fixed_costs": 100,
+    })
+    assert result["period_economics"]["operating_profit_on_approved_commissions"] == -110
+    assert result["period_economics"]["cash_result_on_paid_commissions"] is None
+    assert result["commission_reconciliation"]["paid_commissions"] is None
+    assert result["commission_reconciliation"]["unpaid_approved_commissions"] is None
+    assert result["period_economics"]["break_even_sessions_at_observed_unit_economics"] is None
+    assert result["period_economics"]["cash_positive_on_paid_commissions"] is None
+
+
+@pytest.mark.parametrize(
+    "arguments, message",
+    [
+        ({"sessions": -1, "clicks": 0, "conversions": 0, "orders": 0, "attributed_order_sales": 0, "gross_commissions": 0, "approved_commissions": 0},
+         "sessions must be a non-negative whole-number count"),
+        ({"sessions": 1.5, "clicks": 0, "conversions": 0, "orders": 0, "attributed_order_sales": 0, "gross_commissions": 0, "approved_commissions": 0},
+         "sessions must be a non-negative whole-number count"),
+        ({"sessions": 1, "clicks": 0, "conversions": 0, "orders": 0, "attributed_order_sales": 0, "gross_commissions": 10, "approved_commissions": 11},
+         "approved_commissions must not exceed gross_commissions"),
+        ({"sessions": 1, "clicks": 0, "conversions": 0, "orders": 0, "attributed_order_sales": 0, "gross_commissions": 10, "approved_commissions": 10, "paid_commissions": 11},
+         "paid_commissions must not exceed approved_commissions"),
+        ({"sessions": 1, "clicks": 0, "conversions": 0, "orders": 0, "attributed_order_sales": 1, "gross_commissions": 0, "approved_commissions": 0},
+         "attributed_order_sales must be zero when orders is zero"),
+        ({"sessions": 1, "clicks": 0, "conversions": 0, "orders": 0, "attributed_order_sales": 0, "gross_commissions": 0, "approved_commissions": 0, "currency": "USD$"},
+         "currency must be a short alphanumeric label"),
+    ],
+)
+def test_affiliate_campaign_performance_rejects_inconsistent_reported_data(arguments, message):
+    with pytest.raises(ValueError, match=re.escape(message)):
+        analyze_affiliate_campaign_performance(arguments)
+
+
+def test_affiliate_campaign_performance_rejects_derived_amount_overflow():
+    with pytest.raises(ValueError, match="Derived total costs exceeds the supported finite amount"):
+        analyze_affiliate_campaign_performance({
+            "sessions": 1, "clicks": 1, "conversions": 1, "orders": 1,
+            "attributed_order_sales": 1, "gross_commissions": 1,
+            "approved_commissions": 1, "traffic_costs": 1e15, "fixed_costs": 1e15,
         })

@@ -1652,3 +1652,12 @@ def test_autonomous_policy_requires_same_run_follow_through_after_service_connec
 def test_affiliate_marketing_guidance_is_part_of_the_shared_kernel():
     assert "For affiliate marketing, model sessions" in AI_ECOSYSTEM_KERNEL_POLICY
     assert "expected commissions as earned or paid" in AUTONOMOUS_AGENT_POLICY
+
+
+
+def test_affiliate_campaign_performance_policy_distinguishes_approved_and_paid_commissions():
+    policy = AUTONOMOUS_AGENT_POLICY.casefold()
+    assert "actual campaign reports" in policy
+    assert "gross, approved, and paid commissions separately" in policy
+    assert "cash results only on paid amounts" in policy
+    assert "approved-but-unpaid commissions as cash received" in policy

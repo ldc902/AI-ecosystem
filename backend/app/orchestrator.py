@@ -62,6 +62,7 @@ from app.integration_permissions import (
 )
 from app.media_assets import extract_mcp_media_assets, download_mcp_media_assets
 from app.financial_analysis import (
+    analyze_affiliate_campaign_performance,
     analyze_affiliate_marketing_economics,
     analyze_business_unit_economics,
     analyze_investment_case,
@@ -182,6 +183,12 @@ _AGENT_CAPABILITY_TOOL_GROUPS = (
         "Affiliate marketing and performance-revenue modelling",
         frozenset({
             "analyze_affiliate_marketing_economics",
+        }),
+    ),
+    (
+        "Affiliate campaign reporting and commission reconciliation",
+        frozenset({
+            "analyze_affiliate_campaign_performance",
         }),
     ),
     (
@@ -2996,6 +3003,36 @@ class AgentOrchestrator:
                         },
                     },
                 }
+                affiliate_performance_definition = {
+                    "type": "function",
+                    "function": {
+                        "name": "analyze_affiliate_campaign_performance",
+                        "description": (
+                            "Reconcile actual affiliate campaign reporting for one consistent attribution cohort and currency. "
+                            "Accepts reported sessions, clicks, conversions, orders, attributed sales, gross/approved/paid commissions, and costs. "
+                            "Calculates funnel rates, earnings and costs per click/conversion, approval and payout rates, approved operating profit, actual cash result, unpaid approved balance, and historical break-even sensitivity. "
+                            "Use actual network statement values; approved commissions are not cash received until paid. The tool does not fetch statements or execute transactions."
+                        ),
+                        "parameters": {
+                            "type": "object",
+                            "properties": {
+                                "sessions": {"type": "integer", "minimum": 0, "maximum": 1000000000000000, "description": "Actual sessions in the reporting cohort."},
+                                "clicks": {"type": "integer", "minimum": 0, "maximum": 1000000000000000, "description": "Actual affiliate link clicks in the same cohort."},
+                                "conversions": {"type": "integer", "minimum": 0, "maximum": 1000000000000000, "description": "Actual attributed conversion events in the cohort."},
+                                "orders": {"type": "integer", "minimum": 0, "maximum": 1000000000000000, "description": "Actual attributed orders used to calculate average order value."},
+                                "attributed_order_sales": {"type": "number", "minimum": 0, "maximum": 1000000000000000, "description": "Actual attributed order sales in the chosen currency."},
+                                "gross_commissions": {"type": "number", "minimum": 0, "maximum": 1000000000000000, "description": "Gross commissions reported for this cohort before approvals or reversals."},
+                                "approved_commissions": {"type": "number", "minimum": 0, "maximum": 1000000000000000, "description": "Commissions approved by the affiliate network for this cohort."},
+                                "paid_commissions": {"type": "number", "minimum": 0, "maximum": 1000000000000000, "description": "Optional commissions actually paid for this cohort. Omit when not yet paid or unknown."},
+                                "traffic_costs": {"type": "number", "minimum": 0, "maximum": 1000000000000000, "default": 0, "description": "Actual traffic acquisition costs for the same cohort."},
+                                "fixed_costs": {"type": "number", "minimum": 0, "maximum": 1000000000000000, "default": 0, "description": "Content, tooling, and other fixed costs allocated to the same cohort."},
+                                "currency": {"type": "string", "maxLength": 12, "description": "Optional currency or unit label. No conversion is performed."},
+                            },
+                            "required": ["sessions", "clicks", "conversions", "orders", "attributed_order_sales", "gross_commissions", "approved_commissions"],
+                            "additionalProperties": False,
+                        },
+                    },
+                }
                 discover_definition = {
                     "type": "function",
                     "function": {
@@ -3796,6 +3833,7 @@ class AgentOrchestrator:
                 available_tools.extend([
                     business_economics_definition,
                     affiliate_economics_definition,
+                    affiliate_performance_definition,
                     financial_analysis_definition,
                     financial_sensitivity_definition,
                     financial_comparison_definition,
@@ -7697,6 +7735,8 @@ class AgentOrchestrator:
                                             tool_result = analyze_business_unit_economics(arguments)
                                         elif tool_name == "analyze_affiliate_marketing_economics":
                                             tool_result = analyze_affiliate_marketing_economics(arguments)
+                                        elif tool_name == "analyze_affiliate_campaign_performance":
+                                            tool_result = analyze_affiliate_campaign_performance(arguments)
                                         elif tool_name == "analyze_investment_case":
                                             tool_result = analyze_investment_case(arguments)
                                         elif tool_name == "analyze_investment_sensitivity":

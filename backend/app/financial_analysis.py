@@ -710,3 +710,164 @@ def analyze_affiliate_marketing_economics(arguments: dict[str, Any]) -> dict[str
             "Actual approval and payout status must be verified against the relevant affiliate network records.",
         ],
     }
+
+
+
+def analyze_affiliate_campaign_performance(arguments: dict[str, Any]) -> dict[str, Any]:
+    """Reconcile actual affiliate campaign counts, commissions, costs and cash."""
+    if not isinstance(arguments, dict):
+        raise ValueError("Arguments must be an object.")
+
+    def actual_count(field: str) -> int:
+        value = _finite_number(arguments.get(field), field)
+        if value < 0 or not value.is_integer():
+            raise ValueError(f"{field} must be a non-negative whole-number count.")
+        return int(value)
+
+    sessions = actual_count("sessions")
+    clicks = actual_count("clicks")
+    conversions = actual_count("conversions")
+    orders = actual_count("orders")
+    order_sales = _finite_number(arguments.get("attributed_order_sales"), "attributed_order_sales")
+    gross = _finite_number(arguments.get("gross_commissions"), "gross_commissions")
+    approved = _finite_number(arguments.get("approved_commissions"), "approved_commissions")
+    paid_raw = arguments.get("paid_commissions")
+    paid = _finite_number(paid_raw, "paid_commissions") if paid_raw is not None else None
+    traffic_costs = _finite_number(arguments.get("traffic_costs", 0), "traffic_costs")
+    fixed_costs = _finite_number(arguments.get("fixed_costs", 0), "fixed_costs")
+
+    for field, value in (
+        ("attributed_order_sales", order_sales), ("gross_commissions", gross),
+        ("approved_commissions", approved), ("traffic_costs", traffic_costs),
+        ("fixed_costs", fixed_costs),
+    ):
+        if value < 0:
+            raise ValueError(f"{field} must not be negative.")
+    if paid is not None and paid < 0:
+        raise ValueError("paid_commissions must not be negative.")
+    if approved > gross:
+        raise ValueError("approved_commissions must not exceed gross_commissions.")
+    if paid is not None and paid > approved:
+        raise ValueError("paid_commissions must not exceed approved_commissions for the same cohort.")
+    if orders == 0 and order_sales > 0:
+        raise ValueError("attributed_order_sales must be zero when orders is zero.")
+
+    raw_currency = arguments.get("currency")
+    if raw_currency is not None and not isinstance(raw_currency, str):
+        raise ValueError("currency must be a short alphanumeric label.")
+    currency = (raw_currency or "").strip().upper()
+    if len(currency) > 12 or (currency and not currency.replace("-", "").isalnum()):
+        raise ValueError("currency must be a short alphanumeric label.")
+
+    def bounded_amount(value: float, field: str) -> float:
+        if not math.isfinite(value) or abs(value) > _MAX_ABSOLUTE_AMOUNT:
+            raise ValueError(f"Derived {field} exceeds the supported finite amount.")
+        return value
+
+    total_costs = bounded_amount(traffic_costs + fixed_costs, "total costs")
+    operating_profit = bounded_amount(approved - total_costs, "operating profit")
+    cash_result = bounded_amount(paid - total_costs, "cash result") if paid is not None else None
+    unpaid_approved = bounded_amount(approved - paid, "unpaid approved commissions") if paid is not None else None
+
+    ctr = clicks / sessions * 100 if sessions else None
+    conversion_rate = conversions / clicks * 100 if clicks else None
+    average_order_value = order_sales / orders if orders else None
+    commission_rate = gross / order_sales * 100 if order_sales else None
+    approval_rate = approved / gross * 100 if gross else None
+    payout_rate = paid / approved * 100 if paid is not None and approved else None
+    gross_epc = gross / clicks if clicks else None
+    approved_epc = approved / clicks if clicks else None
+    paid_epc = paid / clicks if paid is not None and clicks else None
+    cost_per_click = traffic_costs / clicks if clicks else None
+    cost_per_conversion = traffic_costs / conversions if conversions else None
+    approved_per_thousand_sessions = approved / sessions * 1000 if sessions else None
+    operating_margin = operating_profit / approved * 100 if approved else None
+    roi = operating_profit / total_costs * 100 if total_costs else None
+    cash_roi = cash_result / total_costs * 100 if cash_result is not None and total_costs else None
+    contribution_per_session = (approved - traffic_costs) / sessions if sessions else None
+
+    if fixed_costs == 0:
+        break_even_sessions = 0 if contribution_per_session is not None and contribution_per_session >= 0 else None
+    elif contribution_per_session is not None and contribution_per_session > 0:
+        break_even_ratio = fixed_costs / contribution_per_session
+        if not math.isfinite(break_even_ratio) or break_even_ratio > _MAX_ABSOLUTE_AMOUNT:
+            raise ValueError("Derived break-even sessions exceed the supported finite range.")
+        break_even_sessions = math.ceil(break_even_ratio)
+    else:
+        break_even_sessions = None
+
+    derived = (
+        (ctr, "click-through rate"), (conversion_rate, "click-to-conversion rate"),
+        (average_order_value, "average order value"), (commission_rate, "gross commission rate"),
+        (approval_rate, "commission approval rate"), (payout_rate, "commission payout rate"),
+        (gross_epc, "gross earnings per click"), (approved_epc, "approved earnings per click"),
+        (paid_epc, "paid earnings per click"), (cost_per_click, "cost per click"),
+        (cost_per_conversion, "cost per conversion"),
+        (approved_per_thousand_sessions, "approved revenue per thousand sessions"),
+        (operating_margin, "operating profit margin"), (roi, "return on costs"),
+        (cash_roi, "cash return on costs"), (contribution_per_session, "contribution per session"),
+    )
+    for value, field in derived:
+        if value is not None and not math.isfinite(value):
+            raise ValueError(f"Derived {field} exceeds the supported finite range.")
+
+    return {
+        "status": "observed",
+        "data_basis": "actual_reported_metrics",
+        "currency": currency or None,
+        "activity": {
+            "sessions": sessions, "clicks": clicks, "conversions": conversions,
+            "orders": orders, "attributed_order_sales": round(order_sales, 8),
+        },
+        "funnel_metrics": {
+            "click_through_rate_percent": round(ctr, 8) if ctr is not None else None,
+            "click_to_conversion_rate_percent": round(conversion_rate, 8) if conversion_rate is not None else None,
+            "average_order_value": round(average_order_value, 8) if average_order_value is not None else None,
+            "gross_commission_rate_percent": round(commission_rate, 8) if commission_rate is not None else None,
+            "cost_per_click": round(cost_per_click, 8) if cost_per_click is not None else None,
+            "cost_per_conversion": round(cost_per_conversion, 8) if cost_per_conversion is not None else None,
+        },
+        "commission_reconciliation": {
+            "gross_commissions": round(gross, 8),
+            "approved_commissions": round(approved, 8),
+            "paid_commissions": round(paid, 8) if paid is not None else None,
+            "unpaid_approved_commissions": round(unpaid_approved, 8) if unpaid_approved is not None else None,
+            "approval_rate_percent": round(approval_rate, 8) if approval_rate is not None else None,
+            "payout_rate_percent": round(payout_rate, 8) if payout_rate is not None else None,
+            "gross_earnings_per_click": round(gross_epc, 8) if gross_epc is not None else None,
+            "approved_earnings_per_click": round(approved_epc, 8) if approved_epc is not None else None,
+            "paid_earnings_per_click": round(paid_epc, 8) if paid_epc is not None else None,
+        },
+        "period_economics": {
+            "traffic_costs": round(traffic_costs, 8), "fixed_costs": round(fixed_costs, 8),
+            "total_costs": round(total_costs, 8),
+            "operating_profit_on_approved_commissions": round(operating_profit, 8),
+            "cash_result_on_paid_commissions": round(cash_result, 8) if cash_result is not None else None,
+            "operating_profit_margin_percent": round(operating_margin, 8) if operating_margin is not None else None,
+            "return_on_costs_percent": round(roi, 8) if roi is not None else None,
+            "cash_return_on_costs_percent": round(cash_roi, 8) if cash_roi is not None else None,
+            "approved_commission_per_thousand_sessions": round(approved_per_thousand_sessions, 8) if approved_per_thousand_sessions is not None else None,
+            "historical_contribution_per_session": round(contribution_per_session, 8) if contribution_per_session is not None else None,
+            "break_even_sessions_at_observed_unit_economics": break_even_sessions,
+            "break_even_reached_on_approved_commissions": operating_profit >= 0,
+            "cash_positive_on_paid_commissions": cash_result >= 0 if cash_result is not None else None,
+        },
+        "assumptions": {
+            "counts_are_actual_non_negative_whole_numbers": True,
+            "all_activity_commissions_and_costs_share_one_attribution_cohort": True,
+            "all_currency_amounts_use_one_currency": True,
+            "approved_commissions_are_not_cash_until_paid": True,
+            "break_even_sessions_extrapolate_the_observed_cohort_only": True,
+        },
+        "interpretation": (
+            "This reconciles actual metrics supplied for one affiliate reporting cohort. "
+            "Operating profit uses approved commissions; cash result uses only paid commissions. "
+            "Neither is a forecast, and an unpaid approved balance is not cash received."
+        ),
+        "limitations": [
+            "The tool does not connect to an affiliate network, fetch statements, validate attribution, or confirm that supplied metrics are genuine.",
+            "Refunds, attribution windows, cross-device tracking, clawbacks, taxes, payout holds, minimum payout thresholds, and foreign-exchange effects must be reflected in the supplied cohort or evaluated separately.",
+            "Break-even sessions reuse the supplied cohort's blended economics as a sensitivity measure, not a traffic or earnings forecast.",
+            "This calculation does not create or publish affiliate links, buy traffic, join a program, send invoices, charge customers, or execute a payout.",
+        ],
+    }

@@ -8665,3 +8665,93 @@ def test_every_agent_receives_and_can_execute_affiliate_marketing_economics():
         await engine.dispose()
 
     asyncio.run(scenario())
+
+
+
+def test_every_agent_receives_and_can_execute_affiliate_campaign_performance():
+    class AffiliatePerformanceLLM:
+        def __init__(self):
+            self.turn = 0
+            self.tools = []
+            self.histories = []
+
+        @staticmethod
+        def result(call):
+            return {
+                "tool_calls": [call],
+                "assistant_message": {
+                    "role": "assistant", "content": None,
+                    "tool_calls": [{
+                        "id": call["id"], "type": "function",
+                        "function": {"name": call["name"], "arguments": call["arguments"]},
+                    }],
+                },
+            }
+
+        async def complete_with_tools(self, **kwargs):
+            self.tools = kwargs["tools"]
+            self.histories.append(list(kwargs["tool_history"]))
+            self.turn += 1
+            if self.turn == 1:
+                definition = next(
+                    item for item in kwargs["tools"]
+                    if item["function"]["name"] == "analyze_affiliate_campaign_performance"
+                )
+                assert "approved commissions" in definition["function"]["description"]
+                assert "cash results only on paid amounts" in AUTONOMOUS_AGENT_POLICY
+                return self.result({
+                    "id": "affiliate-campaign-report",
+                    "name": "analyze_affiliate_campaign_performance",
+                    "arguments": json.dumps({
+                        "sessions": 50000, "clicks": 2500, "conversions": 100, "orders": 100,
+                        "attributed_order_sales": 12000, "gross_commissions": 1200,
+                        "approved_commissions": 1080, "paid_commissions": 900,
+                        "traffic_costs": 200, "fixed_costs": 100, "currency": "USD",
+                    }),
+                })
+
+            tool_result = next(item for item in kwargs["tool_history"] if item.get("role") == "tool")
+            output = json.loads(tool_result["content"])
+            assert output["period_economics"]["operating_profit_on_approved_commissions"] == 780
+            assert output["period_economics"]["cash_result_on_paid_commissions"] == 600
+            return {
+                "tool_calls": [],
+                "content": "Actual report shows 780 USD operating profit and 600 USD net cash.",
+                "assistant_message": {"role": "assistant", "content": "The actual affiliate report was reconciled."},
+            }
+
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+        agents = _create_agents()
+        for agent in agents:
+            agent.query = (
+                "Reconcile the actual affiliate campaign report: 50,000 sessions, "
+                "2,500 clicks, 100 conversions and orders, 12,000 USD order sales, "
+                "1,200 gross commissions, 1,080 approved, 900 paid, 200 traffic cost and 100 fixed cost."
+            )
+        verified_agent_ids = set()
+        async with sessions() as session:
+            session.add_all(agents)
+            await session.commit()
+            for agent in agents:
+                llm = AffiliatePerformanceLLM()
+                run = await AgentOrchestrator(llm).execute(
+                    session,
+                    RunCreate(agent_ids=[agent.id], operating_mode="unsupervised"),
+                )
+                assert run.status == "completed", agent.name
+                assert llm.turn == 2, agent.name
+                assert any(item["function"]["name"] == "analyze_affiliate_campaign_performance" for item in llm.tools), agent.name
+                assert "780 USD operating profit" in run.result
+                assert "600 USD net cash" in run.result
+                outputs = [item for item in llm.histories[-1] if item.get("role") == "tool"]
+                assert len(outputs) == 1, agent.name
+                report = json.loads(outputs[0]["content"])
+                assert report["commission_reconciliation"]["unpaid_approved_commissions"] == 180
+                verified_agent_ids.add(agent.id)
+            assert verified_agent_ids == {agent.id for agent in agents}
+            assert len({agent.role for agent in agents}) > 1
+        await engine.dispose()
+    asyncio.run(scenario())
