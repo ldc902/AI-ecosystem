@@ -83,6 +83,26 @@ async def _get_or_create_locked_workflow_diagram(
     return diagram
 
 
+async def _insert_memory_entry_or_get_existing(
+    session: AsyncSession, *, candidate, statement,
+):
+    """Insert a memory row safely when concurrent retries share its unique key."""
+    try:
+        # Keep a duplicate-key race inside a savepoint so the caller's transaction
+        # remains usable and can update the row committed by the competing worker.
+        async with session.begin_nested():
+            session.add(candidate)
+            await session.flush()
+        return candidate
+    except IntegrityError:
+        existing = await session.scalar(
+            statement.execution_options(populate_existing=True)
+        )
+        if existing is None:
+            raise
+        return existing
+
+
 def _shared_workflow_context(value: str | None) -> str:
     """Hide agent-private tool transcripts, including legacy rows, from shared memory."""
     text = str(value or "")
@@ -727,14 +747,15 @@ async def remember_workflow_turn(
     status: str,
 ) -> WorkflowMemoryEntry:
     """Persist an idempotent shared contribution for this workflow session."""
-    entry = await session.scalar(select(WorkflowMemoryEntry).where(
+    statement = select(WorkflowMemoryEntry).where(
         WorkflowMemoryEntry.workflow_id == workflow_id,
         WorkflowMemoryEntry.agent_id == agent_id,
         WorkflowMemoryEntry.run_id == run_id,
-    ))
+    )
+    entry = await session.scalar(statement)
     now = datetime.now(timezone.utc)
     if entry is None:
-        entry = WorkflowMemoryEntry(
+        candidate = WorkflowMemoryEntry(
             id=str(uuid4()),
             workflow_id=workflow_id,
             agent_id=agent_id,
@@ -746,13 +767,14 @@ async def remember_workflow_turn(
             created_at=now,
             updated_at=now,
         )
-        session.add(entry)
-    else:
-        entry.task = str(task or "")[:8000]
-        entry.context_summary = str(context_summary or "")[:6000]
-        entry.response = str(response or "")[:12000]
-        entry.status = str(status or "completed")[:24]
-        entry.updated_at = now
+        entry = await _insert_memory_entry_or_get_existing(
+            session, candidate=candidate, statement=statement
+        )
+    entry.task = str(task or "")[:8000]
+    entry.context_summary = str(context_summary or "")[:6000]
+    entry.response = str(response or "")[:12000]
+    entry.status = str(status or "completed")[:24]
+    entry.updated_at = now
     await session.flush()
     stale_ids = list((await session.scalars(
         select(WorkflowMemoryEntry.id)
@@ -805,24 +827,26 @@ async def remember_agent_turn(
     if history_parts:
         context_parts.append("Prior tool conversation:\n" + "\n".join(history_parts))
     context_text = "\n\n".join(context_parts)[:6000]
-    entry = await session.scalar(select(AgentMemoryEntry).where(
+    statement = select(AgentMemoryEntry).where(
         AgentMemoryEntry.agent_id == agent_id, AgentMemoryEntry.run_id == run_id
-    ))
+    )
+    entry = await session.scalar(statement)
     now = datetime.now(timezone.utc)
     if entry is None:
-        entry = AgentMemoryEntry(
+        candidate = AgentMemoryEntry(
             id=str(uuid4()), agent_id=agent_id, run_id=run_id,
             task=str(task or "")[:8000], context_summary=context_text,
             response=str(response or "")[:12000], status=str(status or "completed")[:24],
             created_at=now, updated_at=now,
         )
-        session.add(entry)
-    else:
-        entry.task = str(task or "")[:8000]
-        entry.context_summary = context_text
-        entry.response = str(response or "")[:12000]
-        entry.status = str(status or "completed")[:24]
-        entry.updated_at = now
+        entry = await _insert_memory_entry_or_get_existing(
+            session, candidate=candidate, statement=statement
+        )
+    entry.task = str(task or "")[:8000]
+    entry.context_summary = context_text
+    entry.response = str(response or "")[:12000]
+    entry.status = str(status or "completed")[:24]
+    entry.updated_at = now
     await session.flush()
     stale_ids = list((await session.scalars(
         select(AgentMemoryEntry.id).where(AgentMemoryEntry.agent_id == agent_id)
