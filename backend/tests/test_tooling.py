@@ -435,6 +435,20 @@ def test_openapi_binary_media_response_respects_size_limit(monkeypatch):
             },
         ),
         (
+            "Continue developing a software application.",
+            {
+                "name": "create_or_update_product",
+                "description": "Create or modify a software product, website, application, and source code.",
+            },
+        ),
+        (
+            "Keep refactoring the application's source code.",
+            {
+                "name": "create_or_update_product",
+                "description": "Create or modify a software product, application, and source code.",
+            },
+        ),
+        (
             "Keep repairing the application's source code.",
             {
                 "name": "create_or_update_product",
