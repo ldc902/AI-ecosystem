@@ -280,6 +280,13 @@ async def allocate_agent_budget(
         caller = await session.get(Agent, allocated_by_agent_id)
         if caller is None or not caller.enabled:
             raise ValueError("The allocating agent does not exist or is disabled.")
+        # Agent-managed budgets are least-privilege: an agent may fund itself
+        # or its own direct specialist children, never unrelated peers or
+        # another parent's descendants. Workspace owners use the owner API.
+        if target_agent_id != caller.id and target.parent_agent_id != caller.id:
+            raise ValueError(
+                "An agent may allocate budget only to itself or its direct specialist children."
+            )
     allocation = await session.scalar(
         select(AgentBudgetAllocation).where(
             AgentBudgetAllocation.agent_id == target_agent_id

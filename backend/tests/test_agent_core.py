@@ -659,6 +659,57 @@ def test_budget_allocations_expenses_and_idempotency_are_enforced():
     asyncio.run(scenario())
 
 
+def test_agents_can_allocate_only_to_themselves_or_direct_specialist_children():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        parent = _agent("budget-parent", "Parent")
+        child = _agent("budget-child", "Child")
+        child.parent_agent_id = parent.id
+        peer = _agent("budget-peer", "Peer")
+        other_parent = _agent("budget-other-parent", "Other parent")
+        grandchild = _agent("budget-grandchild", "Grandchild")
+        grandchild.parent_agent_id = child.id
+        async with sessions() as session:
+            session.add_all([parent, child, peer, other_parent, grandchild])
+            await session.commit()
+            await update_ecosystem_budget(session, total_limit="100.00")
+
+            own = await allocate_agent_budget(
+                session, target_agent_id=parent.id, amount="10.00",
+                allocated_by_agent_id=parent.id,
+            )
+            assert own.agent_id == parent.id
+            child_allocation = await allocate_agent_budget(
+                session, target_agent_id=child.id, amount="20.00",
+                allocated_by_agent_id=parent.id,
+            )
+            assert child_allocation.agent_id == child.id
+
+            for target_id in (peer.id, other_parent.id, grandchild.id):
+                with pytest.raises(ValueError, match="direct specialist children"):
+                    await allocate_agent_budget(
+                        session, target_agent_id=target_id, amount="5.00",
+                        allocated_by_agent_id=parent.id,
+                    )
+
+            # A child cannot reallocate its parent's or a sibling's budget.
+            with pytest.raises(ValueError, match="direct specialist children"):
+                await allocate_agent_budget(
+                    session, target_agent_id=parent.id, amount="5.00",
+                    allocated_by_agent_id=child.id,
+                )
+            await allocate_agent_budget(
+                session, target_agent_id=peer.id, amount="5.00"
+            )
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
 def test_budget_allocation_refreshes_the_locked_ledger_before_enforcing_ceiling():
     async def scenario():
         engine, sessions = _database()
