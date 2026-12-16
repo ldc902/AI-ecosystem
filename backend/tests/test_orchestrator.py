@@ -7953,3 +7953,227 @@ def test_workflow_revision_scope_uses_linear_fallback_when_connections_are_absen
     )
     assert direct == ["second"]
     assert recompute == ["second", "third"]
+
+
+def test_agent_discovers_connects_and_executes_new_mcp_tool_in_same_run(monkeypatch):
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        server_name = "com.example/calendar"
+        endpoint = "https://mcp.example.com/calendar"
+        candidate = {
+            "name": server_name,
+            "title": "Calendar MCP",
+            "description": "Read calendar events",
+            "version": "1.0.0",
+            "endpoint": endpoint,
+            "headers": [],
+            "variables": {},
+            "repository_url": "",
+            "website_url": "",
+            "registry_status": "active",
+            "is_latest": True,
+        }
+        registry_record = dict(candidate)
+        discovered_operation = {
+            "name": "list_calendar_events",
+            "description": "List upcoming calendar events for the connected account.",
+            "input_schema": {
+                "type": "object",
+                "properties": {
+                    "days": {"type": "integer", "minimum": 1, "maximum": 30},
+                },
+                "required": ["days"],
+                "additionalProperties": False,
+            },
+            "annotations": {"readOnlyHint": True},
+        }
+        registry_searches = []
+        initialization_calls = []
+        mcp_calls = []
+
+        async def fake_search(query, limit=6):
+            registry_searches.append((query, limit))
+            return [candidate]
+
+        async def fake_get_server(name):
+            assert name == server_name
+            return registry_record
+
+        async def fake_initialize(url, headers):
+            initialization_calls.append((url, dict(headers)))
+            assert url == endpoint
+            assert headers == {}
+            return [discovered_operation], {"protocol_version": "2025-11-25"}
+
+        async def fake_call_mcp_tool(
+            url, name, arguments, headers, protocol_version, input_schema=None
+        ):
+            mcp_calls.append({
+                "url": url,
+                "name": name,
+                "arguments": dict(arguments),
+                "headers": dict(headers),
+                "protocol_version": protocol_version,
+                "input_schema": input_schema,
+            })
+            return {
+                "content": [{
+                    "type": "text",
+                    "text": "Three upcoming events: project review, design handoff, and planning session.",
+                }]
+            }
+
+        monkeypatch.setattr("app.orchestrator.search_mcp_registry", fake_search)
+        monkeypatch.setattr("app.orchestrator.get_mcp_registry_server", fake_get_server)
+        monkeypatch.setattr("app.orchestrator.initialize_mcp_server", fake_initialize)
+        monkeypatch.setattr("app.orchestrator.call_mcp_tool", fake_call_mcp_tool)
+
+        agent = Agent(
+            id="mcp-same-run-agent",
+            name="Calendar operator",
+            role="Independent research and workflow assistant",
+            query="Find a calendar MCP service, connect it, and list my upcoming events for the next 7 days.",
+            model="stub/test-model",
+            system_prompt="Complete the requested calendar lookup using connected tools.",
+            web_research_enabled=False,
+            max_research_searches=1,
+            research_instructions="",
+        )
+
+        class MCPExecutionLLM:
+            def __init__(self):
+                self.turn = 0
+                self.schemas_by_turn = []
+                self.histories = []
+
+            @staticmethod
+            def tool_result(call_id, name, arguments):
+                encoded = json.dumps(arguments)
+                return {
+                    "tool_calls": [{
+                        "id": call_id,
+                        "name": name,
+                        "arguments": encoded,
+                    }],
+                    "assistant_message": {
+                        "role": "assistant",
+                        "content": None,
+                        "tool_calls": [{
+                            "id": call_id,
+                            "type": "function",
+                            "function": {"name": name, "arguments": encoded},
+                        }],
+                    },
+                }
+
+            async def complete_with_tools(self, **kwargs):
+                self.turn += 1
+                tools = list(kwargs["tools"])
+                history = list(kwargs["tool_history"])
+                self.schemas_by_turn.append(tools)
+                self.histories.append(history)
+
+                if self.turn == 1:
+                    return self.tool_result(
+                        "discover-calendar",
+                        "discover_mcp_servers",
+                        {"query": "calendar", "limit": 4},
+                    )
+                if self.turn == 2:
+                    return self.tool_result(
+                        "connect-calendar",
+                        "connect_mcp_server",
+                        {"server_name": server_name},
+                    )
+                if self.turn == 3:
+                    remote_tool = next(
+                        item for item in tools
+                        if item["function"]["name"].startswith("mcp_")
+                    )
+                    assert "list upcoming calendar events" in remote_tool["function"]["description"].lower()
+                    return self.tool_result(
+                        "list-events",
+                        remote_tool["function"]["name"],
+                        {"days": 7},
+                    )
+
+                assert self.turn == 4
+                latest_tool_result = next(
+                    item for item in reversed(history)
+                    if item.get("role") == "tool"
+                )
+                assert "Three upcoming events" in latest_tool_result["content"]
+                return {
+                    "tool_calls": [],
+                    "content": "I found three upcoming events: project review, design handoff, and planning session.",
+                    "assistant_message": {
+                        "role": "assistant",
+                        "content": "I found three upcoming events: project review, design handoff, and planning session.",
+                    },
+                }
+
+        llm = MCPExecutionLLM()
+        async with sessions() as session:
+            session.add(agent)
+            await session.commit()
+            run = await AgentOrchestrator(llm).execute(
+                session,
+                RunCreate(agent_ids=[agent.id], operating_mode="unsupervised"),
+            )
+
+            assert run.status == "completed"
+            assert llm.turn == 4
+            assert "three upcoming events" in run.result.lower()
+            assert registry_searches == [("calendar", 4)]
+            assert initialization_calls == [(endpoint, {})]
+            assert len(mcp_calls) == 1
+            assert mcp_calls[0]["name"] == "list_calendar_events"
+            assert mcp_calls[0]["arguments"] == {"days": 7}
+            assert mcp_calls[0]["headers"] == {}
+
+            initial_tool_names = {
+                item["function"]["name"] for item in llm.schemas_by_turn[0]
+            }
+            post_connect_tool_names = {
+                item["function"]["name"] for item in llm.schemas_by_turn[2]
+            }
+            assert "discover_mcp_servers" in initial_tool_names
+            assert not any(name.startswith("mcp_") for name in initial_tool_names)
+            assert any(name.startswith("mcp_") for name in post_connect_tool_names)
+
+            integration = await session.scalar(
+                select(IntegrationConnection).where(
+                    IntegrationConnection.connector_type == "mcp",
+                    IntegrationConnection.registry_name == server_name,
+                )
+            )
+            assert integration is not None
+            assert integration.connection_status == "connected"
+            access = await session.scalar(
+                select(AgentIntegrationAccess).where(
+                    AgentIntegrationAccess.integration_id == integration.id,
+                    AgentIntegrationAccess.agent_id == agent.id,
+                )
+            )
+            assert access is not None
+            assert access.allowed_operations == ["list_calendar_events"]
+            assert access.allow_write is False
+            assert access.allowed_write_operations == []
+
+            action = await session.scalar(
+                select(AgentToolAction).where(
+                    AgentToolAction.run_id == run.id,
+                    AgentToolAction.agent_id == agent.id,
+                    AgentToolAction.operation_id == "list_calendar_events",
+                )
+            )
+            assert action is not None
+            assert action.status == "executed"
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
