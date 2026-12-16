@@ -101,7 +101,7 @@ def test_plan_rejects_missing_or_misordered_execution_steps():
     assert not _task_plan_has_required_sections(skipped_number)
 
     one_step = valid.replace(
-        "2. Map dependencies and identify the facts, files, services, and permissions required for each deliverable. ",
-        "",
+        "Ordered strategy: 1. Decompose the assigned task into concrete deliverables and observable acceptance checks. 2. Map dependencies and identify the facts, files, services, and permissions required for each deliverable. 3. Verify prerequisites and gather current evidence before relying on assumptions. 4. Execute the smallest authorized sequence incrementally, preserving completed work and recording outcomes. 5. Validate every deliverable against its acceptance checks and revise incomplete items.",
+        "Ordered strategy: 1. Inspect the assigned task and prepare its deliverables.",
     )
     assert not _task_plan_has_required_sections(one_step)
