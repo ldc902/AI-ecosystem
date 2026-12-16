@@ -1003,6 +1003,14 @@ async def set_specialist_connection(
     changed = False
     if connected:
         if pair not in existing:
+            if len(node_ids) > MAX_WORKFLOW_AGENTS:
+                raise ValueError(
+                    f"A workflow can contain at most {MAX_WORKFLOW_AGENTS} agents."
+                )
+            if len(connections) >= MAX_WORKFLOW_CONNECTIONS:
+                raise ValueError(
+                    f"A workflow can contain at most {MAX_WORKFLOW_CONNECTIONS} dependency connections."
+                )
             if _workflow_path_exists(connections, start_id=child_agent_id, target_id=parent_agent_id):
                 raise ValueError("This specialist connection would create a workflow cycle.")
             connections.append({"source_id": parent_agent_id, "target_id": child_agent_id})
@@ -1096,6 +1104,14 @@ async def set_specialist_dependency(
     changed = False
     if connected:
         if pair not in existing:
+            if len(node_ids) > MAX_WORKFLOW_AGENTS:
+                raise ValueError(
+                    f"A workflow can contain at most {MAX_WORKFLOW_AGENTS} agents."
+                )
+            if len(connections) >= MAX_WORKFLOW_CONNECTIONS:
+                raise ValueError(
+                    f"A workflow can contain at most {MAX_WORKFLOW_CONNECTIONS} dependency connections."
+                )
             if _workflow_path_exists(
                 connections,
                 start_id=target_child_agent_id,

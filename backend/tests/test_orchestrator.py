@@ -11,7 +11,12 @@ from sqlalchemy.dialects import postgresql
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.llm import AUTONOMOUS_AGENT_POLICY, ResearchDecision
-from app.agent_core import create_specialist_agent, remember_agent_turn
+from app.agent_core import (
+    create_specialist_agent,
+    remember_agent_turn,
+    set_specialist_connection,
+    set_specialist_dependency,
+)
 from app.models import (
     Agent, AgentExecution, AgentIntegrationAccess, AgentMemoryEntry, AgentToolAction, AgentUsageRecord, Base,
     IntegrationConnection, Provider, RunRecord, ServiceNotification, WorkflowDiagram,
@@ -7020,6 +7025,98 @@ def test_dynamic_specialist_creation_cannot_exceed_workflow_edge_capacity():
             assert await session.scalar(
                 select(Agent.id).where(Agent.name == "Edge overflow specialist")
             ) is None
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+
+def test_dynamic_specialist_connections_preserve_workflow_capacity_limits():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+        async with sessions() as session:
+            parent = Agent(
+                id="connection-capacity-parent",
+                name="Connection capacity parent",
+                role="Coordinator",
+                query="Coordinate bounded work.",
+                model="openai/gpt-4o-mini",
+                system_prompt="Coordinate work safely.",
+                enabled=True,
+            )
+            first = Agent(
+                id="connection-capacity-child-1",
+                parent_agent_id=parent.id,
+                name="Connection capacity child one",
+                role="Specialist",
+                query="Perform bounded work.",
+                model=parent.model,
+                system_prompt="Perform assigned work safely.",
+                enabled=True,
+            )
+            second = Agent(
+                id="connection-capacity-child-2",
+                parent_agent_id=parent.id,
+                name="Connection capacity child two",
+                role="Specialist",
+                query="Perform bounded work.",
+                model=parent.model,
+                system_prompt="Perform assigned work safely.",
+                enabled=True,
+            )
+            session.add_all([parent, first, second])
+            diagram = WorkflowDiagram(
+                id="workspace",
+                node_ids=[parent.id, first.id, second.id]
+                + [f"existing-agent-{i}" for i in range(62)],
+                connections=[],
+            )
+            session.add(diagram)
+            await session.commit()
+
+            with pytest.raises(ValueError, match="at most 64 agents"):
+                await set_specialist_connection(
+                    session,
+                    parent_agent_id=parent.id,
+                    child_agent_id=first.id,
+                    connected=True,
+                )
+            await session.rollback()
+            with pytest.raises(ValueError, match="at most 64 agents"):
+                await set_specialist_dependency(
+                    session,
+                    parent_agent_id=parent.id,
+                    source_child_agent_id=first.id,
+                    target_child_agent_id=second.id,
+                    connected=True,
+                )
+            await session.rollback()
+
+            diagram = await session.get(WorkflowDiagram, "workspace")
+            diagram.node_ids = [parent.id, first.id, second.id]
+            diagram.connections = [
+                {"source_id": f"agent-{i}", "target_id": f"agent-{i+1}"}
+                for i in range(2016)
+            ]
+            await session.commit()
+            with pytest.raises(ValueError, match="at most 2016 dependency connections"):
+                await set_specialist_connection(
+                    session,
+                    parent_agent_id=parent.id,
+                    child_agent_id=first.id,
+                    connected=True,
+                )
+            await session.rollback()
+            with pytest.raises(ValueError, match="at most 2016 dependency connections"):
+                await set_specialist_dependency(
+                    session,
+                    parent_agent_id=parent.id,
+                    source_child_agent_id=first.id,
+                    target_child_agent_id=second.id,
+                    connected=True,
+                )
         await engine.dispose()
 
     asyncio.run(scenario())
