@@ -1209,6 +1209,8 @@ def test_expired_run_resume_rejects_non_recovery_failures(monkeypatch):
 @pytest.mark.parametrize(
     "corrupt",
     [
+        "unsupported_checkpoint_version",
+        "missing_checkpoint_version",
         "unknown_completed_agent",
         "duplicate_completed_agent",
         "unknown_current_agent",
@@ -1225,7 +1227,11 @@ def test_expired_run_resume_rejects_inconsistent_checkpoint_state(corrupt, monke
             await connection.run_sync(Base.metadata.create_all)
 
         checkpoint = _resumable_checkpoint()
-        if corrupt == "unknown_completed_agent":
+        if corrupt == "unsupported_checkpoint_version":
+            checkpoint["version"] = 2
+        elif corrupt == "missing_checkpoint_version":
+            checkpoint.pop("version")
+        elif corrupt == "unknown_completed_agent":
             checkpoint["completed_agent_ids"] = ["agent-outside-workflow"]
         elif corrupt == "duplicate_completed_agent":
             checkpoint["completed_agent_ids"] = ["agent-a", "agent-a"]
