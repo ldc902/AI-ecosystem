@@ -279,7 +279,7 @@ jobs:
           asyncio.run(main())
           PY
       - name: Run backend tests
-        run: python -m pytest -q
+        run: timeout --signal=TERM --kill-after=30s 5m python -m pytest -vv -o faulthandler_timeout=90
 
   frontend:
     name: Next.js typecheck, production build and runtime smoke test
