@@ -7511,7 +7511,11 @@ def test_parent_can_establish_a_dependency_to_its_direct_child_during_a_run():
                     for step in run.steps
                 ],
             )
-            assert [call["agent_id"] for call in llm.calls] == [parent.id, parent.id, child.id]
+            # The specialist gets a second text-only turn to perform the same
+            # autonomy reassessment applied to every agent without tool history.
+            assert [call["agent_id"] for call in llm.calls] == [
+                parent.id, parent.id, child.id, child.id,
+            ]
             child_context = llm.calls[-1]["context"]
             parent_handoff = [
                 value for name, value in child_context if name == parent.name
