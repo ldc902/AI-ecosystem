@@ -10,6 +10,8 @@ from typing import Any
 
 _MAX_PERIODS = 60
 _MAX_ABSOLUTE_AMOUNT = 1_000_000_000_000_000
+_IRR_MIN_RATE = -0.99
+_IRR_MAX_RATE = 9_999.0
 
 
 def _finite_number(value: Any, field: str) -> float:
@@ -45,8 +47,11 @@ def _find_irr_candidates(
     A cash-flow series can have multiple IRRs. Returning every detected root
     avoids presenting one arbitrarily selected rate as the only answer.
     """
-    lower_log = math.log(0.0001)  # rates down to -99.99%
-    upper_log = math.log(10_000.0)  # rates up to 9,999 per period
+    # Keep the lowest discount factor at 1% per period. At 60 periods,
+    # searching down to -99.99% underflows (0.0001 ** 60 == 0.0), which
+    # would divide by zero during NPV evaluation.
+    lower_log = math.log(1.0 + _IRR_MIN_RATE)
+    upper_log = math.log(1.0 + _IRR_MAX_RATE)
     samples = 1600
     step = (upper_log - lower_log) / samples
 
@@ -167,6 +172,10 @@ def analyze_investment_case(arguments: dict[str, Any]) -> dict[str, Any]:
             "irr_per_period": round(irr_value, 10) if irr_value is not None else None,
             "irr_candidates_per_period": [round(value, 10) for value in irr_candidates],
             "irr_status": irr_status,
+            "irr_search_rate_bounds_per_period": {
+                "minimum": _IRR_MIN_RATE,
+                "maximum": _IRR_MAX_RATE,
+            },
             "roi_percent": round(roi_percent, 8),
             "net_profit": round(total_profit, 8),
             "undiscounted_payback_period": (
@@ -186,7 +195,7 @@ def analyze_investment_case(arguments: dict[str, Any]) -> dict[str, Any]:
         "limitations": [
             "Results depend entirely on the supplied cash flows and discount-rate assumption.",
             "Taxes, financing costs, inflation, terminal value, liquidity, market risk and execution costs are not inferred.",
-            "IRR candidates are detected by sign changes within the searched rate interval; no detected root is not proof that no mathematical root exists.",
+            "IRR candidates are detected by sign changes from -99% to 9,999% per period; roots outside that interval or tangent roots without a sign change may not be detected.",
             "This is financial modelling, not a recommendation or an executed investment.",
         ],
     }
