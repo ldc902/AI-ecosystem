@@ -498,7 +498,7 @@ def test_member_agent_can_resume_large_shared_text_and_binary_file_reads():
                 "offset": offset,
                 "max_bytes": 12000,
             }
-            for offset in (0, 12000, 24000)
+            for offset in (0, 12000, 24000, 36000)
         ])
         llm = GroupRepositoryToolLLM({member.id: read_calls})
 
@@ -582,11 +582,11 @@ def test_member_agent_can_resume_large_shared_text_and_binary_file_reads():
 
             utf8_binary_chunks = [
                 results[f"group-repository-{member.id}-{index}"]
-                for index in (7, 8, 9)
+                for index in (7, 8, 9, 10)
             ]
             assert all(item["status"] == "binary_chunk" for item in utf8_binary_chunks)
             assert all(item["encoding"] == "base64" for item in utf8_binary_chunks)
-            assert [item["next_offset"] for item in utf8_binary_chunks] == [12000, 24000, None]
+            assert [item["next_offset"] for item in utf8_binary_chunks] == [12000, 24000, 36000, None]
             decoded_utf8_binary = b"".join(
                 base64.b64decode(item["content_base64"], validate=True)
                 for item in utf8_binary_chunks

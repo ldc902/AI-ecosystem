@@ -216,7 +216,7 @@ def _reduced_context_budget_for_tpm(
     return reduced_budget
 
 
-TPM_RETRY_SYSTEM_PROMPT_CHARS = 2_800
+TPM_RETRY_SYSTEM_PROMPT_CHARS = 3_200
 TPM_RETRY_TOOL_SCHEMA_CHARS = 8_000
 TPM_RETRY_TOOL_HISTORY_CHARS = 4_000
 TPM_RETRY_TOOL_RESULT_CHARS = 1_200
@@ -259,12 +259,12 @@ def _compact_system_content(agent: Agent) -> str:
     default_context = _configured_agent_context(agent)
     common_context_block = (
         "Common agent configuration (all agents):\n"
-        + _compact_prompt_value(common_context, 48, "common context truncated for TPM retry")
+        + _compact_prompt_value(common_context, 96, "common context truncated for TPM retry")
         if common_context else ""
     )
     context_block = (
         "Default agent context (config.agent):\n"
-        + _compact_prompt_value(default_context, 48, "default context truncated for TPM retry")
+        + _compact_prompt_value(default_context, 96, "default context truncated for TPM retry")
         if default_context else ""
     )
     identity = "Agent name: " + _compact_prompt_value(

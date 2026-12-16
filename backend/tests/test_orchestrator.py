@@ -1748,8 +1748,10 @@ def test_source_box_failure_creates_failure_handoff_for_downstream_agent():
             assert run.status == "partial"
             assert run.result == "Downstream reviewed the upstream failure."
             assert [call["agent"] for call in llm.calls] == ["Market brief", "Researcher"]
-            assert len(llm.calls[1]["context"]) == 1
-            failure_handoff = llm.calls[1]["context"][0][1]
+            failure_handoff = next(
+                value for name, value in llm.calls[1]["context"]
+                if name == "Market brief"
+            )
             assert "Agent execution failed" in failure_handoff
             assert "Source failed." in failure_handoff
             assert "No verified final answer was produced" in failure_handoff
@@ -6189,7 +6191,10 @@ def test_specialists_spawned_by_agents_execute_recursively_in_the_same_run():
             request = RunCreate(agent_ids=[root.id])
             run = await AgentOrchestrator(llm).execute(session, request)
 
-            assert run.status == "completed"
+            assert run.status == "completed", (
+                run.result,
+                [(step.agent_name, step.status, step.error) for step in run.steps],
+            )
             assert len(run.steps) == 3
             assert [step.agent_name for step in run.steps] == [
                 "Market brief", "First specialist", "Second specialist",
@@ -6867,7 +6872,7 @@ def test_mandatory_pre_action_plan_is_passed_into_agent_execution():
             assert any(
                 name == "Mandatory pre-action analysis and execution plan"
                 and "Ordered strategy" in value
-                for name, value in llm.calls[0]["context"]
+                for name, value in llm.calls[0]["kernel_context"]
             )
             assert "mandatory pre-action analysis" in run.steps[0].input_summary.lower()
             assert "workflow automatic child-agent creation mode" in run.steps[0].input_summary.lower()
@@ -7495,7 +7500,10 @@ def test_parent_can_establish_a_dependency_to_its_direct_child_during_a_run():
                 operating_mode="unsupervised", allow_auto_spawn=True,
             )
             run = await AgentOrchestrator(llm).execute(session, request)
-            assert run.status == "completed"
+            assert run.status == "completed", (
+                run.result,
+                [(step.agent_name, step.status, step.error) for step in run.steps],
+            )
             assert [call["agent_id"] for call in llm.calls] == [parent.id, parent.id, child.id]
             child_context = llm.calls[-1]["context"]
             parent_handoff = [
@@ -7708,7 +7716,10 @@ def test_parent_can_manage_dependency_between_its_direct_children_during_a_run()
             )
             run = await AgentOrchestrator(llm).execute(session, request)
 
-            assert run.status == "completed"
+            assert run.status == "completed", (
+                run.result,
+                [(step.agent_name, step.status, step.error) for step in run.steps],
+            )
             assert [step.agent_name for step in run.steps] == [
                 parent.name, first.name, second.name,
             ]
@@ -7971,7 +7982,7 @@ def test_deterministic_fallback_plan_is_passed_to_agent_when_planner_unavailable
             assert llm.calls
             plan_entries = [
                 value
-                for name, value in llm.calls[0]["context"]
+                for name, value in llm.calls[0]["kernel_context"]
                 if name == "Mandatory pre-action analysis and execution plan"
             ]
             assert len(plan_entries) == 1

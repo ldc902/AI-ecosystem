@@ -176,7 +176,7 @@ def test_investment_sensitivity_returns_sorted_npv_and_payback_points():
     ],
 )
 def test_investment_sensitivity_rejects_invalid_rate_grids(discount_rates, message):
-    with pytest.raises(ValueError, match=message):
+    with pytest.raises(ValueError, match=re.escape(message)):
         analyze_investment_sensitivity({
             "initial_investment": 100,
             "cash_flows": [60, 60],
