@@ -873,6 +873,40 @@ def test_specialist_creation_rejects_duplicate_names():
     asyncio.run(scenario())
 
 
+def test_specialist_name_uniqueness_uses_unicode_casefold_and_normalized_whitespace():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+        async with sessions() as session:
+            parent = _agent("unicode-name-parent", "Unicode Parent")
+            session.add(parent)
+            session.add(Agent(
+                id="unicode-name-existing",
+                name="Straße   specialist",
+                model="openai/gpt-4o-mini",
+                system_prompt="You are a reliable autonomous specialist.",
+                query="Handle the supplied task.",
+            ))
+            session.add(WorkflowDiagram(
+                id="workspace", node_ids=[parent.id], positions={}, scales={}, connections=[]
+            ))
+            await session.commit()
+            with pytest.raises(ValueError, match="already exists"):
+                await create_specialist_agent(
+                    session,
+                    parent=parent,
+                    name="STRASSE specialist",
+                    query="Prepare a technical review.",
+                    system_prompt="You are a technical reviewer.",
+                )
+            assert await session.scalar(
+                select(Agent.id).where(Agent.id == "unicode-name-existing")
+            ) == "unicode-name-existing"
+        await engine.dispose()
+    asyncio.run(scenario())
+
+
 def test_agent_usage_meter_aggregates_only_provider_reported_tokens():
     async def scenario():
         engine, sessions = _database()
