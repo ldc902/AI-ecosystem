@@ -684,3 +684,87 @@ def test_stale_group_membership_cannot_read_or_write_after_agent_leaves_saved_wo
         await engine.dispose()
 
     asyncio.run(scenario())
+
+def test_group_repository_direct_operations_require_saved_workflow_membership():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        agents = _workflow_agents(3)
+        stale_member = agents[0]
+        repository_id = "stale-workflow-membership"
+        original_bytes = b"must remain private"
+
+        llm = GroupRepositoryToolLLM({
+            stale_member.id: [
+                {
+                    "operation": "read_file",
+                    "repository_id": repository_id,
+                    "path": "private.txt",
+                },
+                {
+                    "operation": "write_file",
+                    "repository_id": repository_id,
+                    "path": "injected.txt",
+                    "content": "must not be written",
+                },
+            ],
+        })
+
+        async with sessions() as session:
+            saved_workflow = _saved_workflow(agents)
+            # The repository still lists this agent, and the current run includes
+            # it, but it has been removed from the persisted workflow.
+            saved_workflow.node_ids = [agents[1].id, agents[2].id]
+            session.add_all([
+                *agents,
+                saved_workflow,
+                WorkspaceRepository(
+                    id=repository_id,
+                    name="Former member repository",
+                    description="Membership was revoked in the saved workflow.",
+                    scope="group",
+                    agent_ids=[stale_member.id, agents[1].id],
+                ),
+                WorkspaceRepositoryFile(
+                    id="stale-membership-file",
+                    repository_id=repository_id,
+                    path="private.txt",
+                    mime_type="text/plain",
+                    data=original_bytes,
+                    size_bytes=len(original_bytes),
+                    source_type="agent-generated",
+                    agent_id=agents[1].id,
+                    agent_name=agents[1].name,
+                    uploader_name=agents[1].name,
+                ),
+            ])
+            await session.commit()
+
+            run = await AgentOrchestrator(llm).execute(
+                session,
+                RunCreate(agent_ids=[agent.id for agent in agents], connections=[]),
+            )
+            assert run.status == "partial"
+
+            results = _tool_results(llm, stale_member.id)
+            assert "not a member" in results[
+                "group-repository-" + stale_member.id + "-1"
+            ]["error"].lower()
+            assert "not a member" in results[
+                "group-repository-" + stale_member.id + "-2"
+            ]["error"].lower()
+
+            rows = list((await session.scalars(
+                select(WorkspaceRepositoryFile).where(
+                    WorkspaceRepositoryFile.repository_id == repository_id
+                )
+            )).all())
+            assert len(rows) == 1
+            assert rows[0].path == "private.txt"
+            assert rows[0].data == original_bytes
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
