@@ -2020,7 +2020,13 @@ def _validate_interrupted_workflow_checkpoint(
     checkpoint: dict,
     saved_request: RunCreate,
 ) -> None:
-    """Reject internally inconsistent resume state before returning it to workers."""
+    """Reject incompatible or internally inconsistent resume state before returning it to workers."""
+    version = checkpoint.get("version")
+    if type(version) is not int or version != 1:
+        raise ValueError(
+            "The workflow checkpoint version is missing or unsupported."
+        )
+
     agent_ids = set(saved_request.agent_ids)
     completed = checkpoint.get("completed_agent_ids")
     outputs = checkpoint.get("outputs")
