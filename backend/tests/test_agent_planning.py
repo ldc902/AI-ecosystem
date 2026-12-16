@@ -67,6 +67,6 @@ def test_plan_accepts_short_but_distinct_substantive_sections():
 def test_plan_accepts_markdown_sections_with_multiline_bullets():
     sections = []
     for index, heading in enumerate(TASK_PLAN_REQUIRED_SECTIONS, start=1):
-        sections.append(f"## {index}. {heading}\\n- First substantive point\\n- Second verified point")
+        sections.append(f"## {index}. {heading}\n- First substantive point\n- Second verified point")
 
-    assert _task_plan_has_required_sections("\\n".join(sections))
+    assert _task_plan_has_required_sections("\n".join(sections))
