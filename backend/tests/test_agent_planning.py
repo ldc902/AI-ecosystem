@@ -40,3 +40,25 @@ def test_fallback_plan_handles_missing_task_text_without_inventing_a_goal():
     assert _task_plan_has_required_sections(plan)
     assert "No explicit task text was available" in plan
     assert "stop before execution if no actionable objective exists" in plan
+
+
+
+def test_plan_rejects_repeated_filler_even_when_every_heading_is_present():
+    filler = "\n".join(f"{heading}: xxxxxxxxxx" for heading in TASK_PLAN_REQUIRED_SECTIONS)
+
+    assert not _task_plan_has_required_sections(filler)
+
+
+def test_plan_accepts_short_but_distinct_substantive_sections():
+    sections = {
+        "Goal": "Ship durable memory.",
+        "Acceptance criteria": "Tests pass reliably.",
+        "Known constraints and context": "Preserve privacy boundaries.",
+        "Unknowns and prerequisites": "Check provider availability.",
+        "Ordered strategy": "Inspect, implement, verify.",
+        "Risks, permissions and approval gates": "Require explicit authorization.",
+        "Verification and completion criteria": "Run focused regression tests.",
+    }
+    plan = "\\n".join(f"{heading}: {sections[heading]}" for heading in TASK_PLAN_REQUIRED_SECTIONS)
+
+    assert _task_plan_has_required_sections(plan)
