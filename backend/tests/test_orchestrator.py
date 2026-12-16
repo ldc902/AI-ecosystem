@@ -34,6 +34,7 @@ from app.orchestrator import (
     _renew_run_execution_lease,
     _task_plan_has_required_sections,
     _workflow_revision_scope,
+    _agent_capability_inventory,
     AGENT_BUDGET_TOOL_DESCRIPTION,
 )
 from app.schemas import RunCreate, WorkflowConnection
@@ -48,6 +49,62 @@ def test_agent_budget_tool_description_states_self_and_direct_child_scope():
     assert "peers, ancestors, and deeper descendants" in description
     assert "workspace owner's configured ecosystem ceiling" in description
     assert "authorize an external payment" in description
+
+
+def test_agent_capability_inventory_lists_only_tools_exposed_to_this_agent():
+    available_tools = [
+        {"type": "function", "function": {
+            "name": "browser_open_public_page",
+            "description": "Read one public web page.",
+        }},
+        {"type": "function", "function": {
+            "name": "create_or_update_workspace_product",
+            "description": "Build or revise a software product.",
+        }},
+        {"type": "function", "function": {
+            "name": "generate_workspace_video",
+            "description": "Generate an MP4 video.",
+        }},
+        {"type": "function", "function": {
+            "name": "discover_mcp_servers",
+            "description": "Discover an MCP service.",
+        }},
+        {"type": "function", "function": {
+            "name": "billing_create_invoice",
+            "description": "Create an invoice in the connected billing service.",
+        }},
+    ]
+    connected_tool_lookup = {
+        "billing_create_invoice": {
+            "integration": type("Integration", (), {"name": "Billing Service"})(),
+            "operation": {"name": "createInvoice"},
+        },
+    }
+
+    inventory = _agent_capability_inventory(
+        available_tools,
+        connected_tool_lookup,
+    )
+
+    assert "Research, public browsing and service discovery" in inventory
+    assert "browser_open_public_page" in inventory
+    assert "Software, code and digital-product engineering" in inventory
+    assert "create_or_update_workspace_product" in inventory
+    assert "Image, animation and video creation" in inventory
+    assert "generate_workspace_video" in inventory
+    assert "Permission-scoped connected MCP/OpenAPI operations" in inventory
+    assert "billing_create_invoice (Billing Service)" in inventory
+    assert "execute trades" in inventory
+    assert "invent a tool" in inventory
+    assert "send_workspace_email" not in inventory
+    assert "run_workspace_powershell" not in inventory
+
+
+def test_agent_capability_inventory_explains_when_no_tools_are_available():
+    inventory = _agent_capability_inventory([])
+
+    assert "No structured execution tools are currently exposed" in inventory
+    assert "Do not claim to have performed external actions" in inventory
 
 
 class StubLLM:
