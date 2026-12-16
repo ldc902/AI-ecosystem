@@ -4144,6 +4144,7 @@ def test_first_time_mcp_plugin_auth_pauses_and_resumes_the_same_connect_call(mon
             def __init__(self):
                 self.histories = []
                 self.contexts = []
+                self.initial_tools = []
 
             @staticmethod
             def tool_call(call_id, name, arguments):
@@ -4158,6 +4159,7 @@ def test_first_time_mcp_plugin_auth_pauses_and_resumes_the_same_connect_call(mon
                 self.histories.append(history)
                 self.contexts.append(list(kwargs.get("context") or []))
                 if not history:
+                    self.initial_tools = list(kwargs.get("tools") or [])
                     call = self.tool_call(
                         "discover-calendar",
                         "discover_mcp_servers",
@@ -4293,6 +4295,20 @@ def test_first_time_mcp_plugin_auth_pauses_and_resumes_the_same_connect_call(mon
         assert "Permission-scoped connected MCP/OpenAPI operations" in post_connection_inventory
         assert "list_calendar_events" in post_connection_inventory
         assert "Calendar MCP" in post_connection_inventory
+
+        initial_tool_descriptions = {
+            item["function"]["name"]: item["function"].get("description", "")
+            for item in llm.initial_tools
+        }
+        assert "source control" in initial_tool_descriptions["discover_mcp_servers"]
+        assert "figma" in initial_tool_descriptions["discover_mcp_servers"]
+        assert "market data" in initial_tool_descriptions["discover_mcp_servers"]
+        assert "mutating actions" in initial_tool_descriptions["connect_mcp_server"]
+        assert "per-agent" in initial_tool_descriptions["connect_mcp_server"]
+        assert "economic indicators" in initial_tool_descriptions["discover_public_apis"]
+        assert "document processing" in initial_tool_descriptions["discover_public_apis"]
+        assert "read-only by default" in initial_tool_descriptions["connect_public_api"]
+        assert "per-agent write grant" in initial_tool_descriptions["connect_public_api"]
 
         await engine.dispose()
 
