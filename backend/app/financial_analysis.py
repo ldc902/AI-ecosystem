@@ -263,14 +263,21 @@ def compare_investment_scenarios(arguments: dict[str, Any]) -> dict[str, Any]:
         key=lambda item: item["metrics"]["npv"],
         reverse=True,
     )
-    ranked_by_npv = [
-        {
-            "rank": index,
+    ranked_by_npv: list[dict[str, Any]] = []
+    previous_npv: float | None = None
+    previous_rank = 0
+    for index, item in enumerate(ranked, start=1):
+        current_npv = item["metrics"]["npv"]
+        # Rank against the rounded metric that is actually returned to the
+        # caller, so displayed ties are never broken by hidden float precision.
+        rank = previous_rank if current_npv == previous_npv else index
+        ranked_by_npv.append({
+            "rank": rank,
             "name": item["name"],
-            "npv": item["metrics"]["npv"],
-        }
-        for index, item in enumerate(ranked, start=1)
-    ]
+            "npv": current_npv,
+        })
+        previous_npv = current_npv
+        previous_rank = rank
     return {
         "status": "compared",
         "currency": currency or None,
@@ -280,7 +287,7 @@ def compare_investment_scenarios(arguments: dict[str, Any]) -> dict[str, Any]:
         "ranked_by_npv": ranked_by_npv,
         "comparison_basis": (
             "All cases use the same periodic discount rate, currency/unit label, period duration, timing convention, and number of evenly spaced periods. "
-            "NPV ranking is a mathematical comparison only, not an investment recommendation."
+            "Equal displayed NPVs share a rank; ranking is a mathematical comparison only, not an investment recommendation."
         ),
         "limitations": [
             "Results depend on the supplied assumptions and cash flows; no prices or future returns are predicted.",
