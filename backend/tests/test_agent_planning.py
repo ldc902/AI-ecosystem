@@ -55,7 +55,7 @@ def test_plan_accepts_short_but_distinct_substantive_sections():
         "Acceptance criteria": "Tests pass reliably.",
         "Known constraints and context": "Preserve privacy boundaries.",
         "Unknowns and prerequisites": "Check provider availability.",
-        "Ordered strategy": "Inspect, implement, verify.",
+        "Ordered strategy": "1. Inspect source files. 2. Implement the kernel. 3. Verify regression tests.",
         "Risks, permissions and approval gates": "Require explicit authorization.",
         "Verification and completion criteria": "Run focused regression tests.",
     }
@@ -67,6 +67,41 @@ def test_plan_accepts_short_but_distinct_substantive_sections():
 def test_plan_accepts_markdown_sections_with_multiline_bullets():
     sections = []
     for index, heading in enumerate(TASK_PLAN_REQUIRED_SECTIONS, start=1):
-        sections.append(f"## {index}. {heading}\n- First substantive point\n- Second verified point")
+        if heading == "Ordered strategy":
+            sections.append(
+                f"## {index}. {heading}\n"
+                "1. Inspect the assigned task carefully.\n"
+                "2. Verify the expected output independently."
+            )
+        else:
+            sections.append(
+                f"## {index}. {heading}\n"
+                "- First substantive point\n"
+                "- Second verified point"
+            )
 
     assert _task_plan_has_required_sections("\n".join(sections))
+
+
+
+def test_plan_rejects_missing_or_misordered_execution_steps():
+    valid = build_fallback_task_plan("Add a memory regression test.")
+    assert _task_plan_has_required_sections(valid)
+
+    unnumbered = valid.replace(
+        "1. Decompose the assigned task",
+        "Decompose the assigned task",
+    )
+    assert not _task_plan_has_required_sections(unnumbered)
+
+    skipped_number = valid.replace(
+        "2. Map dependencies",
+        "3. Map dependencies",
+    )
+    assert not _task_plan_has_required_sections(skipped_number)
+
+    one_step = valid.replace(
+        "2. Map dependencies and identify the facts, files, services, and permissions required for each deliverable. ",
+        "",
+    )
+    assert not _task_plan_has_required_sections(one_step)
