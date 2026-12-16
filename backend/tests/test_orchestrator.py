@@ -8550,3 +8550,118 @@ def test_agent_discovers_connects_and_executes_new_mcp_tool_in_same_run(monkeypa
 
     asyncio.run(scenario())
 
+
+
+
+def test_every_agent_receives_and_can_execute_affiliate_marketing_economics():
+    class AffiliateEconomicsLLM:
+        def __init__(self):
+            self.turn = 0
+            self.tools = []
+            self.histories = []
+
+        @staticmethod
+        def result(call):
+            return {
+                "tool_calls": [call],
+                "assistant_message": {
+                    "role": "assistant",
+                    "content": None,
+                    "tool_calls": [{
+                        "id": call["id"],
+                        "type": "function",
+                        "function": {
+                            "name": call["name"],
+                            "arguments": call["arguments"],
+                        },
+                    }],
+                },
+            }
+
+        async def complete_with_tools(self, **kwargs):
+            self.tools = kwargs["tools"]
+            self.histories.append(list(kwargs["tool_history"]))
+            self.turn += 1
+            if self.turn == 1:
+                definition = next(
+                    item for item in kwargs["tools"]
+                    if item["function"]["name"] == "analyze_affiliate_marketing_economics"
+                )
+                assert "approved commissions" in definition["function"]["description"]
+                assert "expected commissions as earned or paid" in AUTONOMOUS_AGENT_POLICY
+                return self.result({
+                    "id": "affiliate-economics",
+                    "name": "analyze_affiliate_marketing_economics",
+                    "arguments": json.dumps({
+                        "sessions_per_period": 100000,
+                        "click_through_rate": 0.05,
+                        "conversion_rate": 0.03,
+                        "average_order_value": 100,
+                        "commission_rate": 0.08,
+                        "commission_approval_rate": 0.9,
+                        "traffic_cost_per_session": 0.005,
+                        "fixed_cost_per_period": 200,
+                        "currency": "USD",
+                    }),
+                })
+
+            tool_result = next(
+                item for item in kwargs["tool_history"]
+                if item.get("role") == "tool"
+            )
+            output = json.loads(tool_result["content"])
+            assert output["period_economics"]["operating_profit"] == 380
+            assert output["period_economics"]["break_even_sessions"] == 34483
+            return {
+                "tool_calls": [],
+                "content": "Affiliate assumptions model 380 USD operating profit per period.",
+                "assistant_message": {
+                    "role": "assistant",
+                    "content": "The affiliate marketing assumptions were modeled.",
+                },
+            }
+
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        agents = _create_agents()
+        for agent in agents:
+            agent.query = (
+                "Model an affiliate marketing funnel using 100,000 sessions, "
+                "5% click-through, 3% conversion, 100 USD average order value, "
+                "8% commission and 90% approval."
+            )
+
+        verified_agent_ids = set()
+        async with sessions() as session:
+            session.add_all(agents)
+            await session.commit()
+            for agent in agents:
+                llm = AffiliateEconomicsLLM()
+                run = await AgentOrchestrator(llm).execute(
+                    session,
+                    RunCreate(agent_ids=[agent.id], operating_mode="unsupervised"),
+                )
+                assert run.status == "completed", agent.name
+                assert llm.turn == 2, agent.name
+                assert any(
+                    item["function"]["name"] == "analyze_affiliate_marketing_economics"
+                    for item in llm.tools
+                ), agent.name
+                assert "380 USD operating profit" in run.result
+                tool_outputs = [
+                    item for item in llm.histories[-1]
+                    if item.get("role") == "tool"
+                ]
+                assert len(tool_outputs) == 1, agent.name
+                output = json.loads(tool_outputs[0]["content"])
+                assert output["period_economics"]["approved_commissions"] == 1080
+                verified_agent_ids.add(agent.id)
+
+            assert verified_agent_ids == {agent.id for agent in agents}
+            assert len({agent.role for agent in agents}) > 1
+        await engine.dispose()
+
+    asyncio.run(scenario())

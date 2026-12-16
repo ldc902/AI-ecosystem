@@ -1646,3 +1646,9 @@ def test_autonomous_policy_requires_same_run_follow_through_after_service_connec
     assert "do not ask the user to restart the task" in policy
     assert "pause at that boundary" in policy
     assert "resume from the saved state" in policy
+
+
+
+def test_affiliate_marketing_guidance_is_part_of_the_shared_kernel():
+    assert "For affiliate marketing, model sessions" in AI_ECOSYSTEM_KERNEL_POLICY
+    assert "expected commissions as earned or paid" in AUTONOMOUS_AGENT_POLICY

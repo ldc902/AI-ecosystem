@@ -3,6 +3,7 @@ import re
 import pytest
 
 from app.financial_analysis import (
+    analyze_affiliate_marketing_economics,
     analyze_business_unit_economics,
     analyze_investment_case,
     analyze_investment_sensitivity,
@@ -440,4 +441,107 @@ def test_business_unit_economics_rejects_unrepresentable_derived_ratios():
             "variable_cost_per_unit": 0,
             "fixed_cost_per_period": 1e15,
             "units_sold_per_period": 1e-320,
+        })
+
+
+
+def test_affiliate_marketing_economics_calculates_funnel_commissions_and_break_even():
+    result = analyze_affiliate_marketing_economics({
+        "sessions_per_period": 100000,
+        "click_through_rate": 0.05,
+        "conversion_rate": 0.03,
+        "average_order_value": 100,
+        "commission_rate": 0.08,
+        "commission_approval_rate": 0.9,
+        "traffic_cost_per_session": 0.005,
+        "fixed_cost_per_period": 200,
+        "currency": "usd",
+    })
+
+    assert result["status"] == "modeled"
+    assert result["currency"] == "USD"
+    assert result["funnel"]["expected_clicks"] == 5000
+    assert result["funnel"]["expected_conversions"] == 150
+    assert result["commission_economics"]["earnings_per_click"] == pytest.approx(0.216)
+    assert result["commission_economics"]["approved_commission_per_conversion"] == pytest.approx(7.2)
+    period = result["period_economics"]
+    assert period["estimated_order_sales"] == 15000
+    assert period["gross_commissions"] == 1200
+    assert period["approved_commissions"] == 1080
+    assert period["traffic_costs"] == 500
+    assert period["total_costs"] == 700
+    assert period["operating_profit"] == 380
+    assert period["break_even_sessions"] == 34483
+    assert period["break_even_reached"] is True
+    assert "not a forecast" in result["interpretation"]
+
+
+def test_affiliate_marketing_economics_reports_loss_and_unreachable_break_even():
+    result = analyze_affiliate_marketing_economics({
+        "sessions_per_period": 10000,
+        "click_through_rate": 0.02,
+        "conversion_rate": 0.01,
+        "average_order_value": 50,
+        "commission_rate": 0.05,
+        "traffic_cost_per_session": 0.01,
+        "fixed_cost_per_period": 100,
+    })
+
+    assert result["period_economics"]["operating_profit"] == -195
+    assert result["period_economics"]["break_even_sessions"] is None
+    assert result["period_economics"]["break_even_reached"] is False
+
+
+@pytest.mark.parametrize(
+    "arguments, message",
+    [
+        (
+            {"sessions_per_period": -1, "click_through_rate": 0.1, "conversion_rate": 0.1, "average_order_value": 10, "commission_rate": 0.1},
+            "sessions_per_period must not be negative",
+        ),
+        (
+            {"sessions_per_period": 1, "click_through_rate": 1.1, "conversion_rate": 0.1, "average_order_value": 10, "commission_rate": 0.1},
+            "click_through_rate must be between zero and one",
+        ),
+        (
+            {"sessions_per_period": 1, "click_through_rate": 0.1, "conversion_rate": 0.1, "average_order_value": 10, "commission_rate": -0.1},
+            "commission_rate must be between zero and one",
+        ),
+        (
+            {"sessions_per_period": 1, "click_through_rate": 0.1, "conversion_rate": 0.1, "average_order_value": 0, "commission_rate": 0.1},
+            "average_order_value must be greater than zero",
+        ),
+        (
+            {"sessions_per_period": 1, "click_through_rate": 0.1, "conversion_rate": 0.1, "average_order_value": 10, "commission_rate": 0.1, "commission_approval_rate": float("nan")},
+            "commission_approval_rate must be a finite number",
+        ),
+        (
+            {"sessions_per_period": 1, "click_through_rate": 0.1, "conversion_rate": 0.1, "average_order_value": 10, "commission_rate": 0.1, "currency": "USD$"},
+            "currency must be a short alphanumeric label",
+        ),
+    ],
+)
+def test_affiliate_marketing_economics_rejects_invalid_assumptions(arguments, message):
+    with pytest.raises(ValueError, match=re.escape(message)):
+        analyze_affiliate_marketing_economics(arguments)
+
+
+def test_affiliate_marketing_economics_rejects_derived_amount_and_ratio_overflow():
+    with pytest.raises(ValueError, match="Derived estimated order sales exceeds the supported finite amount"):
+        analyze_affiliate_marketing_economics({
+            "sessions_per_period": 1e15,
+            "click_through_rate": 1,
+            "conversion_rate": 1,
+            "average_order_value": 1e15,
+            "commission_rate": 0.1,
+        })
+
+    with pytest.raises(ValueError, match="Derived break-even sessions exceed the supported finite range"):
+        analyze_affiliate_marketing_economics({
+            "sessions_per_period": 1,
+            "click_through_rate": 1e-15,
+            "conversion_rate": 1,
+            "average_order_value": 1,
+            "commission_rate": 1,
+            "fixed_cost_per_period": 10,
         })

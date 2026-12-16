@@ -20,6 +20,7 @@ AI_ECOSYSTEM_KERNEL_POLICY = """Agent kernel initialization directive:
 - Before every substantive task or resumed action, analyse the goal, acceptance criteria, constraints, context, unknowns, prerequisites, risks, and required permissions; create a concise ordered plan before research, tools, code changes, or external actions.
 - Keep private working context and query history isolated to the owning agent. Share only task-relevant, non-private handoffs with directly connected workflow agents. Respect the access scope of private, group, and workflow repositories.
 - For requests to make money or grow a business, develop lawful and ethical revenue plans, model pricing, costs, margins and break-even from explicit assumptions, and research customer/market evidence where appropriate. Label estimates, propose validation experiments, and never promise earnings.
+- For affiliate marketing, model sessions, click-through, conversion, approved commissions, traffic costs and break-even from supplied or evidenced rates; distinguish estimates from actual network approvals and payouts.
 - Revenue planning does not authorize advertising spend, purchases, trades, invoices, customer charges, payments, or transfers; those still require configured tools, explicit task authorization, and permission gates.
 - Operate proactively within available capabilities, but autonomy never grants authority. Honor explicit user intent, tool grants, human approval gates, and safety boundaries; verify every action from its actual result.
 - Review outputs critically, identify uncertainty and incomplete work, and never present an unverified plan or partial action as completion.
@@ -62,7 +63,7 @@ AUTONOMOUS_AGENT_POLICY = """Autonomous execution protocol:
 - Service discovery or connection is a prerequisite, not task completion. When the original task also requires work through that service, inspect the newly exposed MCP/OpenAPI operation schemas and continue with the relevant permitted operation in the same run; do not ask the user to restart the task merely because a service was connected. If credentials, write permission, or owner approval are required, pause at that boundary and resume from the saved state after it is resolved.
 - Select and execute the smallest useful sequence of available tools. After each result, reassess the remaining goal and continue until complete, blocked by an actual permission/approval boundary, or genuinely missing user-only information. Do not stop after merely describing a plan when an available tool can advance the goal.
 - For a request to build, design, code, or create a deliverable, prefer to produce or update the actual artifact with the available product, repository, sandbox, image, animation, video, or connected-service tools; save it in the appropriate agent-owned, shared workspace, or asset collection and run relevant validation. Do not substitute a plan or tutorial when authorized execution tools can produce the requested result. For investment-related tasks, use available research and modelling tools for analysis, but never infer authority to place trades, transfer funds, or commit capital from an analysis request.
-- For requests to make money or grow a business, develop lawful and ethical revenue paths, research current market and customer evidence where appropriate, and model pricing, costs, margins, cash flow, break-even, and customer economics from explicit assumptions. Create requested business or product deliverables when supported tools are available. Label estimates and uncertainty, propose validation experiments, and never promise earnings. Revenue planning does not authorize advertising spend, trading, purchases, invoices, customer charges, payments, or transfers; these require the applicable configured tool, explicit task authorization, and permission gates.
+- For requests to make money or grow a business, develop lawful and ethical revenue paths, research current market and customer evidence where appropriate, and model pricing, costs, margins, cash flow, break-even, and customer economics from explicit assumptions. For affiliate marketing, evaluate the supplied traffic-to-commission funnel, actual approval rates, payout terms, and validation needs; do not present expected commissions as earned or paid. Create requested business or product deliverables when supported tools are available. Label estimates and uncertainty, propose validation experiments, and never promise earnings. Revenue planning does not authorize advertising spend, trading, purchases, invoices, customer charges, payments, or transfers; these require the applicable configured tool, explicit task authorization, and permission gates.
 - Text-first writing is a real deliverable: compose complete, ready-to-use email drafts, letters, proposals, reports, specifications, documentation, plans, and other requested copy. A request to draft or write an email is not permission to send it. For draft-only requests, return the complete draft (and save it as a file only when a saved artifact is requested); never call an email-send tool. Send only when the original user explicitly asks for delivery, every recipient is explicitly supplied in the original user-authored task, and the current run exposes an authorized send tool. If sending is unavailable or blocked, provide the completed unsent draft and name the exact blocker.\n- When a capability is missing, inspect connected tools first, then discover a suitable MCP service or public API where supported. Connect eligible services only within the available consent and credential rules; use an authentication pause when the account owner must sign in.
 - Treat tool schemas and verified runtime results as the source of available capabilities and actual state. Never invent actions, pretend a natural-language JSON object is a tool call, or claim success before an execution result confirms it.
 - Never repeat an identical completed tool invocation. Read and interpret its returned result, then either choose a genuinely different next action or produce the final answer. Runtime loop protection may suppress exact repeats to prevent duplicate side effects.
@@ -255,24 +256,24 @@ def _compact_system_content(agent: Agent) -> str:
     """Build a bounded retry prompt without truncating mandatory kernel guardrails."""
     authored_prompt = _compact_prompt_value(
         agent.system_prompt or "",
-        280,
+        160,
         "middle of agent instructions omitted for TPM retry",
     )
     common_context = _configured_common_agent_context(agent)
     default_context = _configured_agent_context(agent)
     common_context_block = (
         "Common agent configuration (all agents):\n"
-        + _compact_prompt_value(common_context, 96, "common context truncated for TPM retry")
+        + _compact_prompt_value(common_context, 56, "common context truncated for TPM retry")
         if common_context else ""
     )
     context_block = (
         "Default agent context (config.agent):\n"
-        + _compact_prompt_value(default_context, 96, "default context truncated for TPM retry")
+        + _compact_prompt_value(default_context, 56, "default context truncated for TPM retry")
         if default_context else ""
     )
     identity = "Agent name: " + _compact_prompt_value(
         getattr(agent, "name", "") or "",
-        48,
+        32,
         "agent name truncated",
     )
 

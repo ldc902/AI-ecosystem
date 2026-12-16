@@ -108,3 +108,11 @@ and propose validation experiments. Business planning never authorizes advertisi
 purchases, trades, invoices, customer charges, payments, or transfers; such side effects still
 require the matching configured service, explicit task authorization, and permission/approval
 gates.
+
+
+
+## eco33 affiliate-marketing economics kernel
+
+Every agent also receives `analyze_affiliate_marketing_economics`. It models a supplied funnel from sessions through link clicks and conversions, applies gross commission and a separate approval rate, and subtracts traffic and fixed costs. Results include expected clicks/conversions, estimated order sales, gross and approval-adjusted commissions, earnings per click, operating profit, and break-even sessions.
+
+Traffic, click-through, conversion, order-value, commission, approval, and cost values remain explicit assumptions. Fractional funnel counts are expected values; they are not actual orders or earned commissions. Network attribution windows, cookie loss, commission tiers/caps, refunds and payout conditions must be validated from the selected affiliate programme's current records. The tool does not create or publish affiliate links, join programmes, buy traffic, charge customers, or move funds. Every agent receives the same capability; normal tool availability, external-action authorisation, service grants, and budget limits remain in force.

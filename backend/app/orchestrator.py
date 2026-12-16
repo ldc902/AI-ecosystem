@@ -62,6 +62,7 @@ from app.integration_permissions import (
 )
 from app.media_assets import extract_mcp_media_assets, download_mcp_media_assets
 from app.financial_analysis import (
+    analyze_affiliate_marketing_economics,
     analyze_business_unit_economics,
     analyze_investment_case,
     analyze_investment_sensitivity,
@@ -175,6 +176,12 @@ _AGENT_CAPABILITY_TOOL_GROUPS = (
         "Business, revenue and unit economics modelling",
         frozenset({
             "analyze_business_unit_economics",
+        }),
+    ),
+    (
+        "Affiliate marketing and performance-revenue modelling",
+        frozenset({
+            "analyze_affiliate_marketing_economics",
         }),
     ),
     (
@@ -2907,6 +2914,88 @@ class AgentOrchestrator:
                         },
                     },
                 }
+                affiliate_economics_definition = {
+                    "type": "function",
+                    "function": {
+                        "name": "analyze_affiliate_marketing_economics",
+                        "description": (
+                            "Model an affiliate-marketing funnel using explicit assumptions or supported research. "
+                            "Returns expected clicks and conversions, estimated order sales, gross and approval-adjusted commissions, "
+                            "earnings per click, traffic and fixed costs, operating profit, and break-even sessions. "
+                            "Use this to compare content, traffic, offer, and affiliate-program scenarios; label assumptions and validate them against actual network reporting. "
+                            "Fractional funnel counts are expected values, not actual orders. This is not a forecast or guarantee and does not create links, join programs, buy traffic, or pay commissions."
+                        ),
+                        "parameters": {
+                            "type": "object",
+                            "properties": {
+                                "sessions_per_period": {
+                                    "type": "number",
+                                    "minimum": 0,
+                                    "maximum": 1000000000000000,
+                                    "description": "Supplied sessions or visits in one reporting period; an assumption, not a forecast.",
+                                },
+                                "click_through_rate": {
+                                    "type": "number",
+                                    "minimum": 0,
+                                    "maximum": 1,
+                                    "description": "Fraction of sessions expected to click an affiliate link, from 0 to 1.",
+                                },
+                                "conversion_rate": {
+                                    "type": "number",
+                                    "minimum": 0,
+                                    "maximum": 1,
+                                    "description": "Fraction of affiliate clicks expected to convert, from 0 to 1.",
+                                },
+                                "average_order_value": {
+                                    "type": "number",
+                                    "exclusiveMinimum": 0,
+                                    "maximum": 1000000000000000,
+                                    "description": "Average value of one attributed order, in the chosen currency.",
+                                },
+                                "commission_rate": {
+                                    "type": "number",
+                                    "minimum": 0,
+                                    "maximum": 1,
+                                    "description": "Gross commission fraction applied to order sales, from 0 to 1.",
+                                },
+                                "commission_approval_rate": {
+                                    "type": "number",
+                                    "minimum": 0,
+                                    "maximum": 1,
+                                    "default": 1,
+                                    "description": "Fraction of gross commissions expected to be approved after returns or disapprovals; validate against network reports.",
+                                },
+                                "traffic_cost_per_session": {
+                                    "type": "number",
+                                    "minimum": 0,
+                                    "maximum": 1000000000000000,
+                                    "default": 0,
+                                    "description": "Acquisition cost for each session in the same currency; zero for free/organic traffic.",
+                                },
+                                "fixed_cost_per_period": {
+                                    "type": "number",
+                                    "minimum": 0,
+                                    "maximum": 1000000000000000,
+                                    "default": 0,
+                                    "description": "Content, tooling, or other fixed costs for the same period.",
+                                },
+                                "currency": {
+                                    "type": "string",
+                                    "maxLength": 12,
+                                    "description": "Optional currency or unit label. No conversion is performed.",
+                                },
+                            },
+                            "required": [
+                                "sessions_per_period",
+                                "click_through_rate",
+                                "conversion_rate",
+                                "average_order_value",
+                                "commission_rate",
+                            ],
+                            "additionalProperties": False,
+                        },
+                    },
+                }
                 discover_definition = {
                     "type": "function",
                     "function": {
@@ -3706,6 +3795,7 @@ class AgentOrchestrator:
                 )
                 available_tools.extend([
                     business_economics_definition,
+                    affiliate_economics_definition,
                     financial_analysis_definition,
                     financial_sensitivity_definition,
                     financial_comparison_definition,
@@ -7605,6 +7695,8 @@ class AgentOrchestrator:
                                                     )
                                         elif tool_name == "analyze_business_unit_economics":
                                             tool_result = analyze_business_unit_economics(arguments)
+                                        elif tool_name == "analyze_affiliate_marketing_economics":
+                                            tool_result = analyze_affiliate_marketing_economics(arguments)
                                         elif tool_name == "analyze_investment_case":
                                             tool_result = analyze_investment_case(arguments)
                                         elif tool_name == "analyze_investment_sensitivity":

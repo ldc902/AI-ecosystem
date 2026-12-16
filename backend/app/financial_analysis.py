@@ -544,3 +544,169 @@ def analyze_business_unit_economics(arguments: dict[str, Any]) -> dict[str, Any]
             "This calculation does not invest funds, buy advertising, invoice or charge customers, execute payments, or guarantee earnings.",
         ],
     }
+
+
+
+def analyze_affiliate_marketing_economics(arguments: dict[str, Any]) -> dict[str, Any]:
+    """Model a supplied affiliate funnel, commission economics and break-even.
+
+    All traffic and conversion inputs are assumptions supplied by the caller.
+    Fractional funnel counts represent expected values, not literal people or
+    guaranteed orders. This function does not publish links, buy traffic, or
+    execute affiliate transactions.
+    """
+    if not isinstance(arguments, dict):
+        raise ValueError("Arguments must be an object.")
+
+    sessions = _finite_number(arguments.get("sessions_per_period"), "sessions_per_period")
+    click_through_rate = _finite_number(arguments.get("click_through_rate"), "click_through_rate")
+    conversion_rate = _finite_number(arguments.get("conversion_rate"), "conversion_rate")
+    average_order_value = _finite_number(arguments.get("average_order_value"), "average_order_value")
+    commission_rate = _finite_number(arguments.get("commission_rate"), "commission_rate")
+    approval_rate = _finite_number(arguments.get("commission_approval_rate", 1), "commission_approval_rate")
+    traffic_cost_per_session = _finite_number(
+        arguments.get("traffic_cost_per_session", 0),
+        "traffic_cost_per_session",
+    )
+    fixed_cost = _finite_number(arguments.get("fixed_cost_per_period", 0), "fixed_cost_per_period")
+
+    if sessions < 0:
+        raise ValueError("sessions_per_period must not be negative.")
+    for field, rate in (
+        ("click_through_rate", click_through_rate),
+        ("conversion_rate", conversion_rate),
+        ("commission_rate", commission_rate),
+        ("commission_approval_rate", approval_rate),
+    ):
+        if not 0 <= rate <= 1:
+            raise ValueError(f"{field} must be between zero and one.")
+    if average_order_value <= 0:
+        raise ValueError("average_order_value must be greater than zero.")
+    if traffic_cost_per_session < 0:
+        raise ValueError("traffic_cost_per_session must not be negative.")
+    if fixed_cost < 0:
+        raise ValueError("fixed_cost_per_period must not be negative.")
+
+    raw_currency = arguments.get("currency")
+    if raw_currency is not None and not isinstance(raw_currency, str):
+        raise ValueError("currency must be a short alphanumeric label.")
+    currency = (raw_currency or "").strip().upper()
+    if len(currency) > 12 or (currency and not currency.replace("-", "").isalnum()):
+        raise ValueError("currency must be a short alphanumeric label.")
+
+    def bounded_amount(value: float, field: str) -> float:
+        if not math.isfinite(value) or abs(value) > _MAX_ABSOLUTE_AMOUNT:
+            raise ValueError(f"Derived {field} exceeds the supported finite amount.")
+        return value
+
+    clicks = bounded_amount(sessions * click_through_rate, "expected clicks")
+    conversions = bounded_amount(clicks * conversion_rate, "expected conversions")
+    order_sales = bounded_amount(conversions * average_order_value, "estimated order sales")
+    gross_commissions = bounded_amount(order_sales * commission_rate, "gross commissions")
+    approved_commissions = bounded_amount(
+        gross_commissions * approval_rate,
+        "approved commissions",
+    )
+    traffic_costs = bounded_amount(
+        sessions * traffic_cost_per_session,
+        "traffic costs",
+    )
+    total_costs = bounded_amount(traffic_costs + fixed_cost, "total costs")
+    operating_profit = bounded_amount(
+        approved_commissions - total_costs,
+        "operating profit",
+    )
+    contribution_per_session = bounded_amount(
+        click_through_rate
+        * conversion_rate
+        * average_order_value
+        * commission_rate
+        * approval_rate
+        - traffic_cost_per_session,
+        "per-session contribution",
+    )
+
+    if fixed_cost == 0:
+        break_even_sessions = 0
+    elif contribution_per_session > 0:
+        break_even_ratio = fixed_cost / contribution_per_session
+        if not math.isfinite(break_even_ratio) or break_even_ratio > _MAX_ABSOLUTE_AMOUNT:
+            raise ValueError("Derived break-even sessions exceed the supported finite range.")
+        break_even_sessions = math.ceil(break_even_ratio)
+    else:
+        break_even_sessions = None
+
+    earnings_per_click = approved_commissions / clicks if clicks > 0 else None
+    commission_per_conversion = average_order_value * commission_rate * approval_rate
+    operating_margin_percent = (
+        operating_profit / approved_commissions * 100
+        if approved_commissions > 0
+        else None
+    )
+    roi_percent = operating_profit / total_costs * 100 if total_costs > 0 else None
+    for value, field in (
+        (earnings_per_click, "earnings per click"),
+        (commission_per_conversion, "commission per conversion"),
+        (operating_margin_percent, "operating profit margin percentage"),
+        (roi_percent, "return on marketing and fixed costs percentage"),
+    ):
+        if value is not None and not math.isfinite(value):
+            raise ValueError(f"Derived {field} exceeds the supported finite range.")
+
+    return {
+        "status": "modeled",
+        "currency": currency or None,
+        "funnel": {
+            "sessions": sessions,
+            "click_through_rate_percent": round(click_through_rate * 100, 8),
+            "expected_clicks": round(clicks, 8),
+            "click_to_conversion_rate_percent": round(conversion_rate * 100, 8),
+            "expected_conversions": round(conversions, 8),
+        },
+        "commission_economics": {
+            "average_order_value": average_order_value,
+            "commission_rate_percent": round(commission_rate * 100, 8),
+            "commission_approval_rate_percent": round(approval_rate * 100, 8),
+            "earnings_per_click": round(earnings_per_click, 8) if earnings_per_click is not None else None,
+            "approved_commission_per_conversion": round(commission_per_conversion, 8),
+        },
+        "period_economics": {
+            "estimated_order_sales": round(order_sales, 8),
+            "gross_commissions": round(gross_commissions, 8),
+            "approved_commissions": round(approved_commissions, 8),
+            "traffic_costs": round(traffic_costs, 8),
+            "fixed_costs": fixed_cost,
+            "total_costs": round(total_costs, 8),
+            "operating_profit": round(operating_profit, 8),
+            "operating_profit_margin_percent": (
+                round(operating_margin_percent, 8)
+                if operating_margin_percent is not None
+                else None
+            ),
+            "return_on_costs_percent": round(roi_percent, 8) if roi_percent is not None else None,
+            "contribution_per_session": round(contribution_per_session, 8),
+            "break_even_sessions": break_even_sessions,
+            "break_even_reached": operating_profit >= 0,
+        },
+        "assumptions": {
+            "traffic_and_conversion_metrics_are_user_supplied": True,
+            "fractional_funnel_counts_are_expected_values": True,
+            "commission_is_applied_to_estimated_order_sales": True,
+            "approval_rate_adjusts_gross_commissions_for_reversals_or_disapprovals": True,
+            "traffic_cost_is_per_session_and_fixed_costs_apply_once_per_period": True,
+            "break_even_sessions_are_rounded_up_to_whole_sessions": True,
+            "currency_is_a_label_not_a_conversion": True,
+        },
+        "interpretation": (
+            "These are deterministic outputs from the supplied affiliate traffic, conversion, "
+            "order-value, commission, approval, and cost assumptions. They are not actual affiliate "
+            "network earnings, a traffic forecast, or evidence that a program will approve or pay commissions."
+        ),
+        "limitations": [
+            "No traffic volume, click-through, conversion, product price, attribution, or customer demand is forecast.",
+            "Network-specific attribution windows, cookie loss, commission tiers, caps, reversals, refund timing, taxes, and payment thresholds are excluded unless reflected in supplied assumptions.",
+            "Fractional clicks and conversions are expected-value calculations and do not represent literal completed transactions.",
+            "This calculation does not create or publish affiliate links, buy advertising, join a program, invoice, charge, or transfer funds.",
+            "Actual approval and payout status must be verified against the relevant affiliate network records.",
+        ],
+    }
