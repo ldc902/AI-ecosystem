@@ -217,7 +217,7 @@ def mcp_write_matches_task(query: str, operation: dict[str, Any]) -> bool:
         "remove", "submit", "share", "schedule", "book", "purchase", "buy", "pay",
         "transfer", "commit", "push", "add", "set", "post", "run", "execute",
         "repair", "fix", "upgrade", "improve", "refactor", "integrate", "connect",
-        "configure", "maintain",
+        "configure", "maintain", "install", "enable", "link",
     }
     has_action_verb = any(
         re.search(r"\b" + re.escape(form) + r"\b", task)
@@ -242,7 +242,7 @@ def mcp_write_matches_task(query: str, operation: dict[str, Any]) -> bool:
         "execute": {"run", "execute", "trigger"},
         "commit": {"commit", "push"},
         "add": {"add", "insert"},
-        "connect": {"connect", "integrate", "configure"},
+        "connect": {"connect", "integrate", "configure", "install", "enable", "link"},
     }
 
     def is_direct_action_request(verb: str) -> bool:
