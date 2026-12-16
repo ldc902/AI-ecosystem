@@ -59,6 +59,6 @@ def test_plan_accepts_short_but_distinct_substantive_sections():
         "Risks, permissions and approval gates": "Require explicit authorization.",
         "Verification and completion criteria": "Run focused regression tests.",
     }
-    plan = "\\n".join(f"{heading}: {sections[heading]}" for heading in TASK_PLAN_REQUIRED_SECTIONS)
+    plan = "\n".join(f"{heading}: {sections[heading]}" for heading in TASK_PLAN_REQUIRED_SECTIONS)
 
     assert _task_plan_has_required_sections(plan)
