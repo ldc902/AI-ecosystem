@@ -34,10 +34,20 @@ from app.orchestrator import (
     _renew_run_execution_lease,
     _task_plan_has_required_sections,
     _workflow_revision_scope,
+    AGENT_BUDGET_TOOL_DESCRIPTION,
 )
 from app.schemas import RunCreate, WorkflowConnection
 from app.products import BINARY_PRODUCT_FILE_PREFIX
 from app.web_research import WebResearchResult, WebSource
+
+
+def test_agent_budget_tool_description_states_self_and_direct_child_scope():
+    description = AGENT_BUDGET_TOOL_DESCRIPTION.casefold()
+    assert "that agent itself" in description
+    assert "direct specialist children" in description
+    assert "peers, ancestors, and deeper descendants" in description
+    assert "workspace owner's configured ecosystem ceiling" in description
+    assert "authorize an external payment" in description
 
 
 class StubLLM:

@@ -126,6 +126,14 @@ logger = logging.getLogger(__name__)
 
 RUN_EXECUTION_LEASE_SECONDS = 120
 
+AGENT_BUDGET_TOOL_DESCRIPTION = (
+    "When called by an agent, allocate or revise the budget only for that agent itself "
+    "or one of its direct specialist children; peers, ancestors, and deeper descendants "
+    "are not permitted targets. Allocations cannot exceed the workspace owner's "
+    "configured ecosystem ceiling. This does not change the global ceiling or "
+    "authorize an external payment."
+)
+
 
 def _workflow_run_lock_statement(run_id: str):
     """Lock and refresh a run before claiming it for one execution worker."""
@@ -2870,11 +2878,7 @@ class AgentOrchestrator:
                         "type": "function",
                         "function": {
                             "name": "allocate_agent_budget",
-                            "description": (
-                                "Allocate or revise the maximum budget assigned to an enabled workflow agent. "
-                                "Allocations cannot exceed the workspace owner's configured ecosystem ceiling. "
-                                "This does not change the global ceiling or authorize an external payment."
-                            ),
+                            "description": AGENT_BUDGET_TOOL_DESCRIPTION,
                             "parameters": {
                                 "type": "object",
                                 "properties": {
