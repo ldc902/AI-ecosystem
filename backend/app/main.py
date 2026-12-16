@@ -2016,6 +2016,78 @@ async def _queue_workflow_run(
     return run
 
 
+def _validate_interrupted_workflow_checkpoint(
+    checkpoint: dict,
+    saved_request: RunCreate,
+) -> None:
+    """Reject internally inconsistent resume state before returning it to workers."""
+    agent_ids = set(saved_request.agent_ids)
+    completed = checkpoint.get("completed_agent_ids")
+    outputs = checkpoint.get("outputs")
+    handoffs = checkpoint.get("handoffs")
+
+    if not isinstance(completed, list) or any(
+        not isinstance(item, str) or not item for item in completed
+    ):
+        raise ValueError("Completed workflow agent IDs must be a list of nonblank IDs.")
+    if len(completed) != len(set(completed)) or not set(completed).issubset(agent_ids):
+        raise ValueError("Completed workflow agents do not match the saved workflow graph.")
+
+    for label, values in (("outputs", outputs), ("handoffs", handoffs)):
+        if not isinstance(values, dict):
+            raise ValueError(f"Workflow checkpoint {label} must be an object.")
+        if any(
+            not isinstance(agent_id, str)
+            or agent_id not in completed
+            or not isinstance(value, str)
+            for agent_id, value in values.items()
+        ):
+            raise ValueError(
+                f"Workflow checkpoint {label} must contain text for completed agents only."
+            )
+
+    current_agent_id = checkpoint.get("current_agent_id")
+    current_state = checkpoint.get("current_agent_state")
+    if current_agent_id is None:
+        if current_state is not None:
+            raise ValueError("A current agent execution state has no matching agent ID.")
+        return
+    if (
+        not isinstance(current_agent_id, str)
+        or current_agent_id not in agent_ids
+        or current_agent_id in completed
+        or not isinstance(current_state, dict)
+    ):
+        raise ValueError("The current agent execution state does not match the saved workflow.")
+
+    for label in ("tool_history", "pending_tool_calls"):
+        value = current_state.get(label, [])
+        if not isinstance(value, list) or any(not isinstance(item, dict) for item in value):
+            raise ValueError(f"The interrupted agent's {label} must be a list of objects.")
+
+    pending_counted = current_state.get("pending_tool_calls_counted", 0)
+    pending_calls = current_state.get("pending_tool_calls", [])
+    if (
+        isinstance(pending_counted, bool)
+        or not isinstance(pending_counted, int)
+        or pending_counted < 0
+        or pending_counted > len(pending_calls)
+    ):
+        raise ValueError("The interrupted agent's pending tool-call counter is invalid.")
+
+    for counter_name in (
+        "tool_call_count",
+        "tool_turns_used",
+        "generated_image_count",
+        "sent_email_count",
+        "generated_video_count",
+        "generated_video_seconds",
+    ):
+        counter = current_state.get(counter_name, 0)
+        if isinstance(counter, bool) or not isinstance(counter, int) or counter < 0:
+            raise ValueError(f"The interrupted agent's {counter_name} counter is invalid.")
+
+
 @app.post(
     "/api/v1/runs/{run_id}/resume",
     response_model=RunOut,
@@ -2086,6 +2158,7 @@ async def resume_interrupted_run(
 
     try:
         saved_request = RunCreate.model_validate(request_payload)
+        _validate_interrupted_workflow_checkpoint(checkpoint, saved_request)
         await _validate_workflow_request(session, saved_request)
     except (ValueError, TypeError) as exc:
         raise HTTPException(

@@ -1183,6 +1183,13 @@ function App () {
                       ? 'Independent review retry queued; completed agent work was preserved.'
                       : 'Independent review retry submitted.')
                   }}
+                  onResumeRun={async runId => {
+                    const updated = await api.resumeInterruptedRun(runId)
+                    await load(true)
+                    flash(updated.status === 'queued'
+                      ? 'Interrupted workflow queued from its last confirmed checkpoint.'
+                      : 'Interrupted workflow resume was submitted.')
+                  }}
                 />
               )}
             </>
@@ -6933,7 +6940,8 @@ function RunsPage ({
   onDeleteAgentHistory,
   onDeleteAllHistory,
   onDecideRun,
-  onRetryReview
+  onRetryReview,
+  onResumeRun
 }: {
   runs: Run[]
   agents: Agent[]
@@ -6941,6 +6949,7 @@ function RunsPage ({
   onDeleteAllHistory: () => Promise<void>
   onDecideRun: (runId: string, decision: { approved: boolean; feedback?: string }) => Promise<void>
   onRetryReview: (runId: string) => Promise<void>
+  onResumeRun: (runId: string) => Promise<void>
 }) {
   const [selectedId, setSelectedId] = useState(runs[0]?.id ?? '')
   const [selectedAgentId, setSelectedAgentId] = useState('all')
@@ -7037,6 +7046,21 @@ function RunsPage ({
       setDecisionFeedback('')
     } catch (issue) {
       setDecisionError(issue instanceof Error ? issue.message : 'Could not submit your workflow decision.')
+    } finally {
+      setDecisionBusy(false)
+    }
+  }
+
+  const resumeInterruptedRun = async () => {
+    if (!current || decisionBusy) return
+    setDecisionBusy(true)
+    setDecisionError('')
+    try {
+      await onResumeRun(current.id)
+    } catch (issue) {
+      setDecisionError(
+        issue instanceof Error ? issue.message : 'Could not safely resume the interrupted workflow.'
+      )
     } finally {
       setDecisionBusy(false)
     }
@@ -7197,6 +7221,25 @@ function RunsPage ({
                 <span>ORIGINAL TASK</span>
                 <p>{current.prompt}</p>
               </div>
+              {current.status === 'failed' &&
+                current.result?.toLowerCase().includes('worker lease expired') && (
+                <section className='run-approval-panel' aria-labelledby='run-interrupted-resume-title'>
+                  <div className='eyebrow'>RECOVERABLE WORKFLOW CHECKPOINT</div>
+                  <h3 id='run-interrupted-resume-title'>The worker stopped before completing this workflow</h3>
+                  <p>The last confirmed agent checkpoint is saved. Resuming is permitted only when the tool-action ledger confirms that no external operation has an uncertain outcome. Inspect the action trace and target services before continuing.</p>
+                  {decisionError && <div className='inline-error'>{decisionError}</div>}
+                  <div className='run-approval-actions'>
+                    <button
+                      type='button'
+                      className='button button-primary'
+                      disabled={decisionBusy}
+                      onClick={() => void resumeInterruptedRun()}
+                    >
+                      {decisionBusy ? 'Queueing checkpoint…' : 'Resume from last confirmed checkpoint'}
+                    </button>
+                  </div>
+                </section>
+              )}
               {current.status === 'review_failed' && (
                 <section className='run-approval-panel' aria-labelledby='run-review-retry-title'>
                   <div className='eyebrow'>SUPERVISED REVIEW GATE</div>

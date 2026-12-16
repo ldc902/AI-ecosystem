@@ -623,6 +623,8 @@ export const api = {
       method: "POST",
       body: JSON.stringify(body)
     }),
+  resumeInterruptedRun: (id: string) =>
+    request<Run>("/runs/" + encodeURIComponent(id) + "/resume", { method: "POST" }),
   retryRunReview: (id: string) =>
     request<Run>("/runs/" + encodeURIComponent(id) + "/review/retry", {
       method: "POST"

@@ -1203,3 +1203,70 @@ def test_expired_run_resume_rejects_non_recovery_failures(monkeypatch):
         await engine.dispose()
 
     asyncio.run(scenario())
+
+
+
+@pytest.mark.parametrize(
+    "corrupt",
+    [
+        "unknown_completed_agent",
+        "duplicate_completed_agent",
+        "unknown_current_agent",
+        "completed_current_agent",
+        "foreign_output",
+        "malformed_tool_history",
+        "invalid_pending_counter",
+    ],
+)
+def test_expired_run_resume_rejects_inconsistent_checkpoint_state(corrupt, monkeypatch):
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        checkpoint = _resumable_checkpoint()
+        if corrupt == "unknown_completed_agent":
+            checkpoint["completed_agent_ids"] = ["agent-outside-workflow"]
+        elif corrupt == "duplicate_completed_agent":
+            checkpoint["completed_agent_ids"] = ["agent-a", "agent-a"]
+        elif corrupt == "unknown_current_agent":
+            checkpoint["current_agent_id"] = "agent-outside-workflow"
+        elif corrupt == "completed_current_agent":
+            checkpoint["completed_agent_ids"] = ["agent-a"]
+        elif corrupt == "foreign_output":
+            checkpoint["outputs"] = {"agent-outside-workflow": "stale output"}
+        elif corrupt == "malformed_tool_history":
+            checkpoint["current_agent_state"]["tool_history"] = ["not a message object"]
+        elif corrupt == "invalid_pending_counter":
+            checkpoint["current_agent_state"]["pending_tool_calls_counted"] = 1
+
+        interrupted = _run(
+            "inconsistent-resume-run",
+            status="failed",
+            token=None,
+            expires_at=None,
+        )
+        interrupted.execution_state = checkpoint
+        interrupted.result = "The workflow worker lease expired; checkpoint retained."
+        async with sessions() as session:
+            session.add_all([_resume_agent(), interrupted])
+            await session.commit()
+
+        queued = []
+        monkeypatch.setattr(
+            main,
+            "schedule_queued_run",
+            lambda run_id, payload: queued.append(run_id),
+        )
+        async with sessions() as session:
+            with pytest.raises(HTTPException) as error:
+                await main.resume_interrupted_run("inconsistent-resume-run", session)
+            assert error.value.status_code == 409
+
+        async with sessions() as session:
+            persisted = await session.get(RunRecord, "inconsistent-resume-run")
+            assert persisted is not None and persisted.status == "failed"
+        assert queued == []
+        await engine.dispose()
+
+    asyncio.run(scenario())
