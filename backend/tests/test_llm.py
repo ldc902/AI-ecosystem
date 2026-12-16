@@ -182,6 +182,10 @@ def test_autonomous_execution_policy_is_injected_for_full_and_compact_model_cont
     assert "Reassess after every tool result" in compact
     assert "Autonomy never grants authority" in compact
     assert "not a list of trigger words or an exact command format" in AUTONOMOUS_AGENT_POLICY
+    assert "A request to draft or write an email is not permission to send it." in full
+    assert "every recipient is explicitly supplied" in full
+    assert "Drafting never sends" in compact
+    assert "complete, ready-to-use email drafts" in AUTONOMOUS_AGENT_POLICY
 
 
 def test_planning_modes_remain_last_after_global_kernel_policies(monkeypatch):

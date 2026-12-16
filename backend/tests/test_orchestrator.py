@@ -439,6 +439,8 @@ def test_agent_capability_inventory_explains_when_no_tools_are_available():
 
     assert "No structured execution tools are currently exposed" in inventory
     assert "Do not claim to have performed external actions" in inventory
+    assert "email drafts, letters, reports, proposals, plans, and documentation" in inventory
+    assert "drafting an email never sends it" in inventory
 
 
 def test_capability_inventory_is_upserted_into_both_execution_contexts():

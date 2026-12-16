@@ -283,7 +283,9 @@ def _agent_capability_inventory(
             "No structured execution tools are currently exposed to this agent. "
             "Do not claim to have performed external actions or created artifacts; "
             "complete work through reasoning and supplied evidence, or explain the "
-            "specific capability or authorization that is missing."
+            "specific capability or authorization that is missing. Text-only deliverables "
+            "such as email drafts, letters, reports, proposals, plans, and documentation "
+            "can still be composed directly; drafting an email never sends it."
         )
 
     remaining = set(descriptions)
@@ -2319,8 +2321,10 @@ class AgentOrchestrator:
                 "Independent execution capability assessment",
                 "Plan toward the user's requested end state, not merely a conversational answer. "
                 "Consider research, evaluation, software and product building, design and media "
-                "creation, code integration, connected services, verification, and durable artifact "
-                "delivery where relevant. This is a no-tools planning phase: do not assume that a "
+                "creation, writing and documentation (including complete email drafts), code "
+                "integration, connected services, verification, and durable artifact delivery where "
+                "relevant. Distinguish a requested draft from an explicitly requested external send. "
+                "This is a no-tools planning phase: do not assume that a "
                 "specific tool, credential, service, budget, or permission is available. Identify "
                 "dependencies and verification criteria, and specify a safe fallback for any "
                 "capability that may be unavailable. The execution phase will expose the exact "
