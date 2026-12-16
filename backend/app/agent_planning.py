@@ -18,6 +18,24 @@ TASK_PLAN_REQUIRED_SECTIONS = (
 )
 
 
+def _has_sequential_strategy_steps(body: str) -> bool:
+    """Require two to five substantive, sequentially numbered execution steps."""
+    matches = list(re.finditer(r"(?<!\w)([1-5])[.)]\s+", body))
+    step_numbers = [int(match.group(1)) for match in matches]
+    if not 2 <= len(matches) <= 5:
+        return False
+    if step_numbers != list(range(1, len(matches) + 1)):
+        return False
+
+    for index, match in enumerate(matches):
+        end = matches[index + 1].start() if index + 1 < len(matches) else len(body)
+        step_text = body[match.end():end]
+        words = re.findall(r"[^\W_][\w'-]*", step_text.casefold())
+        if len({word for word in words if len(word) >= 2}) < 2:
+            return False
+    return True
+
+
 def _task_plan_has_required_sections(plan: str | None) -> bool:
     """Accept a model plan only when every mandatory analysis section has substance."""
     text = str(plan or "").strip()
@@ -62,10 +80,13 @@ def _task_plan_has_required_sections(plan: str | None) -> bool:
         # every section while keeping short, legitimate answers usable.
         words = re.findall(r"[^\W_][\w'-]*", body.casefold())
         meaningful_words = {word for word in words if len(word) >= 2}
-        return (
+        substantive = (
             sum(character.isalnum() for character in body) >= 8
             and len(meaningful_words) >= 2
         )
+        if heading == "Ordered strategy":
+            return substantive and _has_sequential_strategy_steps(body)
+        return substantive
 
     return all(has_substantive_body(heading) for heading in TASK_PLAN_REQUIRED_SECTIONS)
 
