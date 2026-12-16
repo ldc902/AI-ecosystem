@@ -73,6 +73,10 @@ def test_agent_capability_inventory_lists_only_tools_exposed_to_this_agent():
             "description": "Discover an MCP service.",
         }},
         {"type": "function", "function": {
+            "name": "analyze_investment_case",
+            "description": "Model investment cash flows, NPV and IRR.",
+        }},
+        {"type": "function", "function": {
             "name": "billing_create_invoice",
             "description": "Create an invoice in the connected billing service.",
         }},
@@ -94,6 +98,8 @@ def test_agent_capability_inventory_lists_only_tools_exposed_to_this_agent():
     assert "Software, code and digital-product engineering" in inventory
     assert "create_or_update_workspace_product" in inventory
     assert "Image, animation and video creation" in inventory
+    assert "Financial research and scenario modelling" in inventory
+    assert "analyze_investment_case" in inventory
     assert "generate_workspace_video" in inventory
     assert "Permission-scoped connected MCP/OpenAPI operations" in inventory
     assert "billing_create_invoice (Billing Service)" in inventory
@@ -101,6 +107,108 @@ def test_agent_capability_inventory_lists_only_tools_exposed_to_this_agent():
     assert "invent a tool" in inventory
     assert "send_workspace_email" not in inventory
     assert "run_workspace_powershell" not in inventory
+
+
+def test_every_agent_receives_and_can_execute_the_financial_scenario_tool():
+    class InvestmentAnalysisLLM:
+        def __init__(self):
+            self.turn = 0
+            self.tools = []
+            self.histories = []
+
+        @staticmethod
+        def result(call):
+            return {
+                "tool_calls": [call],
+                "assistant_message": {
+                    "role": "assistant",
+                    "content": None,
+                    "tool_calls": [{
+                        "id": call["id"],
+                        "type": "function",
+                        "function": {
+                            "name": call["name"],
+                            "arguments": call["arguments"],
+                        },
+                    }],
+                },
+            }
+
+        async def complete_with_tools(self, **kwargs):
+            self.tools = kwargs["tools"]
+            self.histories.append(list(kwargs["tool_history"]))
+            self.turn += 1
+            if self.turn == 1:
+                definition = next(
+                    item for item in kwargs["tools"]
+                    if item["function"]["name"] == "analyze_investment_case"
+                )
+                assert "calculation-only" in definition["function"]["description"]
+                return self.result({
+                    "id": "investment-case-analysis",
+                    "name": "analyze_investment_case",
+                    "arguments": json.dumps({
+                        "initial_investment": 100,
+                        "cash_flows": [60, 60],
+                        "discount_rate": 0.1,
+                        "currency": "USD",
+                    }),
+                })
+
+            tool_result = next(
+                item for item in kwargs["tool_history"]
+                if item.get("role") == "tool"
+            )
+            output = json.loads(tool_result["content"])
+            assert output["metrics"]["npv"] == pytest.approx(4.1322314)
+            return {
+                "tool_calls": [],
+                "content": (
+                    "The supplied scenario has a positive NPV of "
+                    f"{output['metrics']['npv']} {output['currency']}."
+                ),
+                "assistant_message": {
+                    "role": "assistant",
+                    "content": "The supplied scenario model is complete.",
+                },
+            }
+
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        agent = _create_agents()[0]
+        agent.query = (
+            "Model this project case: initial investment 100 USD, "
+            "future net cash flows 60 USD and 60 USD, discount rate 10% per period."
+        )
+        llm = InvestmentAnalysisLLM()
+        async with sessions() as session:
+            session.add(agent)
+            await session.commit()
+            run = await AgentOrchestrator(llm).execute(
+                session,
+                RunCreate(agent_ids=[agent.id], operating_mode="unsupervised"),
+            )
+            assert run.status == "completed"
+            assert llm.turn == 2
+            assert any(
+                item["function"]["name"] == "analyze_investment_case"
+                for item in llm.tools
+            )
+            assert "positive NPV" in run.result
+            tool_outputs = [
+                item for item in llm.histories[-1]
+                if item.get("role") == "tool"
+            ]
+            assert len(tool_outputs) == 1
+            result = json.loads(tool_outputs[0]["content"])
+            assert result["metrics"]["irr_status"] == "unique_detected"
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
 
 
 def test_agent_capability_inventory_explains_when_no_tools_are_available():
