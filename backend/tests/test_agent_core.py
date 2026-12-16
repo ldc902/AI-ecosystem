@@ -208,7 +208,6 @@ def test_private_memory_recall_combines_recent_context_with_relevant_older_sessi
             assert "Investigate Falcon model quantization regression" in english_recall
             assert "Routine platform status note 14" in english_recall
             assert "Routine platform status note 13" in english_recall
-            assert "Investigate Falcon model quantization regression" in english_recall
             assert "Routine platform status note 2" not in english_recall
 
             vietnamese_recall = await load_agent_memory(
