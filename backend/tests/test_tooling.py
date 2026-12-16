@@ -497,6 +497,20 @@ def test_product_write_intent_respects_explicit_negative_instructions():
         operation,
     ) is False
 
+def test_plugin_write_intent_respects_negative_gerund_and_continuation_instructions():
+    operation = {
+        "name": "install_plugin",
+        "description": "Install and connect a software plugin.",
+    }
+    assert mcp_write_matches_task(
+        "Continue installing the plugin, but do not install or connect it.",
+        operation,
+    ) is False
+    assert mcp_write_matches_task(
+        "Keep connecting the integration, but never connect it without approval.",
+        operation,
+    ) is False
+
 def test_make_a_commit_on_named_github_repository_matches_publish_intent():
     publisher = {
         "name": "publish_workspace_product_to_github",
