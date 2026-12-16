@@ -630,8 +630,8 @@ def test_worker_interruption_retains_the_latest_confirmed_agent_tool_checkpoint(
             id="checkpoint-interruption-agent",
             name="Checkpoint recovery agent",
             role="Workspace engineer",
-            query="Assess the supplied investment case, then summarize the result.",
-            user_question="Assess the supplied investment case, then summarize the result.",
+            query="Run a discount-rate sensitivity analysis for an investment of 100 USD with future cash flows of 60 USD and 60 USD at rates of 5%, 10%, and 20%.",
+            user_question="Run a discount-rate sensitivity analysis for an investment of 100 USD with future cash flows of 60 USD and 60 USD at rates of 5%, 10%, and 20%.",
             model="stub/test-model",
             system_prompt="Use the workspace product listing tool.",
             web_research_enabled=False,
@@ -648,11 +648,11 @@ def test_worker_interruption_retains_the_latest_confirmed_agent_tool_checkpoint(
                 if self.turn == 1:
                     call = {
                         "id": "checkpoint-list-products",
-                        "name": "analyze_investment_case",
+                        "name": "analyze_investment_sensitivity",
                         "arguments": json.dumps({
                             "initial_investment": 100,
                             "cash_flows": [60, 60],
-                            "discount_rate": 0.1,
+                            "discount_rates": [0.05, 0.1, 0.2],
                         }),
                     }
                     return {
@@ -698,7 +698,7 @@ def test_worker_interruption_retains_the_latest_confirmed_agent_tool_checkpoint(
             assert [item["role"] for item in history] == ["assistant", "tool"]
             assert history[-1]["tool_call_id"] == "checkpoint-list-products"
             result = json.loads(history[-1]["content"])
-            assert result["metrics"]["npv"] == pytest.approx(4.1322314)
+            assert result["points"][1]["npv"] == pytest.approx(4.1322314)
 
         await engine.dispose()
 
@@ -6142,6 +6142,7 @@ def test_specialists_spawned_by_agents_execute_recursively_in_the_same_run():
                     "prompt": kwargs["prompt"],
                     "context": kwargs["context"],
                     "tools": kwargs["tools"],
+                    "tool_history": kwargs.get("tool_history") or [],
                 })
                 child_spec = {
                     "Market brief": {
@@ -6194,7 +6195,7 @@ def test_specialists_spawned_by_agents_execute_recursively_in_the_same_run():
             assert run.status == "completed", (
                 run.result,
                 [
-                    (step.agent_name, step.status, step.error, step.output, step.input_summary[-2000:])
+                    (step.agent_name, step.status, step.error, step.output, step.input_summary)
                     for step in run.steps
                 ],
             )
