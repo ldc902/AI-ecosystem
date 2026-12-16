@@ -207,6 +207,24 @@ _AGENT_CAPABILITY_TOOL_GROUPS = (
 )
 
 
+def _upsert_agent_context_section(
+    context: list[tuple[str, str]],
+    *,
+    label: str,
+    value: str,
+) -> None:
+    """Replace one named context section in place, appending it when absent."""
+    for index, section in enumerate(context):
+        if (
+            isinstance(section, (tuple, list))
+            and len(section) == 2
+            and section[0] == label
+        ):
+            context[index] = (label, value)
+            return
+    context.append((label, value))
+
+
 def _agent_capability_inventory(
     available_tools: list[dict],
     tool_lookup: dict[str, dict] | None = None,
@@ -4072,12 +4090,15 @@ class AgentOrchestrator:
 
                 def refresh_agent_capability_context() -> None:
                     inventory = _agent_capability_inventory(available_tools, tool_lookup)
-                    for index, (label, _) in enumerate(tool_context):
-                        if label == capability_context_label:
-                            tool_context[index] = (capability_context_label, inventory)
-                            break
-                    else:
-                        tool_context.append((capability_context_label, inventory))
+                    # Tool-call and text-only fallback adapters consume different
+                    # context lists. Keep both synchronized so a no-tools run cannot
+                    # accidentally imply that external execution was available.
+                    for target_context in (model_context, tool_context):
+                        _upsert_agent_context_section(
+                            target_context,
+                            label=capability_context_label,
+                            value=inventory,
+                        )
 
                 refresh_agent_capability_context()
                 # Every agent receives its own isolated persistent repository.
