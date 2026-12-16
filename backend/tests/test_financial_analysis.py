@@ -404,3 +404,30 @@ def test_business_unit_economics_rejects_derived_amount_overflow():
             "fixed_cost_per_period": 0,
             "units_sold_per_period": 1e15,
         })
+
+
+
+def test_business_unit_economics_rejects_unrepresentable_derived_ratios():
+    with pytest.raises(ValueError, match="Derived break-even units exceed the supported finite range"):
+        analyze_business_unit_economics({
+            "price_per_unit": 1e-300,
+            "variable_cost_per_unit": 0,
+            "fixed_cost_per_period": 1.000000000000002e-285,
+            "units_sold_per_period": 1e15,
+        })
+
+    with pytest.raises(ValueError, match="Derived contribution margin percentage exceeds the supported finite range"):
+        analyze_business_unit_economics({
+            "price_per_unit": 1e-320,
+            "variable_cost_per_unit": 1e15,
+            "fixed_cost_per_period": 0,
+            "units_sold_per_period": 1,
+        })
+
+    with pytest.raises(ValueError, match="Derived operating profit margin percentage exceeds the supported finite range"):
+        analyze_business_unit_economics({
+            "price_per_unit": 1e15,
+            "variable_cost_per_unit": 0,
+            "fixed_cost_per_period": 1e15,
+            "units_sold_per_period": 1e-320,
+        })

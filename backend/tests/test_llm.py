@@ -193,6 +193,9 @@ def test_autonomous_execution_policy_is_injected_for_full_and_compact_model_cont
     assert "never promise earnings" in compact
     assert "Revenue planning does not authorize" in full
     assert "Revenue planning never authorizes" in compact
+    assert "requests to make money or grow a business" in AI_ECOSYSTEM_KERNEL_POLICY
+    assert "requests to make money or grow a business" in full
+    assert "requests to make money or grow a business" in compact
 
 
 def test_planning_modes_remain_last_after_global_kernel_policies(monkeypatch):

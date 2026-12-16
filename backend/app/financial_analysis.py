@@ -429,12 +429,19 @@ def analyze_business_unit_economics(arguments: dict[str, Any]) -> dict[str, Any]
     gross_profit = bounded_amount(revenue - variable_cost_total, "gross profit")
     operating_profit = bounded_amount(gross_profit - fixed_cost, "operating profit")
     contribution_margin_percent = contribution_per_unit / price * 100.0
+    if not math.isfinite(contribution_margin_percent):
+        raise ValueError("Derived contribution margin percentage exceeds the supported finite range.")
     operating_margin_percent = operating_profit / revenue * 100.0 if revenue > 0 else None
+    if operating_margin_percent is not None and not math.isfinite(operating_margin_percent):
+        raise ValueError("Derived operating profit margin percentage exceeds the supported finite range.")
 
     if fixed_cost == 0:
         break_even_units = 0
     elif contribution_per_unit > 0:
-        break_even_units = math.ceil(fixed_cost / contribution_per_unit)
+        break_even_ratio = fixed_cost / contribution_per_unit
+        if not math.isfinite(break_even_ratio) or break_even_ratio > _MAX_ABSOLUTE_AMOUNT:
+            raise ValueError("Derived break-even units exceed the supported finite range.")
+        break_even_units = math.ceil(break_even_ratio)
     else:
         break_even_units = None
     break_even_revenue = (
