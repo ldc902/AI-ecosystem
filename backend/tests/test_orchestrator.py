@@ -35,6 +35,7 @@ from app.orchestrator import (
     _task_plan_has_required_sections,
     _workflow_revision_scope,
     _agent_capability_inventory,
+    _upsert_agent_context_section,
     AGENT_BUDGET_TOOL_DESCRIPTION,
 )
 from app.schemas import RunCreate, WorkflowConnection
@@ -105,6 +106,24 @@ def test_agent_capability_inventory_explains_when_no_tools_are_available():
 
     assert "No structured execution tools are currently exposed" in inventory
     assert "Do not claim to have performed external actions" in inventory
+
+
+def test_capability_inventory_is_upserted_into_both_execution_contexts():
+    label = "Current executable capability inventory"
+    old_context = [("Task", "Build and test the requested artifact."), (label, "stale")]
+    model_context = list(old_context)
+    tool_context = list(old_context)
+    inventory = _agent_capability_inventory([])
+
+    for context in (model_context, tool_context):
+        _upsert_agent_context_section(context, label=label, value=inventory)
+        _upsert_agent_context_section(context, label=label, value=inventory)
+
+    for context in (model_context, tool_context):
+        matching_sections = [value for name, value in context if name == label]
+        assert matching_sections == [inventory]
+        assert "No structured execution tools are currently exposed" in matching_sections[0]
+        assert context[0] == ("Task", "Build and test the requested artifact.")
 
 
 class StubLLM:
