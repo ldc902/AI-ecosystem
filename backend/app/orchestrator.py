@@ -11,8 +11,8 @@ from email.utils import parseaddr
 from datetime import datetime, timedelta, timezone
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
-from sqlalchemy import and_, func, or_, select
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy import and_, func, or_, select, update
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.exc import IntegrityError
 
 from app.config import settings
@@ -139,6 +139,63 @@ def _workflow_run_lock_statement(run_id: str):
 
 class RunExecutionLeaseLost(RuntimeError):
     """Raised when a worker attempts to continue after losing its run lease."""
+
+
+async def _renew_run_execution_lease(
+    session_factory,
+    run_id: str,
+    lease_token: str,
+) -> bool:
+    """Extend an active worker lease without allowing an expired worker to revive it."""
+    now = datetime.now(timezone.utc)
+    async with session_factory() as lease_session:
+        result = await lease_session.execute(
+            update(RunRecord)
+            .where(
+                RunRecord.id == run_id,
+                RunRecord.status == "running",
+                RunRecord.execution_lease_token == lease_token,
+                RunRecord.execution_lease_expires_at > now,
+            )
+            .values(
+                execution_lease_expires_at=(
+                    now + timedelta(seconds=RUN_EXECUTION_LEASE_SECONDS)
+                )
+            )
+        )
+        await lease_session.commit()
+        return result.rowcount == 1
+
+
+async def _maintain_run_execution_lease(
+    session_factory,
+    run_id: str,
+    lease_token: str,
+) -> None:
+    """Keep long-running model/tool calls fenced by periodically renewing their lease."""
+    interval = max(1, RUN_EXECUTION_LEASE_SECONDS // 3)
+    while True:
+        await asyncio.sleep(interval)
+        try:
+            if not await _renew_run_execution_lease(
+                session_factory, run_id, lease_token
+            ):
+                logger.warning(
+                    "Execution lease renewal stopped after ownership was lost run_id=%s",
+                    run_id,
+                )
+                return
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            # A transient database error must not immediately kill a healthy
+            # worker; the next attempt is still bounded by the existing expiry.
+            logger.exception(
+                "Could not renew workflow execution lease run_id=%s", run_id
+            )
+            await asyncio.sleep(5)
+
+
 
 
 async def _assert_run_execution_lease(
@@ -8155,6 +8212,16 @@ class AgentOrchestrator:
         outputs: dict[str, str] = dict(saved_state.get("outputs") or {})
         current_agent_id = saved_state.get("current_agent_id")
         current_agent_state = saved_state.get("current_agent_state")
+        lease_heartbeat_task = None
+        if execution_lease_token:
+            lease_session_factory = async_sessionmaker(
+                bind=session.bind, expire_on_commit=False
+            )
+            lease_heartbeat_task = asyncio.create_task(
+                _maintain_run_execution_lease(
+                    lease_session_factory, run.id, execution_lease_token
+                )
+            )
         try:
             if queued_run_id:
                 # Startup recovery may dispatch the same durable queue row from
@@ -8602,6 +8669,10 @@ class AgentOrchestrator:
                 expected_lease_token=execution_lease_token,
             )
             raise
+        finally:
+            if lease_heartbeat_task is not None:
+                lease_heartbeat_task.cancel()
+                await asyncio.gather(lease_heartbeat_task, return_exceptions=True)
 
         await session.refresh(run, attribute_names=["steps"])
         return run

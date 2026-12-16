@@ -2,7 +2,7 @@ import asyncio
 import base64
 import json
 import re
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
@@ -26,6 +26,7 @@ from app.orchestrator import (
     _validate_specialist_dependency_change,
     _tool_results_for_handoff,
     _workflow_run_lock_statement,
+    _renew_run_execution_lease,
     _task_plan_has_required_sections,
 )
 from app.schemas import RunCreate, WorkflowConnection
@@ -140,6 +141,52 @@ def _create_agents():
 def _database():
     engine = create_async_engine("sqlite+aiosqlite:///:memory:")
     return engine, async_sessionmaker(engine, expire_on_commit=False)
+
+
+def test_execution_lease_renewal_extends_only_the_current_unexpired_owner():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+        async with sessions() as session:
+            now = datetime.now(timezone.utc)
+            active = RunRecord(
+                id="lease-renew-active",
+                prompt="long-running task",
+                strategy="workflow",
+                status="running",
+                execution_lease_token="owner-token",
+                execution_lease_expires_at=now + timedelta(seconds=30),
+            )
+            expired = RunRecord(
+                id="lease-renew-expired",
+                prompt="expired task",
+                strategy="workflow",
+                status="running",
+                execution_lease_token="expired-token",
+                execution_lease_expires_at=now - timedelta(seconds=1),
+            )
+            session.add_all([active, expired])
+            await session.commit()
+
+        assert await _renew_run_execution_lease(
+            sessions, "lease-renew-active", "owner-token"
+        )
+        assert not await _renew_run_execution_lease(
+            sessions, "lease-renew-active", "stale-token"
+        )
+        assert not await _renew_run_execution_lease(
+            sessions, "lease-renew-expired", "expired-token"
+        )
+        async with sessions() as session:
+            renewed = await session.get(RunRecord, "lease-renew-active")
+            assert renewed.execution_lease_expires_at > now + timedelta(seconds=30)
+            unchanged = await session.get(RunRecord, "lease-renew-expired")
+            assert unchanged.execution_lease_expires_at <= now
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
 
 
 def _grant_native_plugin_actions(
