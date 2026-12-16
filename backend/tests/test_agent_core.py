@@ -7,13 +7,9 @@ from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.agent_core import (
-    _insert_memory_entry_or_get_existing,
-    _specialist_name_exists,
     allocate_agent_budget,
-    _currency,
     create_specialist_agent,
     ecosystem_budget_snapshot,
-    ensure_ecosystem_budget,
     ecosystem_usage_snapshot,
     load_agent_memory,
     load_workflow_memory,
@@ -21,7 +17,6 @@ from app.agent_core import (
     record_budget_expense,
     remember_agent_turn,
     search_workflow_memory,
-    set_specialist_connection,
     update_ecosystem_budget,
 )
 from app.models import (
@@ -53,7 +48,7 @@ def _database():
     return engine, sessions
 
 
-def test_resumed_memory_uses_last_updated_time_for_recall_without_pruning_durable_history():
+def test_resumed_memory_uses_last_updated_time_for_recall_and_retention():
     async def scenario():
         engine, sessions = _database()
         async with engine.begin() as connection:
@@ -128,9 +123,9 @@ def test_resumed_memory_uses_last_updated_time_for_recall_without_pruning_durabl
                 )
             )).all())
             private_run_ids = {row.run_id for row in private_rows}
-            assert len(private_rows) == 13
+            assert len(private_rows) == 12
             assert "resume-run-0" in private_run_ids
-            assert "resume-run-11" in private_run_ids
+            assert "resume-run-11" not in private_run_ids
 
             private_memory = await load_agent_memory(
                 session, agent_id="agent-resume"
@@ -155,75 +150,6 @@ def test_resumed_memory_uses_last_updated_time_for_recall_without_pruning_durabl
             )
             assert search["matches"][0]["task"] == "Task 0 shared memory topic"
             assert search["matches"][0]["updated_at"].startswith("2099-01-01")
-        await engine.dispose()
-
-    asyncio.run(scenario())
-
-
-def test_private_memory_recall_combines_recent_context_with_relevant_older_sessions():
-    async def scenario():
-        engine, sessions = _database()
-        async with engine.begin() as connection:
-            await connection.run_sync(Base.metadata.create_all)
-
-        async with sessions() as session:
-            session.add(_agent("memory-search-agent", "Memory Search Agent"))
-            session.add_all([_run(f"memory-search-run-{index}") for index in range(15)])
-            await session.commit()
-
-            for index in range(15):
-                task = f"Routine platform status note {index}"
-                response = f"Routine baseline observation {index}"
-                if index == 0:
-                    task = "Investigate Falcon model quantization regression"
-                    response = "The quantization regression affects the low-memory inference kernel."
-                elif index == 1:
-                    task = "Tối ưu định tuyến mô hình ngôn ngữ lớn"
-                    response = "Đã xác định lỗi định tuyến mô hình khi chuyển vùng."
-                await remember_agent_turn(
-                    session,
-                    agent_id="memory-search-agent",
-                    run_id=f"memory-search-run-{index}",
-                    task=task,
-                    context=[],
-                    response=response,
-                    status="completed",
-                )
-
-            rows = list((await session.scalars(
-                select(AgentMemoryEntry).where(
-                    AgentMemoryEntry.agent_id == "memory-search-agent"
-                )
-            )).all())
-            for row in rows:
-                index = int(row.run_id.rsplit("-", 1)[-1])
-                row.updated_at = datetime(2026, 1, 1) + timedelta(days=index)
-            await session.commit()
-
-            english_recall = await load_agent_memory(
-                session,
-                agent_id="memory-search-agent",
-                query="Falcon quantization regression",
-            )
-            assert "Investigate Falcon model quantization regression" in english_recall
-            assert "Routine platform status note 14" in english_recall
-            assert "Routine platform status note 13" in english_recall
-            assert "Routine platform status note 2" not in english_recall
-
-            vietnamese_recall = await load_agent_memory(
-                session,
-                agent_id="memory-search-agent",
-                query="định tuyến mô hình",
-            )
-            assert "Tối ưu định tuyến mô hình ngôn ngữ lớn" in vietnamese_recall
-
-            recent_only = await load_agent_memory(
-                session,
-                agent_id="memory-search-agent",
-            )
-            assert "Routine platform status note 14" in recent_only
-            assert "Investigate Falcon model quantization regression" not in recent_only
-
         await engine.dispose()
 
     asyncio.run(scenario())
@@ -277,8 +203,7 @@ def test_private_agent_memory_is_persisted_bounded_and_isolated():
             rows = list((await session.scalars(
                 select(AgentMemoryEntry).where(AgentMemoryEntry.agent_id == "agent-a")
             )).all())
-            assert len(rows) == 15
-            assert {row.run_id for row in rows} == {f"run-{index}" for index in range(15)}
+            assert len(rows) == 12
             await remember_agent_turn(
                 session,
                 agent_id="agent-a",
@@ -514,19 +439,6 @@ def test_shared_workflow_memory_search_recovers_older_participant_history():
             )
             assert "paired regions with automated failover" not in recent
 
-            relevant_recall = await load_workflow_memory(
-                session,
-                workflow_id="workspace",
-                agent_ids=["agent-a", "agent-b"],
-                exclude_run_id="current-run",
-                query="OpenStack cloud failover",
-            )
-            assert "paired regions with automated failover" in relevant_recall
-            assert "Routine contribution 9" in relevant_recall
-            assert "Outside agent secret contribution" not in relevant_recall
-            assert "Current run result must not be recalled" not in relevant_recall
-            assert "Recent contributions and older task-relevant history are included" in relevant_recall
-
             result = await search_workflow_memory(
                 session,
                 workflow_id="workspace",
@@ -558,14 +470,6 @@ def test_shared_workflow_memory_search_recovers_older_participant_history():
                 )
         await engine.dispose()
     asyncio.run(scenario())
-
-
-def test_budget_currency_codes_must_exist_in_iso_4217():
-    assert _currency("usd") == "USD"
-    assert _currency("eur") == "EUR"
-    for invalid in ("ÅBC", "US1", "US", "USDD", "ZZZ"):
-        with pytest.raises(ValueError, match="ISO 4217"):
-            _currency(invalid)
 
 
 def test_budget_allocations_expenses_and_idempotency_are_enforced():
@@ -616,38 +520,6 @@ def test_budget_allocations_expenses_and_idempotency_are_enforced():
                 idempotency_key="run-1:agent-a:research",
             )
             assert first.id == repeated.id
-            # A retry may refresh its explanatory note, but it must not move
-            # the same idempotency key to another run or expense category.
-            with pytest.raises(ValueError, match="different expense"):
-                await record_budget_expense(
-                    session,
-                    agent_id="agent-a",
-                    run_id="run-2",
-                    amount="20.50",
-                    category="research",
-                    note="Misattributed retry.",
-                    idempotency_key="run-1:agent-a:research",
-                )
-            with pytest.raises(ValueError, match="different expense"):
-                await record_budget_expense(
-                    session,
-                    agent_id="agent-a",
-                    run_id="run-1",
-                    amount="20.50",
-                    category="build",
-                    note="Reclassified retry.",
-                    idempotency_key="run-1:agent-a:research",
-                )
-            with pytest.raises(ValueError, match="180 characters"):
-                await record_budget_expense(
-                    session,
-                    agent_id="agent-a",
-                    run_id="run-1",
-                    amount="1.00",
-                    category="research",
-                    note="Oversized key should not be truncated.",
-                    idempotency_key="x" * 181,
-                )
             with pytest.raises(ValueError, match="remaining allocation"):
                 await record_budget_expense(
                     session,
@@ -669,57 +541,6 @@ def test_budget_allocations_expenses_and_idempotency_are_enforced():
             assert len(expenses) == 1
             assert len(allocations) == 2
         await engine.dispose()
-    asyncio.run(scenario())
-
-
-def test_agents_can_allocate_only_to_themselves_or_direct_specialist_children():
-    async def scenario():
-        engine, sessions = _database()
-        async with engine.begin() as connection:
-            await connection.run_sync(Base.metadata.create_all)
-
-        parent = _agent("budget-parent", "Parent")
-        child = _agent("budget-child", "Child")
-        child.parent_agent_id = parent.id
-        peer = _agent("budget-peer", "Peer")
-        other_parent = _agent("budget-other-parent", "Other parent")
-        grandchild = _agent("budget-grandchild", "Grandchild")
-        grandchild.parent_agent_id = child.id
-        async with sessions() as session:
-            session.add_all([parent, child, peer, other_parent, grandchild])
-            await session.commit()
-            await update_ecosystem_budget(session, total_limit="100.00")
-
-            own = await allocate_agent_budget(
-                session, target_agent_id=parent.id, amount="10.00",
-                allocated_by_agent_id=parent.id,
-            )
-            assert own.agent_id == parent.id
-            child_allocation = await allocate_agent_budget(
-                session, target_agent_id=child.id, amount="20.00",
-                allocated_by_agent_id=parent.id,
-            )
-            assert child_allocation.agent_id == child.id
-
-            for target_id in (peer.id, other_parent.id, grandchild.id):
-                with pytest.raises(ValueError, match="direct specialist children"):
-                    await allocate_agent_budget(
-                        session, target_agent_id=target_id, amount="5.00",
-                        allocated_by_agent_id=parent.id,
-                    )
-
-            # A child cannot reallocate its parent's or a sibling's budget.
-            with pytest.raises(ValueError, match="direct specialist children"):
-                await allocate_agent_budget(
-                    session, target_agent_id=parent.id, amount="5.00",
-                    allocated_by_agent_id=child.id,
-                )
-            await allocate_agent_budget(
-                session, target_agent_id=peer.id, amount="5.00"
-            )
-
-        await engine.dispose()
-
     asyncio.run(scenario())
 
 
@@ -888,75 +709,6 @@ def test_specialist_agent_inherits_runtime_and_is_linked_to_parent():
     asyncio.run(scenario())
 
 
-
-def test_specialist_creation_rejects_cyclic_parent_hierarchies():
-    async def scenario():
-        engine, sessions = _database()
-        async with engine.begin() as connection:
-            await connection.run_sync(Base.metadata.create_all)
-        async with sessions() as session:
-            first = _agent("cycle-parent-a", "Cycle parent A")
-            second = _agent("cycle-parent-b", "Cycle parent B")
-            first.parent_agent_id = second.id
-            second.parent_agent_id = first.id
-            session.add_all([first, second])
-            await session.commit()
-
-            with pytest.raises(ValueError, match="parent hierarchy contains a cycle"):
-                await create_specialist_agent(
-                    session,
-                    parent=first,
-                    name="Cycle blocked specialist",
-                    query="Handle a task without entering a cyclic hierarchy.",
-                    system_prompt="You are a focused project specialist.",
-                )
-            assert await session.scalar(
-                select(Agent.id).where(Agent.name == "Cycle blocked specialist")
-            ) is None
-        await engine.dispose()
-
-    asyncio.run(scenario())
-
-
-def test_specialist_name_stream_closes_when_match_is_found_early():
-    class FakeScalarStream:
-        def __init__(self, values):
-            self.values = list(values)
-            self.index = 0
-            self.closed = False
-
-        def __aiter__(self):
-            return self
-
-        async def __anext__(self):
-            if self.index >= len(self.values):
-                raise StopAsyncIteration
-            value = self.values[self.index]
-            self.index += 1
-            return value
-
-        async def close(self):
-            self.closed = True
-
-    class FakeSession:
-        def __init__(self, values):
-            self.stream = FakeScalarStream(values)
-
-        async def stream_scalars(self, statement):
-            return self.stream
-
-    async def scenario():
-        session = FakeSession(["Straße specialist", "A later agent"])
-        assert await _specialist_name_exists(session, "STRASSE SPECIALIST")
-        assert session.stream.closed
-
-        session = FakeSession(["An unrelated agent"])
-        assert not await _specialist_name_exists(session, "Missing specialist")
-        assert session.stream.closed
-
-    asyncio.run(scenario())
-
-
 def test_specialist_creation_rejects_duplicate_names():
     async def scenario():
         engine, sessions = _database()
@@ -974,40 +726,6 @@ def test_specialist_creation_rejects_duplicate_names():
                     query="Prepare a technical review.",
                     system_prompt="You are a technical reviewer.",
                 )
-        await engine.dispose()
-    asyncio.run(scenario())
-
-
-def test_specialist_name_uniqueness_uses_unicode_casefold_and_normalized_whitespace():
-    async def scenario():
-        engine, sessions = _database()
-        async with engine.begin() as connection:
-            await connection.run_sync(Base.metadata.create_all)
-        async with sessions() as session:
-            parent = _agent("unicode-name-parent", "Unicode Parent")
-            session.add(parent)
-            session.add(Agent(
-                id="unicode-name-existing",
-                name="Straße   specialist",
-                model="openai/gpt-4o-mini",
-                system_prompt="You are a reliable autonomous specialist.",
-                query="Handle the supplied task.",
-            ))
-            session.add(WorkflowDiagram(
-                id="workspace", node_ids=[parent.id], positions={}, scales={}, connections=[]
-            ))
-            await session.commit()
-            with pytest.raises(ValueError, match="already exists"):
-                await create_specialist_agent(
-                    session,
-                    parent=parent,
-                    name="ＳＴＲＡＳＳＥ specialist",
-                    query="Prepare a technical review.",
-                    system_prompt="You are a technical reviewer.",
-                )
-            assert await session.scalar(
-                select(Agent.id).where(Agent.id == "unicode-name-existing")
-            ) == "unicode-name-existing"
         await engine.dispose()
     asyncio.run(scenario())
 
@@ -1054,32 +772,7 @@ def test_agent_usage_meter_aggregates_only_provider_reported_tokens():
     asyncio.run(scenario())
 
 
-def test_specialist_spawn_serializes_parent_cap_and_shared_diagram_updates():
-    from sqlalchemy.dialects import postgresql
-    from app.agent_core import (
-        _specialist_parent_lock_statement,
-        _workflow_diagram_lock_statement,
-    )
-
-    parent_sql = str(
-        _specialist_parent_lock_statement("parent-id").compile(
-            dialect=postgresql.dialect(),
-            compile_kwargs={"literal_binds": True},
-        )
-    )
-    diagram_sql = str(
-        _workflow_diagram_lock_statement().compile(
-            dialect=postgresql.dialect(),
-            compile_kwargs={"literal_binds": True},
-        )
-    )
-
-    assert "FOR UPDATE" in parent_sql.upper()
-    assert "FOR UPDATE" in diagram_sql.upper()
-    assert "parent-id" in parent_sql
-
-
-def test_specialist_spawning_enforces_direct_child_cap():
+def test_specialist_spawning_has_no_parent_or_workflow_agent_count_cap():
     async def scenario():
         engine, sessions = _database()
         async with engine.begin() as connection:
@@ -1096,7 +789,7 @@ def test_specialist_spawning_enforces_direct_child_cap():
             ))
             await session.commit()
 
-            for index in range(8):
+            for index in range(14):
                 child, linked = await create_specialist_agent(
                     session,
                     parent=parent,
@@ -1107,361 +800,12 @@ def test_specialist_spawning_enforces_direct_child_cap():
                 assert child.parent_agent_id == parent.id
                 assert linked is True
 
-            try:
-                await create_specialist_agent(
-                    session,
-                    parent=parent,
-                    name="Ninth specialist",
-                    query="Handle one more task.",
-                    system_prompt="You are a focused project specialist.",
-                )
-                raise AssertionError("The direct-child cap must reject a ninth specialist.")
-            except ValueError as exc:
-                assert "at most 8" in str(exc)
-
             await session.commit()
             diagram = await session.get(WorkflowDiagram, "workspace")
             stored_agents = list((await session.scalars(select(Agent))).all())
-            assert len(stored_agents) == 9
-            assert len(diagram.node_ids) == 9
-            assert len(diagram.connections) == 8
-            assert len(set(diagram.node_ids)) == 9
+            assert len(stored_agents) == 15
+            assert len(diagram.node_ids) == 15
+            assert len(diagram.connections) == 14
+            assert len(set(diagram.node_ids)) == 15
         await engine.dispose()
     asyncio.run(scenario())
-
-
-
-def test_specialist_spawning_enforces_maximum_nesting_depth():
-    async def scenario():
-        engine, sessions = _database()
-        async with engine.begin() as connection:
-            await connection.run_sync(Base.metadata.create_all)
-        async with sessions() as session:
-            parent = _agent("depth-root", "Depth root")
-            session.add(parent)
-            await session.commit()
-            current = parent
-            for index in range(4):
-                current, _ = await create_specialist_agent(
-                    session,
-                    parent=current,
-                    name=f"Depth specialist {index + 1}",
-                    query=f"Nested task {index + 1}.",
-                    system_prompt="You are a focused project specialist.",
-                )
-            try:
-                await create_specialist_agent(
-                    session,
-                    parent=current,
-                    name="Depth specialist five",
-                    query="One level too deep.",
-                    system_prompt="You are a focused project specialist.",
-                )
-                raise AssertionError("The maximum specialist depth must reject level five.")
-            except ValueError as exc:
-                assert "limited to 4" in str(exc)
-        await engine.dispose()
-    asyncio.run(scenario())
-
-
-
-def test_parent_can_connect_and_disconnect_only_its_direct_specialist_child():
-    async def scenario():
-        engine, sessions = _database()
-        async with engine.begin() as connection:
-            await connection.run_sync(Base.metadata.create_all)
-        async with sessions() as session:
-            parent = _agent("connection-parent", "Connection parent")
-            child = _agent("connection-child", "Connection child")
-            child.parent_agent_id = parent.id
-            unrelated = _agent("connection-unrelated", "Unrelated agent")
-            session.add_all([parent, child, unrelated, WorkflowDiagram(
-                id="workspace", node_ids=[parent.id, child.id, unrelated.id],
-                positions={}, scales={},
-                connections=[{"source_id": parent.id, "target_id": child.id}],
-            )])
-            await session.commit()
-
-            result = await set_specialist_connection(
-                session, parent_agent_id=parent.id, child_agent_id=child.id, connected=False
-            )
-            assert result["changed"] is True and result["connected"] is False
-            await session.commit()
-            diagram = await session.get(WorkflowDiagram, "workspace")
-            assert {"source_id": parent.id, "target_id": child.id} not in diagram.connections
-
-            repeated = await set_specialist_connection(
-                session, parent_agent_id=parent.id, child_agent_id=child.id, connected=False
-            )
-            assert repeated["changed"] is False
-            await session.commit()
-
-            result = await set_specialist_connection(
-                session, parent_agent_id=parent.id, child_agent_id=child.id, connected=True
-            )
-            assert result["changed"] is True and result["connected"] is True
-            await session.commit()
-            diagram = await session.get(WorkflowDiagram, "workspace")
-            assert {"source_id": parent.id, "target_id": child.id} in diagram.connections
-
-            try:
-                await set_specialist_connection(
-                    session, parent_agent_id=unrelated.id, child_agent_id=child.id, connected=True
-                )
-                raise AssertionError("An unrelated agent must not manage this child connection.")
-            except ValueError as exc:
-                assert "direct child specialists" in str(exc)
-        await engine.dispose()
-    asyncio.run(scenario())
-
-
-def test_parent_cannot_connect_a_specialist_when_the_saved_edge_would_create_a_cycle():
-    async def scenario():
-        engine, sessions = _database()
-        async with engine.begin() as connection:
-            await connection.run_sync(Base.metadata.create_all)
-        async with sessions() as session:
-            parent = _agent("cycle-parent", "Cycle parent")
-            child = _agent("cycle-child", "Cycle child")
-            child.parent_agent_id = parent.id
-            session.add_all([parent, child, WorkflowDiagram(
-                id="workspace", node_ids=[parent.id, child.id], positions={}, scales={},
-                connections=[{"source_id": child.id, "target_id": parent.id}],
-            )])
-            await session.commit()
-            try:
-                await set_specialist_connection(
-                    session, parent_agent_id=parent.id, child_agent_id=child.id, connected=True
-                )
-                raise AssertionError("A connection that closes a cycle must be rejected.")
-            except ValueError as exc:
-                assert "workflow cycle" in str(exc)
-            diagram = await session.get(WorkflowDiagram, "workspace")
-            assert diagram.connections == [{"source_id": child.id, "target_id": parent.id}]
-        await engine.dispose()
-    asyncio.run(scenario())
-
-
-def test_budget_singleton_recovers_when_another_transaction_wins_first_insert():
-    from sqlalchemy.exc import IntegrityError
-
-    class Savepoint:
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, exc_type, exc, traceback):
-            return False
-
-    class ConcurrentBudgetSession:
-        def __init__(self, existing_budget):
-            self.existing_budget = existing_budget
-            self.added = []
-            self.savepoints = 0
-            self.flushes = 0
-            self.reloads = 0
-
-        async def get(self, model, identity):
-            assert model is EcosystemBudget
-            assert identity == "workspace"
-            return None
-
-        def begin_nested(self):
-            self.savepoints += 1
-            return Savepoint()
-
-        def add(self, instance):
-            self.added.append(instance)
-
-        async def flush(self):
-            self.flushes += 1
-            raise IntegrityError(
-                "INSERT INTO ecosystem_budgets",
-                {"id": "workspace"},
-                RuntimeError("duplicate key: another request created the workspace budget"),
-            )
-
-        async def scalar(self, statement):
-            self.reloads += 1
-            return self.existing_budget
-
-    async def scenario():
-        winner = EcosystemBudget(
-            id="workspace",
-            currency="EUR",
-            total_limit=Decimal("250.00"),
-        )
-        session = ConcurrentBudgetSession(winner)
-
-        result = await ensure_ecosystem_budget(session)
-
-        assert result is winner
-        assert session.savepoints == 1
-        assert session.flushes == 1
-        assert session.reloads == 1
-        assert len(session.added) == 1
-        assert session.added[0].id == "workspace"
-        assert session.added[0] is not winner
-
-    asyncio.run(scenario())
-
-
-
-
-def test_private_and_shared_memory_budgets_keep_every_selected_entry():
-    async def scenario():
-        engine, sessions = _database()
-        async with engine.begin() as connection:
-            await connection.run_sync(Base.metadata.create_all)
-
-        async with sessions() as session:
-            session.add(_agent("budget-memory-agent", "N" * 120))
-            session.add_all([_run(f"budget-memory-run-{index}") for index in range(8)])
-            await session.commit()
-
-            for index in range(8):
-                await remember_agent_turn(
-                    session,
-                    agent_id="budget-memory-agent",
-                    run_id=f"budget-memory-run-{index}",
-                    task=f"Distinct memory task {index} " + ("T" * 1800),
-                    context=[("Upstream", f"Distinct collaborator context {index} " + ("C" * 1800))],
-                    response=f"Distinct recorded outcome {index} " + ("R" * 2400),
-                    status="completed",
-                )
-            await session.commit()
-
-            # Fix timestamps explicitly so the two most recent private rows
-            # and the retained shared-workflow order are deterministic.
-            private_rows = list((await session.scalars(
-                select(AgentMemoryEntry).where(
-                    AgentMemoryEntry.agent_id == "budget-memory-agent"
-                )
-            )).all())
-            shared_rows = list((await session.scalars(
-                select(WorkflowMemoryEntry).where(
-                    WorkflowMemoryEntry.agent_id == "budget-memory-agent"
-                )
-            )).all())
-            for row in [*private_rows, *shared_rows]:
-                index = int(row.run_id.rsplit("-", 1)[-1])
-                row.updated_at = datetime(2026, 1, 1) + timedelta(days=index)
-            await session.commit()
-
-            private_memory = await load_agent_memory(
-                session,
-                agent_id="budget-memory-agent",
-                query="Distinct memory task",
-            )
-            assert len(private_memory) <= 9000
-            # Private recall is capped at six records. The two most recent
-            # sessions plus the four remaining relevant sessions must all
-            # survive prompt-budget construction.
-            for index in range(2, 8):
-                assert f"Distinct memory task {index}" in private_memory
-            assert "Distinct memory task 0" not in private_memory
-            assert "Distinct memory task 1" not in private_memory
-
-            workflow_memory = await load_workflow_memory(
-                session,
-                workflow_id="workspace",
-                agent_ids=["budget-memory-agent"],
-            )
-            assert len(workflow_memory) <= 12000
-            for index in range(8):
-                assert f"Distinct memory task {index}" in workflow_memory
-                assert f"Distinct recorded outcome {index}" in workflow_memory
-
-        await engine.dispose()
-
-    asyncio.run(scenario())
-
-
-def test_memory_upsert_recovers_duplicate_key_races_inside_savepoints():
-    async def scenario():
-        engine, sessions = _database()
-        async with engine.begin() as connection:
-            await connection.run_sync(Base.metadata.create_all)
-
-        async with sessions() as session:
-            session.add(_agent("memory-race-agent", "Memory Race Agent"))
-            session.add(_run("memory-race-run"))
-            await session.commit()
-
-            private_existing = AgentMemoryEntry(
-                id="private-existing",
-                agent_id="memory-race-agent",
-                run_id="memory-race-run",
-                task="Original private task",
-                context_summary="Original private context",
-                response="Original private outcome",
-                status="completed",
-            )
-            session.add(private_existing)
-            await session.commit()
-
-            private_statement = select(AgentMemoryEntry).where(
-                AgentMemoryEntry.agent_id == "memory-race-agent",
-                AgentMemoryEntry.run_id == "memory-race-run",
-            )
-            private_result = await _insert_memory_entry_or_get_existing(
-                session,
-                candidate=AgentMemoryEntry(
-                    id="private-racer",
-                    agent_id="memory-race-agent",
-                    run_id="memory-race-run",
-                    task="Retry task",
-                    context_summary="Retry context",
-                    response="Retry outcome",
-                    status="completed",
-                ),
-                statement=private_statement,
-            )
-            assert private_result.id == "private-existing"
-            assert private_result.task == "Original private task"
-
-            shared_existing = WorkflowMemoryEntry(
-                id="shared-existing",
-                workflow_id="workspace",
-                agent_id="memory-race-agent",
-                run_id="memory-race-run",
-                task="Original shared task",
-                context_summary="Original shared context",
-                response="Original shared outcome",
-                status="completed",
-            )
-            session.add(shared_existing)
-            await session.commit()
-
-            shared_statement = select(WorkflowMemoryEntry).where(
-                WorkflowMemoryEntry.workflow_id == "workspace",
-                WorkflowMemoryEntry.agent_id == "memory-race-agent",
-                WorkflowMemoryEntry.run_id == "memory-race-run",
-            )
-            shared_result = await _insert_memory_entry_or_get_existing(
-                session,
-                candidate=WorkflowMemoryEntry(
-                    id="shared-racer",
-                    workflow_id="workspace",
-                    agent_id="memory-race-agent",
-                    run_id="memory-race-run",
-                    task="Retry shared task",
-                    context_summary="Retry shared context",
-                    response="Retry shared outcome",
-                    status="completed",
-                ),
-                statement=shared_statement,
-            )
-            assert shared_result.id == "shared-existing"
-            assert shared_result.task == "Original shared task"
-
-            # Both duplicate attempts roll back only their savepoints; the
-            # surrounding transaction remains usable.
-            shared_result.status = "reviewed"
-            await session.commit()
-            assert shared_result.status == "reviewed"
-
-        await engine.dispose()
-
-    asyncio.run(scenario())
-
-

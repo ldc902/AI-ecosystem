@@ -179,60 +179,28 @@ def mcp_tool_is_read_only(operation: dict[str, Any]) -> bool:
     ))
 
 
-def _action_verb_forms(verb: str) -> tuple[str, ...]:
-    """Return conservative base and gerund forms for natural-language task verbs."""
-    base = str(verb or "").strip().lower()
-    if not base:
-        return ()
-
-    forms = {base}
-    if base.endswith("ie"):
-        forms.add(base[:-2] + "ying")
-    elif base.endswith("e"):
-        forms.add(base[:-1] + "ing")
-    elif base in {"run", "set", "submit", "commit"}:
-        # These common action verbs double their final consonant in the gerund.
-        forms.add(base + base[-1] + "ing")
-    else:
-        forms.add(base + "ing")
-    return tuple(sorted(forms, key=lambda value: (-len(value), value)))
-
-
 def mcp_write_matches_task(query: str, operation: dict[str, Any]) -> bool:
     """Allow a side-effecting MCP tool only when the task names its capability."""
     task = " ".join(str(query or "").lower().split())
-    action_verbs = {
-        "create", "make", "build", "develop", "implement", "design", "prototype",
-        "generate", "produce", "draft", "compose", "render", "illustrate", "send",
-        "write", "upload", "publish", "deploy", "update", "edit", "modify", "change",
-        "revise", "delete", "remove", "submit", "share", "schedule", "book", "purchase",
-        "buy", "pay", "transfer", "commit", "push", "add", "set", "post", "run",
-        "execute", "repair", "fix", "upgrade", "improve", "refactor", "integrate",
-        "connect", "configure", "maintain", "install", "enable", "link",
-    }
-    negative_action_forms = sorted(
-        {
-            form
-            for verb in action_verbs
-            for form in _action_verb_forms(verb)
-        },
-        key=lambda value: (-len(value), value),
-    )
-    negative_action_pattern = (
-        r"\b(?:don't|do not|never|without|avoid)\b.{0,100}\b(?:"
-        + "|".join(re.escape(form) for form in negative_action_forms)
-        + r")\b"
-    )
-    if not task or re.search(negative_action_pattern, task):
+    if not task or re.search(
+        r"\b(don't|do not|never|without|avoid)\b.{0,80}\b(send|publish|delete|purchase|buy|pay|deploy|upload|create|generate|modify|update|edit|share|submit)\b",
+        task,
+    ):
         return False
 
     name = str(operation.get("name") or "").lower()
     description = str(operation.get("description") or "").lower()
     capability = name + " " + description
+    action_verbs = {
+        "create", "make", "build", "develop", "implement", "design", "prototype",
+        "generate", "produce", "draft", "compose", "render", "illustrate", "send",
+        "write", "upload", "publish", "deploy", "update", "edit", "delete",
+        "remove", "submit", "share", "schedule", "book", "purchase", "buy", "pay",
+        "transfer", "commit", "push", "add", "set", "post", "run", "execute",
+    }
     has_action_verb = any(
-        re.search(r"\b" + re.escape(form) + r"\b", task)
+        re.search(r"\b" + re.escape(verb) + r"\b", task)
         for verb in action_verbs
-        for form in _action_verb_forms(verb)
     )
     # "Email Alex ..." is an imperative; "research email delivery ..." is not.
     is_email_imperative = bool(re.match(r"^(?:please\s+)?email\b", task))
@@ -242,9 +210,9 @@ def mcp_write_matches_task(query: str, operation: dict[str, Any]) -> bool:
     action_groups = {
         "create": {"create", "make", "build", "develop", "implement", "design", "prototype", "generate", "produce", "draft", "compose", "render", "illustrate", "write"},
         "send": {"send", "transmit", "deliver", "submit"},
-        "modify": {"update", "edit", "modify", "change", "revise", "repair", "fix", "upgrade", "improve", "refactor", "maintain"},
+        "modify": {"update", "edit", "modify", "change", "revise"},
         "delete": {"delete", "remove", "destroy", "revoke"},
-        "publish": {"publish", "deploy", "release", "post", "push", "commit"},
+        "publish": {"publish", "deploy", "release", "launch", "post", "push", "commit"},
         "upload": {"upload", "attach", "import"},
         "purchase": {"purchase", "buy", "order", "pay", "checkout"},
         "schedule": {"schedule", "book", "reserve"},
@@ -252,19 +220,9 @@ def mcp_write_matches_task(query: str, operation: dict[str, Any]) -> bool:
         "execute": {"run", "execute", "trigger"},
         "commit": {"commit", "push"},
         "add": {"add", "insert"},
-        "connect": {"connect", "integrate", "configure", "install", "enable", "link"},
     }
-
     def is_direct_action_request(verb: str) -> bool:
         escaped = re.escape(verb)
-        forms = _action_verb_forms(verb)
-        continuation_forms = [
-            re.escape(form) for form in forms
-        ]
-        continuation_prefix = (
-            r"^(?:please\s+)?(?:continue|keep(?:\s+on)?|start|begin|finish|"
-            r"complete|resume|proceed(?:\s+with)?)\s+(?:to\s+)?"
-        )
         patterns = (
             rf"^(?:please\s+)?{escaped}\b",
             rf"^(?:can|could|would|will)\s+you\s+(?:please\s+)?{escaped}\b",
@@ -275,19 +233,7 @@ def mcp_write_matches_task(query: str, operation: dict[str, Any]) -> bool:
             rf"\bplease\s+{escaped}\b",
             rf"[.!?;]\s*(?:please\s+)?{escaped}\b",
         )
-        continuation_patterns = [
-            continuation_prefix + form + r"\b"
-            for form in continuation_forms
-        ]
-        continuation_patterns.extend(
-            r"^(?:help me|go ahead and)\s+(?:continue|keep(?:\s+on)?|start|begin|"
-            r"finish|complete|resume)\s+(?:to\s+)?" + form + r"\b"
-            for form in continuation_forms
-        )
-        return any(
-            re.search(pattern, task)
-            for pattern in (*patterns, *continuation_patterns)
-        )
+        return any(re.search(pattern, task) for pattern in patterns)
 
     task_actions = {
         group for group, verbs in action_groups.items()
@@ -307,8 +253,7 @@ def mcp_write_matches_task(query: str, operation: dict[str, Any]) -> bool:
     tool_description_words = set(re.findall(r"[a-z0-9]+", description))
     all_action_words = set().union(*action_groups.values())
     # Operation identifiers conventionally begin with their action. Only that
-    # first action token classifies the operation unless the name explicitly
-    # advertises multiple supported actions (for example create_or_update).
+    # first action token classifies the operation.
     leading_action = next(
         (word for word in tool_name_tokens if word in all_action_words),
         None,
@@ -320,8 +265,6 @@ def mcp_write_matches_task(query: str, operation: dict[str, Any]) -> bool:
         group for group, verbs in action_groups.items()
         if tool_words_for_action.intersection(verbs)
     }
-    if re.search(r"create[_\s-]*or[_\s-]*update", name):
-        tool_actions.update({"create", "modify"})
     if not task_actions or not (task_actions & tool_actions):
         return False
 

@@ -7,21 +7,14 @@
 - A shared repository for a group of agents in the workflow: allows a group of agents in the workflow to share and use the data in the repository. The repository can be created automatically (by an agent) or manually (by a user). Data in each repository can be contributed by agents or users
 - When an agent receives a query, it must first analyze, evaluate, and develop a plan, strategy, etc., for the purpose, requirements, problem, etc., of the query before proceeding with subsequent actions
 - Each agent must retain the context and query history of its own workflow and working session
-- Every agent is a general-purpose autonomous executor. This capability contract applies regardless of the agent's display name, specialty, role, preset, or position in a workflow. A specialty guides emphasis and domain context; it must never become a hard capability ceiling or a reason to refuse a task that the agent can perform with its available tools and safe operating boundaries.
-- Each agent must operate independently and proactively, analyze and evaluate the request, form a strategy and executable plan, carry out the work, verify material outcomes, and clearly report results and remaining blockers.
-- Every agent must be able to execute most tasks within the workspace's enabled capabilities, including:
-  - Researching topics, current information, technical documentation, standards, APIs, and source code
-  - Analyzing, evaluating, forecasting, comparing scenarios, and developing business, technical, product, investment, and implementation strategies
-  - Designing and creating concepts, user experiences, visual assets, architecture, prototypes, and production deliverables
-  - Writing, testing, debugging, refactoring, and integrating code; connecting source repositories, software, APIs, MCP servers, OpenAPI services, and plugins
-  - Building and improving software, websites, applications, games, digital services, workflows, and automation
-  - Creating images, illustrations, animations, films, videos, and other media assets
-  - Producing complete written deliverables, including email drafts, letters, reports, proposals, plans, specifications, and documentation
+- Each agent must be capable of operating independently and proactively when receiving a query, and must be able to execute most tasks, such us:
+  - Analyzing, evaluating, and developing plans and strategies
+  - Investing and building
+  - Designing and creating
+  - Writing code and integrating and connecting source code, software, and plugins
+  - Researching documentation
+  - Creating software, websites, games, services, images, films, videos, etc.
   - ...
-- Shared capabilities must not be assigned exclusively by agent specialty. Each agent should receive the relevant tools enabled for the workspace and dynamically discovered for the task, including research, coding, product-building, financial modelling, repository, browser, media-generation, and connected-service capabilities. The runtime must continue enforcing workspace configuration, per-agent grants, provider availability, budgets, and explicit user-authorization requirements for external side effects.
-- When a needed tool or integration is unavailable, an agent must not stop merely because the task is outside its specialty. It should research relevant documentation, discover a suitable supported API/MCP/OpenAPI service where appropriate, use an authorized alternative or produce the portions it can complete locally, and state the exact dependency or permission that remains unavailable. It must never invent a tool, credential, successful execution, or external result.
-- Financial analysis and investment modelling may include assumptions, forecasts, scenario comparisons, sensitivity analysis, and risk assessment. Actual trades, transfers, purchases, or other financial commitments require the applicable explicit user authorization, configured provider, and permission gates; a general request to analyze or plan does not authorize a transaction.
-- Preparing an email or other communication is a writing task and must produce the complete draft. Sending is a separate external action: it is allowed only when the user explicitly requests sending, the recipients are named in the original user-authored task, and the configured sending integration and permission checks allow it. Drafting alone must never trigger sending.
 - Within a workflow, the (query, context, response, memory) of an agent will be added to the context of the agent directly connected immediately after it (if any)
 - Two forms of agent operation can coexist within a workflow:
 - Agents operating independently.

@@ -115,9 +115,6 @@ function Status ({ good, children }: { good: boolean; children: ReactNode }) {
 function formatRunStatus (status: string) {
   if (status === 'waiting_for_connection' || status === 'waiting_for_auth')
     return 'Waiting for service connection'
-  if (status === 'awaiting_user_approval') return 'Awaiting your approval'
-  if (status === 'awaiting_agent_revision') return 'Reviewer requested revisions'
-  if (status === 'review_failed') return 'Review failed'
   return status.replace(/_/g, ' ')
 }
 function PageTitle ({
@@ -1163,35 +1160,7 @@ function App () {
                   onChanged={async () => { await load(true) }}
                 />
               )}
-              {tab === 'runs' && (
-                <RunsPage
-                  runs={runs}
-                  agents={agents}
-                  onDeleteAgentHistory={clearAgentHistory}
-                  onDeleteAllHistory={clearAllAgentHistory}
-                  onDecideRun={async (runId, decision) => {
-                    const updated = await api.decideRun(runId, decision)
-                    await load(true)
-                    flash(updated.status === 'queued'
-                      ? 'Revision queued for the workflow agents.'
-                      : 'Workflow result approved and released.')
-                  }}
-                  onRetryReview={async runId => {
-                    const updated = await api.retryRunReview(runId)
-                    await load(true)
-                    flash(updated.status === 'queued'
-                      ? 'Independent review retry queued; completed agent work was preserved.'
-                      : 'Independent review retry submitted.')
-                  }}
-                  onResumeRun={async runId => {
-                    const updated = await api.resumeInterruptedRun(runId)
-                    await load(true)
-                    flash(updated.status === 'queued'
-                      ? 'Interrupted workflow queued from its last confirmed checkpoint.'
-                      : 'Interrupted workflow resume was submitted.')
-                  }}
-                />
-              )}
+              {tab === 'runs' && <RunsPage runs={runs} agents={agents} onDeleteAgentHistory={clearAgentHistory} onDeleteAllHistory={clearAllAgentHistory} />}
             </>
           )}
         </div>
@@ -1585,8 +1554,6 @@ function WorkflowPage ({
   onRun: (body: {
     agent_ids: string[]
     connections: WorkflowConnection[]
-    operating_mode: 'supervised' | 'unsupervised'
-    allow_auto_spawn: boolean
   }) => Promise<void>
 }) {
   const [commonAgentConfigurationDraft, setCommonAgentConfigurationDraft] = useState(commonAgentConfiguration)
@@ -1611,8 +1578,6 @@ function WorkflowPage ({
   const [researchInstructions, setResearchInstructions] = useState('')
   const [creating, setCreating] = useState(false)
   const [running, setRunning] = useState(false)
-  const [workflowMode, setWorkflowMode] = useState<'supervised' | 'unsupervised'>('supervised')
-  const [autoSpawnEnabled, setAutoSpawnEnabled] = useState(true)
   const [error, setError] = useState('')
   const [canvasError, setCanvasError] = useState('')
   const [keyDialogProvider, setKeyDialogProvider] = useState<Provider | null>(
@@ -1650,8 +1615,7 @@ function WorkflowPage ({
     node_ids: workflowIds,
     positions: {},
     scales: {},
-    connections: [],
-    auto_spawn_enabled: true
+    connections: []
   })
   const [nodeScales, setNodeScales] = useState<Record<string, number>>(() => {
     try {
@@ -1776,8 +1740,7 @@ function WorkflowPage ({
     node_ids: workflowIds,
     positions: nodePositions,
     scales: nodeScales,
-    connections: workflowConnections,
-    auto_spawn_enabled: autoSpawnEnabled
+    connections: workflowConnections
   }
   const positionFor = (agentId: string, index: number): DiagramPosition =>
     nodePositions[agentId] ?? {
@@ -1893,13 +1856,11 @@ function WorkflowPage ({
       positions: Record<string, DiagramPosition>
       scales: Record<string, number>
       connections: WorkflowConnection[]
-      auto_spawn_enabled: boolean
     }) => {
       setWorkflowIds(diagram.node_ids)
       setNodePositions(diagram.positions)
       setNodeScales(diagram.scales)
       setWorkflowConnections(diagram.connections)
-      setAutoSpawnEnabled(diagram.auto_spawn_enabled)
     }
 
     const loadSavedDiagram = async () => {
@@ -1925,8 +1886,7 @@ function WorkflowPage ({
               edge =>
                 retainedSet.has(edge.source_id) &&
                 retainedSet.has(edge.target_id)
-            ),
-            auto_spawn_enabled: saved.auto_spawn_enabled ?? true
+            )
           })
         } else {
           const retainedIds = workflowIds
@@ -1946,8 +1906,7 @@ function WorkflowPage ({
               edge =>
                 retainedSet.has(edge.source_id) &&
                 retainedSet.has(edge.target_id)
-            ),
-            auto_spawn_enabled: true
+            )
           }
           if (
             legacyDiagram.node_ids.length ||
@@ -1963,8 +1922,7 @@ function WorkflowPage ({
               node_ids: [],
               positions: {},
               scales: {},
-              connections: [],
-              auto_spawn_enabled: true
+              connections: []
             })
           }
         }
@@ -2024,8 +1982,7 @@ function WorkflowPage ({
       node_ids: workflowIds,
       positions: nodePositions,
       scales: nodeScales,
-      connections: workflowConnections,
-      auto_spawn_enabled: autoSpawnEnabled
+      connections: workflowConnections
     }
     const saveVersion = ++diagramSaveVersion.current
     setDiagramSyncState('saving')
@@ -2058,8 +2015,7 @@ function WorkflowPage ({
     workflowIds,
     nodePositions,
     nodeScales,
-    workflowConnections,
-    autoSpawnEnabled
+    workflowConnections
   ])
 
   const startNodeResize = (
@@ -2514,9 +2470,7 @@ function WorkflowPage ({
     try {
       await onRun({
         agent_ids: workflowIds,
-        connections: workflowConnections,
-        operating_mode: workflowMode,
-        allow_auto_spawn: autoSpawnEnabled
+        connections: workflowConnections
       })
     } catch (issue) {
       setCanvasError(
@@ -3239,36 +3193,6 @@ function WorkflowPage ({
                   ' · drag a right output dot to any left input, or click an arrow to remove it'}
           </small>
           <div className='workflow-run-footer'>
-            <div className='workflow-spawn-control'>
-              <label className='workflow-spawn-toggle' htmlFor='workflow-auto-spawn'>
-                <input
-                  id='workflow-auto-spawn'
-                  type='checkbox'
-                  checked={autoSpawnEnabled}
-                  onChange={event => setAutoSpawnEnabled(event.target.checked)}
-                  disabled={running || !diagramLoaded}
-                />
-                <span>Automatic child-agent creation</span>
-              </label>
-              <small>{autoSpawnEnabled
-                ? 'Enabled for this workflow · agents may create bounded specialist children and connect them downstream.'
-                : 'Disabled for this workflow · agents cannot create child agents during this run.'}</small>
-            </div>
-            <div className='workflow-mode-control'>
-              <label htmlFor='workflow-operating-mode'>WORKFLOW MODE</label>
-              <select
-                id='workflow-operating-mode'
-                value={workflowMode}
-                onChange={event => setWorkflowMode(event.target.value as 'supervised' | 'unsupervised')}
-                disabled={running}
-              >
-                <option value='supervised'>Supervised · agent review + your approval</option>
-                <option value='unsupervised'>Unsupervised · return agent result</option>
-              </select>
-              <small>{workflowMode === 'supervised'
-                ? 'An independent agent reviews the result; it waits here for your approval or revision feedback.'
-                : 'The workflow returns when its connected agents finish.'}</small>
-            </div>
             <small>Each box uses its own saved maximum output-token setting.</small>
             <button
               type='button'
@@ -5319,13 +5243,16 @@ function ProductsPage ({
   const [downloadingSharedFileKey, setDownloadingSharedFileKey] = useState('')
   const sharedRepositoryFileInputRef = useRef<HTMLInputElement | null>(null)
   const [privateRepositoryAgentId, setPrivateRepositoryAgentId] = useState(agents[0]?.id ?? '')
+  const [agentPrivateRepository, setAgentPrivateRepository] = useState<WorkspaceRepositorySummary | null>(null)
+  const [loadingAgentPrivateRepository, setLoadingAgentPrivateRepository] = useState(false)
   const [agentPrivateRepositoryFiles, setAgentPrivateRepositoryFiles] = useState<File[]>([])
   const [privateRepositoryDescription, setPrivateRepositoryDescription] = useState('')
   const [uploadingAgentPrivateRepository, setUploadingAgentPrivateRepository] = useState(false)
-  const [privateRepositoryNotice, setPrivateRepositoryNotice] = useState('')
+  const [downloadingAgentPrivateFilePath, setDownloadingAgentPrivateFilePath] = useState('')
   const agentPrivateRepositoryFileInputRef = useRef<HTMLInputElement | null>(null)
   const agentPrivateRepositoryFolderInputRef = useRef<HTMLInputElement | null>(null)
-  const privateRepositoryDescriptionProvided = Boolean(privateRepositoryDescription.trim())
+  const privateRepositoryDescriptionChanged =
+    privateRepositoryDescription !== (agentPrivateRepository?.description ?? '')
 
   const workflowAgentOptions = useMemo(
     () => agents.filter(agent => workflowAgentIds.includes(agent.id) && agent.enabled),
@@ -5351,6 +5278,27 @@ function ProductsPage ({
     if (agents.some(agent => agent.id === privateRepositoryAgentId)) return
     setPrivateRepositoryAgentId(agents[0]?.id ?? '')
   }, [agents, privateRepositoryAgentId])
+
+  const refreshAgentPrivateRepository = useCallback(async () => {
+    if (!privateRepositoryAgentId) {
+      setAgentPrivateRepository(null)
+      return
+    }
+    setLoadingAgentPrivateRepository(true)
+    try {
+      const repository = await api.agentPrivateRepository(privateRepositoryAgentId)
+      setAgentPrivateRepository(repository)
+      setPrivateRepositoryDescription(repository.description || '')
+    } catch (issue) {
+      setError(issue instanceof Error ? issue.message : 'Could not load the agent private repository.')
+    } finally {
+      setLoadingAgentPrivateRepository(false)
+    }
+  }, [privateRepositoryAgentId])
+
+  useEffect(() => {
+    void refreshAgentPrivateRepository()
+  }, [refreshAgentPrivateRepository])
 
   const toggleWarehouse = (warehouseId: string) => {
     setExpandedWarehouseIds(current => {
@@ -5679,39 +5627,61 @@ function ProductsPage ({
       setError('Choose the agent whose private repository should receive these files.')
       return
     }
-    if (!agentPrivateRepositoryFiles.length && !privateRepositoryDescriptionProvided) {
-      setError('Choose files or provide a repository description.')
+    if (!agentPrivateRepositoryFiles.length && !privateRepositoryDescriptionChanged) {
+      setError('Choose files or change the optional repository description.')
       return
     }
     setUploadingAgentPrivateRepository(true)
     setError('')
-    setPrivateRepositoryNotice('')
+    setResourceNotice('')
     try {
       const contents = agentPrivateRepositoryFiles.length
         ? await readSharedRepositoryUploadFiles(agentPrivateRepositoryFiles, true)
         : {}
-      const result = await api.uploadAgentPrivateRepositoryFiles(
+      const updated = await api.uploadAgentPrivateRepositoryFiles(
         privateRepositoryAgentId,
         contents,
-        privateRepositoryDescriptionProvided ? privateRepositoryDescription.trim() : undefined
+        privateRepositoryDescription
       )
-      const selectedAgentName =
-        agents.find(agent => agent.id === privateRepositoryAgentId)?.name || 'the selected agent'
+      setAgentPrivateRepository(updated)
+      setPrivateRepositoryDescription(updated.description || '')
       setAgentPrivateRepositoryFiles([])
-      setPrivateRepositoryDescription('')
       if (agentPrivateRepositoryFileInputRef.current) agentPrivateRepositoryFileInputRef.current.value = ''
       if (agentPrivateRepositoryFolderInputRef.current) agentPrivateRepositoryFolderInputRef.current.value = ''
-      setPrivateRepositoryNotice(
-        result.files_uploaded
-          ? 'Uploaded ' + result.files_uploaded + ' file' +
-            (result.files_uploaded === 1 ? '' : 's') + ' to ' + selectedAgentName +
-            '’s private repository. Only that agent can inspect or retrieve the files.'
-          : 'Saved the description for ' + selectedAgentName + '’s private repository.'
-      )
+      if (agentPrivateRepositoryFiles.length) {
+        setResourceNotice(
+          'Uploaded ' + agentPrivateRepositoryFiles.length + ' file' +
+          (agentPrivateRepositoryFiles.length === 1 ? '' : 's') +
+          ' to ' + (agents.find(agent => agent.id === privateRepositoryAgentId)?.name || 'the selected agent') +
+          '’s private repository. Folder structure was preserved, and other agents cannot access these files.'
+        )
+      } else {
+        setResourceNotice('Updated the description of the selected agent’s private repository.')
+      }
     } catch (issue) {
-      setError(issue instanceof Error ? issue.message : 'Could not contribute files to the agent private repository.')
+      setError(issue instanceof Error ? issue.message : 'Could not update the agent private repository.')
     } finally {
       setUploadingAgentPrivateRepository(false)
+    }
+  }
+
+  const downloadAgentPrivateRepositoryFile = async (path: string) => {
+    setDownloadingAgentPrivateFilePath(path)
+    setError('')
+    try {
+      const blob = await api.downloadAgentPrivateRepositoryFile(privateRepositoryAgentId, path)
+      const url = URL.createObjectURL(blob)
+      const anchor = document.createElement('a')
+      anchor.href = url
+      anchor.download = path.split('/').pop() || 'private-repository-file'
+      document.body.appendChild(anchor)
+      anchor.click()
+      anchor.remove()
+      window.setTimeout(() => URL.revokeObjectURL(url), 1500)
+    } catch (issue) {
+      setError(issue instanceof Error ? issue.message : 'Could not download the private repository file.')
+    } finally {
+      setDownloadingAgentPrivateFilePath('')
     }
   }
 
@@ -5862,7 +5832,7 @@ function ProductsPage ({
               value={privateRepositoryAgentId}
               onChange={event => {
                 setPrivateRepositoryAgentId(event.target.value)
-                setPrivateRepositoryNotice('')
+                setAgentPrivateRepository(null)
                 setPrivateRepositoryDescription('')
                 setAgentPrivateRepositoryFiles([])
                 if (agentPrivateRepositoryFileInputRef.current) agentPrivateRepositoryFileInputRef.current.value = ''
@@ -5875,8 +5845,8 @@ function ProductsPage ({
               ))}
             </select>
           </label>
-          <Status good={Boolean(privateRepositoryAgentId && agents.some(agent => agent.id === privateRepositoryAgentId))}>
-            Write-only owner contribution
+          <Status good={Boolean(agentPrivateRepository)}>
+            {loadingAgentPrivateRepository ? 'Loading private repository' : 'Single-agent access'}
           </Status>
         </div>
         <label className='repository-upload-field repository-private-description'>
@@ -5884,7 +5854,7 @@ function ProductsPage ({
           <textarea
             value={privateRepositoryDescription}
             onChange={event => setPrivateRepositoryDescription(event.target.value)}
-            placeholder='Add context for the agent. Leave blank to preserve its existing description.'
+            placeholder='Describe what this agent repository contains and how the agent should use these reference files.'
             maxLength={2000}
             rows={2}
             disabled={!privateRepositoryAgentId || uploadingAgentPrivateRepository}
@@ -5927,7 +5897,7 @@ function ProductsPage ({
             onClick={() => void uploadFilesToAgentPrivateRepository()}
             disabled={
               !privateRepositoryAgentId ||
-              (!agentPrivateRepositoryFiles.length && !privateRepositoryDescriptionProvided) ||
+              (!agentPrivateRepositoryFiles.length && !privateRepositoryDescriptionChanged) ||
               uploadingAgentPrivateRepository
             }
           >
@@ -5951,16 +5921,46 @@ function ProductsPage ({
             })}
           </div>
         )}
-        <div className='repository-shared-empty' role='note'>
-          The private file list, metadata, and contents are intentionally hidden from workspace users.
-          You can contribute reference files and an optional description above; the owning agent alone
-          can list, read, update, and delete its private repository through its runtime tools.
-          Other agents cannot access these files unless the owner explicitly contributes separate copies
-          to a shared repository.
+        <div className='repository-shared-list-heading'>
+          <strong>{agentPrivateRepository?.name || 'Private repository files'}</strong>
+          <span>
+            {loadingAgentPrivateRepository
+              ? 'Loading…'
+              : (agentPrivateRepository?.file_count ?? 0) + ' files · ' + (((agentPrivateRepository?.total_bytes ?? 0) / 1024).toFixed(1)) + ' KB'}
+          </span>
         </div>
-        {privateRepositoryNotice && (
-          <div className='repository-upload-selected' role='status' aria-live='polite'>
-            {privateRepositoryNotice}
+        {loadingAgentPrivateRepository ? (
+          <div className='repository-shared-empty'><LoaderCircle size={16} className='spin' /> Loading private repository…</div>
+        ) : agentPrivateRepository?.files.length ? (
+          <div className='repository-shared-files'>
+            {agentPrivateRepository.files.map(file => (
+              <div className='repository-shared-file' key={file.path}>
+                <div>
+                  <strong title={file.path}>{file.path}</strong>
+                  <small>
+                    {file.source_type === 'agent-generated'
+                      ? 'Created by ' + (file.agent_name || 'this agent')
+                      : 'Uploaded by ' + (file.uploader_name || 'workspace user')}
+                    {' · ' + (file.size_bytes / 1024).toFixed(1) + ' KB'}
+                  </small>
+                </div>
+                <button
+                  type='button'
+                  className='button button-secondary'
+                  onClick={() => void downloadAgentPrivateRepositoryFile(file.path)}
+                  disabled={downloadingAgentPrivateFilePath === file.path}
+                >
+                  {downloadingAgentPrivateFilePath === file.path
+                    ? <LoaderCircle size={13} className='spin' />
+                    : <Download size={13} />}
+                  Download
+                </button>
+              </div>
+            ))}
+          </div>
+        ) : (
+          <div className='repository-shared-empty'>
+            {agentPrivateRepository ? 'This agent has no private files yet. Upload references or let the agent create its own files during a run.' : 'Choose an agent to load its private repository.'}
           </div>
         )}
       </section>
@@ -6938,18 +6938,12 @@ function RunsPage ({
   runs,
   agents,
   onDeleteAgentHistory,
-  onDeleteAllHistory,
-  onDecideRun,
-  onRetryReview,
-  onResumeRun
+  onDeleteAllHistory
 }: {
   runs: Run[]
   agents: Agent[]
   onDeleteAgentHistory: (agentId: string) => Promise<AgentRunHistoryDeleteResult>
   onDeleteAllHistory: () => Promise<void>
-  onDecideRun: (runId: string, decision: { approved: boolean; feedback?: string }) => Promise<void>
-  onRetryReview: (runId: string) => Promise<void>
-  onResumeRun: (runId: string) => Promise<void>
 }) {
   const [selectedId, setSelectedId] = useState(runs[0]?.id ?? '')
   const [selectedAgentId, setSelectedAgentId] = useState('all')
@@ -6957,9 +6951,6 @@ function RunsPage ({
   const [toolActionError, setToolActionError] = useState('')
   const [deleteError, setDeleteError] = useState('')
   const [deletingHistory, setDeletingHistory] = useState(false)
-  const [decisionFeedback, setDecisionFeedback] = useState('')
-  const [decisionError, setDecisionError] = useState('')
-  const [decisionBusy, setDecisionBusy] = useState(false)
   const selectedAgent = agents.find(agent => agent.id === selectedAgentId)
   const filteredRuns = useMemo(
     () => selectedAgent
@@ -7024,60 +7015,6 @@ function RunsPage ({
       )
     } finally {
       setDeletingHistory(false)
-    }
-  }
-
-  const submitRunDecision = async (approved: boolean) => {
-    if (!current || decisionBusy) return
-    const reviewerRequestedRevision = current.status === 'awaiting_agent_revision'
-    if (!approved && !decisionFeedback.trim() && !reviewerRequestedRevision) {
-      setDecisionError('Add specific feedback before requesting a revision.')
-      return
-    }
-    setDecisionBusy(true)
-    setDecisionError('')
-    try {
-      await onDecideRun(current.id, {
-        approved,
-        ...(approved ? {} : {
-          feedback: decisionFeedback.trim() || 'Please address the independent reviewer findings and revise the deliverable.'
-        })
-      })
-      setDecisionFeedback('')
-    } catch (issue) {
-      setDecisionError(issue instanceof Error ? issue.message : 'Could not submit your workflow decision.')
-    } finally {
-      setDecisionBusy(false)
-    }
-  }
-
-  const resumeInterruptedRun = async () => {
-    if (!current || decisionBusy) return
-    setDecisionBusy(true)
-    setDecisionError('')
-    try {
-      await onResumeRun(current.id)
-    } catch (issue) {
-      setDecisionError(
-        issue instanceof Error ? issue.message : 'Could not safely resume the interrupted workflow.'
-      )
-    } finally {
-      setDecisionBusy(false)
-    }
-  }
-
-  const retryFailedReview = async () => {
-    if (!current || decisionBusy) return
-    setDecisionBusy(true)
-    setDecisionError('')
-    try {
-      await onRetryReview(current.id)
-    } catch (issue) {
-      setDecisionError(
-        issue instanceof Error ? issue.message : 'Could not retry the independent workflow review.'
-      )
-    } finally {
-      setDecisionBusy(false)
     }
   }
 
@@ -7221,92 +7158,6 @@ function RunsPage ({
                 <span>ORIGINAL TASK</span>
                 <p>{current.prompt}</p>
               </div>
-              {current.status === 'failed' &&
-                current.result?.toLowerCase().includes('worker lease expired') && (
-                <section className='run-approval-panel' aria-labelledby='run-interrupted-resume-title'>
-                  <div className='eyebrow'>RECOVERABLE WORKFLOW CHECKPOINT</div>
-                  <h3 id='run-interrupted-resume-title'>The worker stopped before completing this workflow</h3>
-                  <p>The last confirmed agent checkpoint is saved. Resuming is permitted only when the tool-action ledger confirms that no external operation has an uncertain outcome. Inspect the action trace and target services before continuing.</p>
-                  {decisionError && <div className='inline-error'>{decisionError}</div>}
-                  <div className='run-approval-actions'>
-                    <button
-                      type='button'
-                      className='button button-primary'
-                      disabled={decisionBusy}
-                      onClick={() => void resumeInterruptedRun()}
-                    >
-                      {decisionBusy ? 'Queueing checkpoint…' : 'Resume from last confirmed checkpoint'}
-                    </button>
-                  </div>
-                </section>
-              )}
-              {current.status === 'review_failed' && (
-                <section className='run-approval-panel' aria-labelledby='run-review-retry-title'>
-                  <div className='eyebrow'>SUPERVISED REVIEW GATE</div>
-                  <h3 id='run-review-retry-title'>The independent review could not be completed</h3>
-                  <p>The completed agent deliverables are still saved. Retry the independent reviewer without rerunning the workflow agents. This will not approve or release the result; your approval is still required after a successful review.</p>
-                  {decisionError && <div className='inline-error'>{decisionError}</div>}
-                  <div className='run-approval-actions'>
-                    <button
-                      type='button'
-                      className='button button-primary'
-                      disabled={decisionBusy}
-                      onClick={() => void retryFailedReview()}
-                    >
-                      {decisionBusy ? 'Queueing review…' : 'Retry independent review'}
-                    </button>
-                  </div>
-                </section>
-              )}
-              {current.status === 'awaiting_agent_revision' && (
-                <section className='run-approval-panel' aria-labelledby='run-review-revision-title'>
-                  <div className='eyebrow'>AGENT REVIEW GATE</div>
-                  <h3 id='run-review-revision-title'>The independent reviewer requested changes</h3>
-                  <p>The workflow is not eligible for approval yet. The reviewer’s findings will be sent to the workflow agents so they can revise the result and submit it for another independent review.</p>
-                  <label htmlFor='run-review-revision-feedback'>Additional guidance (optional)</label>
-                  <textarea
-                    id='run-review-revision-feedback'
-                    value={decisionFeedback}
-                    onChange={event => setDecisionFeedback(event.target.value)}
-                    rows={3}
-                    maxLength={4000}
-                    placeholder='Add any extra direction for the revision…'
-                    disabled={decisionBusy}
-                  />
-                  {decisionError && <div className='inline-error'>{decisionError}</div>}
-                  <div className='run-approval-actions'>
-                    <button type='button' className='button button-primary' disabled={decisionBusy} onClick={() => void submitRunDecision(false)}>
-                      {decisionBusy ? 'Submitting…' : 'Send findings to agents and rerun'}
-                    </button>
-                  </div>
-                </section>
-              )}
-              {current.status === 'awaiting_user_approval' && (
-                <section className='run-approval-panel' aria-labelledby='run-approval-title'>
-                  <div className='eyebrow'>SUPERVISED WORKFLOW</div>
-                  <h3 id='run-approval-title'>Independent review complete · your decision is required</h3>
-                  <p>Review the agent trace and reviewer findings below. Approving releases the result as complete; requesting a revision sends your feedback back through the workflow agents.</p>
-                  <label htmlFor='run-approval-feedback'>Revision feedback (required only when requesting changes)</label>
-                  <textarea
-                    id='run-approval-feedback'
-                    value={decisionFeedback}
-                    onChange={event => setDecisionFeedback(event.target.value)}
-                    rows={4}
-                    maxLength={4000}
-                    placeholder='Describe what is missing, incorrect, or needs to change…'
-                    disabled={decisionBusy}
-                  />
-                  {decisionError && <div className='inline-error'>{decisionError}</div>}
-                  <div className='run-approval-actions'>
-                    <button type='button' className='button button-secondary' disabled={decisionBusy} onClick={() => void submitRunDecision(true)}>
-                      {decisionBusy ? 'Submitting…' : 'Approve result'}
-                    </button>
-                    <button type='button' className='button button-primary' disabled={decisionBusy || !decisionFeedback.trim()} onClick={() => void submitRunDecision(false)}>
-                      Request revision
-                    </button>
-                  </div>
-                </section>
-              )}
               <div className='run-detail-meta'>
                 <span>
                   <Workflow size={14} />{' '}

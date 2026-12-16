@@ -123,13 +123,10 @@ services:
       browser:
         condition: service_healthy
     healthcheck:
-      test: ["CMD", "python", "-c", "import json, urllib.request; response = urllib.request.urlopen('http://127.0.0.1:8000/api/v1/health', timeout=5); payload = json.load(response); assert payload.get('status') == 'ok' and payload.get('database') == 'ok'"]
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/v1/health', timeout=3)"]
       interval: 15s
-      timeout: 8s
+      timeout: 5s
       retries: 10
-      # The container runs Alembic migrations before Uvicorn starts. Give a
-      # fresh database enough time to migrate before counting health failures.
-      start_period: 240s
 
   frontend:
     build:

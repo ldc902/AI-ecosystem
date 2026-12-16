@@ -15,29 +15,6 @@ A self-hosted multi-agent workspace for configuring model providers, agent panel
 4. Open http://localhost:8080.
 
 
-## Troubleshooting Docker Compose startup
-
-If Compose reports that `ai-ecosystem-backend-1` is unhealthy, collect the backend and database startup logs before deleting or recreating any volumes:
-
-```powershell
-docker compose ps -a
-docker compose logs --tail=200 backend
-docker compose logs --tail=100 db
-```
-
-The backend applies Alembic migrations before starting its HTTP server. Its health endpoint also checks PostgreSQL, so the backend is not ready until migrations have completed and a database query succeeds. The backend health check allows a 240-second startup grace period for a fresh database; this does not hide a persistent database or migration failure.
-
-Check the root `.env` file against `.env.example`. In particular, `DATABASE_URL` must use the Compose service hostname `db` (not `localhost`), and its database, username, and password must match `POSTGRES_DB`, `POSTGRES_USER`, and `POSTGRES_PASSWORD`. Do not paste secrets into issue reports or chat.
-
-After correcting the environment or a confirmed configuration issue, rebuild and restart only the application services:
-
-```powershell
-docker compose up -d --build backend frontend
-docker compose ps
-```
-
-If the backend log shows an Alembic revision or SQL error, keep the existing `postgres_data` volume and provide the complete traceback. Do not run `docker compose down -v` as a troubleshooting shortcut; that deletes the database volume and its stored workspace data.
-
 ## Autonomous external tools and integrations
 
 The **Autonomous tools** workspace is a read-only inventory. Agents are responsible for discovering and connecting external capabilities in response to their existing workflow queries; users do not need to create a connector or grant it to each agent.
@@ -318,7 +295,7 @@ This first adapter searches publicly indexed web pages. It does not log in to pr
 
 ### Agent-private file repositories
 
-Every agent has one durable private file repository in addition to its bounded private conversation memory and private product warehouse. The database enforces one repository owner per agent and rejects repository rows whose private/shared scope does not match their ownership metadata. Agents receive a dedicated file tool that derives the repository from the currently executing agent; it accepts no target-agent or repository ID, preventing cross-agent file discovery by identifier guessing. Files support safe relative paths, text and binary payloads, per-file and total size limits, and provenance. Workspace users may contribute reference material through `POST /api/v1/agents/{agent_id}/private-repository/files`, which returns only a non-sensitive upload acknowledgement. Workspace-user manifest and download requests are explicitly forbidden (`403`); only the owning agent can list, read, update, or delete private files through its runtime tool. Private files are not copied into workflow or subgroup shared memory automatically.
+Every agent now has one durable private file repository in addition to its bounded private conversation memory and private product warehouse. The database enforces one repository owner per agent and rejects repository rows whose private/shared scope does not match their ownership metadata. Agents receive a dedicated file tool that derives the repository from the currently executing agent; it accepts no target-agent or repository ID, preventing cross-agent file discovery by identifier guessing. Files support safe relative paths, text and binary payloads, per-file and total size limits, and provenance. The workspace owner can upload reference material with `POST /api/v1/agents/{agent_id}/private-repository/files`, inspect its manifest with `GET /api/v1/agents/{agent_id}/private-repository`, and download individual files from the corresponding `/files/{path}` route. Private files are not copied into workflow or subgroup shared memory automatically.
 
 ### GitHub pull-request merge preflight
 
