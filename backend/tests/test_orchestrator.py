@@ -5977,7 +5977,7 @@ def test_task_plan_validator_requires_every_nonempty_analysis_section():
         "- **Acceptance criteria:** Verify the deliverables.\n"
         "Known constraints and context: Preserve the user's scope and data.\n"
         "Unknowns and prerequisites: Check dependencies and access.\n"
-        "Ordered strategy: Inspect inputs, execute changes, and test results.\n"
+        "Ordered strategy: 1. Inspect inputs and dependencies. 2. Execute authorized changes. 3. Test the results.\n"
         "Risks, permissions and approval gates: Do not exceed granted authority.\n"
         "Verification and completion criteria: Confirm outcomes using evidence."
     )
@@ -6060,7 +6060,7 @@ def test_mandatory_pre_action_plan_is_passed_into_agent_execution():
                 "Acceptance criteria: verify the output against the user's request.\n"
                 "Known constraints and context: preserve the supplied project scope and context.\n"
                 "Unknowns and prerequisites: inspect the available inputs and required services.\n"
-                "Ordered strategy: inspect, execute, and validate the requested work.\n"
+                "Ordered strategy: 1. Inspect supplied inputs. 2. Execute the requested changes. 3. Validate the resulting output.\n"
                 "Risks, permissions and approval gates: preserve user permissions and approval boundaries.\n"
                 "Verification and completion criteria: verify the output and report any limitations.\n"
                 + ("Detailed planning rationale retained for audit. " * 30)
@@ -6172,7 +6172,7 @@ def test_supervised_reviewer_plans_before_verdict_and_meters_review_planning():
                     "Acceptance criteria: Compare every material requirement.\n"
                     "Known constraints and context: Use the supplied trace only.\n"
                     "Unknowns and prerequisites: Identify unsupported claims.\n"
-                    "Ordered strategy: Compare, verify, and record findings.\n"
+                    "Ordered strategy: 1. Compare the deliverable. 2. Verify material claims. 3. Record review findings.\n"
                     "Risks, permissions and approval gates: Do not approve incomplete work.\n"
                     "Verification and completion criteria: Issue the exact review verdict."
                 )
