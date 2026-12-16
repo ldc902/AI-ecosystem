@@ -4012,6 +4012,7 @@ def test_first_time_mcp_plugin_auth_pauses_and_resumes_the_same_connect_call(mon
         class MCPResumeLLM:
             def __init__(self):
                 self.histories = []
+                self.contexts = []
 
             @staticmethod
             def tool_call(call_id, name, arguments):
@@ -4024,6 +4025,7 @@ def test_first_time_mcp_plugin_auth_pauses_and_resumes_the_same_connect_call(mon
             async def complete_with_tools(self, **kwargs):
                 history = list(kwargs["tool_history"])
                 self.histories.append(history)
+                self.contexts.append(list(kwargs.get("context") or []))
                 if not history:
                     call = self.tool_call(
                         "discover-calendar",
@@ -4142,6 +4144,24 @@ def test_first_time_mcp_plugin_auth_pauses_and_resumes_the_same_connect_call(mon
         assert [item["role"] for item in llm.histories[-1]] == [
             "assistant", "tool", "assistant", "tool"
         ]
+
+        def capability_inventory_for(call_index):
+            return next(
+                value
+                for label, value in llm.contexts[call_index]
+                if label == "Current executable capability inventory"
+            )
+
+        initial_inventory = capability_inventory_for(0)
+        resumed_connect_inventory = capability_inventory_for(1)
+        post_connection_inventory = capability_inventory_for(2)
+        assert "discover_mcp_servers" in initial_inventory
+        assert "list_calendar_events" not in initial_inventory
+        assert "connect_mcp_server" in resumed_connect_inventory
+        assert "list_calendar_events" not in resumed_connect_inventory
+        assert "Permission-scoped connected MCP/OpenAPI operations" in post_connection_inventory
+        assert "list_calendar_events" in post_connection_inventory
+        assert "Calendar MCP" in post_connection_inventory
 
         await engine.dispose()
 
