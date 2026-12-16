@@ -648,8 +648,12 @@ def test_worker_interruption_retains_the_latest_confirmed_agent_tool_checkpoint(
                 if self.turn == 1:
                     call = {
                         "id": "checkpoint-list-products",
-                        "name": "list_workspace_products",
-                        "arguments": json.dumps({"limit": 3}),
+                        "name": "analyze_investment_case",
+                        "arguments": json.dumps({
+                            "initial_investment": 100,
+                            "cash_flows": [60, 60],
+                            "discount_rate": 0.1,
+                        }),
                     }
                     return {
                         "tool_calls": [call],
@@ -694,7 +698,7 @@ def test_worker_interruption_retains_the_latest_confirmed_agent_tool_checkpoint(
             assert [item["role"] for item in history] == ["assistant", "tool"]
             assert history[-1]["tool_call_id"] == "checkpoint-list-products"
             result = json.loads(history[-1]["content"])
-            assert result["products"] == []
+            assert result["metrics"]["npv"] == pytest.approx(4.1322314)
 
         await engine.dispose()
 
@@ -2894,7 +2898,7 @@ def test_email_timeout_is_recorded_as_outcome_unknown_without_retaining_body(mon
                 session,
                 RunCreate(agent_ids=[agent.id]),
             )
-            assert run.status == "completed"
+            assert run.status == "partial"
 
             action = await session.scalar(
                 select(AgentToolAction).where(
@@ -7838,11 +7842,14 @@ def test_dynamic_specialist_creation_cannot_exceed_workflow_edge_capacity():
 def test_dynamic_specialist_connections_preserve_workflow_capacity_limits():
     async def scenario():
         engine, sessions = _database()
+        parent_id = "connection-capacity-parent"
+        first_id = "connection-capacity-child-1"
+        second_id = "connection-capacity-child-2"
         async with engine.begin() as connection:
             await connection.run_sync(Base.metadata.create_all)
         async with sessions() as session:
             parent = Agent(
-                id="connection-capacity-parent",
+                id=parent_id,
                 name="Connection capacity parent",
                 role="Coordinator",
                 query="Coordinate bounded work.",
@@ -7851,8 +7858,8 @@ def test_dynamic_specialist_connections_preserve_workflow_capacity_limits():
                 enabled=True,
             )
             first = Agent(
-                id="connection-capacity-child-1",
-                parent_agent_id=parent.id,
+                id=first_id,
+                parent_agent_id=parent_id,
                 name="Connection capacity child one",
                 role="Specialist",
                 query="Perform bounded work.",
@@ -7861,8 +7868,8 @@ def test_dynamic_specialist_connections_preserve_workflow_capacity_limits():
                 enabled=True,
             )
             second = Agent(
-                id="connection-capacity-child-2",
-                parent_agent_id=parent.id,
+                id=second_id,
+                parent_agent_id=parent_id,
                 name="Connection capacity child two",
                 role="Specialist",
                 query="Perform bounded work.",
@@ -7873,7 +7880,7 @@ def test_dynamic_specialist_connections_preserve_workflow_capacity_limits():
             session.add_all([parent, first, second])
             diagram = WorkflowDiagram(
                 id="workspace",
-                node_ids=[parent.id, first.id, second.id]
+                node_ids=[parent_id, first_id, second_id]
                 + [f"existing-agent-{i}" for i in range(62)],
                 connections=[],
             )
@@ -7883,23 +7890,23 @@ def test_dynamic_specialist_connections_preserve_workflow_capacity_limits():
             with pytest.raises(ValueError, match="at most 64 agents"):
                 await set_specialist_connection(
                     session,
-                    parent_agent_id=parent.id,
-                    child_agent_id=first.id,
+                    parent_agent_id=parent_id,
+                    child_agent_id=first_id,
                     connected=True,
                 )
             await session.rollback()
             with pytest.raises(ValueError, match="at most 64 agents"):
                 await set_specialist_dependency(
                     session,
-                    parent_agent_id=parent.id,
-                    source_child_agent_id=first.id,
-                    target_child_agent_id=second.id,
+                    parent_agent_id=parent_id,
+                    source_child_agent_id=first_id,
+                    target_child_agent_id=second_id,
                     connected=True,
                 )
             await session.rollback()
 
             diagram = await session.get(WorkflowDiagram, "workspace")
-            diagram.node_ids = [parent.id, first.id, second.id]
+            diagram.node_ids = [parent_id, first_id, second_id]
             diagram.connections = [
                 {"source_id": f"agent-{i}", "target_id": f"agent-{i+1}"}
                 for i in range(2016)
@@ -7908,17 +7915,17 @@ def test_dynamic_specialist_connections_preserve_workflow_capacity_limits():
             with pytest.raises(ValueError, match="at most 2016 dependency connections"):
                 await set_specialist_connection(
                     session,
-                    parent_agent_id=parent.id,
-                    child_agent_id=first.id,
+                    parent_agent_id=parent_id,
+                    child_agent_id=first_id,
                     connected=True,
                 )
             await session.rollback()
             with pytest.raises(ValueError, match="at most 2016 dependency connections"):
                 await set_specialist_dependency(
                     session,
-                    parent_agent_id=parent.id,
-                    source_child_agent_id=first.id,
-                    target_child_agent_id=second.id,
+                    parent_agent_id=parent_id,
+                    source_child_agent_id=first_id,
+                    target_child_agent_id=second_id,
                     connected=True,
                 )
         await engine.dispose()
