@@ -2025,6 +2025,17 @@ class AgentOrchestrator:
             actual_prompt = _agent_task_prompt(agent, prompt)
             context = list(context or [])
             model_context = list(context)
+
+            def memory_context_with_plan(plan: str | None) -> list[tuple[str, str]]:
+                """Persist this agent's own strategy with its private and shared run memory."""
+                saved_context = list(context)
+                plan_text = str(plan or "").strip()
+                if plan_text:
+                    saved_context.append((
+                        "Mandatory pre-action analysis and execution plan",
+                        plan_text[:7000],
+                    ))
+                return saved_context
             workflow_memory = await load_workflow_memory(
                 session,
                 workflow_id="workspace",
@@ -8137,7 +8148,7 @@ class AgentOrchestrator:
                     agent_id=agent.id,
                     run_id=run.id,
                     task=actual_prompt,
-                    context=context,
+                    context=memory_context_with_plan(task_plan),
                     tool_history=locals().get("tool_history", []),
                     response=output,
                     status=step.status,
@@ -8199,7 +8210,7 @@ class AgentOrchestrator:
                     agent_id=agent.id,
                     run_id=run.id,
                     task=actual_prompt,
-                    context=context,
+                    context=memory_context_with_plan(locals().get("task_plan")),
                     tool_history=locals().get("tool_history", []),
                     response=failure_output,
                     status="failed",
