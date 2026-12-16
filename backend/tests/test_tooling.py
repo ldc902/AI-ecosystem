@@ -455,6 +455,13 @@ def test_openapi_binary_media_response_respects_size_limit(monkeypatch):
                 "description": "Create or modify a software product, application, and source code.",
             },
         ),
+        (
+            "Continue installing the team's design plugin.",
+            {
+                "name": "install_plugin",
+                "description": "Install and connect a software plugin.",
+            },
+        ),
     ],
 )
 def test_product_write_intent_accepts_explicit_continuation_and_gerund_requests(task, operation):
