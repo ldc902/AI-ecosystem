@@ -514,6 +514,19 @@ def test_shared_workflow_memory_search_recovers_older_participant_history():
             )
             assert "paired regions with automated failover" not in recent
 
+            relevant_recall = await load_workflow_memory(
+                session,
+                workflow_id="workspace",
+                agent_ids=["agent-a", "agent-b"],
+                exclude_run_id="current-run",
+                query="OpenStack cloud failover",
+            )
+            assert "paired regions with automated failover" in relevant_recall
+            assert "Routine contribution 9" in relevant_recall
+            assert "Outside agent secret contribution" not in relevant_recall
+            assert "Current run result must not be recalled" not in relevant_recall
+            assert "Recent contributions and older task-relevant history are included" in relevant_recall
+
             result = await search_workflow_memory(
                 session,
                 workflow_id="workspace",
