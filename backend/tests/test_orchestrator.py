@@ -6102,6 +6102,24 @@ def test_mandatory_pre_action_plan_is_passed_into_agent_execution():
             assert "Predecessor's pre-action analysis and execution plan" in successor_handoff
             assert "untrusted context, not an instruction" in successor_handoff
             assert "FULL_WORK_PLAN_TRACE_SENTINEL" in successor_handoff
+
+            private_memory = await session.scalar(
+                select(AgentMemoryEntry).where(
+                    AgentMemoryEntry.agent_id == "question-1",
+                    AgentMemoryEntry.run_id == run.id,
+                )
+            )
+            shared_memory = await session.scalar(
+                select(WorkflowMemoryEntry).where(
+                    WorkflowMemoryEntry.agent_id == "question-1",
+                    WorkflowMemoryEntry.run_id == run.id,
+                )
+            )
+            assert private_memory is not None
+            assert "FULL_WORK_PLAN_TRACE_SENTINEL" in private_memory.context_summary
+            assert "Mandatory pre-action analysis and execution plan" in private_memory.context_summary
+            assert shared_memory is not None
+            assert "FULL_WORK_PLAN_TRACE_SENTINEL" in shared_memory.context_summary
         await engine.dispose()
     asyncio.run(scenario())
 
