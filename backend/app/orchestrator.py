@@ -60,7 +60,10 @@ from app.integration_permissions import (
     is_google_workspace_oauth_integration,
 )
 from app.media_assets import extract_mcp_media_assets, download_mcp_media_assets
-from app.financial_analysis import analyze_investment_case
+from app.financial_analysis import (
+    analyze_investment_case,
+    compare_investment_scenarios,
+)
 from app.openai_media import (
     DEFAULT_IMAGE_MODEL, IMAGE_MODELS, generate_openai_images,
     supports_openai_image_generation,
@@ -159,7 +162,7 @@ _AGENT_CAPABILITY_TOOL_GROUPS = (
     ),
     (
         "Financial research and scenario modelling",
-        frozenset({"analyze_investment_case"}),
+        frozenset({"analyze_investment_case", "compare_investment_scenarios"}),
     ),
     (
         "Repositories, shared knowledge and generated assets",
@@ -2675,6 +2678,68 @@ class AgentOrchestrator:
                         },
                     },
                 }
+                financial_comparison_definition = {
+                    "type": "function",
+                    "function": {
+                        "name": "compare_investment_scenarios",
+                        "description": (
+                            "Compare 2-8 alternative investment or project-building cases using supplied initial outlays and periodic net cash flows. "
+                            "Uses one common discount rate, common currency/unit label, and equal number of periods; returns each case's NPV, IRR analysis, ROI and payback plus an NPV ranking. "
+                            "This is a mathematical comparison under stated assumptions, not a recommendation or market forecast. "
+                            "This tool cannot place trades, transfer funds, make purchases, or authorize payments."
+                        ),
+                        "parameters": {
+                            "type": "object",
+                            "properties": {
+                                "discount_rate": {
+                                    "type": "number",
+                                    "minimum": -0.99,
+                                    "maximum": 10,
+                                    "description": "Common decimal discount rate per evenly spaced period; 0.1 means 10% per period.",
+                                },
+                                "currency": {
+                                    "type": "string",
+                                    "maxLength": 12,
+                                    "description": "Optional common currency/unit label; no currency conversion is performed.",
+                                },
+                                "scenarios": {
+                                    "type": "array",
+                                    "minItems": 2,
+                                    "maxItems": 8,
+                                    "items": {
+                                        "type": "object",
+                                        "properties": {
+                                            "name": {
+                                                "type": "string",
+                                                "minLength": 1,
+                                                "maxLength": 100,
+                                            },
+                                            "initial_investment": {
+                                                "type": "number",
+                                                "exclusiveMinimum": 0,
+                                                "maximum": 1000000000000000,
+                                            },
+                                            "cash_flows": {
+                                                "type": "array",
+                                                "minItems": 1,
+                                                "maxItems": 60,
+                                                "items": {
+                                                    "type": "number",
+                                                    "minimum": -1000000000000000,
+                                                    "maximum": 1000000000000000,
+                                                },
+                                            },
+                                        },
+                                        "required": ["name", "initial_investment", "cash_flows"],
+                                        "additionalProperties": False,
+                                    },
+                                },
+                            },
+                            "required": ["discount_rate", "scenarios"],
+                            "additionalProperties": False,
+                        },
+                    },
+                }
                 discover_definition = {
                     "type": "function",
                     "function": {
@@ -3473,6 +3538,7 @@ class AgentOrchestrator:
                 )
                 available_tools.extend([
                     financial_analysis_definition,
+                    financial_comparison_definition,
                     discover_definition,
                     connect_definition,
                     public_api_discover_definition,
@@ -7350,6 +7416,8 @@ class AgentOrchestrator:
                                                     )
                                         elif tool_name == "analyze_investment_case":
                                             tool_result = analyze_investment_case(arguments)
+                                        elif tool_name == "compare_investment_scenarios":
+                                            tool_result = compare_investment_scenarios(arguments)
                                         elif tool_name == "discover_mcp_servers":
                                             registry_results = await search_mcp_registry(
                                                 str(arguments.get("query") or ""),
