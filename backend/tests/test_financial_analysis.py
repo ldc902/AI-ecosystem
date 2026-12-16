@@ -24,6 +24,25 @@ def test_investment_case_returns_core_cash_flow_metrics():
     assert metrics["discounted_payback_period"] == pytest.approx(1.91666667)
 
 
+def test_investment_case_rejects_roi_that_cannot_be_represented_as_a_finite_number():
+    with pytest.raises(ValueError, match="derived ROI exceeds the supported finite numeric range"):
+        analyze_investment_case({
+            "initial_investment": 1e-308,
+            "cash_flows": [1e15],
+            "discount_rate": 0.1,
+        })
+
+
+def test_investment_case_rejects_non_string_currency_label():
+    with pytest.raises(ValueError, match="currency must be a short alphanumeric label"):
+        analyze_investment_case({
+            "initial_investment": 100,
+            "cash_flows": [120],
+            "discount_rate": 0.1,
+            "currency": 123,
+        })
+
+
 def test_investment_case_handles_full_sixty_period_horizon_without_irr_underflow():
     cash_flows = [0] * 59 + [200]
     result = analyze_investment_case({
