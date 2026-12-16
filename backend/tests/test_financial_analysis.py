@@ -1,6 +1,6 @@
 import pytest
 
-from app.financial_analysis import analyze_investment_case
+from app.financial_analysis import analyze_investment_case, compare_investment_scenarios
 
 
 def test_investment_case_returns_core_cash_flow_metrics():
@@ -81,3 +81,85 @@ def test_investment_case_reports_no_irr_when_cash_flows_never_recover_outlay():
 def test_investment_case_rejects_invalid_or_ambiguous_inputs(arguments, message):
     with pytest.raises(ValueError, match=message):
         analyze_investment_case(arguments)
+
+
+
+def test_investment_scenario_comparison_ranks_cases_on_a_common_basis():
+    result = compare_investment_scenarios({
+        "discount_rate": 0.1,
+        "currency": "USD",
+        "scenarios": [
+            {
+                "name": "Base case",
+                "initial_investment": 100,
+                "cash_flows": [60, 60],
+            },
+            {
+                "name": "Expansion case",
+                "initial_investment": 100,
+                "cash_flows": [70, 70],
+            },
+        ],
+    })
+
+    assert result["status"] == "compared"
+    assert result["currency"] == "USD"
+    assert result["periods"] == 2
+    assert result["cases"][0]["metrics"]["npv"] == pytest.approx(4.1322314)
+    assert result["ranked_by_npv"] == [
+        {"rank": 1, "name": "Expansion case", "npv": pytest.approx(21.90082645)},
+        {"rank": 2, "name": "Base case", "npv": pytest.approx(4.1322314)},
+    ]
+    assert "not an investment recommendation" in result["comparison_basis"]
+
+
+@pytest.mark.parametrize(
+    "arguments, message",
+    [
+        (
+            {
+                "discount_rate": 0.1,
+                "scenarios": [{
+                    "name": "Only case",
+                    "initial_investment": 100,
+                    "cash_flows": [120],
+                }],
+            },
+            "scenarios must contain 2-8",
+        ),
+        (
+            {
+                "discount_rate": 0.1,
+                "scenarios": [
+                    {"name": "Base", "initial_investment": 100, "cash_flows": [120]},
+                    {"name": "base", "initial_investment": 110, "cash_flows": [130]},
+                ],
+            },
+            "Scenario names must be unique",
+        ),
+        (
+            {
+                "discount_rate": 0.1,
+                "scenarios": [
+                    {"name": "One", "initial_investment": 100, "cash_flows": [120]},
+                    {"name": "Two", "initial_investment": 100, "cash_flows": [60, 60]},
+                ],
+            },
+            "same number of evenly spaced periods",
+        ),
+        (
+            {
+                "discount_rate": 0.1,
+                "currency": {},
+                "scenarios": [
+                    {"name": "One", "initial_investment": 100, "cash_flows": [120]},
+                    {"name": "Two", "initial_investment": 100, "cash_flows": [130]},
+                ],
+            },
+            "currency must be a short alphanumeric label",
+        ),
+    ],
+)
+def test_investment_scenario_comparison_rejects_incomparable_inputs(arguments, message):
+    with pytest.raises(ValueError, match=message):
+        compare_investment_scenarios(arguments)
