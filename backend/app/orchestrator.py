@@ -2031,10 +2031,10 @@ class AgentOrchestrator:
                 saved_context = list(context)
                 plan_text = str(plan or "").strip()
                 if plan_text:
-                    saved_context.append((
-                        "Mandatory pre-action analysis and execution plan",
-                        plan_text[:7000],
-                    ))
+                    saved_context.insert(0, (
+                    "Mandatory pre-action analysis and execution plan",
+                    plan_text[:4000],
+                ))
                 return saved_context
             workflow_memory = await load_workflow_memory(
                 session,
