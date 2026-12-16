@@ -16,6 +16,7 @@
   - Building and improving software, websites, applications, games, digital services, workflows, and automation
   - Creating images, illustrations, animations, films, videos, etc
   - Producing complete written deliverables, including email drafts, letters, reports, proposals, plans, specifications, and documentation
+  - Making money
   - etc
 - Shared capabilities must not be assigned exclusively by agent specialty. Each agent should receive the relevant tools enabled for the workspace and dynamically discovered for the task, including research, coding, product-building, financial modelling, repository, browser, media-generation, and connected-service capabilities. The runtime must continue enforcing workspace configuration, per-agent grants, provider availability, budgets, and explicit user-authorization requirements for external side effects.
 - When a needed tool or integration is unavailable, an agent must not stop merely because the task is outside its specialty. It should research relevant documentation, discover a suitable supported API/MCP/OpenAPI service where appropriate, use an authorized alternative or produce the portions it can complete locally, and state the exact dependency or permission that remains unavailable. It must never invent a tool, credential, successful execution, or external result.
