@@ -595,3 +595,60 @@ def test_deleting_agent_fails_queued_run_with_undispatched_authorization():
     assert "agent was deleted" in run.result.lower()
     assert run.completed_at is not None
     assert resumed == []
+
+
+@pytest.mark.parametrize(
+    ("connected", "reason"),
+    [
+        (True, "GitHub OAuth credentials changed while this action was awaiting owner approval."),
+        (False, "GitHub was disconnected while this action was awaiting owner approval."),
+    ],
+)
+def test_github_oauth_identity_change_revokes_approval_and_resets_write_grants(
+    monkeypatch, connected, reason
+):
+    action = _pending_action("openapi")
+    action.integration_id = "github-oauth"
+    action.run_id = "run-one"
+    run = _paused_run(action)
+    integration = SimpleNamespace(
+        id="github-oauth",
+        name="GitHub account",
+        connector_type="oauth",
+        base_url="https://api.github.com",
+        enabled=not connected,
+        connection_status="disconnected" if connected else "connected",
+        updated_at=None,
+    )
+    access = SimpleNamespace(
+        agent_id="agent-one",
+        allowed_write_operations=["push", "merge_pull_request"],
+        allow_write=True,
+        permissions_initialized=True,
+        updated_at=None,
+    )
+    session = SimpleNamespace(
+        scalars=AsyncMock(side_effect=[
+            _scalar_rows([integration]),
+            _scalar_rows([action]),
+            _scalar_rows([access]),
+        ]),
+        scalar=AsyncMock(side_effect=[run, action]),
+    )
+    monkeypatch.setattr(main, "_validate_workflow_request", AsyncMock(return_value="valid"))
+
+    resumed = asyncio.run(main._invalidate_github_oauth_integration(
+        session,
+        connected=connected,
+        reason=reason,
+    ))
+
+    assert integration.enabled is connected
+    assert integration.connection_status == ("connected" if connected else "disconnected")
+    assert action.status == "revoked"
+    assert action.invocation_fingerprint is None
+    assert action.error == reason
+    assert run.status == "queued"
+    assert resumed and resumed[0][0] == "run-one"
+    assert access.allowed_write_operations == []
+    assert access.allow_write is False

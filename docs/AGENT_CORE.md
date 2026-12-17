@@ -179,6 +179,12 @@ automatic repeat. Legacy standalone action records without a workflow retain a c
 direct-dispatch fallback, which also commits `started` before sending and records ambiguous
 exceptions as `outcome_unknown`.
 
+GitHub OAuth reconnect and disconnect also invalidate the native GitHub Tools connection:
+pending approvals and queued one-time authorizations are revoked under the run-before-action
+lock order, affected approval-paused workflows are resumed, and saved per-agent write grants
+are cleared. A replacement token or account therefore cannot inherit old write authority;
+the owner must re-grant writes after reconnecting.
+
 
 
 ## Pending-action revocation and workflow cleanup

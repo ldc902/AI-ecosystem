@@ -916,12 +916,23 @@ async def github_oauth_callback(request: Request, code: str | None = None, state
         resume_run_ids = {
             notification.run_id for notification in active_notifications if notification.run_id
         }
+        # Reauthorization replaces the workspace's single GitHub token. Revoke
+        # approvals bound to the old token and require fresh per-agent grants.
+        resumed_github_runs = await _invalidate_github_oauth_integration(
+            session,
+            connected=True,
+            reason="GitHub OAuth credentials changed while this action was awaiting owner approval.",
+        )
         resolved_at = datetime.now(timezone.utc)
         for notification in active_notifications:
             notification.status = "resolved"
             notification.resolved_at = resolved_at
         await session.commit()
-        for run_id in resume_run_ids:
+        queued_run_ids = set()
+        for run_id, saved_request in resumed_github_runs:
+            queued_run_ids.add(run_id)
+            schedule_queued_run(run_id, saved_request)
+        for run_id in resume_run_ids - queued_run_ids:
             schedule_paused_run_resume(run_id)
         return _github_oauth_return("connected")
     except (httpx.HTTPError, ValueError, RuntimeError, TypeError, AttributeError):
@@ -935,14 +946,20 @@ async def disconnect_github_oauth(session: AsyncSession = Depends(get_session)):
     provider = await session.scalar(
         select(Provider).where(Provider.provider_type == "github")
     )
-    if provider is None:
-        return {"disconnected": True}
-    provider.api_key_encrypted = None
-    provider.enabled = False
-    provider.name = "GitHub account"
-    provider.api_base = GITHUB_API_URL
-    provider.updated_at = datetime.now(timezone.utc)
+    if provider is not None:
+        provider.api_key_encrypted = None
+        provider.enabled = False
+        provider.name = "GitHub account"
+        provider.api_base = GITHUB_API_URL
+        provider.updated_at = datetime.now(timezone.utc)
+    resumed_runs = await _invalidate_github_oauth_integration(
+        session,
+        connected=False,
+        reason="GitHub was disconnected while this action was awaiting owner approval.",
+    )
     await session.commit()
+    for run_id, saved_request in resumed_runs:
+        schedule_queued_run(run_id, saved_request)
     return {"disconnected": True}
 
 
@@ -1735,6 +1752,37 @@ async def _reset_integration_write_grants(
         access.allow_write = False
         access.permissions_initialized = True
         access.updated_at = now
+
+
+async def _invalidate_github_oauth_integration(
+    session: AsyncSession,
+    *,
+    connected: bool,
+    reason: str,
+) -> list[tuple[str, RunCreate]]:
+    """Invalidate GitHub write authority when its workspace OAuth identity changes."""
+    integrations = list((await session.scalars(
+        select(IntegrationConnection)
+    )).all())
+    integration = next(
+        (item for item in integrations if is_github_oauth_integration(item)),
+        None,
+    )
+    if integration is None:
+        return []
+
+    integration.enabled = connected
+    integration.connection_status = "connected" if connected else "disconnected"
+    integration.updated_at = datetime.now(timezone.utc)
+    resumed_runs = await _revoke_pending_integration_actions(
+        session,
+        integration.id,
+        reason,
+    )
+    # A reconnect replaces the workspace's single OAuth token and may change
+    # its account or granted scopes. Never inherit saved write grants.
+    await _reset_integration_write_grants(session, integration.id)
+    return resumed_runs
 
 
 @app.delete("/api/v1/agents/{agent_id}", status_code=204)
