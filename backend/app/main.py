@@ -2540,15 +2540,38 @@ async def decide_run(
     )[:12000]
     request_data = dict(saved_request)
     request_data["user_feedback"] = revision_context
+    workflow_agent_ids = list(request_data.get("agent_ids") or [])
     requested_targets = (
         supervisor_review.get("target_agent_ids", [])
         if isinstance(supervisor_review, dict) else []
     )
+    target_resolution_status = (
+        str(supervisor_review.get("target_resolution_status") or "legacy")
+        if isinstance(supervisor_review, dict) else "legacy"
+    )
+    if waiting_for_agent_revision and target_resolution_status == "invalid":
+        # Never interpret an invalid reviewer declaration as "no target".
+        # Re-run the complete workflow rather than guessing a terminal producer.
+        requested_targets = workflow_agent_ids
+    elif waiting_for_agent_revision and target_resolution_status == "resolved":
+        allowed_targets = set(workflow_agent_ids)
+        if (
+            not isinstance(requested_targets, list)
+            or not requested_targets
+            or any(not isinstance(item, str) or item not in allowed_targets for item in requested_targets)
+            or len(set(requested_targets)) != len(requested_targets)
+        ):
+            requested_targets = workflow_agent_ids
     direct_targets, recompute_scope = _workflow_revision_scope(
-        list(request_data.get("agent_ids") or []),
+        workflow_agent_ids,
         request_data.get("connections"),
         requested_targets if isinstance(requested_targets, list) else [],
     )
+    if waiting_for_agent_revision and target_resolution_status == "invalid":
+        revision_context += (
+            "\n\nRouting safety: the reviewer target declaration was invalid or ambiguous. "
+            "This revision is intentionally sent to all workflow participants so no responsible producer is skipped."
+        )
     request_data["user_feedback_target_agent_ids"] = direct_targets
     revised_request = RunCreate.model_validate(request_data)
 
