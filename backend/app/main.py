@@ -1945,14 +1945,28 @@ async def delete_agent_run_history(
             )
         ).all()
     )
+    uncertain_actions = list(
+        (
+            await session.scalars(
+                select(AgentToolAction).where(
+                    action_scope,
+                    AgentToolAction.status.in_(["started", "outcome_unknown"]),
+                )
+            )
+        ).all()
+    )
     pending_action_run_ids = {
         action.run_id for action in pending_actions if action.run_id is not None
     }
+    uncertain_action_run_ids = {
+        action.run_id for action in uncertain_actions if action.run_id is not None
+    }
 
-    # Preserve every record belonging to active/paused workflows or a run with
-    # outstanding approval. Historical records outside that protected set can
-    # be cleared without invalidating resumable execution checkpoints.
-    protected_run_ids = active_run_ids | pending_action_run_ids
+    # Preserve unresolved external actions and their failed run checkpoints so
+    # owners can inspect and resolve the remote outcome before recurrence/retry.
+    protected_run_ids = (
+        active_run_ids | pending_action_run_ids | uncertain_action_run_ids
+    )
     deletable_run_ids = matched_run_ids - protected_run_ids
 
     execution_delete = delete(AgentExecution).where(execution_scope)
@@ -1964,7 +1978,10 @@ async def delete_agent_run_history(
 
     action_delete = delete(AgentToolAction).where(
         action_scope,
-        AgentToolAction.status.not_in(["pending_approval", "pending_permission", "authorized"]),
+        AgentToolAction.status.not_in([
+            "pending_approval", "pending_permission", "authorized",
+            "started", "outcome_unknown",
+        ]),
     )
     if protected_run_ids:
         action_delete = action_delete.where(
@@ -2016,6 +2033,7 @@ async def delete_agent_run_history(
         preserved_shared_runs=len(deletable_run_ids - orphaned_run_ids),
         preserved_active_runs=len(active_run_ids),
         preserved_pending_tool_actions=len(pending_actions),
+        preserved_uncertain_tool_actions=len(uncertain_actions),
     )
 
 
@@ -2050,7 +2068,16 @@ async def delete_all_agent_run_history(
         (
             await session.scalars(
                 select(AgentToolAction).where(
-                    AgentToolAction.status.in_(["pending_approval", "pending_permission"])
+                    AgentToolAction.status.in_(["pending_approval", "pending_permission", "authorized"])
+                )
+            )
+        ).all()
+    )
+    uncertain_actions = list(
+        (
+            await session.scalars(
+                select(AgentToolAction).where(
+                    AgentToolAction.status.in_(["started", "outcome_unknown"])
                 )
             )
         ).all()
@@ -2058,11 +2085,17 @@ async def delete_all_agent_run_history(
     pending_run_ids = {
         action.run_id for action in pending_actions if action.run_id is not None
     }
-    protected_run_ids = active_run_ids | pending_run_ids
+    uncertain_run_ids = {
+        action.run_id for action in uncertain_actions if action.run_id is not None
+    }
+    protected_run_ids = active_run_ids | pending_run_ids | uncertain_run_ids
 
     execution_delete = delete(AgentExecution)
     action_delete = delete(AgentToolAction).where(
-        AgentToolAction.status.not_in(["pending_approval", "pending_permission", "authorized"])
+        AgentToolAction.status.not_in([
+            "pending_approval", "pending_permission", "authorized",
+            "started", "outcome_unknown",
+        ])
     )
     if protected_run_ids:
         execution_delete = execution_delete.where(
@@ -2090,6 +2123,7 @@ async def delete_all_agent_run_history(
         deleted_runs=int(deleted_runs.rowcount or 0),
         preserved_active_runs=len(active_run_ids),
         preserved_pending_tool_actions=len(pending_actions),
+        preserved_uncertain_tool_actions=len(uncertain_actions),
     )
 
 

@@ -379,3 +379,88 @@ def test_clear_agent_history_preserves_queued_run_with_authorized_connector_acti
         await engine.dispose()
 
     asyncio.run(scenario())
+
+
+
+@pytest.mark.parametrize("action_status", ["started", "outcome_unknown"])
+def test_clear_agent_history_preserves_uncertain_action_and_failed_run(action_status):
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        async with sessions() as session:
+            session.add(_agent("agent-a", "Research agent"))
+            run = _run(
+                "uncertain-agent-run",
+                status="failed",
+                execution_state={"request": {"agent_ids": ["agent-a"]}},
+            )
+            action = _tool_action(
+                "uncertain-agent-action",
+                "uncertain-agent-run",
+                "agent-a",
+                "Research agent",
+            )
+            action.status = action_status
+            action.result = None
+            action.error = "The remote side effect may have completed."
+            session.add_all([run, action])
+            await session.commit()
+
+            result = await main.delete_agent_run_history("agent-a", session)
+
+            assert result.deleted_tool_actions == 0
+            assert result.deleted_runs == 0
+            assert result.preserved_active_runs == 0
+            assert result.preserved_pending_tool_actions == 0
+            assert result.preserved_uncertain_tool_actions == 1
+            assert await session.get(RunRecord, "uncertain-agent-run") is not None
+            persisted = await session.get(AgentToolAction, "uncertain-agent-action")
+            assert persisted is not None and persisted.status == action_status
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("action_status", ["started", "outcome_unknown"])
+def test_clear_all_history_preserves_uncertain_action_and_failed_run(action_status):
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        async with sessions() as session:
+            session.add(_agent("agent-a", "Research agent"))
+            run = _run(
+                "uncertain-workspace-run",
+                status="failed",
+                execution_state={"request": {"agent_ids": ["agent-a"]}},
+            )
+            action = _tool_action(
+                "uncertain-workspace-action",
+                "uncertain-workspace-run",
+                "agent-a",
+                "Research agent",
+            )
+            action.status = action_status
+            action.result = None
+            action.error = "The remote side effect may have completed."
+            session.add_all([run, action])
+            await session.commit()
+
+            result = await main.delete_all_agent_run_history(session)
+
+            assert result.deleted_tool_actions == 0
+            assert result.deleted_runs == 0
+            assert result.preserved_active_runs == 0
+            assert result.preserved_pending_tool_actions == 0
+            assert result.preserved_uncertain_tool_actions == 1
+            assert await session.get(RunRecord, "uncertain-workspace-run") is not None
+            persisted = await session.get(AgentToolAction, "uncertain-workspace-action")
+            assert persisted is not None and persisted.status == action_status
+
+        await engine.dispose()
+
+    asyncio.run(scenario())

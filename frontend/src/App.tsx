@@ -782,8 +782,9 @@ function App () {
       result.deleted_executions + ' agent execution entries, and ' +
       result.deleted_tool_actions + ' tool actions across ' +
       result.agents_included + ' agents. Preserved ' +
-      result.preserved_active_runs + ' active/paused runs and ' +
-      result.preserved_pending_tool_actions + ' pending approvals.'
+      result.preserved_active_runs + ' active/paused runs, ' +
+      result.preserved_pending_tool_actions + ' pending approvals, and ' +
+      result.preserved_uncertain_tool_actions + ' uncertain external actions.'
     )
     if (loadError) setError('History was cleared, but the workspace could not fully refresh: ' + loadError)
   }
@@ -795,7 +796,8 @@ function App () {
       result.deleted_tool_actions + ' tool actions. ' +
       result.preserved_shared_runs + ' shared runs were preserved. ' +
       result.preserved_active_runs + ' active/paused workflows and ' +
-      result.preserved_pending_tool_actions + ' pending approvals were kept intact.'
+      result.preserved_pending_tool_actions + ' pending approvals and ' +
+      result.preserved_uncertain_tool_actions + ' uncertain external actions were kept intact.'
     )
     if (loadError) setError('History was cleared, but the workspace could not fully refresh: ' + loadError)
     return result

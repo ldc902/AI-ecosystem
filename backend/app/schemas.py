@@ -543,6 +543,7 @@ class AgentRunHistoryDeleteOut(BaseModel):
     preserved_shared_runs: int
     preserved_active_runs: int = 0
     preserved_pending_tool_actions: int = 0
+    preserved_uncertain_tool_actions: int = 0
 
 
 class AgentRunHistoryDeleteAllOut(BaseModel):
@@ -552,6 +553,7 @@ class AgentRunHistoryDeleteAllOut(BaseModel):
     deleted_runs: int
     preserved_active_runs: int
     preserved_pending_tool_actions: int
+    preserved_uncertain_tool_actions: int = 0
 
 
 class RunOut(BaseModel):

@@ -243,6 +243,7 @@ export type AgentRunHistoryDeleteResult = {
   preserved_shared_runs: number;
   preserved_active_runs: number;
   preserved_pending_tool_actions: number;
+  preserved_uncertain_tool_actions: number;
 };
 
 export type AgentRunHistoryDeleteAllResult = {
@@ -252,6 +253,7 @@ export type AgentRunHistoryDeleteAllResult = {
   deleted_runs: number;
   preserved_active_runs: number;
   preserved_pending_tool_actions: number;
+  preserved_uncertain_tool_actions: number;
 };
 
 export type AgentAutonomySchedule = {

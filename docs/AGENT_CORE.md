@@ -189,9 +189,10 @@ the owner must re-grant writes after reconnecting.
 
 ## Pending-action revocation and workflow cleanup
 
-Pending connector permission requests, pending supervised-action approvals, and
-run-bound one-time authorizations that are queued but not yet dispatched are retained by
-history cleanup, including their run context. Deleting an integration or removing an operation
+Pending connector permission requests, pending supervised-action approvals, run-bound
+one-time authorizations queued but not yet dispatched, and `started`/`outcome_unknown`
+external actions are retained by history cleanup, including their originating run context.
+Cleanup responses report pending approvals and uncertain external actions separately. Deleting an integration or removing an operation
 from an agent's allowed operation scope revokes affected pending or authorized-but-undispatched
 actions under the same run-before-action lock order and queues the matching paused workflow
 from its checkpoint. An already-queued authorized run remains queued, but its revoked action cannot be
