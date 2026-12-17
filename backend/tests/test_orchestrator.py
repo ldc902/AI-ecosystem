@@ -9352,7 +9352,7 @@ def test_orchestrator_rejects_verifier_adapter_that_omits_required_criteria():
             assert run.status == "partial"
             assert step.status == "partial"
             assert "INCOMPLETE / NOT VERIFIED" in step.output
-            assert "The verification response omitted this required acceptance criterion." in step.output
+            assert "Verifier omitted required acceptance criterion:" in step.output
             assert "NOT_VERIFIED" in step.output
         await engine.dispose()
 
