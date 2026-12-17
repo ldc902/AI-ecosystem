@@ -9302,6 +9302,63 @@ def test_every_agent_receives_and_can_execute_affiliate_report_import():
     asyncio.run(scenario())
 
 
+def test_orchestrator_rejects_verifier_adapter_that_omits_required_criteria():
+    class PermissiveVerificationLLM(StubLLM):
+        async def verify_task_result(self, **kwargs):
+            return {
+                "verified": True,
+                "decision": "VERIFIED",
+                "summary": "The deliverable appears complete.",
+                "checks": [{
+                    "criterion": "Everything requested is finished.",
+                    "status": "VERIFIED",
+                    "evidence": "The candidate output says it is finished.",
+                }],
+                "blockers": [],
+            }
+
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+        agent = Agent(
+            id="kernel-verification-agent",
+            name="Implementation agent",
+            query="Create a tested deliverable and report blockers.",
+            model="stub/build-model",
+            system_prompt="Complete the requested deliverable and provide evidence.",
+            web_research_enabled=False,
+        )
+        async with sessions() as session:
+            session.add_all([
+                agent,
+                Provider(
+                    id="kernel-verification-stub-provider",
+                    provider_type="stub",
+                    name="Stub provider",
+                    api_key_encrypted=None,
+                    enabled=True,
+                ),
+            ])
+            await session.commit()
+            run = await AgentOrchestrator(PermissiveVerificationLLM()).execute(
+                session,
+                RunCreate(agent_ids=[agent.id], operating_mode="unsupervised"),
+            )
+            step = await session.scalar(
+                select(AgentExecution).where(AgentExecution.run_id == run.id)
+            )
+            assert step is not None
+            assert run.status == "partial"
+            assert step.status == "partial"
+            assert "INCOMPLETE / NOT VERIFIED" in step.output
+            assert "The verification response omitted this required acceptance criterion." in step.output
+            assert "NOT_VERIFIED" in step.output
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
 def test_agent_verification_failure_marks_the_work_step_partial_and_visible_to_downstream():
     class IncompleteVerificationLLM(StubLLM):
         async def verify_task_result(self, **kwargs):
