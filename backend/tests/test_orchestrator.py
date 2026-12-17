@@ -25,6 +25,8 @@ from app.models import (
 )
 from app.orchestrator import (
     AgentOrchestrator,
+    _filter_recurring_schedule_tool,
+    _explicit_recurring_workflow_requested,
     _filter_child_agent_creation_tool,
     _require_child_agent_creation_enabled,
     _require_workflow_agent_capacity,
@@ -3012,6 +3014,9 @@ def test_agent_generates_mp4_video_with_saved_fal_key_and_persists_shared_asset(
                 item["function"]["name"] == "generate_workspace_video"
                 for item in llm.tools
             )
+            assert "create_recurring_workflow_schedule" not in {
+                item.get("function", {}).get("name") for item in llm.tools
+            }
 
             saved_asset = await session.scalar(select(WorkspaceAsset))
             assert saved_asset is not None
@@ -9638,3 +9643,108 @@ def test_agent_verification_failure_marks_the_work_step_partial_and_visible_to_d
 
     asyncio.run(scenario())
 
+
+
+
+def test_recurring_schedule_tool_is_hidden_for_one_off_video_requests():
+    schedule_tool = {
+        "type": "function",
+        "function": {"name": "create_recurring_workflow_schedule"},
+    }
+    video_tool = {
+        "type": "function",
+        "function": {"name": "generate_workspace_video"},
+    }
+    available = [schedule_tool, video_tool]
+
+    one_off_tools = _filter_recurring_schedule_tool(
+        available,
+        "Create a video for me.",
+    )
+    assert [item["function"]["name"] for item in one_off_tools] == [
+        "generate_workspace_video"
+    ]
+    assert not _explicit_recurring_workflow_requested("Create a video for me.")
+
+    recurring_request = "Create a new product video every day."
+    recurring_tools = _filter_recurring_schedule_tool(available, recurring_request)
+    assert [item["function"]["name"] for item in recurring_tools] == [
+        "create_recurring_workflow_schedule",
+        "generate_workspace_video",
+    ]
+    assert _explicit_recurring_workflow_requested(recurring_request)
+
+
+def test_video_tool_optional_settings_are_explicit_defaults_not_required_inputs():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        agent = Agent(
+            id="video-defaults-agent",
+            name="Video defaults producer",
+            query="Create a video for me.",
+            model="stub/test-model",
+            system_prompt="You are a video producer.",
+            web_research_enabled=False,
+            max_research_searches=1,
+            research_instructions="",
+        )
+        fal_provider = Provider(
+            id="video-defaults-fal",
+            provider_type="fal",
+            name="fal.ai",
+            api_base="https://queue.fal.run",
+            api_key_encrypted="encrypted-fal-key",
+            enabled=True,
+        )
+
+        class CatalogLLM:
+            def __init__(self):
+                self.tools = []
+
+            async def complete_with_tools(self, **kwargs):
+                self.tools = kwargs["tools"]
+                return {
+                    "tool_calls": [],
+                    "content": "A video can be produced using the available MP4 tool.",
+                    "assistant_message": {
+                        "role": "assistant",
+                        "content": "A video can be produced using the available MP4 tool.",
+                    },
+                }
+
+        llm = CatalogLLM()
+        async with sessions() as session:
+            session.add_all([agent, fal_provider])
+            _grant_native_plugin_actions(
+                session,
+                agent_id=agent.id,
+                integration_id="fal-video-generator",
+                name="fal.ai Kling 4.0 video",
+                base_url="https://queue.fal.run",
+                operation_ids=["generate_workspace_video"],
+            )
+            await session.commit()
+            run = await AgentOrchestrator(llm).execute(
+                session,
+                RunCreate(agent_ids=[agent.id]),
+            )
+            assert run.status == "completed"
+
+        video = next(
+            item for item in llm.tools
+            if item.get("function", {}).get("name") == "generate_workspace_video"
+        )
+        schema = video["function"]["parameters"]
+        assert schema["required"] == ["prompt"]
+        assert schema["properties"]["duration"]["default"] == 5
+        assert schema["properties"]["resolution"]["default"] == "1080p"
+        assert schema["properties"]["aspect_ratio"]["default"] == "16:9"
+        assert "create_recurring_workflow_schedule" not in {
+            item.get("function", {}).get("name") for item in llm.tools
+        }
+        await engine.dispose()
+
+    asyncio.run(scenario())

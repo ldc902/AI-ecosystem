@@ -115,6 +115,13 @@ Informational questions such as researching how to animate, and explicit negativ
 such as "do not animate", do not authorize media-generation writes. This broadens capability
 discovery without weakening tool grants, current-task authorization, or external-action approval.
 
+The recurring-schedule tool is exposed to an agent only when the original user request includes
+an explicit cadence and an operation. One-off tasks therefore cannot be misrouted into schedule
+creation by a model selecting an unrelated available tool; dispatch-time authorization remains
+in place as defence in depth. When an MP4 request omits production preferences, the native video
+tool uses 5 seconds, 1080p, and 16:9. These are optional defaults, not blockers or reasons to
+defer generation.
+
 
 ## eco33 general-purpose product and design intent
 

@@ -927,10 +927,25 @@ def _explicit_recurring_workflow_requested(query: str) -> bool:
     ))
     action = bool(re.search(
         r"\b(?:run|execute|check|monitor|review|sync|refresh|audit|"
-        r"research|track|repeat|schedule|keep|continue|send|generate)\b",
+        r"research|track|repeat|schedule|keep|continue|send|create|make|build|write|produce|generate)\b",
         task,
     ))
     return recurrence and action
+
+
+def _filter_recurring_schedule_tool(
+    available_tools: list[dict],
+    original_user_text: str,
+) -> list[dict]:
+    """Expose recurring scheduling only when the original task explicitly requests recurrence."""
+    if _explicit_recurring_workflow_requested(original_user_text):
+        return available_tools
+    return [
+        definition
+        for definition in available_tools
+        if str((definition.get("function") or {}).get("name") or "")
+        != "create_recurring_workflow_schedule"
+    ]
 
 
 def _requested_recurring_interval_seconds(query: str) -> int | None:
@@ -4336,6 +4351,8 @@ class AgentOrchestrator:
                             "description": (
                                 "Create an MP4 video from a text prompt using the workspace's already-saved official fal.ai API key and Kling 4.0. "
                                 "Use this for a task that explicitly asks to create, generate, or produce a video or clip. "
+                                "When the user omits production settings, use the defaults: 5 seconds, 1080p, and 16:9. "
+                                "Duration, resolution, and aspect ratio are optional preferences, not missing prerequisites; do not ask for them or report them as blockers. "
                                 "The completed MP4 is automatically downloaded and saved in the shared Assets collection for every agent. "
                                 "This tool is only enabled when an existing fal.ai credential is available; it never asks for or fabricates a key. "
                                 "A request is billable through the configured fal.ai account."
@@ -4354,16 +4371,19 @@ class AgentOrchestrator:
                                         "minimum": 3,
                                         "maximum": 15,
                                         "default": 5,
+                                        "description": "Optional duration in seconds. Defaults to 5 when unspecified.",
                                     },
                                     "resolution": {
                                         "type": "string",
                                         "enum": ["720p", "1080p"],
                                         "default": "1080p",
+                                        "description": "Optional output resolution. Defaults to 1080p when unspecified.",
                                     },
                                     "aspect_ratio": {
                                         "type": "string",
                                         "enum": ["16:9", "9:16", "1:1", "4:3", "3:4", "21:9"],
                                         "default": "16:9",
+                                        "description": "Optional aspect ratio. Defaults to 16:9 when unspecified.",
                                     },
                                 },
                                 "required": ["prompt"],
@@ -4785,6 +4805,15 @@ class AgentOrchestrator:
                         str(agent.query or ""),
                         str(agent.user_question or ""),
                     ) if part
+                )
+                # A recurring scheduler is not a general-purpose task tool.
+                # Hide it entirely for one-off work so smaller/local models
+                # cannot misroute artifact requests (for example, video creation)
+                # into an unrelated schedule action. The dispatch-time check
+                # remains as defence in depth for stale or injected tool calls.
+                available_tools = _filter_recurring_schedule_tool(
+                    available_tools,
+                    original_user_text,
                 )
                 if _is_explicit_local_only_powershell_task(original_user_text):
                     # Keep local-only automation requests away from remote discovery,
