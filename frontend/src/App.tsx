@@ -3895,6 +3895,7 @@ function IntegrationPermissionEditor ({
   const writeOperations = integration.operations.filter(operation => writeSet.has(operation.operation_id))
   const permissionGroups = [
     { permission: 'read', label: 'Read permissions' },
+    { permission: 'generate', label: 'Task-scoped generation' },
     { permission: 'write', label: 'Write permissions' },
     { permission: 'update', label: 'Update permissions' },
     { permission: 'delete', label: 'Delete permissions' },
@@ -3968,6 +3969,7 @@ function IntegrationPermissionEditor ({
         <p className='integration-permission-intro'>
           Choose the individual actions this agent can use on {integration.name}.
           Read access is enabled by default; write, update, and delete actions require an explicit grant.
+          Task-scoped generation is available only when the original user task explicitly requests that output.
         </p>
         <div className='integration-permission-groups'>
           {permissionGroups.map(group => {
@@ -3981,6 +3983,11 @@ function IntegrationPermissionEditor ({
                 key={group.permission}
               >
                 <strong>{group.label}</strong>
+                {group.permission === 'generate' && (
+                  <small>
+                    No standing write grant is created. The user request must explicitly ask for the generated media.
+                  </small>
+                )}
                 {groupOperations.map(operation => (
                   <label className='integration-permission-toggle' key={operation.operation_id}>
                     <input

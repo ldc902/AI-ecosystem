@@ -23,7 +23,7 @@ export type IntegrationOperation = {
   method: string;
   path: string;
   summary: string;
-  permission: "read" | "write" | "update" | "delete";
+  permission: "read" | "generate" | "write" | "update" | "delete";
 };
 
 export type IntegrationConnection = {
