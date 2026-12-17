@@ -35,6 +35,7 @@ from app.orchestrator import (
     _task_plan_has_required_sections,
     _workflow_revision_scope,
     _agent_capability_inventory,
+    _AGENT_CAPABILITY_TOOL_GROUPS,
     _upsert_agent_context_section,
     _checkpoint_agent_execution_state,
     RunExecutionLeaseLost,
@@ -4570,8 +4571,8 @@ def test_every_agent_has_an_explicit_role_agnostic_general_purpose_capability_co
     assert all(domain in policy for domain in required_domains)
 
     # Tool filtering stays permission/service based, not role/specialty based.
-    groups = "\\n".join(
-        label for label, _ in __import__("app.orchestrator", fromlist=["_AGENT_CAPABILITY_TOOL_GROUPS"])._AGENT_CAPABILITY_TOOL_GROUPS
+    groups = "\n".join(
+        label for label, _ in _AGENT_CAPABILITY_TOOL_GROUPS
     )
     assert "Business development, sales and lawful monetization" in groups
     assert "Image, animation and video creation" in groups
