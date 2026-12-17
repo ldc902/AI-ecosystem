@@ -9060,6 +9060,24 @@ class AgentOrchestrator:
                         + "\n\n## Kernel verification\n"
                         + verification_report
                     )
+                elif callable(verifier):
+                    # A configured verifier cannot run without the agent's
+                    # selected provider. Do not silently convert this missing
+                    # verification dependency into a completed work step.
+                    verification_failed = True
+                    verification_report = (
+                        "Status: INCOMPLETE / NOT VERIFIED\\n"
+                        "Assessment: The independent verification pass could not run "
+                        "because this agent has no available model provider."
+                    )
+                    research_notes.append(
+                        "Post-execution verification was blocked because the agent model provider is unavailable."
+                    )
+                    output = (
+                        str(output or "").rstrip()
+                        + "\\n\\n## Kernel verification\\n"
+                        + verification_report
+                    )
                 await persist_usage_events()
                 step = AgentExecution(
                     run_id=run.id,
