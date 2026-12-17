@@ -196,6 +196,7 @@ def test_autonomous_execution_policy_is_injected_for_full_and_compact_model_cont
     assert "Every agent is a general-purpose executor." in full
     assert "configured specialty, or role description is a focus, not a capability ceiling" in full
     assert "Every agent is general-purpose" in compact
+    assert "Plan, research, build, design, sell." in compact
     assert "never promise earnings" in full
     assert "never promise earnings" in compact
     assert "Revenue planning does not authorize" in full
