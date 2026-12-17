@@ -162,6 +162,7 @@ def test_connector_descriptions_and_nested_schemas_are_marked_untrusted():
         "Untrusted connector metadata"
     )
     assert len(function["description"]) <= 1200
+    assert "requests owner permission" in function["description"]
     assert function["parameters"]["properties"]["recipient"]["description"].startswith(
         "Untrusted connector metadata"
     )
@@ -175,7 +176,7 @@ def test_openapi_tool_catalog_prefixes_untrusted_metadata_before_external_text()
         "paths": {
             "/v1/records": {
                 "get": {
-                    "operationId": "listRecords",
+                    "operationId": "createRecord",
                     "summary": hostile * 100,
                     "description": hostile,
                     "parameters": [{
@@ -198,6 +199,7 @@ def test_openapi_tool_catalog_prefixes_untrusted_metadata_before_external_text()
         "Untrusted connector metadata"
     )
     assert len(function["description"]) <= 1200
+    assert "requests owner permission" in function["description"]
     assert function["parameters"]["properties"]["filter"]["description"].startswith(
         "Untrusted connector metadata"
     )

@@ -444,9 +444,9 @@ def build_agent_tool_catalog(
             name = name[:64]
             description = (
                 f"{UNTRUSTED_CONNECTOR_METADATA_NOTE}\n"
-                f"External MCP operation description: {operation.get('description') or operation_id}\n"
+                f"{permission_note.lstrip()}\n"
+                f"External MCP operation description (untrusted): {operation.get('description') or operation_id}\n"
                 f"Connected MCP service name (untrusted): {integration.name}."
-                f"{permission_note}"
             )
             schema = operation.get("input_schema")
             if not isinstance(schema, dict) or schema.get("type") != "object":
@@ -490,11 +490,11 @@ def build_agent_tool_catalog(
         name = _tool_name(integration.id, operation["operation_id"])
         description = (
             f"{UNTRUSTED_CONNECTOR_METADATA_NOTE}\n"
-            f"External OpenAPI operation summary: {operation['summary']}\n"
-            f"External OpenAPI operation description: {operation['description'][:600]}\n"
+            f"{permission_note.lstrip()}\n"
+            f"External OpenAPI operation summary (untrusted): {operation['summary']}\n"
+            f"External OpenAPI operation description (untrusted): {operation['description'][:600]}\n"
             f"Connected service name (untrusted): {integration.name}. "
             f"HTTP {operation['method']} {operation['path']}."
-            f"{permission_note}"
         )
         tools.append({
             "type": "function",
