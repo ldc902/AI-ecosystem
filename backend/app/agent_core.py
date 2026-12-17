@@ -1019,9 +1019,13 @@ async def remember_agent_turn(
     # Capture the shareable workflow context before adding private-only
     # revision feedback or tool transcripts. Neither is exposed to collaborators.
     shared_context_text = "\n\n".join(context_parts)[:6000]
-    for name, value in (private_context_sections or []):
-        context_name = str(name)[:100]
-        context_parts.append(f"{context_name}: {str(value)[:4000]}")
+    private_context_parts = [
+        f"{str(name)[:100]}: {str(value)[:4000]}"
+        for name, value in (private_context_sections or [])
+    ]
+    # Private feedback is first in the bounded owner-only context so a large
+    # upstream handoff cannot truncate the instruction that drives a revision.
+    context_parts = private_context_parts + context_parts
     # Keep tool arguments/results in the agent's private memory only. Workflow
     # memory receives the upstream handoff context, never this private transcript.
     if history_parts:

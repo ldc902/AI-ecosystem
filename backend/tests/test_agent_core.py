@@ -259,6 +259,50 @@ def test_same_run_revisions_preserve_private_and_sanitized_shared_attempt_histor
     asyncio.run(scenario())
 
 
+def test_private_revision_feedback_survives_large_upstream_context_without_sharing():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        async with sessions() as session:
+            session.add(_agent("feedback-memory-agent", "Feedback Memory Agent"))
+            session.add(_run("feedback-memory-run"))
+            await session.commit()
+
+            feedback = "Preserve the public API and add tested cross-region failover."
+            await remember_agent_turn(
+                session,
+                agent_id="feedback-memory-agent",
+                run_id="feedback-memory-run",
+                task="Revise the architecture according to owner feedback.",
+                context=[("Large inherited handoff", "X" * 9000)],
+                private_context_sections=[("User feedback for this revision", feedback)],
+                response="The revised architecture preserves compatibility.",
+                status="completed",
+            )
+
+            private = await load_agent_memory(
+                session,
+                agent_id="feedback-memory-agent",
+                query="cross-region failover",
+            )
+            shared = await load_workflow_memory(
+                session,
+                workflow_id="workspace",
+                agent_ids=["feedback-memory-agent"],
+                query="cross-region failover",
+            )
+            assert feedback in private
+            assert feedback not in shared
+            assert len(private) <= 9500
+            assert len(shared) <= 12500
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
 def test_private_memory_recall_combines_recent_context_with_relevant_older_sessions():
     async def scenario():
         engine, sessions = _database()
