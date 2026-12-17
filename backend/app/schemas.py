@@ -745,6 +745,16 @@ class ToolActionDecision(BaseModel):
     grant_all_write_operations: bool = False
 
 
+class ToolActionResolution(BaseModel):
+    resolution: Literal["executed", "not_dispatched"]
+    note: str = Field(min_length=12, max_length=1000)
+
+    @field_validator("note")
+    @classmethod
+    def resolution_note_not_blank(cls, value: str) -> str:
+        return _clean_text(value, "Resolution note", 12)
+
+
 class ServiceNotificationOut(BaseModel):
     id: str
     service: str

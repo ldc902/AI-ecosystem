@@ -66,6 +66,7 @@ from app.schemas import (
     IntegrationCredentialUpdate,
     IntegrationOut,
     ToolActionDecision,
+    ToolActionResolution,
     ToolActionOut,
     ServiceNotificationOut,
     ProviderCreate,
@@ -603,6 +604,27 @@ async def process_due_autonomy_schedules(
                     schedule.consecutive_failures += 1
                     schedule.last_error = (previous_run.result or previous_run.status)[:4000]
                 schedule.last_evaluated_run_id = previous_run.id
+
+                uncertain_actions = list((await session.scalars(
+                    select(AgentToolAction)
+                    .where(
+                        AgentToolAction.run_id == previous_run.id,
+                        AgentToolAction.status.in_(["started", "outcome_unknown"]),
+                    )
+                    .order_by(AgentToolAction.created_at.asc(), AgentToolAction.id.asc())
+                )).all())
+                if uncertain_actions:
+                    action_ids = ", ".join(str(item.id) for item in uncertain_actions[:5])
+                    more = "…" if len(uncertain_actions) > 5 else ""
+                    schedule.enabled = False
+                    schedule.last_error = (
+                        "Recurring execution paused because the previous run contains "
+                        "external action(s) with unconfirmed outcomes: "
+                        f"{action_ids}{more}. Inspect the remote service and resolve each "
+                        "action through POST /api/v1/tool-actions/{action_id}/resolve before "
+                        "re-enabling this schedule."
+                    )[:4000]
+                    continue
 
             if (
                 schedule.last_run_id
@@ -4570,6 +4592,78 @@ async def list_run_tool_actions(
         .order_by(AgentToolAction.created_at.asc())
     )).all())
     return actions
+
+
+@app.post("/api/v1/tool-actions/{action_id}/resolve", response_model=ToolActionOut)
+async def resolve_uncertain_tool_action(
+    action_id: str,
+    payload: ToolActionResolution,
+    session: AsyncSession = Depends(get_session),
+):
+    """Record an owner's inspected outcome without ever replaying the external action."""
+    candidate_run_id = await session.scalar(
+        select(AgentToolAction.run_id).where(AgentToolAction.id == action_id)
+    )
+    run = None
+    if candidate_run_id:
+        run = await session.scalar(
+            select(RunRecord)
+            .where(RunRecord.id == candidate_run_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+    action = await session.scalar(
+        select(AgentToolAction)
+        .where(AgentToolAction.id == action_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    if action is None:
+        raise HTTPException(status_code=404, detail="Tool action not found.")
+    if action.run_id and (run is None or run.id != action.run_id):
+        raise HTTPException(status_code=409, detail="The originating workflow is no longer available.")
+    if action.status not in {"started", "outcome_unknown"}:
+        raise HTTPException(
+            status_code=409,
+            detail="Only a started or outcome-unknown action can be resolved.",
+        )
+    if run is not None and run.status not in {"failed", "cancelled"}:
+        raise HTTPException(
+            status_code=409,
+            detail="The originating workflow must be failed or cancelled before an ambiguous action can be resolved.",
+        )
+
+    resolved_at = datetime.now(timezone.utc)
+    owner_note = payload.note.strip()[:1000]
+    if payload.resolution == "executed":
+        action.status = "executed"
+        action.error = None
+        action.result = (
+            "Workspace owner resolution: the external side effect was confirmed on the "
+            "remote service. This result is an owner attestation, not a new dispatch.\n"
+            "Inspection note: " + owner_note
+        )[:12_000]
+        # Keep the fingerprint so the original run can consume this attested result
+        # instead of repeating the remote operation.
+    else:
+        action.status = "not_dispatched"
+        action.error = (
+            "Workspace owner confirmed that no external side effect was applied. "
+            "Inspection note: " + owner_note
+        )[:1000]
+        action.result = (
+            "Workspace owner resolution: no external side effect was applied. "
+            "The workflow may request fresh authorization before a retry.\n"
+            "Inspection note: " + owner_note
+        )[:12_000]
+        # A confirmed non-effect is retryable; release the unique invocation identity.
+        action.invocation_fingerprint = None
+
+    action.approval_note = owner_note
+    action.completed_at = resolved_at
+    await session.commit()
+    await session.refresh(action)
+    return action
 
 
 async def _queue_tool_action_run_after_decision(
