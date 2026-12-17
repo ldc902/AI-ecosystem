@@ -9666,7 +9666,7 @@ def test_recurring_schedule_tool_is_hidden_for_one_off_video_requests():
     ]
     assert not _explicit_recurring_workflow_requested("Create a video for me.")
 
-    recurring_request = "Create a new product video every day."
+    recurring_request = "Generate a new product video every day."
     recurring_tools = _filter_recurring_schedule_tool(available, recurring_request)
     assert [item["function"]["name"] for item in recurring_tools] == [
         "create_recurring_workflow_schedule",
@@ -9675,7 +9675,12 @@ def test_recurring_schedule_tool_is_hidden_for_one_off_video_requests():
     assert _explicit_recurring_workflow_requested(recurring_request)
 
 
-def test_video_tool_optional_settings_are_explicit_defaults_not_required_inputs():
+def test_video_tool_optional_settings_are_explicit_defaults_not_required_inputs(monkeypatch):
+    monkeypatch.setattr(
+        "app.orchestrator.decrypt_secret",
+        lambda value: "decrypted-fal-key",
+    )
+
     async def scenario():
         engine, sessions = _database()
         async with engine.begin() as connection:

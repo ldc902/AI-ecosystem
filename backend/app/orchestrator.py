@@ -927,7 +927,7 @@ def _explicit_recurring_workflow_requested(query: str) -> bool:
     ))
     action = bool(re.search(
         r"\b(?:run|execute|check|monitor|review|sync|refresh|audit|"
-        r"research|track|repeat|schedule|keep|continue|send|create|make|build|write|produce|generate)\b",
+        r"research|track|repeat|schedule|keep|continue|send|generate)\b",
         task,
     ))
     return recurrence and action
