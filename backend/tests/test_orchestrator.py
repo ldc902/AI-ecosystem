@@ -958,10 +958,12 @@ class StubLLM:
         self.calls = []
         self.review_response = review_response or (
             "Review decision: APPROVE\n"
-            "Strengths: The requested task was completed.\n"
+            "Strengths: The requested task was completed with a coherent deliverable.\n"
+            "Acceptance criteria assessment: The explicit requirements are satisfied by the recorded work output.\n"
+            "Evidence reviewed: The completed work output and its recorded verification status.\n"
             "Findings and evidence gaps: None material.\n"
-            "Required changes: None.\n"
-            "User-facing caveats: The owner retains final approval."
+            "Required changes: None required; all material criteria are satisfied.\n"
+            "User-facing caveats: The workspace owner retains final approval."
         )
 
     async def complete(
@@ -7788,12 +7790,62 @@ def test_workflow_reviewers_are_durable_children_scoped_to_their_parent_agents()
 def test_missing_supervisor_verdict_fails_closed():
     from app.orchestrator import _parse_workflow_review_decision
 
-    assert _parse_workflow_review_decision("Review decision: APPROVE\nLooks good.") == "APPROVE"
+    assert _parse_workflow_review_decision("Review decision: APPROVE\nLooks good.") == "REVISE"
+    assert _parse_workflow_review_decision(
+        "Review decision: APPROVE\n"
+        "Strengths: The result answers the requested question.\n"
+        "Acceptance criteria assessment: All explicit deliverables are included and correct.\n"
+        "Evidence reviewed: The recorded work output and verification results.\n"
+        "Findings and evidence gaps: None material.\n"
+        "Required changes: None required; all criteria are satisfied.\n"
+        "User-facing caveats: The workspace owner retains final approval."
+    ) == "APPROVE"
+    assert _parse_workflow_review_decision(
+        "Review decision: APPROVE\n"
+        "Strengths: Good work is present.\n"
+        "Evidence reviewed: The output was read and checked.\n"
+        "Findings and evidence gaps: None material.\n"
+        "Required changes: None required; criteria are satisfied.\n"
+        "User-facing caveats: The owner decides."
+    ) == "REVISE"
     assert _parse_workflow_review_decision("Review decision: REVISE\nNeeds sources.") == "REVISE"
     assert _parse_workflow_review_decision("Looks good, approved.") == "REVISE"
     assert _parse_workflow_review_decision(
         "Here is the review.\nReview decision: APPROVE"
     ) == "REVISE"
+
+
+def test_supervisor_bare_approval_is_downgraded_to_revision():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+        llm = StubLLM(review_response="Review decision: APPROVE\nLooks good.")
+        agent = Agent(
+            id="bare-review-approval-agent",
+            name="Deliverable producer",
+            query="Prepare a concise project assessment.",
+            model="stub/review-model",
+            system_prompt="Prepare the requested assessment.",
+            web_research_enabled=False,
+        )
+        async with sessions() as session:
+            session.add(agent)
+            await session.commit()
+            run = await AgentOrchestrator(llm).execute(
+                session,
+                RunCreate(agent_ids=[agent.id], operating_mode="supervised"),
+            )
+            assert run.status == "awaiting_agent_revision"
+            assert run.execution_state["supervisor_review"]["review_decision"] == "REVISE"
+            review_step = next(step for step in run.steps if step.phase == "review")
+            assert review_step.output.startswith("Review decision: REVISE")
+            assert "Review format gate" in review_step.output
+            assert "Acceptance criteria assessment" in review_step.output
+            assert "cannot be approved yet" in run.result
+        await engine.dispose()
+
+    asyncio.run(scenario())
 
 
 def test_review_target_parser_only_accepts_exact_agent_names_from_the_workflow():
