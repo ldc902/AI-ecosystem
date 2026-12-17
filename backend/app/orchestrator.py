@@ -531,7 +531,7 @@ def _parse_workflow_review_target_agent_ids(
     output: str,
     workflow_agents: list[Agent],
 ) -> list[str]:
-    """Resolve reviewer targets by exact workflow IDs, with legacy name compatibility."""
+    """Resolve reviewer targets only when IDs or legacy names are unambiguous."""
     text = str(output or "")
     id_match = re.search(
         r"(?im)^\s*Responsible agent IDs?\s*:\s*(.*?)\s*$",
@@ -541,18 +541,28 @@ def _parse_workflow_review_target_agent_ids(
         value = id_match.group(1).strip()
         if not value or value.casefold() in {"none", "n/a", "not applicable", "no one"}:
             return []
-        requested_ids = {
+        requested_ids = [
             item.strip().strip("\"'")
             for item in re.split(r"\s*[,;]\s*", value)
-            if item.strip()
-        }
+        ]
+        allowed_ids = {str(agent.id) for agent in workflow_agents}
+        # A partially valid list is unsafe: silently dropping a typo could
+        # redirect feedback to a producer the reviewer did not actually name.
+        if (
+            not requested_ids
+            or any(not item or item not in allowed_ids for item in requested_ids)
+            or len(set(requested_ids)) != len(requested_ids)
+        ):
+            return []
+        requested = set(requested_ids)
         return [
-            agent.id
-            for agent in workflow_agents
-            if str(agent.id) in requested_ids
+            agent.id for agent in workflow_agents if str(agent.id) in requested
         ]
 
-    # Keep older saved reviewer prompts interoperable while new reviews use IDs.
+    # Saved workflows may still contain legacy name-based reviewer output.
+    # Names can themselves contain commas, and separate agents can share a
+    # display name. Resolve comma-delimited names only when there is exactly
+    # one complete segmentation and every name identifies one participant.
     name_match = re.search(
         r"(?im)^\s*Responsible agents?\s*:\s*(.*?)\s*$",
         text,
@@ -562,21 +572,57 @@ def _parse_workflow_review_target_agent_ids(
     value = name_match.group(1).strip()
     if not value or value.casefold() in {"none", "n/a", "not applicable", "no one"}:
         return []
-    requested_names = {
-        item.strip().strip("\"'").casefold()
-        for item in re.split(r"\s*[,;]\s*", value)
-        if item.strip()
-    }
-    name_to_id = {
-        " ".join(str(agent.name or "").split()).casefold(): agent.id
-        for agent in workflow_agents
-    }
-    return [
-        name_to_id[name]
-        for name in name_to_id
-        if name in requested_names
-    ]
 
+    normalize = lambda item: " ".join(str(item or "").split()).casefold()
+    name_to_ids: dict[str, list[str]] = {}
+    for agent in workflow_agents:
+        normalized_name = normalize(agent.name)
+        if normalized_name:
+            name_to_ids.setdefault(normalized_name, []).append(str(agent.id))
+
+    resolved_ids: list[str] = []
+    for group in re.split(r"\s*;\s*", value):
+        tokens = [item.strip().strip("\"'") for item in group.split(",")]
+        if not group.strip() or any(not item for item in tokens):
+            return []
+        # A bounded participant count also bounds parsing and recursion depth.
+        if len(tokens) > MAX_WORKFLOW_AGENTS * 4:
+            return []
+
+        memo: dict[int, list[tuple[str, ...]]] = {}
+
+        def resolve(index: int) -> list[tuple[str, ...]]:
+            if index == len(tokens):
+                return [()]
+            if index in memo:
+                return memo[index]
+
+            solutions: list[tuple[str, ...]] = []
+            for finish in range(index + 1, len(tokens) + 1):
+                candidate = normalize(", ".join(tokens[index:finish]))
+                candidate_ids = name_to_ids.get(candidate, [])
+                if len(candidate_ids) != 1:
+                    continue
+                for suffix in resolve(finish):
+                    solutions.append((candidate_ids[0],) + suffix)
+                    if len(solutions) > 1:
+                        memo[index] = solutions[:2]
+                        return memo[index]
+
+            memo[index] = solutions
+            return solutions
+
+        group_solutions = resolve(0)
+        if len(group_solutions) != 1:
+            return []
+        resolved_ids.extend(group_solutions[0])
+
+    if not resolved_ids or len(set(resolved_ids)) != len(resolved_ids):
+        return []
+    requested = set(resolved_ids)
+    return [
+        agent.id for agent in workflow_agents if str(agent.id) in requested
+    ]
 
 def _workflow_revision_scope(
     agent_ids: list[str],
