@@ -160,6 +160,95 @@ def test_resumed_memory_uses_last_updated_time_for_recall_without_pruning_durabl
     asyncio.run(scenario())
 
 
+def test_same_run_revisions_preserve_private_and_sanitized_shared_attempt_history():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        async with sessions() as session:
+            session.add(_agent("revision-agent", "Revision Agent"))
+            session.add(_run("revision-run"))
+            await session.commit()
+
+            await remember_agent_turn(
+                session,
+                agent_id="revision-agent",
+                run_id="revision-run",
+                task="Prepare the first project architecture.",
+                context=[("Upstream brief", "Initial project requirements.")],
+                response="First draft: a single-region deployment.",
+                status="completed",
+                tool_history=[{
+                    "role": "tool",
+                    "content": "PRIVATE_FIRST_ATTEMPT_TOOL_RESULT",
+                }],
+            )
+            await remember_agent_turn(
+                session,
+                agent_id="revision-agent",
+                run_id="revision-run",
+                task="Revise the project architecture for regional resilience.",
+                context=[("Upstream brief", "Updated regional-resilience requirements.")],
+                response="Revised draft: paired regions with tested failover.",
+                status="completed",
+                tool_history=[{
+                    "role": "tool",
+                    "content": "PRIVATE_SECOND_ATTEMPT_TOOL_RESULT",
+                }],
+            )
+
+            private_memory = await load_agent_memory(
+                session,
+                agent_id="revision-agent",
+                query="regional resilience",
+            )
+            assert "First draft: a single-region deployment." in private_memory
+            assert "Revised draft: paired regions with tested failover." in private_memory
+            assert "Earlier invocation (superseded; status: completed)" in private_memory
+            assert "PRIVATE_FIRST_ATTEMPT_TOOL_RESULT" in private_memory
+            assert "PRIVATE_SECOND_ATTEMPT_TOOL_RESULT" in private_memory
+
+            shared_memory = await load_workflow_memory(
+                session,
+                workflow_id="workspace",
+                agent_ids=["revision-agent"],
+                query="regional resilience",
+            )
+            assert "First draft: a single-region deployment." in shared_memory
+            assert "Revised draft: paired regions with tested failover." in shared_memory
+            assert "PRIVATE_FIRST_ATTEMPT_TOOL_RESULT" not in shared_memory
+            assert "PRIVATE_SECOND_ATTEMPT_TOOL_RESULT" not in shared_memory
+
+            # Replaying the exact latest invocation is idempotent: it does not
+            # add another superseded attempt or duplicate the memory row.
+            await remember_agent_turn(
+                session,
+                agent_id="revision-agent",
+                run_id="revision-run",
+                task="Revise the project architecture for regional resilience.",
+                context=[("Upstream brief", "Updated regional-resilience requirements.")],
+                response="Revised draft: paired regions with tested failover.",
+                status="completed",
+                tool_history=[{
+                    "role": "tool",
+                    "content": "PRIVATE_SECOND_ATTEMPT_TOOL_RESULT",
+                }],
+            )
+            rows = list((await session.scalars(
+                select(AgentMemoryEntry).where(
+                    AgentMemoryEntry.agent_id == "revision-agent",
+                    AgentMemoryEntry.run_id == "revision-run",
+                )
+            )).all())
+            assert len(rows) == 1
+            assert rows[0].context_summary.count("Earlier invocation (superseded") == 1
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
 def test_private_memory_recall_combines_recent_context_with_relevant_older_sessions():
     async def scenario():
         engine, sessions = _database()
