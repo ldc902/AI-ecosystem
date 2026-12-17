@@ -160,3 +160,66 @@ def test_acceptance_criteria_extraction_preserves_long_criteria_without_truncati
     long_criterion = "Verify every required item and supporting evidence. " + ("Preserve detail. " * 40)
     plan = "Acceptance criteria:\n- " + long_criterion + "\n"
     assert extract_acceptance_criteria(plan) == [long_criterion.strip()]
+
+
+
+def test_kernel_verification_requires_exact_evidence_backed_coverage():
+    from app.agent_planning import (
+        build_fallback_task_plan,
+        enforce_verification_coverage,
+        extract_acceptance_criteria,
+    )
+
+    plan = build_fallback_task_plan("Create a tested deliverable and report blockers.")
+    criteria = extract_acceptance_criteria(plan)
+    valid = enforce_verification_coverage(plan, {
+        "verified": True,
+        "decision": "VERIFIED",
+        "summary": "All criteria passed.",
+        "checks": [
+            {
+                "criterion": criterion,
+                "status": "VERIFIED",
+                "evidence": "A recorded test or inspected deliverable supports this check.",
+            }
+            for criterion in criteria
+        ],
+        "blockers": [],
+    })
+    assert valid["verified"] is True
+    assert [item["criterion"] for item in valid["checks"][:len(criteria)]] == criteria
+
+    permissive = enforce_verification_coverage(plan, {
+        "verified": True,
+        "decision": "VERIFIED",
+        "summary": "Everything looks complete.",
+        "checks": [{
+            "criterion": "The deliverable is complete.",
+            "status": "VERIFIED",
+            "evidence": "The candidate answer claims success.",
+        }],
+        "blockers": [],
+    })
+    assert permissive["verified"] is False
+    assert permissive["decision"] == "INCOMPLETE"
+    assert all(
+        any(
+            check["criterion"] == criterion
+            and check["status"] == "NOT_VERIFIED"
+            for check in permissive["checks"]
+        )
+        for criterion in criteria
+    )
+    assert any("omitted required acceptance criterion" in item for item in permissive["blockers"])
+
+    evidence_free = enforce_verification_coverage(plan, {
+        "verified": True,
+        "decision": "VERIFIED",
+        "summary": "Checks passed.",
+        "checks": [
+            {"criterion": criterion, "status": "VERIFIED", "evidence": ""}
+            for criterion in criteria
+        ],
+        "blockers": [],
+    })
+    assert evidence_free["verified"] is False
