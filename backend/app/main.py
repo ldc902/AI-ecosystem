@@ -2539,7 +2539,6 @@ async def decide_run(
         + str(payload.feedback or "").strip()[:4000]
     )[:12000]
     request_data = dict(saved_request)
-    request_data["user_feedback"] = revision_context
     workflow_agent_ids = list(request_data.get("agent_ids") or [])
     requested_targets = (
         supervisor_review.get("target_agent_ids", [])
@@ -2572,6 +2571,7 @@ async def decide_run(
             "\n\nRouting safety: the reviewer target declaration was invalid or ambiguous. "
             "This revision is intentionally sent to all workflow participants so no responsible producer is skipped."
         )
+    request_data["user_feedback"] = revision_context
     request_data["user_feedback_target_agent_ids"] = direct_targets
     revised_request = RunCreate.model_validate(request_data)
 
