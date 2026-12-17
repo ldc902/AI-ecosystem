@@ -130,7 +130,7 @@ def extract_acceptance_criteria(plan: str | None, *, max_items: int = 24) -> lis
         if key in seen:
             continue
         seen.add(key)
-        normalized.append(cleaned[:500])
+        normalized.append(cleaned)
     return normalized[:max_items]
 
 

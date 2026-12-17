@@ -152,3 +152,11 @@ def test_acceptance_criteria_extraction_supports_legacy_inline_fallback_plans():
     assert len(criteria) == 2
     assert "requested format" in criteria[0]
     assert "evidence gaps" in criteria[1]
+
+
+def test_acceptance_criteria_extraction_preserves_long_criteria_without_truncation():
+    from app.agent_planning import extract_acceptance_criteria
+
+    long_criterion = "Verify every required item and supporting evidence. " + ("Preserve detail. " * 40)
+    plan = "Acceptance criteria:\n- " + long_criterion + "\n"
+    assert extract_acceptance_criteria(plan) == [long_criterion]

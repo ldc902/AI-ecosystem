@@ -1299,6 +1299,14 @@ class LLMService:
                 "checks": [],
                 "blockers": ["More than 24 acceptance criteria require verification; split the task into bounded deliverables."],
             }
+        if any(len(criterion) > 500 for criterion in required_criteria):
+            return {
+                "verified": False,
+                "decision": "INCOMPLETE",
+                "summary": "At least one acceptance criterion exceeds the exact-match verification bound.",
+                "checks": [],
+                "blockers": ["Split acceptance criteria longer than 500 characters into concise, independently verifiable items."],
+            }
         if not required_criteria:
             return {
                 "verified": False,

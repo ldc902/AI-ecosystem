@@ -1866,3 +1866,47 @@ Verification and completion criteria: Confirm the report contents and saved repo
         "evidence": "The verification response omitted this required acceptance criterion.",
     }
     assert any("omitted required acceptance criterion" in item for item in result["blockers"])
+
+
+def test_verifier_fails_closed_on_overlong_acceptance_criteria(monkeypatch):
+    async def unexpected_model_call(**kwargs):
+        raise AssertionError("Overlong criteria must be rejected before model verification.")
+
+    monkeypatch.setattr("app.llm.acompletion", unexpected_model_call)
+    agent = Agent(
+        id="agent-verification-long-criterion",
+        name="Verification agent",
+        model="stub/verification-model",
+        system_prompt="Verify the assigned deliverable carefully.",
+    )
+    provider = ProviderRuntime(
+        provider_type="stub",
+        api_base=None,
+        api_key="test-key",
+        enabled=True,
+    )
+    long_criterion = "Verify every required item and supporting evidence. " + ("Preserve detail. " * 40)
+    plan = """Goal: Verify the assigned task.
+Acceptance criteria:
+- """ + long_criterion + """
+Known constraints and context: Use only recorded evidence.
+Unknowns and prerequisites: None material.
+Ordered strategy:
+1. Inspect the required outcome.
+2. Compare evidence with the expected result.
+3. Report verified and incomplete requirements.
+Risks, permissions and approval gates: Do not invent evidence.
+Verification and completion criteria: Confirm every required result.
+"""
+    result = asyncio.run(
+        LLMService().verify_task_result(
+            agent=agent,
+            provider=provider,
+            prompt="Verify every required item.",
+            task_plan=plan,
+            candidate_output="The result is complete.",
+        )
+    )
+    assert result["verified"] is False
+    assert result["decision"] == "INCOMPLETE"
+    assert "500 characters" in result["blockers"][0]
