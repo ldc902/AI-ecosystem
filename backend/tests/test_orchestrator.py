@@ -4853,11 +4853,30 @@ def test_first_time_mcp_plugin_auth_pauses_and_resumes_the_same_connect_call(mon
                 "annotations": {"readOnlyHint": True},
             }], {"protocol_version": "2026-07-28"}
 
+        mcp_tool_calls = []
+
+        async def fake_call_mcp_tool(url, name, arguments, headers, **kwargs):
+            mcp_tool_calls.append({
+                "url": url,
+                "name": name,
+                "arguments": dict(arguments),
+                "headers": dict(headers),
+                "protocol_version": kwargs.get("protocol_version"),
+            })
+            return {
+                "isError": False,
+                "content": [{
+                    "type": "text",
+                    "text": "Three upcoming events: Product review, team sync, and release planning.",
+                }],
+            }
+
         class MCPResumeLLM:
             def __init__(self):
                 self.histories = []
                 self.contexts = []
                 self.initial_tools = []
+                self.calendar_tool_name = None
 
             @staticmethod
             def tool_call(call_id, name, arguments):
@@ -4865,6 +4884,24 @@ def test_first_time_mcp_plugin_auth_pauses_and_resumes_the_same_connect_call(mon
                     "id": call_id,
                     "name": name,
                     "arguments": json.dumps(arguments),
+                }
+
+            @staticmethod
+            def tool_call_response(call):
+                return {
+                    "tool_calls": [call],
+                    "assistant_message": {
+                        "role": "assistant",
+                        "content": None,
+                        "tool_calls": [{
+                            "id": call["id"],
+                            "type": "function",
+                            "function": {
+                                "name": call["name"],
+                                "arguments": call["arguments"],
+                            },
+                        }],
+                    },
                 }
 
             async def complete_with_tools(self, **kwargs):
@@ -4878,21 +4915,7 @@ def test_first_time_mcp_plugin_auth_pauses_and_resumes_the_same_connect_call(mon
                         "discover_mcp_servers",
                         {"query": "calendar", "limit": 6},
                     )
-                    return {
-                        "tool_calls": [call],
-                        "assistant_message": {
-                            "role": "assistant",
-                            "content": None,
-                            "tool_calls": [{
-                                "id": call["id"],
-                                "type": "function",
-                                "function": {
-                                    "name": call["name"],
-                                    "arguments": call["arguments"],
-                                },
-                            }],
-                        },
-                    }
+                    return self.tool_call_response(call)
                 if not any(
                     item.get("role") == "assistant"
                     and any(
@@ -4906,33 +4929,38 @@ def test_first_time_mcp_plugin_auth_pauses_and_resumes_the_same_connect_call(mon
                         "connect_mcp_server",
                         {"server_name": server_name},
                     )
-                    return {
-                        "tool_calls": [call],
-                        "assistant_message": {
-                            "role": "assistant",
-                            "content": None,
-                            "tool_calls": [{
-                                "id": call["id"],
-                                "type": "function",
-                                "function": {
-                                    "name": call["name"],
-                                    "arguments": call["arguments"],
-                                },
-                            }],
-                        },
-                    }
+                    return self.tool_call_response(call)
+                if self.calendar_tool_name is None:
+                    calendar_tool = next(
+                        item["function"]
+                        for item in kwargs.get("tools") or []
+                        if "Connected MCP service: Calendar MCP" in item["function"].get("description", "")
+                    )
+                    self.calendar_tool_name = calendar_tool["name"]
+                    call = self.tool_call(
+                        "list-calendar-events",
+                        self.calendar_tool_name,
+                        {},
+                    )
+                    return self.tool_call_response(call)
+                assert any(
+                    item.get("role") == "tool"
+                    and "Three upcoming events" in str(item.get("content") or "")
+                    for item in history
+                )
                 return {
                     "tool_calls": [],
-                    "content": "The calendar plugin connected and is ready to list events.",
+                    "content": "I found three upcoming events: Product review, team sync, and release planning.",
                     "assistant_message": {
                         "role": "assistant",
-                        "content": "The calendar plugin connected and is ready to list events.",
+                        "content": "I found three upcoming events: Product review, team sync, and release planning.",
                     },
                 }
 
         monkeypatch.setattr("app.orchestrator.search_mcp_registry", fake_search)
         monkeypatch.setattr("app.orchestrator.get_mcp_registry_server", fake_get_server)
         monkeypatch.setattr("app.orchestrator.initialize_mcp_server", fake_initialize)
+        monkeypatch.setattr("app.orchestrator.call_mcp_tool", fake_call_mcp_tool)
         monkeypatch.setattr("app.orchestrator.decrypt_secret", lambda _value: "fresh-plugin-key")
         llm = MCPResumeLLM()
         orchestrator = AgentOrchestrator(llm)
@@ -4979,17 +5007,27 @@ def test_first_time_mcp_plugin_auth_pauses_and_resumes_the_same_connect_call(mon
         assert resumed is not None
         assert resumed.id == run_id
         assert resumed.status == "completed"
-        assert "plugin connected" in resumed.result.lower()
+        assert "I found three upcoming events" in resumed.result
+        assert all(event in resumed.result for event in ("Product review", "team sync", "release planning"))
         assert len(resumed.steps) == 1
         assert search_calls == ["calendar"]
         assert initialize_calls == [{
             "endpoint": "https://mcp.example.com/calendar",
             "headers": {"Authorization": "Bearer fresh-plugin-key"},
         }]
-        assert len(llm.histories) == 3
+        assert len(mcp_tool_calls) == 1
+        assert mcp_tool_calls[0] == {
+            "url": "https://mcp.example.com/calendar",
+            "name": "list_calendar_events",
+            "arguments": {},
+            "headers": {"Authorization": "Bearer fresh-plugin-key"},
+            "protocol_version": "2026-07-28",
+        }
+        assert len(llm.histories) == 4
         assert [item["role"] for item in llm.histories[-1]] == [
-            "assistant", "tool", "assistant", "tool"
+            "assistant", "tool", "assistant", "tool", "assistant", "tool"
         ]
+        assert "Three upcoming events" in llm.histories[-1][-1]["content"]
 
         def capability_inventory_for(call_index):
             return next(
