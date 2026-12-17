@@ -188,9 +188,10 @@ run-bound one-time authorizations that are queued but not yet dispatched are ret
 history cleanup, including their run context. Deleting an integration or removing an operation
 from an agent's allowed operation scope revokes affected pending or authorized-but-undispatched
 actions under the same run-before-action lock order and queues the matching paused workflow
-from its checkpoint. An already-queued authorized run remains queued, but its revoked action is
-returned by the replay guard rather than dispatched. The agent can then adapt to the missing or
-revoked capability instead of remaining stranded.
+from its checkpoint. An already-queued authorized run remains queued, but its revoked action cannot be
+dispatched. Because the action was never sent, its invocation fingerprint is released so a
+retry can request fresh authorization under the updated integration configuration. The agent
+can then adapt to the missing or revoked capability instead of remaining stranded.
 
 Updating or disabling an existing OpenAPI integration also revokes pending approvals and
 queued one-time authorizations that have not yet dispatched, then queues affected paused

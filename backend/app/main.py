@@ -1649,6 +1649,10 @@ async def _revoke_pending_tool_actions(
     for action in locked_actions:
         previous_status = action.status
         action.status = "revoked"
+        # These statuses are all pre-dispatch. Release the unique fingerprint
+        # so a later attempt can request fresh authorization against the
+        # repaired integration, while the revoked audit row remains intact.
+        action.invocation_fingerprint = None
         action.error = reason[:1000]
         action.result = reason[:12_000]
         action.completed_at = completed_at

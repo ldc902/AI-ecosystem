@@ -466,6 +466,7 @@ def test_integration_reconfiguration_revokes_pending_action_and_resumes_run(
 
     assert result == "integration-output"
     assert action.status == "revoked"
+    assert action.invocation_fingerprint is None
     assert "configuration changed" in action.error
     assert run.status == "queued"
     assert scheduled and scheduled[0][0] == "run-one"
@@ -560,6 +561,7 @@ def test_integration_reconfiguration_revokes_authorized_queued_action_before_dis
     ))
 
     assert action.status == "revoked"
+    assert action.invocation_fingerprint is None
     assert "configuration changed" in action.error
     assert run.status == "queued"
     assert resumed == []
@@ -588,6 +590,7 @@ def test_deleting_agent_fails_queued_run_with_undispatched_authorization():
     ))
 
     assert action.status == "revoked"
+    assert action.invocation_fingerprint is None
     assert run.status == "failed"
     assert "agent was deleted" in run.result.lower()
     assert run.completed_at is not None
