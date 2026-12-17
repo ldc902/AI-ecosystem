@@ -3,7 +3,7 @@ from datetime import datetime, timedelta
 from decimal import Decimal
 
 import pytest
-from sqlalchemy import select, update
+from sqlalchemy import event, select, update
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.agent_core import (
@@ -22,6 +22,7 @@ from app.agent_core import (
     remember_agent_turn,
     search_workflow_memory,
     set_specialist_connection,
+    set_specialist_dependency,
     update_ecosystem_budget,
 )
 from app.models import (
@@ -1608,3 +1609,86 @@ def test_memory_upsert_recovers_duplicate_key_races_inside_savepoints():
     asyncio.run(scenario())
 
 
+
+
+
+@pytest.mark.parametrize("mutation", ["spawn", "connection", "dependency"])
+def test_specialist_graph_mutations_lock_workflow_before_agent_rows(mutation):
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        parent = _agent(f"lock-order-parent-{mutation}", "Lock Order Parent")
+        child_a = _agent(f"lock-order-child-a-{mutation}", "Lock Order Child A")
+        child_b = _agent(f"lock-order-child-b-{mutation}", "Lock Order Child B")
+        child_a.parent_agent_id = parent.id
+        child_b.parent_agent_id = parent.id
+        node_ids = [parent.id, child_a.id, child_b.id]
+        statements = []
+
+        def capture_statement(connection, cursor, statement, parameters, context, executemany):
+            normalized = statement.lstrip().lower()
+            if normalized.startswith("select") and (
+                "workflow_diagrams" in normalized or "from agents" in normalized
+            ):
+                statements.append(normalized)
+
+        async with sessions() as session:
+            session.add_all([
+                parent,
+                child_a,
+                child_b,
+                WorkflowDiagram(
+                    id="workspace",
+                    node_ids=node_ids,
+                    positions={},
+                    scales={},
+                    connections=[],
+                ),
+            ])
+            await session.commit()
+
+            event.listen(engine.sync_engine, "before_cursor_execute", capture_statement)
+            try:
+                if mutation == "spawn":
+                    await create_specialist_agent(
+                        session,
+                        parent=parent,
+                        name="New specialist",
+                        query="Build a reliable kernel test.",
+                        system_prompt="You are a careful implementation specialist.",
+                    )
+                elif mutation == "connection":
+                    await set_specialist_connection(
+                        session,
+                        parent_agent_id=parent.id,
+                        child_agent_id=child_a.id,
+                        connected=True,
+                    )
+                else:
+                    await set_specialist_dependency(
+                        session,
+                        parent_agent_id=parent.id,
+                        source_child_agent_id=child_a.id,
+                        target_child_agent_id=child_b.id,
+                        connected=True,
+                    )
+                await session.commit()
+            finally:
+                event.remove(engine.sync_engine, "before_cursor_execute", capture_statement)
+
+        graph_index = next(
+            index for index, statement in enumerate(statements)
+            if "from workflow_diagrams" in statement
+        )
+        agent_index = next(
+            index for index, statement in enumerate(statements)
+            if "from agents" in statement
+        )
+        assert graph_index < agent_index, (
+            f"{mutation} acquired an Agent row before the workflow graph: {statements}"
+        )
+        await engine.dispose()
+
+    asyncio.run(scenario())

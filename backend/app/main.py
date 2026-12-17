@@ -99,7 +99,12 @@ from app.schemas import (
     BudgetTransactionOut,
     EcosystemUsageOut,
 )
-from app.agent_core import ecosystem_budget_snapshot, ecosystem_usage_snapshot, update_ecosystem_budget
+from app.agent_core import (
+    _get_or_create_locked_workflow_diagram,
+    ecosystem_budget_snapshot,
+    ecosystem_usage_snapshot,
+    update_ecosystem_budget,
+)
 from app.security import constant_time_equal, decrypt_secret, encrypt_secret
 from app.google_workspace import (
     GOOGLE_OAUTH_SCOPES, GOOGLE_DATA_SCOPES, GOOGLE_DRIVE_READ_SCOPE, GOOGLE_PROVIDER,
@@ -1484,20 +1489,6 @@ async def save_workflow_diagram(
     payload: WorkflowDiagramUpdate,
     session: AsyncSession = Depends(get_session),
 ):
-    selected_agents = list(
-        (
-            await session.scalars(
-                select(Agent).where(Agent.id.in_(payload.node_ids))
-            )
-        ).all()
-    ) if payload.node_ids else []
-    agent_by_id = {agent.id: agent for agent in selected_agents}
-    if set(agent_by_id) != set(payload.node_ids):
-        raise HTTPException(
-            status_code=400,
-            detail="The saved diagram contains an agent that no longer exists.",
-        )
-
     outgoing: dict[str, list[str]] = {agent_id: [] for agent_id in payload.node_ids}
     indegree: dict[str, int] = {agent_id: 0 for agent_id in payload.node_ids}
     for connection in payload.connections:
@@ -1519,10 +1510,27 @@ async def save_workflow_diagram(
             detail="Diagram arrows cannot contain a cycle.",
         )
 
-    diagram = await session.get(WorkflowDiagram, "workspace")
-    if diagram is None:
-        diagram = WorkflowDiagram(id="workspace")
-        session.add(diagram)
+    # Acquire the same workflow -> Agent locks used by repository
+    # authorization. Stable Agent ordering prevents competing graph mutations
+    # from acquiring overlapping membership rows in opposite orders.
+    diagram = await _get_or_create_locked_workflow_diagram(session)
+    selected_agents = list(
+        (
+            await session.scalars(
+                select(Agent)
+                .where(Agent.id.in_(payload.node_ids))
+                .order_by(Agent.id.asc())
+                .with_for_update()
+                .execution_options(populate_existing=True)
+            )
+        ).all()
+    ) if payload.node_ids else []
+    agent_by_id = {agent.id: agent for agent in selected_agents}
+    if set(agent_by_id) != set(payload.node_ids):
+        raise HTTPException(
+            status_code=400,
+            detail="The saved diagram contains an agent that no longer exists.",
+        )
 
     diagram.node_ids = list(payload.node_ids)
     diagram.positions = {
@@ -1810,11 +1818,18 @@ async def _invalidate_github_oauth_integration(
 
 @app.delete("/api/v1/agents/{agent_id}", status_code=204)
 async def delete_agent(agent_id: str, session: AsyncSession = Depends(get_session)):
-    agent = await session.get(Agent, agent_id)
+    # Use the global workflow -> Agent lock order. Repository authorization
+    # locks these rows in the same order when checking active membership.
+    diagram = await _get_or_create_locked_workflow_diagram(session)
+    agent = await session.scalar(
+        select(Agent)
+        .where(Agent.id == agent_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
     if not agent:
         raise HTTPException(status_code=404, detail="Agent not found.")
-    diagram = await session.get(WorkflowDiagram, "workspace")
-    if diagram is not None and agent_id in diagram.node_ids:
+    if agent_id in (diagram.node_ids or []):
         diagram.node_ids = [item for item in diagram.node_ids if item != agent_id]
         diagram.positions = {
             key: value for key, value in diagram.positions.items() if key != agent_id

@@ -1127,6 +1127,10 @@ async def create_specialist_agent(
         raise ValueError("Specialist instructions must contain 8-12,000 characters.")
     if len(description) > 500:
         raise ValueError("Agent description cannot exceed 500 characters.")
+    # All graph/Agent mutations share the workflow -> Agent lock order used by
+    # repository authorization. Reversing it can deadlock a concurrent access
+    # check against a specialist mutation on row-locking databases.
+    diagram = await _get_or_create_locked_workflow_diagram(session)
     # Lock the parent before counting children. Without this lock, two workflow
     # invocations can both observe seven children and create a ninth child.
     locked_parent = await session.scalar(_specialist_parent_lock_statement(parent.id))
@@ -1163,12 +1167,8 @@ async def create_specialist_agent(
         ancestor = await session.get(Agent, ancestor_id)
         if ancestor is None:
             raise ValueError("The specialist parent hierarchy contains a missing ancestor.")
-    diagram = await _get_or_create_locked_workflow_diagram(session)
-    # The workspace graph lock serializes specialist creation across parents.
-    # Recheck after acquiring it so two concurrent requests cannot both pass
-    # the earlier preflight query and create the same normalized global name.
-    if await _specialist_name_exists(session, name):
-        raise ValueError("An agent with this name already exists.")
+    # The graph lock above serializes specialist creation across parents,
+    # including the normalized global-name check performed under that lock.
     node_ids = list(dict.fromkeys(diagram.node_ids or []))
     if parent.id not in node_ids:
         node_ids.append(parent.id)
@@ -1250,7 +1250,8 @@ async def set_specialist_connection(
     if not isinstance(connected, bool):
         raise ValueError("The specialist connection state must be true or false.")
 
-    # Match specialist creation's lock order: parent first, shared graph second.
+    # Match repository authorization: lock the shared graph before Agent rows.
+    diagram = await _get_or_create_locked_workflow_diagram(session)
     parent = await session.scalar(_specialist_parent_lock_statement(parent_agent_id))
     if parent is None or not parent.enabled:
         raise ValueError("The parent agent does not exist or is disabled.")
@@ -1261,7 +1262,6 @@ async def set_specialist_connection(
     if child is None or not child.enabled or child.parent_agent_id != parent_agent_id:
         raise ValueError("Agents may manage connections only to their own enabled direct child specialists.")
 
-    diagram = await _get_or_create_locked_workflow_diagram(session)
     node_ids = list(dict.fromkeys(
         [str(item) for item in (diagram.node_ids or []) if str(item)]
         + [parent_agent_id, child_agent_id]
@@ -1323,8 +1323,8 @@ async def set_specialist_dependency(
     if not isinstance(connected, bool):
         raise ValueError("The specialist dependency state must be true or false.")
 
-    # Use the same lock order as child creation and parent/child edge changes:
-    # parent -> child rows (stable ID order) -> shared diagram.
+    # Match repository authorization: lock the shared graph before Agent rows.
+    diagram = await _get_or_create_locked_workflow_diagram(session)
     parent = await session.scalar(_specialist_parent_lock_statement(parent_agent_id))
     if parent is None or not parent.enabled:
         raise ValueError("The dependency manager does not exist or is disabled.")
@@ -1352,7 +1352,6 @@ async def set_specialist_dependency(
             "Agents may manage dependencies only between their own enabled direct child specialists."
         )
 
-    diagram = await _get_or_create_locked_workflow_diagram(session)
     node_ids = list(dict.fromkeys(
         [str(item) for item in (diagram.node_ids or []) if str(item)]
         + [parent_agent_id, source_child_agent_id, target_child_agent_id]

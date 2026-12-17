@@ -91,6 +91,19 @@ Private product-warehouse file reads use the same bounded UTF-8 and Base64 chunk
 The shared chunk reader also uses stored MIME metadata to classify binary files. It defaults unknown (including missing legacy metadata) and application/binary media types to Base64 transport, even when the bytes happen to be valid UTF-8. It preserves UTF-8 reads for text media and recognized structured text types, including JSON/XML structured syntax suffixes such as `application/problem+json` and `application/atom+xml`, as well as JavaScript, YAML, TOML, and SVG. Product files retain their explicit binary marker override.
 
 
+## eco33 workflow/agent lock ordering
+
+Operations that mutate both the saved workflow graph and Agent rows use one
+transaction-scoped lock order: acquire the singleton workflow diagram row first,
+then acquire any required Agent rows in ascending ID order. Repository
+authorization uses the same graph-before-agent order. Specialist creation,
+specialist edge changes, workflow-diagram saves, and agent deletion must follow
+this protocol; reversing it can deadlock a PostgreSQL transaction that is
+simultaneously checking repository membership. Fresh locked reads also prevent
+a stale ORM identity-map snapshot from restoring deleted or revoked workflow
+members.
+
+
 ## eco33 general-purpose media intent
 
 The shared task-intent matcher recognizes direct animation and film-making requests (including
