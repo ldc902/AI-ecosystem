@@ -700,6 +700,11 @@ def test_group_repository_access_rechecks_membership_after_saved_workflow_change
             async def complete_with_tools(self, **kwargs):
                 agent_id = kwargs["agent"].id
                 if agent_id == member.id and agent_id not in self.dispatched_agents:
+                    self.calls.append({
+                        "agent_id": agent_id,
+                        "context": list(kwargs.get("context") or []),
+                        "tool_history": json.loads(json.dumps(kwargs.get("tool_history") or [])),
+                    })
                     self.dispatched_agents.add(agent_id)
                     return {
                         "tool_calls": [{
