@@ -142,8 +142,11 @@ def test_github_oauth_resolves_dismissed_pause_and_schedules_original_run(monkey
     scheduled = []
 
     class ScalarResults:
+        def __init__(self, items):
+            self.items = items
+
         def all(self):
-            return notifications
+            return self.items
 
     existing_github_provider = SimpleNamespace(
         provider_type="github",
@@ -156,8 +159,8 @@ def test_github_oauth_resolves_dismissed_pause_and_schedules_original_run(monkey
     session = SimpleNamespace(
         scalar=AsyncMock(return_value=existing_github_provider),
         scalars=AsyncMock(side_effect=[
-            ScalarResults([]),  # no legacy/native GitHub Tools row in this fixture
-            ScalarResults(),    # existing auth notifications
+            ScalarResults([]),             # no native GitHub Tools row in this fixture
+            ScalarResults(notifications),  # existing auth notifications
         ]),
         add=Mock(),
         commit=AsyncMock(),
