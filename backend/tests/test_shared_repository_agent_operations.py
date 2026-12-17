@@ -2,6 +2,8 @@ import asyncio
 import base64
 import json
 
+import pytest
+
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
@@ -686,7 +688,8 @@ def test_stale_group_membership_cannot_read_or_write_after_agent_leaves_saved_wo
     asyncio.run(scenario())
 
 
-def test_group_repository_access_rechecks_membership_after_saved_workflow_changes_mid_run():
+@pytest.mark.parametrize("revocation_mode", ["removed", "disabled"])
+def test_group_repository_access_rechecks_membership_after_saved_workflow_changes_mid_run(revocation_mode):
     async def scenario():
         engine, sessions = _database()
         async with engine.begin() as connection:
@@ -732,7 +735,11 @@ def test_group_repository_access_rechecks_membership_after_saved_workflow_change
                     # first repository operation populated its SQLAlchemy identity map.
                     async with sessions() as admin_session:
                         diagram = await admin_session.get(WorkflowDiagram, "workspace")
-                        diagram.node_ids = [agents[1].id, agents[2].id]
+                        if revocation_mode == "removed":
+                            diagram.node_ids = [agents[1].id, agents[2].id]
+                        else:
+                            revoked_agent = await admin_session.get(Agent, member.id)
+                            revoked_agent.enabled = False
                         await admin_session.commit()
                     calls = [
                         {
