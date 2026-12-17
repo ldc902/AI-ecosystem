@@ -9066,7 +9066,7 @@ class AgentOrchestrator:
                     # verification dependency into a completed work step.
                     verification_failed = True
                     verification_report = (
-                        "Status: INCOMPLETE / NOT VERIFIED\\n"
+                        "Status: INCOMPLETE / NOT VERIFIED\n"
                         "Assessment: The independent verification pass could not run "
                         "because this agent has no available model provider."
                     )
@@ -9075,7 +9075,7 @@ class AgentOrchestrator:
                     )
                     output = (
                         str(output or "").rstrip()
-                        + "\\n\\n## Kernel verification\\n"
+                        + "\n\n## Kernel verification\n"
                         + verification_report
                     )
                 await persist_usage_events()
