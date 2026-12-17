@@ -4,7 +4,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 from app import main
-from app.schemas import RunCreate, ToolActionDecision
+from app.schemas import AgentIntegrationAccessUpsert, RunCreate, ToolActionDecision
 
 
 def _pending_action(connector_type: str):
@@ -247,3 +247,119 @@ def test_run_bound_owner_denial_resumes_agent_with_recorded_decision(monkeypatch
     assert run.status == "queued"
     assert scheduled and scheduled[0][0] == "run-one"
     assert session.commit.await_count == 1
+
+
+def _scalar_rows(items):
+    return SimpleNamespace(all=lambda: list(items))
+
+
+def test_deleting_integration_revokes_pending_permission_and_resumes_paused_run(monkeypatch):
+    action = _pending_action("mcp")
+    action.run_id = "run-one"
+    run = _paused_run(action)
+    integration = SimpleNamespace(id="plugin-one")
+    session = SimpleNamespace(
+        get=AsyncMock(return_value=integration),
+        scalars=AsyncMock(side_effect=[_scalar_rows([]), _scalar_rows([action])]),
+        scalar=AsyncMock(side_effect=[run, action]),
+        delete=AsyncMock(),
+        commit=AsyncMock(),
+    )
+    scheduled = []
+    monkeypatch.setattr(main, "_validate_workflow_request", AsyncMock(return_value="valid"))
+    monkeypatch.setattr(
+        main,
+        "schedule_queued_run",
+        lambda run_id, request: scheduled.append((run_id, request)),
+    )
+
+    result = asyncio.run(main.delete_integration("plugin-one", session))
+
+    assert result.status_code == 204
+    assert action.status == "revoked"
+    assert "Integration was deleted" in action.error
+    assert run.status == "queued"
+    assert scheduled and scheduled[0][0] == "run-one"
+    assert session.commit.await_count == 1
+    session.delete.assert_awaited_once_with(integration)
+    # Lock order is run first, then the affected action.
+    assert session.scalar.await_args_list[0].args[0]._for_update_arg is not None
+    assert session.scalar.await_args_list[1].args[0]._for_update_arg is not None
+
+
+def test_revoking_agent_operation_access_resumes_exact_paused_workflow(monkeypatch):
+    action = _pending_action("openapi")
+    action.run_id = "run-one"
+    run = _paused_run(action)
+    integration = SimpleNamespace(id="plugin-one")
+    agent = SimpleNamespace(id="agent-one")
+    access = SimpleNamespace(
+        id="access-one",
+        allowed_operations=["create_task"],
+        allowed_write_operations=[],
+        allow_write=False,
+        permissions_initialized=True,
+        updated_at=None,
+    )
+    session = SimpleNamespace(
+        get=AsyncMock(side_effect=[integration, agent]),
+        scalar=AsyncMock(side_effect=[access, run, action]),
+        scalars=AsyncMock(return_value=_scalar_rows([action])),
+        commit=AsyncMock(),
+        refresh=AsyncMock(),
+    )
+    scheduled = []
+    monkeypatch.setattr(main, "integration_operation_ids", lambda _: {"create_task"})
+    monkeypatch.setattr(main, "integration_write_operation_ids", lambda _: {"create_task"})
+    monkeypatch.setattr(main, "_validate_workflow_request", AsyncMock(return_value="valid"))
+    monkeypatch.setattr(
+        main,
+        "schedule_queued_run",
+        lambda run_id, request: scheduled.append((run_id, request)),
+    )
+
+    result = asyncio.run(main.set_agent_integration_access(
+        "plugin-one",
+        "agent-one",
+        AgentIntegrationAccessUpsert(
+            allowed_operations=[],
+            allowed_write_operations=[],
+            allow_write=False,
+        ),
+        session,
+    ))
+
+    assert result is access
+    assert action.status == "revoked"
+    assert "permissions changed" in action.error
+    assert run.status == "queued"
+    assert scheduled and scheduled[0][0] == "run-one"
+    assert scheduled[0][1].agent_ids == ["agent-one"]
+    assert session.commit.await_count == 1
+    assert session.scalar.await_args_list[1].args[0]._for_update_arg is not None
+    assert session.scalar.await_args_list[2].args[0]._for_update_arg is not None
+
+
+def test_deleting_agent_revokes_pending_permission_and_fails_paused_run():
+    action = _pending_action("mcp")
+    action.run_id = "run-one"
+    run = _paused_run(action)
+    agent = SimpleNamespace(id="agent-one")
+    session = SimpleNamespace(
+        get=AsyncMock(side_effect=[agent, None]),
+        scalars=AsyncMock(side_effect=[_scalar_rows([]), _scalar_rows([action])]),
+        scalar=AsyncMock(side_effect=[run, action]),
+        delete=AsyncMock(),
+        commit=AsyncMock(),
+    )
+
+    result = asyncio.run(main.delete_agent("agent-one", session))
+
+    assert result.status_code == 204
+    assert action.status == "revoked"
+    assert "Agent was deleted" in action.error
+    assert run.status == "failed"
+    assert "agent was deleted" in run.result.lower()
+    assert run.completed_at is not None
+    assert session.commit.await_count == 1
+    session.delete.assert_awaited_once_with(agent)

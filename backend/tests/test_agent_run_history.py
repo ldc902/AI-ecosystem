@@ -159,6 +159,15 @@ def test_clear_agent_history_clears_old_runs_but_preserves_active_workflow():
                         "current_agent_id": "agent-a",
                     },
                 ),
+                _run(
+                    "owner-approval-run",
+                    status="waiting_for_tool_approval",
+                    execution_state={
+                        "request": {"agent_ids": ["agent-a"]},
+                        "current_agent_id": "agent-a",
+                        "pending_tool_approval_action_id": "waiting-action",
+                    },
+                ),
             ])
             await session.flush()
             session.add_all([
@@ -172,9 +181,10 @@ def test_clear_agent_history_clears_old_runs_but_preserves_active_workflow():
             assert result.deleted_executions == 1
             assert result.deleted_tool_actions == 0
             assert result.deleted_runs == 1
-            assert result.preserved_active_runs == 1
+            assert result.preserved_active_runs == 2
             assert await session.get(RunRecord, "old-run") is None
             assert await session.get(RunRecord, "active-run") is not None
+            assert await session.get(RunRecord, "owner-approval-run") is not None
             remaining_steps = list((await session.scalars(select(AgentExecution))).all())
             assert len(remaining_steps) == 1
             assert remaining_steps[0].run_id == "active-run"
@@ -197,7 +207,14 @@ def test_clear_agent_history_preserves_pending_approval_and_its_run_context():
             session.add(_execution("approval-run", "agent-a", "Research agent"))
             action = _tool_action("pending-action", "approval-run", "agent-a", "Research agent")
             action.status = "pending_approval"
-            session.add(action)
+            permission_action = _tool_action(
+                "pending-permission-action",
+                "approval-run",
+                "agent-a",
+                "Research agent",
+            )
+            permission_action.status = "pending_permission"
+            session.add_all([action, permission_action])
             await session.commit()
 
             result = await main.delete_agent_run_history("agent-a", session)
@@ -205,8 +222,9 @@ def test_clear_agent_history_preserves_pending_approval_and_its_run_context():
             assert result.deleted_executions == 0
             assert result.deleted_tool_actions == 0
             assert result.deleted_runs == 0
-            assert result.preserved_pending_tool_actions == 1
+            assert result.preserved_pending_tool_actions == 2
             assert await session.get(AgentToolAction, "pending-action") is not None
+            assert await session.get(AgentToolAction, "pending-permission-action") is not None
             assert await session.get(RunRecord, "approval-run") is not None
             assert len(list((await session.scalars(select(AgentExecution))).all())) == 1
 
@@ -274,7 +292,14 @@ def test_clear_all_agent_run_history_clears_completed_runs_and_preserves_active_
                 "Research agent",
             )
             pending_action.status = "pending_approval"
-            session.add(pending_action)
+            pending_permission_action = _tool_action(
+                "pending-all-permission-action",
+                "pending-approval-run",
+                "agent-a",
+                "Research agent",
+            )
+            pending_permission_action.status = "pending_permission"
+            session.add_all([pending_action, pending_permission_action])
             session.add(WorkspaceProduct(
                 id="all-history-product",
                 name="Persistent agent output",
@@ -293,7 +318,7 @@ def test_clear_all_agent_run_history_clears_completed_runs_and_preserves_active_
             assert result.deleted_tool_actions == 1
             assert result.deleted_runs == 2
             assert result.preserved_active_runs == 1
-            assert result.preserved_pending_tool_actions == 1
+            assert result.preserved_pending_tool_actions == 2
             assert set((await session.scalars(select(RunRecord.id))).all()) == {
                 "active-run",
                 "pending-approval-run",
@@ -307,6 +332,7 @@ def test_clear_all_agent_run_history_clears_completed_runs_and_preserves_active_
             assert {action.id for action in remaining_actions} == {
                 "active-action",
                 "pending-all-action",
+                "pending-all-permission-action",
             }
             assert await session.get(WorkspaceProduct, "all-history-product") is not None
 

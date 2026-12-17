@@ -179,3 +179,17 @@ automatic repeat. Legacy standalone action records without a workflow retain a c
 direct-dispatch fallback, which also commits `started` before sending and records ambiguous
 exceptions as `outcome_unknown`.
 
+
+
+## Pending-action revocation and workflow cleanup
+
+Pending connector permission requests and pending supervised-action approvals are both
+retained by history cleanup, including their run context. Deleting an integration or
+removing an operation from an agent's allowed operation scope revokes affected pending
+actions under the same run-before-action lock order and queues the matching paused workflow
+from its checkpoint. The agent can then adapt to the missing or revoked capability instead
+of leaving the run stuck in an approval-wait state.
+
+Deleting an agent revokes both kinds of pending action. If that agent is the owner of the
+currently paused connector action, the originating run is marked failed with a clear reason
+rather than remaining indefinitely queued for an agent that no longer exists.

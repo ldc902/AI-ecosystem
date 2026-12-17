@@ -1597,6 +1597,102 @@ async def update_agent(
     return agent
 
 
+async def _revoke_pending_tool_actions(
+    session: AsyncSession,
+    actions: list[AgentToolAction],
+    reason: str,
+    *,
+    agent_deleted: bool = False,
+) -> list[tuple[str, RunCreate]]:
+    """Revoke stale approvals and safely release or terminate their paused runs.
+
+    Acquire every affected run row before any action row to preserve the
+    run-before-action lock order used by execution leases and connector writes.
+    """
+    pending_ids = {
+        str(action.id)
+        for action in actions
+        if action.status in {"pending_permission", "pending_approval"}
+    }
+    if not pending_ids:
+        return []
+
+    run_ids = sorted({
+        str(action.run_id)
+        for action in actions
+        if action.id in pending_ids and action.run_id
+    })
+    runs: dict[str, RunRecord] = {}
+    for run_id in run_ids:
+        run = await session.scalar(
+            select(RunRecord)
+            .where(RunRecord.id == run_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+        if run is not None:
+            runs[run_id] = run
+
+    locked_actions: list[AgentToolAction] = []
+    for action_id in sorted(pending_ids):
+        action = await session.scalar(
+            select(AgentToolAction)
+            .where(AgentToolAction.id == action_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+        if action is not None and action.status in {"pending_permission", "pending_approval"}:
+            locked_actions.append(action)
+
+    resumed: list[tuple[str, RunCreate]] = []
+    completed_at = datetime.now(timezone.utc)
+    for action in locked_actions:
+        action.status = "revoked"
+        action.error = reason[:1000]
+        action.result = reason[:12_000]
+        action.completed_at = completed_at
+
+        run = runs.get(str(action.run_id or ""))
+        if (
+            run is None
+            or run.status != "waiting_for_tool_approval"
+            or (run.execution_state or {}).get("pending_tool_approval_action_id") != action.id
+        ):
+            continue
+
+        if agent_deleted:
+            run.status = "failed"
+            run.result = (
+                "The workflow was stopped because its agent was deleted while a connector "
+                "write was awaiting approval. No pending connector write was executed."
+            )
+            run.completed_at = completed_at
+            run.execution_lease_token = None
+            run.execution_lease_expires_at = None
+            continue
+
+        try:
+            saved_request = await _queue_tool_action_run_after_decision(
+                session, run, action
+            )
+        except (HTTPException, TypeError, ValueError) as exc:
+            detail = getattr(exc, "detail", None) or str(exc)
+            run.status = "failed"
+            run.result = (
+                "The workflow could not safely resume after its pending connector action "
+                "was revoked: " + str(detail)[:900]
+            )
+            run.completed_at = completed_at
+            run.execution_lease_token = None
+            run.execution_lease_expires_at = None
+            continue
+
+        if saved_request is not None:
+            resumed.append((run.id, saved_request))
+
+    return resumed
+
+
 @app.delete("/api/v1/agents/{agent_id}", status_code=204)
 async def delete_agent(agent_id: str, session: AsyncSession = Depends(get_session)):
     agent = await session.get(Agent, agent_id)
@@ -1626,13 +1722,15 @@ async def delete_agent(agent_id: str, session: AsyncSession = Depends(get_sessio
     pending_actions = list((await session.scalars(
         select(AgentToolAction).where(
             AgentToolAction.agent_id == agent_id,
-            AgentToolAction.status == "pending_approval",
+            AgentToolAction.status.in_(["pending_approval", "pending_permission"]),
         )
     )).all())
-    for action in pending_actions:
-        action.status = "revoked"
-        action.error = "Agent was deleted before this action was approved."
-        action.completed_at = datetime.now(timezone.utc)
+    await _revoke_pending_tool_actions(
+        session,
+        pending_actions,
+        "Agent was deleted before this action was approved.",
+        agent_deleted=True,
+    )
     await session.delete(agent)
     await session.commit()
     return Response(status_code=204)
@@ -1727,7 +1825,7 @@ async def delete_agent_run_history(
             await session.scalars(
                 select(AgentToolAction).where(
                     action_scope,
-                    AgentToolAction.status == "pending_approval",
+                    AgentToolAction.status.in_(["pending_approval", "pending_permission"]),
                 )
             )
         ).all()
@@ -1751,7 +1849,7 @@ async def delete_agent_run_history(
 
     action_delete = delete(AgentToolAction).where(
         action_scope,
-        AgentToolAction.status != "pending_approval",
+        AgentToolAction.status.not_in(["pending_approval", "pending_permission"]),
     )
     if protected_run_ids:
         action_delete = action_delete.where(
@@ -1837,7 +1935,7 @@ async def delete_all_agent_run_history(
         (
             await session.scalars(
                 select(AgentToolAction).where(
-                    AgentToolAction.status == "pending_approval"
+                    AgentToolAction.status.in_(["pending_approval", "pending_permission"])
                 )
             )
         ).all()
@@ -1849,7 +1947,7 @@ async def delete_all_agent_run_history(
 
     execution_delete = delete(AgentExecution)
     action_delete = delete(AgentToolAction).where(
-        AgentToolAction.status != "pending_approval"
+        AgentToolAction.status.not_in(["pending_approval", "pending_permission"])
     )
     if protected_run_ids:
         execution_delete = execution_delete.where(
@@ -4200,15 +4298,18 @@ async def delete_integration(
     pending_actions = list((await session.scalars(
         select(AgentToolAction).where(
             AgentToolAction.integration_id == integration_id,
-            AgentToolAction.status == "pending_approval",
+            AgentToolAction.status.in_(["pending_approval", "pending_permission"]),
         )
     )).all())
-    for action in pending_actions:
-        action.status = "revoked"
-        action.error = "Integration was deleted before this action was approved."
-        action.completed_at = datetime.now(timezone.utc)
+    resumed_runs = await _revoke_pending_tool_actions(
+        session,
+        pending_actions,
+        "Integration was deleted before this action was approved.",
+    )
     await session.delete(integration)
     await session.commit()
+    for run_id, saved_request in resumed_runs:
+        schedule_queued_run(run_id, saved_request)
     return Response(status_code=204)
 
 
@@ -4279,6 +4380,7 @@ async def set_agent_integration_access(
             AgentToolAction.status.in_(["pending_approval", "pending_permission"]),
         )
     )).all())
+    revoked_actions = []
     for action in pending_actions:
         operation_allowed = (
             "*" in allowed_operations or action.operation_id in allowed_operations
@@ -4290,12 +4392,17 @@ async def set_agent_integration_access(
             or action.operation_id in allowed_write_operations
         )
         if not (operation_allowed and write_allowed):
-            action.status = "revoked"
-            action.error = "Agent integration permissions changed before approval."
-            action.completed_at = datetime.now(timezone.utc)
+            revoked_actions.append(action)
 
+    resumed_runs = await _revoke_pending_tool_actions(
+        session,
+        revoked_actions,
+        "Agent integration permissions changed before approval.",
+    )
     await session.commit()
     await session.refresh(access)
+    for run_id, saved_request in resumed_runs:
+        schedule_queued_run(run_id, saved_request)
     return access
 
 
