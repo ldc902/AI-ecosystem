@@ -9302,6 +9302,59 @@ def test_every_agent_receives_and_can_execute_affiliate_report_import():
     asyncio.run(scenario())
 
 
+def test_verification_provider_unavailable_marks_agent_work_partial():
+    class ProviderRequiredVerificationLLM(StubLLM):
+        verifier_called = False
+
+        async def verify_task_result(self, **kwargs):
+            self.verifier_called = True
+            return {
+                "verified": True,
+                "decision": "VERIFIED",
+                "summary": "All criteria passed.",
+                "checks": [{
+                    "criterion": "Produce the requested deliverable.",
+                    "status": "VERIFIED",
+                    "evidence": "The deliverable was inspected.",
+                }],
+                "blockers": [],
+            }
+
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+        agent = Agent(
+            id="verification-provider-missing-agent",
+            name="Provider unavailable agent",
+            query="Produce the requested deliverable.",
+            model="unconfigured/provider-model",
+            system_prompt="Produce the requested deliverable and verify it.",
+            web_research_enabled=False,
+        )
+        async with sessions() as session:
+            session.add(agent)
+            await session.commit()
+            llm = ProviderRequiredVerificationLLM()
+            run = await AgentOrchestrator(llm).execute(
+                session,
+                RunCreate(agent_ids=[agent.id], operating_mode="unsupervised"),
+            )
+            step = await session.scalar(
+                select(AgentExecution).where(AgentExecution.run_id == run.id)
+            )
+            assert step is not None
+            assert llm.verifier_called is False
+            assert run.status == "partial"
+            assert step.status == "partial"
+            assert "INCOMPLETE / NOT VERIFIED" in step.output
+            assert "no available model provider" in step.output
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
 def test_orchestrator_rejects_verifier_adapter_that_omits_required_criteria():
     class PermissiveVerificationLLM(StubLLM):
         async def verify_task_result(self, **kwargs):
