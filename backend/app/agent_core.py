@@ -942,6 +942,7 @@ async def remember_workflow_turn(
         entry = await _insert_memory_entry_or_get_existing(
             session, candidate=candidate, statement=statement
         )
+        is_new_entry = entry.id == candidate.id
     if not is_new_entry:
         context_text = _remember_previous_invocation(
             entry.context_summary,
@@ -1039,6 +1040,7 @@ async def remember_agent_turn(
         entry = await _insert_memory_entry_or_get_existing(
             session, candidate=candidate, statement=statement
         )
+        is_new_entry = entry.id == candidate.id
     if not is_new_entry:
         context_text = _remember_previous_invocation(
             entry.context_summary,
