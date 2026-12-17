@@ -3092,7 +3092,7 @@ class AgentOrchestrator:
                             "The registry search primarily matches server names: use a concise vendor or service term, and retry with a close synonym if the first search is empty. "
                             "Search across software development and delivery (git, github, gitlab, source control, coding, continuous integration, cloud, deployment, package registry), "
                             "design and media (figma, design, image, video, audio, game), documentation and research (docs, browser, search, knowledge), "
-                            "business operations (calendar, email, CRM, payments, storage, database, analytics), and finance (financial data, market data)."
+                            "business operations (calendar, email, CRM, payments, commerce and e-commerce, storefronts, sales, marketing, advertising, affiliate networks and programs, affiliate reporting, inventory, billing, shipping, storage, databases, analytics), and finance (financial data, market data)."
                         ),
                         "parameters": {
                             "type": "object",
@@ -3122,7 +3122,7 @@ class AgentOrchestrator:
                         "description": (
                             "Search the public APIs.guru OpenAPI directory for a REST API when a needed capability is not available through current tools or MCP. "
                             "Search with capability terms such as maps or geocoding, weather, currency, financial or market data, economic indicators, analytics, public datasets, "
-                            "translation, text or document processing, image or video metadata, calendars, storage, payments, or CRM; retry with a vendor or service synonym when useful. "
+                            "translation, text or document processing, image or video metadata, calendars, commerce catalogues, product metadata, affiliate reporting, advertising and campaign metadata, storage, payments, or CRM; retry with a vendor or service synonym when useful. "
                             "The connect step checks the current specification and imports only public HTTPS endpoints that explicitly require no authentication."
                         ),
                         "parameters": {
