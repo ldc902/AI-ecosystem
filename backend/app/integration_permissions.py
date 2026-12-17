@@ -146,10 +146,12 @@ def integration_write_operation_ids(integration) -> list[str]:
         ]
     builtin_operations = builtin_service_operations(integration)
     if builtin_operations is not None:
+        # Creative generation is task-scoped, not a persistent connector write grant.
+        # The orchestrator separately requires an explicit matching user request.
         return [
             item["operation_id"]
             for item in builtin_operations
-            if item["permission"] != "read"
+            if item["permission"] in {"write", "update", "delete"}
         ]
     if getattr(integration, "connector_type", "openapi") == "mcp":
         return [

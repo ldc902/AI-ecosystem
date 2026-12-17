@@ -22,7 +22,7 @@ from app.models import IntegrationConnection, Provider
 from app.security import decrypt_secret
 
 
-_PERMISSION_CLASSES = {"read", "write", "update", "delete"}
+_PERMISSION_CLASSES = {"read", "generate", "write", "update", "delete"}
 _SERVICE_ID_PATTERN = re.compile(r"^[a-z0-9][a-z0-9._-]{1,119}$")
 
 
