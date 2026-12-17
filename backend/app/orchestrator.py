@@ -1921,6 +1921,31 @@ async def _list_shared_repositories_for_agent(
     return selected, False
 
 
+async def _current_saved_enabled_workflow_agent_ids(
+    session: AsyncSession,
+) -> set[str]:
+    """Read fresh saved-workflow membership and enabled state for authorization."""
+    diagram = await session.scalar(
+        select(WorkflowDiagram)
+        .where(WorkflowDiagram.id == "workspace")
+        .execution_options(populate_existing=True)
+    )
+    saved_ids = {
+        str(agent_id)
+        for agent_id in (getattr(diagram, "node_ids", None) or [])
+        if str(agent_id).strip()
+    }
+    if not saved_ids:
+        return set()
+    enabled_ids = set((await session.scalars(
+        select(Agent.id).where(
+            Agent.enabled.is_(True),
+            Agent.id.in_(saved_ids),
+        )
+    )).all())
+    return {str(agent_id) for agent_id in enabled_ids}
+
+
 class AgentOrchestrator:
     def __init__(
         self,
@@ -5988,16 +6013,9 @@ class AgentOrchestrator:
                                                 raise ValueError("Unsupported group repository operation.")
 
                                             if operation == "list":
-                                                saved_workflow = await session.get(WorkflowDiagram, "workspace")
-                                                saved_workflow_ids = set(
-                                                    getattr(saved_workflow, "node_ids", None) or []
-                                                ) if saved_workflow else set()
-                                                enabled_workflow_ids = set((await session.scalars(
-                                                    select(Agent.id).where(
-                                                        Agent.enabled.is_(True),
-                                                        Agent.id.in_(saved_workflow_ids),
-                                                    )
-                                                )).all()) if saved_workflow_ids else set()
+                                                enabled_workflow_ids = await _current_saved_enabled_workflow_agent_ids(
+                                                    session
+                                                )
                                                 try:
                                                     list_limit = arguments.get(
                                                         "limit", DEFAULT_SHARED_REPOSITORY_PAGE_SIZE
@@ -6064,29 +6082,22 @@ class AgentOrchestrator:
                                                 if len(member_ids) < 2 or len(member_ids) != len(set(member_ids)):
                                                     raise ValueError("Choose at least two distinct workflow agent IDs.")
                                                 workflow_ids = list(request.agent_ids or [])
-                                                saved_diagram = await session.get(WorkflowDiagram, "workspace")
-                                                saved_ids = set(getattr(saved_diagram, "node_ids", None) or []) if saved_diagram else set()
+                                                saved_enabled_ids = await _current_saved_enabled_workflow_agent_ids(
+                                                    session
+                                                )
                                                 if (
                                                     len(workflow_ids) < 3
-                                                    or len(saved_ids) < 3
+                                                    or len(saved_enabled_ids) < 3
                                                     or not set(member_ids).issubset(set(workflow_ids))
-                                                    or not set(member_ids).issubset(saved_ids)
+                                                    or not set(member_ids).issubset(saved_enabled_ids)
                                                     or len(member_ids) >= len(workflow_ids)
-                                                    or len(member_ids) >= len(saved_ids)
+                                                    or len(member_ids) >= len(saved_enabled_ids)
                                                     or agent.id not in member_ids
                                                 ):
                                                     raise ValueError(
-                                                        "A group repository must include the calling agent and at least one other agent, "
-                                                        "but must exclude at least one agent from the saved workflow."
+                                                        "A group repository must include the calling agent and at least one other enabled agent "
+                                                        "from the saved workflow, but must exclude at least one enabled saved-workflow agent."
                                                     )
-                                                enabled_ids = set((await session.scalars(
-                                                    select(Agent.id).where(
-                                                        Agent.enabled.is_(True),
-                                                        Agent.id.in_(member_ids),
-                                                    )
-                                                )).all())
-                                                if enabled_ids != set(member_ids):
-                                                    raise ValueError("Every group member must be an enabled workflow agent.")
                                                 repository_name = validate_product_name(arguments.get("name") or "")
                                                 repository_description = validate_product_description(arguments.get("description") or "")
                                                 initial_files = validate_product_files(
@@ -6133,10 +6144,9 @@ class AgentOrchestrator:
                                             else:
                                                 repository_id = str(arguments.get("repository_id") or "").strip()
                                                 repository = await session.get(WorkspaceRepository, repository_id)
-                                                saved_workflow = await session.get(WorkflowDiagram, "workspace")
-                                                saved_workflow_ids = set(
-                                                    getattr(saved_workflow, "node_ids", None) or []
-                                                ) if saved_workflow else set()
+                                                saved_workflow_ids = await _current_saved_enabled_workflow_agent_ids(
+                                                    session
+                                                )
                                                 if repository is None:
                                                     raise ValueError("The shared repository does not exist or is not available to this agent.")
                                                 if operation in {"write_file", "share_product_file", "share_asset"}:
@@ -6150,7 +6160,6 @@ class AgentOrchestrator:
                                                         agent.id in (repository.agent_ids or [])
                                                         and agent.id in saved_workflow_ids
                                                         and agent.id in set(request.agent_ids or [])
-                                                        and agent.enabled
                                                     )
                                                 elif repository.scope == "workspace":
                                                     is_repository_member = (
