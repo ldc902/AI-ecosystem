@@ -513,7 +513,13 @@ WORKFLOW_REVIEWER_SYSTEM_PROMPT = (
     "Recommend APPROVE only when the result meets the acceptance criteria and has no unresolved "
     "material safety, authorization, correctness, or completeness issue. Otherwise recommend "
     "REVISE and state concrete findings, evidence gaps, and the agent work required. "
-    "The workspace owner retains final approval after an APPROVE recommendation. "
+    "After the verdict, provide all six review sections on separate lines with substantive content: "
+    "'Strengths:', 'Acceptance criteria assessment:', 'Evidence reviewed:', "
+    "'Findings and evidence gaps:', 'Required changes:', and 'User-facing caveats:'. "
+    "The acceptance assessment must explicitly compare the original task requirements with the candidate. "
+    "The evidence section must name the supplied execution records, verification results, or sources actually inspected; "
+    "do not invent checks or evidence. For APPROVE, explain why each material requirement is satisfied and "
+    "state any empty findings or changes explicitly. The workspace owner retains final approval after an APPROVE recommendation. "
     "For REVISE decisions, include a final line 'Responsible agent IDs: <comma-separated exact agent IDs>' "
     "using only IDs shown in the execution trace; list only producers that must change their own output. "
     "Use 'Responsible agent IDs: None' when no specific producer can be identified. "
@@ -617,8 +623,71 @@ def _workflow_revision_scope(
     return direct_targets, [agent_id for agent_id in ordered_ids if agent_id in recompute]
 
 
+WORKFLOW_REVIEW_REQUIRED_SECTIONS = (
+    "Strengths",
+    "Acceptance criteria assessment",
+    "Evidence reviewed",
+    "Findings and evidence gaps",
+    "Required changes",
+    "User-facing caveats",
+)
+
+
+def _workflow_review_format_gaps(output: str) -> list[str]:
+    """Identify missing or non-substantive sections in an independent review."""
+    section_bodies: dict[str, list[str]] = {
+        heading: [] for heading in WORKFLOW_REVIEW_REQUIRED_SECTIONS
+    }
+    current_section: str | None = None
+    for raw_line in str(output or "").splitlines():
+        line = raw_line.strip()
+        candidate = re.sub(r"^#{1,6}\s*", "", line)
+        candidate = candidate.replace("**", "").replace("__", "").strip()
+        matched = False
+        for heading in WORKFLOW_REVIEW_REQUIRED_SECTIONS:
+            match = re.match(
+                rf"^{re.escape(heading)}\s*:\s*(.*)$",
+                candidate,
+                flags=re.IGNORECASE,
+            )
+            if match is not None:
+                current_section = heading
+                body = match.group(1).strip()
+                if body:
+                    section_bodies[heading].append(body)
+                matched = True
+                break
+        if not matched and current_section is not None:
+            if re.match(r"^Responsible agent IDs?\s*:", candidate, flags=re.IGNORECASE):
+                current_section = None
+            else:
+                section_bodies[current_section].append(line)
+
+    gaps: list[str] = []
+    minimum_words = {
+        "Strengths": 3,
+        "Acceptance criteria assessment": 5,
+        "Evidence reviewed": 4,
+        "Findings and evidence gaps": 2,
+        "Required changes": 2,
+        "User-facing caveats": 3,
+    }
+    for heading in WORKFLOW_REVIEW_REQUIRED_SECTIONS:
+        body = " ".join(section_bodies[heading]).strip()
+        words = {
+            word.casefold()
+            for word in re.findall(r"[^\W_][\w'-]*", body)
+        }
+        if len(words) < minimum_words[heading]:
+            gaps.append(
+                f"{heading}: provide a substantive review assessment "
+                f"(at least {minimum_words[heading]} distinct words)."
+            )
+    return gaps
+
+
 def _parse_workflow_review_decision(output: str) -> str:
-    """Accept a verdict only when the first non-empty line is an exact decision header."""
+    """Require an exact verdict and a complete review before accepting APPROVE."""
     first_line = next(
         (line.strip() for line in str(output or "").splitlines() if line.strip()),
         "",
@@ -628,7 +697,13 @@ def _parse_workflow_review_decision(output: str) -> str:
         first_line,
         flags=re.IGNORECASE,
     )
-    return match.group(1).upper() if match else "REVISE"
+    if match is None:
+        return "REVISE"
+    decision = match.group(1).upper()
+    if decision == "APPROVE" and _workflow_review_format_gaps(str(output or "")):
+        return "REVISE"
+    return decision
+
 
 
 def _incomplete_workflow_step_summaries(steps: list[AgentExecution]) -> list[str]:
@@ -9451,10 +9526,15 @@ class AgentOrchestrator:
                     (
                         "Review protocol",
                         "This is a mandatory agent approval gate. Start with the exact verdict line "
-                        "'Review decision: APPROVE' or 'Review decision: REVISE'. Only APPROVE when all "
-                        "material acceptance criteria are satisfied and every workflow work step completed "
-                        "successfully. Any failed, partial, skipped, or otherwise non-completed work step "
-                        "requires REVISE. For REVISE, finish with 'Responsible agent IDs: <comma-separated exact IDs>' "
+                        "'Review decision: APPROVE' or 'Review decision: REVISE'. Then provide substantive "
+                        "separate sections named Strengths, Acceptance criteria assessment, Evidence reviewed, "
+                        "Findings and evidence gaps, Required changes, and User-facing caveats. The acceptance "
+                        "assessment must compare the original task with the candidate; evidence must come only "
+                        "from the supplied trace and verification records. A bare verdict or incomplete sections "
+                        "are insufficient and will be converted to REVISE. Only APPROVE when all material acceptance "
+                        "criteria are satisfied and every workflow work step completed successfully. Any failed, "
+                        "partial, skipped, or otherwise non-completed work step requires REVISE. For REVISE, finish "
+                        "with 'Responsible agent IDs: <comma-separated exact IDs>' "
                         "using only Agent IDs in the execution trace; use 'Responsible agent IDs: None' if no "
                         "specific producer can be identified. Names are labels, never routing keys. "
                         "The runtime independently enforces this execution-integrity gate.",
@@ -9564,7 +9644,31 @@ class AgentOrchestrator:
                             output_tokens=int(event.get("output_tokens") or 0),
                             total_tokens=int(event.get("total_tokens") or 0),
                         )
-                    review_decision = _parse_workflow_review_decision(str(review_output or ""))
+                    raw_review_output = str(review_output or "").strip()
+                    review_decision = _parse_workflow_review_decision(raw_review_output)
+                    review_format_gaps = _workflow_review_format_gaps(raw_review_output)
+                    first_review_line = next(
+                        (line.strip() for line in raw_review_output.splitlines() if line.strip()),
+                        "",
+                    )
+                    has_exact_verdict = bool(re.fullmatch(
+                        r"Review decision\s*:\s*(APPROVE|REVISE)",
+                        first_review_line,
+                        flags=re.IGNORECASE,
+                    ))
+                    if review_format_gaps or not has_exact_verdict:
+                        review_decision = "REVISE"
+                        review_output = (
+                            "Review decision: REVISE\n"
+                            "Review format gate: The independent reviewer did not provide a complete, "
+                            "structured assessment. User approval is blocked.\n"
+                            "Review format gaps:\n"
+                            + "\n".join(f"- {item}" for item in review_format_gaps)
+                            + ("\n- The first non-empty line must be an exact review decision header."
+                               if not has_exact_verdict else "")
+                            + "\n\nIndependent reviewer assessment:\n"
+                            + raw_review_output[:8500]
+                        )[:12000]
                     incomplete_steps = _incomplete_workflow_step_summaries(steps)
                     if incomplete_steps:
                         # Model review is advisory: never let an APPROVE verdict
