@@ -689,9 +689,11 @@ def test_stale_group_membership_cannot_read_or_write_after_agent_leaves_saved_wo
 
 
 @pytest.mark.parametrize("revocation_mode", ["removed", "disabled"])
-def test_group_repository_access_rechecks_membership_after_saved_workflow_changes_mid_run(revocation_mode):
+def test_group_repository_access_rechecks_membership_after_saved_workflow_changes_mid_run(revocation_mode, tmp_path):
     async def scenario():
-        engine, sessions = _database()
+        database_path = tmp_path / f"repository-revocation-{revocation_mode}.db"
+        engine = create_async_engine(f"sqlite+aiosqlite:///{database_path}")
+        sessions = async_sessionmaker(engine, expire_on_commit=False)
         async with engine.begin() as connection:
             await connection.run_sync(Base.metadata.create_all)
 
