@@ -1715,10 +1715,13 @@ def test_post_execution_verification_requires_evidence_for_every_acceptance_chec
             provider=provider,
             prompt="Calculate the scenario and report its NPV.",
             task_plan=(
-                "Goal: Calculate NPV. Acceptance criteria: Give the NPV and show the assumptions. "
-                "Known constraints: Use the supplied cash flows. Unknowns: None. "
-                "Ordered strategy: 1. Calculate NPV. 2. Check the result. "
-                "Risks: Do not invent inputs. Verification: Confirm the computed value."
+                "Goal: Calculate NPV.\\n"
+                "Acceptance criteria: Give the NPV and show the assumptions.\\n"
+                "Known constraints and context: Use the supplied cash flows.\\n"
+                "Unknowns and prerequisites: None are material.\\n"
+                "Ordered strategy: 1. Calculate NPV. 2. Check the result.\\n"
+                "Risks, permissions and approval gates: Do not invent inputs.\\n"
+                "Verification and completion criteria: Confirm the computed value."
             ),
             candidate_output="The NPV is 4.13 USD.",
             tool_history=[
