@@ -668,6 +668,8 @@ def test_registry_search_splits_multi_capability_queries_and_ranks_matching_name
                     _registry_record(name="com.example/video-tools"),
                     _registry_record(name="com.example/image-video-suite"),
                 ])
+            if term in {"media", "design", "animation"}:
+                return FakeResponse([])
             raise AssertionError("Unexpected search term: " + term)
 
     async def allow_destination(*args, **kwargs):
@@ -678,7 +680,7 @@ def test_registry_search_splits_multi_capability_queries_and_ranks_matching_name
 
     results = asyncio.run(mcp_registry.search_mcp_registry("create image and video", limit=5))
 
-    assert requested_terms == ["image", "video"]
+    assert requested_terms == ["image", "video", "media", "design", "animation"]
     assert [item["name"] for item in results] == [
         "com.example/image-video-suite",
         "com.example/image-tools",
