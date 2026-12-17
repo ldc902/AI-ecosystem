@@ -175,7 +175,7 @@ def test_openapi_tool_catalog_prefixes_untrusted_metadata_before_external_text()
         **OPENAPI,
         "paths": {
             "/v1/records": {
-                "get": {
+                "post": {
                     "operationId": "createRecord",
                     "summary": hostile * 100,
                     "description": hostile,
