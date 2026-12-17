@@ -2287,6 +2287,16 @@ class AgentOrchestrator:
             actual_prompt = _agent_task_prompt(agent, prompt)
             context = list(context or [])
             model_context = list(context)
+            feedback_targets = set(request.user_feedback_target_agent_ids or [])
+            feedback_text = str(request.user_feedback or "").strip()
+            feedback_applies_to_agent = bool(
+                feedback_text
+                and (not feedback_targets or agent.id in feedback_targets)
+            )
+            private_memory_context_sections = (
+                [("User feedback for this revision", feedback_text[:12000])]
+                if feedback_applies_to_agent else []
+            )
 
             def memory_context_with_plan(plan: str | None) -> list[tuple[str, str]]:
                 """Persist this agent's own strategy with its private and shared run memory."""
@@ -2337,14 +2347,10 @@ class AgentOrchestrator:
                 + ("enabled; specialist fan-out remains bounded." if request.allow_auto_spawn
                    else "disabled; only existing workflow agents may be used.")
             )
-            feedback_targets = set(request.user_feedback_target_agent_ids or [])
-            if (
-                str(request.user_feedback or "").strip()
-                and (not feedback_targets or agent.id in feedback_targets)
-            ):
+            if feedback_applies_to_agent:
                 model_context.append((
                     "User feedback for this revision (address this before continuing)",
-                    str(request.user_feedback).strip()[:12000],
+                    feedback_text[:12000],
                 ))
             agent_task_text = "\n".join(
                 part for part in (
@@ -8953,6 +8959,7 @@ class AgentOrchestrator:
                     task=actual_prompt,
                     context=memory_context_with_plan(task_plan),
                     tool_history=locals().get("tool_history", []),
+                    private_context_sections=private_memory_context_sections,
                     response=output,
                     status=step.status,
                 )
@@ -9018,6 +9025,7 @@ class AgentOrchestrator:
                     task=actual_prompt,
                     context=memory_context_with_plan(locals().get("task_plan")),
                     tool_history=locals().get("tool_history", []),
+                    private_context_sections=private_memory_context_sections,
                     response=failure_output,
                     status="failed",
                 )

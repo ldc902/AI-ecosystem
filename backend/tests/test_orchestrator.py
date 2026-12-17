@@ -6463,6 +6463,67 @@ def test_agent_execution_uses_task_query_for_shared_memory_and_handoff_recall(mo
     asyncio.run(scenario())
 
 
+def test_revision_feedback_is_retained_only_in_target_agent_private_memory():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        target, collaborator = _create_agents()[:2]
+        target.query = "Revise the project architecture."
+        collaborator.query = "Independently check the project architecture."
+        feedback = "Keep the existing API stable and include regional failover tests."
+        llm = StubLLM()
+        request = RunCreate(
+            agent_ids=[target.id, collaborator.id],
+            connections=[],
+            operating_mode="unsupervised",
+            user_feedback=feedback,
+            user_feedback_target_agent_ids=[target.id],
+        )
+
+        async with sessions() as session:
+            session.add_all([target, collaborator])
+            await session.commit()
+
+            run = await AgentOrchestrator(llm).execute(session, request)
+            assert run.status == "completed"
+
+            private_rows = list((await session.scalars(
+                select(AgentMemoryEntry).where(
+                    AgentMemoryEntry.agent_id.in_([target.id, collaborator.id])
+                )
+            )).all())
+            private_by_agent = {row.agent_id: row.context_summary for row in private_rows}
+            assert feedback in private_by_agent[target.id]
+            assert feedback not in private_by_agent[collaborator.id]
+
+            shared_rows = list((await session.scalars(
+                select(WorkflowMemoryEntry).where(
+                    WorkflowMemoryEntry.agent_id.in_([target.id, collaborator.id])
+                )
+            )).all())
+            assert len(shared_rows) == 2
+            assert all(feedback not in row.context_summary for row in shared_rows)
+
+            target_call = next(call for call in llm.calls if call["agent_id"] == target.id)
+            collaborator_call = next(
+                call for call in llm.calls if call["agent_id"] == collaborator.id
+            )
+            target_context = "\n".join(
+                value for _, value in target_call["kernel_context"]
+            )
+            collaborator_context = "\n".join(
+                value for _, value in collaborator_call["kernel_context"]
+            )
+            assert feedback in target_context
+            assert feedback not in collaborator_context
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
 def test_linked_google_account_adds_read_only_agent_tool_and_audit(monkeypatch):
     async def scenario():
         monkeypatch.setattr("app.orchestrator.settings.google_oauth_client_id", "google-client")

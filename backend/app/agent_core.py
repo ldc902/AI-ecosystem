@@ -982,6 +982,7 @@ async def remember_agent_turn(
     session: AsyncSession, *, agent_id: str, run_id: str, task: str,
     context: list[tuple[str, str]] | None, response: str, status: str,
     tool_history: list[dict] | None = None,
+    private_context_sections: list[tuple[str, str]] | None = None,
 ) -> AgentMemoryEntry:
     """Persist an idempotent, bounded memory record for one agent and workflow run."""
     context_parts = []
@@ -1015,9 +1016,14 @@ async def remember_agent_turn(
                 " | requested: " + "; ".join(call_summary) if call_summary else ""
             )
         )
+    # Capture the shareable workflow context before adding private-only
+    # revision feedback or tool transcripts. Neither is exposed to collaborators.
+    shared_context_text = "\n\n".join(context_parts)[:6000]
+    for name, value in (private_context_sections or []):
+        context_name = str(name)[:100]
+        context_parts.append(f"{context_name}: {str(value)[:4000]}")
     # Keep tool arguments/results in the agent's private memory only. Workflow
     # memory receives the upstream handoff context, never this private transcript.
-    shared_context_text = "\n\n".join(context_parts)[:6000]
     if history_parts:
         context_parts.append("Prior tool conversation:\n" + "\n".join(history_parts))
     context_text = "\n\n".join(context_parts)[:6000]

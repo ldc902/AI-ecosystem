@@ -196,6 +196,10 @@ def test_same_run_revisions_preserve_private_and_sanitized_shared_attempt_histor
                     "role": "tool",
                     "content": "PRIVATE_SECOND_ATTEMPT_TOOL_RESULT",
                 }],
+                private_context_sections=[(
+                    "User feedback for this revision",
+                    "Keep regional failure testing in scope.",
+                )],
             )
 
             private_memory = await load_agent_memory(
@@ -208,6 +212,7 @@ def test_same_run_revisions_preserve_private_and_sanitized_shared_attempt_histor
             assert "Earlier invocation (superseded; status: completed)" in private_memory
             assert "PRIVATE_FIRST_ATTEMPT_TOOL_RESULT" in private_memory
             assert "PRIVATE_SECOND_ATTEMPT_TOOL_RESULT" in private_memory
+            assert "Keep regional failure testing in scope." in private_memory
 
             shared_memory = await load_workflow_memory(
                 session,
@@ -219,6 +224,7 @@ def test_same_run_revisions_preserve_private_and_sanitized_shared_attempt_histor
             assert "Revised draft: paired regions with tested failover." in shared_memory
             assert "PRIVATE_FIRST_ATTEMPT_TOOL_RESULT" not in shared_memory
             assert "PRIVATE_SECOND_ATTEMPT_TOOL_RESULT" not in shared_memory
+            assert "Keep regional failure testing in scope." not in shared_memory
 
             # Replaying the exact latest invocation is idempotent: it does not
             # add another superseded attempt or duplicate the memory row.
@@ -234,6 +240,10 @@ def test_same_run_revisions_preserve_private_and_sanitized_shared_attempt_histor
                     "role": "tool",
                     "content": "PRIVATE_SECOND_ATTEMPT_TOOL_RESULT",
                 }],
+                private_context_sections=[(
+                    "User feedback for this revision",
+                    "Keep regional failure testing in scope.",
+                )],
             )
             rows = list((await session.scalars(
                 select(AgentMemoryEntry).where(
