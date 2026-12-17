@@ -624,6 +624,30 @@ def _parse_workflow_review_target_agent_ids(
         agent.id for agent in workflow_agents if str(agent.id) in requested
     ]
 
+
+def _workflow_review_target_resolution(
+    output: str,
+    workflow_agents: list[Agent],
+) -> tuple[list[str], str]:
+    """Distinguish an omitted target from an invalid or ambiguous declaration."""
+    declarations = re.findall(
+        r"(?im)^\s*Responsible\s+(?:agent\s+IDs?|agents?)\s*:\s*(.*?)\s*$",
+        str(output or ""),
+    )
+    if not declarations:
+        return [], "unspecified"
+    if len(declarations) != 1:
+        return [], "invalid"
+
+    value = declarations[0].strip()
+    if value.casefold() in {"none", "n/a", "not applicable", "no one"}:
+        return [], "unspecified"
+    if not value:
+        return [], "invalid"
+
+    targets = _parse_workflow_review_target_agent_ids(output, workflow_agents)
+    return (targets, "resolved") if targets else ([], "invalid")
+
 def _workflow_revision_scope(
     agent_ids: list[str],
     connections: list[dict] | None,
@@ -9761,10 +9785,25 @@ class AgentOrchestrator:
                     session.add(review_step)
                     steps.append(review_step)
                     run.result = str(final_result) + "\n\n## Independent agent review\n" + str(review_output or "").strip()
-                    review_target_agent_ids = _parse_workflow_review_target_agent_ids(
-                        str(review_output or ""),
-                        agents,
+                    review_target_agent_ids, review_target_resolution = (
+                        _workflow_review_target_resolution(
+                            str(review_output or ""),
+                            agents,
+                        )
                     )
+                    if review_decision == "REVISE" and review_target_resolution == "invalid":
+                        routing_safety_note = (
+                            "## Revision routing safety gate\n"
+                            "The reviewer supplied an invalid or ambiguous responsible-agent declaration. "
+                            "No single producer will be guessed; a user-requested revision will be routed "
+                            "to every workflow participant and their downstream work will be recomputed."
+                        )
+                        review_step.output = (
+                            str(review_step.output or "").rstrip()
+                            + "\n\n"
+                            + routing_safety_note
+                        )[:12000]
+                        run.result += "\n\n" + routing_safety_note
                     run.status = (
                         "awaiting_user_approval"
                         if review_decision == "APPROVE"
@@ -9790,6 +9829,7 @@ class AgentOrchestrator:
                             "reviewer_name": reviewer_agent.name,
                             "review_decision": review_decision,
                             "target_agent_ids": review_target_agent_ids,
+                            "target_resolution_status": review_target_resolution,
                             "review_output": str(review_output or "").strip()[:12000],
                         },
                     })
