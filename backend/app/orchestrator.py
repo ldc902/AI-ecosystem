@@ -9008,7 +9008,7 @@ class AgentOrchestrator:
                             if isinstance(verification, dict) else []
                         )
                         if isinstance(raw_checks, list):
-                            for check in raw_checks[:12]:
+                            for check in raw_checks[:24]:
                                 if not isinstance(check, dict):
                                     continue
                                 verification_lines.append(
@@ -9027,7 +9027,7 @@ class AgentOrchestrator:
                         if isinstance(raw_blockers, str):
                             raw_blockers = [raw_blockers]
                         if isinstance(raw_blockers, list):
-                            for blocker in raw_blockers[:12]:
+                            for blocker in raw_blockers[:24]:
                                 if str(blocker).strip():
                                     verification_lines.append(
                                         "- Blocker: " + _redact_text(str(blocker))[:500]

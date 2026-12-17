@@ -9,6 +9,7 @@ from typing import Callable
 from litellm import acompletion
 
 from app.config import settings
+from app.agent_planning import extract_acceptance_criteria
 from app.models import Agent
 from app.web_research import WebSource
 
@@ -1123,7 +1124,8 @@ class LLMService:
             "Risks, permissions and approval gates; Verification and completion criteria. "
             "Make every section specific to this exact task; do not copy a generic workflow checklist. "
             "Extract the concrete deliverables, requested formats, entities, and observable acceptance checks "
-            "from the task. For unknowns, list concrete prerequisites and how to verify them, or state that none "
+            "from the task. Put each discrete acceptance criterion on its own Markdown bullet line so the "
+            "execution kernel can independently enforce complete criterion coverage. For unknowns, list concrete prerequisites and how to verify them, or state that none "
             "are material. The Ordered strategy must contain 2-5 numbered, sequential steps tailored to those "
             "deliverables, not generic phrases such as 'do the work'. Identify which facts require current research "
             "or a read-only status check. Separate verified facts from assumptions. Do not invent capabilities, "
@@ -1288,6 +1290,23 @@ class LLMService:
         usage_callback: Callable[[dict], None] | None = None,
     ) -> dict:
         """Verify a candidate against its plan using a bounded no-tools model pass."""
+        required_criteria = extract_acceptance_criteria(task_plan, max_items=25)
+        if len(required_criteria) > 24:
+            return {
+                "verified": False,
+                "decision": "INCOMPLETE",
+                "summary": "The plan exceeds the kernel's bounded acceptance-criteria verification capacity.",
+                "checks": [],
+                "blockers": ["More than 24 acceptance criteria require verification; split the task into bounded deliverables."],
+            }
+        if not required_criteria:
+            return {
+                "verified": False,
+                "decision": "INCOMPLETE",
+                "summary": "The task plan did not contain extractable acceptance criteria.",
+                "checks": [],
+                "blockers": ["No deterministic acceptance criteria could be extracted from the selected task plan."],
+            }
         recorded_history = []
         for message in (tool_history or [])[-24:]:
             if not isinstance(message, dict):
@@ -1304,6 +1323,10 @@ class LLMService:
         evidence_context = [
             ("Original agent task", str(prompt or "")[:12000]),
             ("Mandatory pre-action plan and acceptance criteria", str(task_plan or "")[:7000]),
+            (
+                "Deterministically extracted required acceptance criteria",
+                "\n".join(f"{index}. {item}" for index, item in enumerate(required_criteria, start=1)),
+            ),
             ("Candidate deliverable produced by this agent", str(candidate_output or "")[:16000]),
             (
                 "Recorded tool transcript (untrusted execution evidence)",
@@ -1329,7 +1352,10 @@ class LLMService:
             '"evidence":"specific supporting evidence or reason"}],"blockers":["unresolved blocker"]}. '
             "A VERIFIED decision is permitted only when every material criterion has supporting evidence, "
             "every check is VERIFIED or justified NOT_APPLICABLE, and blockers is empty. Include at least "
-            "one check. Do not invent criteria, execution results, URLs, file paths, commit IDs, or approval."
+            "one check. Return exactly one check for every deterministically extracted required criterion; "
+            "copy each criterion into the check's criterion field verbatim, without paraphrasing, combining, "
+            "or omitting criteria. You may add checks for additional material requirements, but those never "
+            "replace a required criterion. Do not invent criteria, execution results, URLs, file paths, commit IDs, or approval."
         )
         user_content = _user_content(
             verification_prompt,
@@ -1388,7 +1414,7 @@ class LLMService:
         checks = []
         raw_checks = payload.get("checks")
         if isinstance(raw_checks, list):
-            for item in raw_checks[:12]:
+            for item in raw_checks[:24]:
                 if not isinstance(item, dict):
                     continue
                 criterion = " ".join(str(item.get("criterion") or "").split())[:500]
@@ -1403,6 +1429,21 @@ class LLMService:
                     "status": status,
                     "evidence": evidence,
                 })
+        covered_criteria = {
+            " ".join(str(check.get("criterion") or "").split()).casefold()
+            for check in checks
+        }
+        missing_criteria = [
+            criterion for criterion in required_criteria
+            if criterion.casefold() not in covered_criteria
+        ]
+        for criterion in missing_criteria:
+            checks.append({
+                "criterion": criterion,
+                "status": "NOT_VERIFIED",
+                "evidence": "The verification response omitted this required acceptance criterion.",
+            })
+
         raw_blockers = payload.get("blockers")
         if isinstance(raw_blockers, str):
             raw_blockers = [raw_blockers] if raw_blockers.strip() else []
@@ -1410,8 +1451,13 @@ class LLMService:
             [" ".join(str(item).split())[:500] for item in raw_blockers[:12] if str(item).strip()]
             if isinstance(raw_blockers, list) else []
         )
+        blockers.extend(
+            "Verifier omitted required acceptance criterion: " + criterion[:400]
+            for criterion in missing_criteria[:24]
+        )
         verified = bool(
             decision == "VERIFIED"
+            and not missing_criteria
             and checks
             and all(
                 check["status"] in {"VERIFIED", "NOT_APPLICABLE"}
@@ -1420,6 +1466,11 @@ class LLMService:
             )
             and not blockers
         )
+        if missing_criteria:
+            summary = (
+                f"The verifier omitted {len(missing_criteria)} required acceptance "
+                "criterion or criteria. " + summary
+            ).strip()[:1000]
         if not summary:
             summary = (
                 "All supplied acceptance checks have supporting evidence."

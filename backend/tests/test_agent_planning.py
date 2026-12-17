@@ -117,3 +117,38 @@ def test_plan_rejects_duplicate_strategy_steps_even_when_numbered_sequentially()
     assert duplicated != plan
     assert not _task_plan_has_required_sections(duplicated)
 
+
+
+def test_acceptance_criteria_extraction_preserves_discrete_markdown_bullets():
+    from app.agent_planning import extract_acceptance_criteria
+
+    plan = """Goal: Complete the requested implementation.
+Acceptance criteria:
+- Create the requested artifact in the specified format.
+- Verify each material outcome using recorded evidence.
+- Report all remaining blockers.
+Known constraints and context: Do not invent external results.
+Unknowns and prerequisites: Confirm available tools and permissions.
+Ordered strategy:
+1. Inspect the task and required outcome.
+2. Implement the requested deliverable.
+3. Verify the deliverable against the explicit criteria.
+Risks, permissions and approval gates: External writes require authorization.
+Verification and completion criteria: Confirm every required criterion is addressed.
+"""
+    assert extract_acceptance_criteria(plan) == [
+        "Create the requested artifact in the specified format.",
+        "Verify each material outcome using recorded evidence.",
+        "Report all remaining blockers.",
+    ]
+
+
+def test_acceptance_criteria_extraction_supports_legacy_inline_fallback_plans():
+    from app.agent_planning import extract_acceptance_criteria, build_fallback_task_plan
+
+    criteria = extract_acceptance_criteria(
+        build_fallback_task_plan("Build a tested agent feature and document it.")
+    )
+    assert len(criteria) == 2
+    assert "requested format" in criteria[0]
+    assert "evidence gaps" in criteria[1]

@@ -276,6 +276,7 @@ def test_planning_modes_remain_last_after_global_kernel_policies(monkeypatch):
     assert "specific to this exact task" in task_input
     assert "2-5 numbered, sequential steps" in task_input
     assert "observable acceptance checks" in task_input
+    assert "each discrete acceptance criterion on its own Markdown bullet line" in task_input
     research_input = calls[1]["messages"][1]["content"]
     for planning_input in (task_input, research_input):
         assert "Preserve the approved scope." in planning_input
@@ -1682,7 +1683,7 @@ def test_post_execution_verification_requires_evidence_for_every_acceptance_chec
                         "decision": "VERIFIED",
                         "summary": "The requested model and its reported result agree.",
                         "checks": [{
-                            "criterion": "Calculate the requested investment scenario.",
+                            "criterion": "Give the NPV and show the assumptions.",
                             "status": "VERIFIED",
                             "evidence": "The recorded analysis tool result contains the expected NPV.",
                         }],
@@ -1796,3 +1797,72 @@ def test_post_execution_verification_fails_closed_on_missing_checks_or_failed_ev
         assert result["verified"] is False
         assert result["decision"] == "INCOMPLETE"
 
+
+
+def test_post_execution_verification_fails_when_model_omits_one_required_criterion(monkeypatch):
+    async def fake_acompletion(**kwargs):
+        return SimpleNamespace(
+            choices=[
+                SimpleNamespace(
+                    message=SimpleNamespace(content=json.dumps({
+                        "decision": "VERIFIED",
+                        "summary": "The deliverable is complete.",
+                        "checks": [{
+                            "criterion": "Create a complete technical report.",
+                            "status": "VERIFIED",
+                            "evidence": "The candidate contains the requested report.",
+                        }],
+                        "blockers": [],
+                    })),
+                    finish_reason="stop",
+                )
+            ]
+        )
+
+    monkeypatch.setattr("app.llm.acompletion", fake_acompletion)
+    agent = Agent(
+        id="agent-verification-missing-check",
+        name="Verification agent",
+        model="stub/verification-model",
+        system_prompt="Verify the assigned deliverable carefully.",
+    )
+    provider = ProviderRuntime(
+        provider_type="stub",
+        api_base=None,
+        api_key="test-key",
+        enabled=True,
+    )
+    task_plan = """Goal: Produce the technical report and save it for the team.
+Acceptance criteria:
+- Create a complete technical report.
+- Save the report in the shared workflow repository.
+Known constraints and context: Use only available workspace tools.
+Unknowns and prerequisites: Confirm repository membership and write permission.
+Ordered strategy:
+1. Inspect the task and current repository membership.
+2. Create the report in the requested format.
+3. Save the report and verify the recorded tool result.
+Risks, permissions and approval gates: Repository writes require the applicable grant.
+Verification and completion criteria: Confirm the report contents and saved repository path.
+"""
+    result = asyncio.run(
+        LLMService().verify_task_result(
+            agent=agent,
+            provider=provider,
+            prompt="Create the technical report and save it for the team.",
+            task_plan=task_plan,
+            candidate_output="The technical report is complete.",
+            tool_history=[
+                {"role": "tool", "tool_call_id": "report-create", "content": '{"status":"saved"}'}
+            ],
+        )
+    )
+
+    assert result["verified"] is False
+    assert result["decision"] == "INCOMPLETE"
+    assert result["checks"][-1] == {
+        "criterion": "Save the report in the shared workflow repository.",
+        "status": "NOT_VERIFIED",
+        "evidence": "The verification response omitted this required acceptance criterion.",
+    }
+    assert any("omitted required acceptance criterion" in item for item in result["blockers"])
