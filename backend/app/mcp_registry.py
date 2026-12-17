@@ -29,6 +29,17 @@ MCP_SEARCH_SYNONYMS = {
     "commerce": ("ecommerce", "storefront", "checkout"),
     "sales": ("crm", "checkout", "commerce"),
     "crm": ("sales", "customer", "commerce"),
+    "git": ("github", "gitlab", "source-control"),
+    "code": ("coding", "development", "repository"),
+    "repository": ("git", "github", "gitlab"),
+    "image": ("media", "design", "image-generation"),
+    "video": ("media", "animation", "film"),
+    "animation": ("video", "media", "design"),
+    "finance": ("financial", "market-data", "investing"),
+    "financial": ("finance", "market-data", "economic-data"),
+    "investment": ("finance", "market-data", "stocks"),
+    "browser": ("web", "search", "scraping"),
+    "email": ("mail", "messaging", "newsletter"),
 }
 
 

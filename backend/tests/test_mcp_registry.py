@@ -569,6 +569,65 @@ def test_registry_search_expands_affiliate_and_commerce_vocabulary(monkeypatch):
     }
 
 
+def test_registry_search_expands_creative_finance_and_development_terms(monkeypatch):
+    requested_terms = []
+
+    class FakeResponse:
+        status_code = 200
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        async def aiter_bytes(self):
+            yield json.dumps({"servers": []}).encode()
+
+    class FakeClient:
+        def __init__(self, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        def stream(self, method, url, params=None, headers=None):
+            requested_terms.append(params["search"])
+            return FakeResponse()
+
+    async def allow_destination(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr(mcp_registry.httpx, "AsyncClient", FakeClient)
+    monkeypatch.setattr(mcp_registry, "_assert_safe_destination", allow_destination)
+
+    async def verify(query, expected):
+        requested_terms.clear()
+        results = await mcp_registry.search_mcp_registry(query, limit=8)
+        assert results == []
+        assert requested_terms == expected
+        assert len(requested_terms) <= mcp_registry.MCP_SEARCH_TERM_LIMIT
+
+    async def scenario():
+        await verify(
+            "image video",
+            ["image", "video", "media", "design", "image-generation", "animation"],
+        )
+        await verify(
+            "finance investment",
+            ["finance", "investment", "financial", "market-data", "investing", "stocks"],
+        )
+        await verify(
+            "git code",
+            ["git", "code", "github", "gitlab", "source-control", "coding"],
+        )
+
+    asyncio.run(scenario())
+
+
 def test_registry_search_splits_multi_capability_queries_and_ranks_matching_names(monkeypatch):
     requested_terms = []
 
