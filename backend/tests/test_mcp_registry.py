@@ -554,8 +554,8 @@ def test_registry_search_expands_affiliate_and_commerce_vocabulary(monkeypatch):
         "affiliate",
         "marketing",
         "commission",
-        "commerce",
         "advertising",
+        "commerce",
         "campaign",
     ]
     assert len(requested_terms) <= mcp_registry.MCP_SEARCH_TERM_LIMIT
@@ -614,7 +614,7 @@ def test_registry_search_expands_creative_finance_and_development_terms(monkeypa
     async def scenario():
         await verify(
             "image video",
-            ["image", "video", "media", "design", "image-generation", "animation"],
+            ["image", "video", "media", "design", "animation", "image-generation"],
         )
         await verify(
             "finance investment",
@@ -622,7 +622,7 @@ def test_registry_search_expands_creative_finance_and_development_terms(monkeypa
         )
         await verify(
             "git code",
-            ["git", "code", "github", "gitlab", "source-control", "coding"],
+            ["git", "code", "github", "coding", "gitlab", "development"],
         )
 
     asyncio.run(scenario())

@@ -118,8 +118,12 @@ async def search_public_apis(query: str, limit: int = 6) -> list[dict[str, Any]]
     if not terms:
         raise ValueError("Provide a specific API capability or service name to search for.")
     search_terms = terms[:4]
-    for term in terms[:4]:
-        for synonym in API_SEARCH_SYNONYMS.get(term, ()):
+    synonym_lists = [API_SEARCH_SYNONYMS.get(term, ()) for term in terms[:4]]
+    for synonym_index in range(max((len(items) for items in synonym_lists), default=0)):
+        for synonyms in synonym_lists:
+            if synonym_index >= len(synonyms):
+                continue
+            synonym = synonyms[synonym_index]
             if synonym not in search_terms:
                 search_terms.append(synonym)
             if len(search_terms) >= MAX_API_SEARCH_TERMS:

@@ -138,8 +138,12 @@ async def search_mcp_registry(query: str, limit: int = MAX_REGISTRY_RESULTS) -> 
     # Search aliases as well as the user's exact words. Registry matching is
     # name-oriented, so domain vocabulary helps locate providers whose product
     # names differ from the capability language in a task.
-    for term in terms[:4]:
-        for synonym in MCP_SEARCH_SYNONYMS.get(term, ()):
+    synonym_lists = [MCP_SEARCH_SYNONYMS.get(term, ()) for term in terms[:4]]
+    for synonym_index in range(max((len(items) for items in synonym_lists), default=0)):
+        for synonyms in synonym_lists:
+            if synonym_index >= len(synonyms):
+                continue
+            synonym = synonyms[synonym_index]
             if synonym not in search_terms:
                 search_terms.append(synonym)
             if len(search_terms) >= MCP_SEARCH_TERM_LIMIT:
