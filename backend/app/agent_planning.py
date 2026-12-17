@@ -134,6 +134,141 @@ def extract_acceptance_criteria(plan: str | None, *, max_items: int = 24) -> lis
     return normalized[:max_items]
 
 
+def enforce_verification_coverage(
+    task_plan: str | None,
+    verification: object,
+) -> dict:
+    """Enforce exact plan-criterion coverage at the kernel boundary.
+
+    Provider adapters are replaceable, so the orchestrator must not rely on an
+    adapter's self-reported `verified` flag. Every extracted required
+    criterion needs an exact, evidence-backed check before a work step can pass.
+    """
+    required = extract_acceptance_criteria(task_plan, max_items=25)
+
+    def incomplete(summary: str, blocker: str) -> dict:
+        return {
+            "verified": False,
+            "decision": "INCOMPLETE",
+            "summary": summary,
+            "checks": [],
+            "blockers": [blocker],
+        }
+
+    if len(required) > 24:
+        return incomplete(
+            "The plan exceeds the kernel's bounded acceptance-criteria verification capacity.",
+            "More than 24 acceptance criteria require verification; split the task into bounded deliverables.",
+        )
+    if any(len(criterion) > 500 for criterion in required):
+        return incomplete(
+            "At least one acceptance criterion exceeds the kernel's exact-match verification bound.",
+            "Split acceptance criteria longer than 500 characters into concise, independently verifiable items.",
+        )
+    if not required:
+        return incomplete(
+            "The task plan did not contain extractable acceptance criteria.",
+            "No deterministic acceptance criteria could be extracted from the selected task plan.",
+        )
+
+    payload = verification if isinstance(verification, dict) else {}
+    raw_checks = payload.get("checks")
+    parsed_checks: list[dict] = []
+    if isinstance(raw_checks, list):
+        for item in raw_checks[:24]:
+            if not isinstance(item, dict):
+                continue
+            criterion = " ".join(str(item.get("criterion") or "").split())
+            if not criterion:
+                continue
+            status = str(item.get("status") or "").strip().upper()
+            if status not in {"VERIFIED", "NOT_VERIFIED", "NOT_APPLICABLE"}:
+                status = "NOT_VERIFIED"
+            evidence = " ".join(str(item.get("evidence") or "").split())
+            parsed_checks.append({
+                "criterion": criterion,
+                "status": status,
+                "evidence": evidence,
+            })
+
+    def criterion_key(value: str) -> str:
+        return " ".join(str(value or "").split()).casefold()
+
+    checks_by_criterion: dict[str, list[dict]] = {}
+    extra_checks: list[dict] = []
+    required_keys = {criterion_key(item) for item in required}
+    for check in parsed_checks:
+        key = criterion_key(check["criterion"])
+        if key in required_keys:
+            checks_by_criterion.setdefault(key, []).append(check)
+        else:
+            extra_checks.append(check)
+
+    ordered_checks: list[dict] = []
+    missing: list[str] = []
+    for criterion in required:
+        matches = checks_by_criterion.get(criterion_key(criterion), [])
+        if matches:
+            ordered_checks.extend(matches)
+        else:
+            missing.append(criterion)
+            ordered_checks.append({
+                "criterion": criterion,
+                "status": "NOT_VERIFIED",
+                "evidence": "The verification response omitted this required acceptance criterion.",
+            })
+    ordered_checks.extend(extra_checks)
+
+    raw_blockers = payload.get("blockers")
+    if isinstance(raw_blockers, str):
+        raw_blockers = [raw_blockers] if raw_blockers.strip() else []
+    blockers = (
+        [" ".join(str(item).split())[:500] for item in raw_blockers[:24] if str(item).strip()]
+        if isinstance(raw_blockers, list) else []
+    )
+    blockers.extend(
+        "Verifier omitted required acceptance criterion: " + criterion[:400]
+        for criterion in missing
+    )
+
+    decision = str(payload.get("decision") or "").strip().upper()
+    all_checks_supported = bool(ordered_checks) and all(
+        check["status"] in {"VERIFIED", "NOT_APPLICABLE"}
+        and bool(check["evidence"])
+        for check in ordered_checks
+    )
+    verified = bool(
+        isinstance(verification, dict)
+        and payload.get("verified") is True
+        and decision == "VERIFIED"
+        and not missing
+        and all_checks_supported
+        and not blockers
+    )
+    summary = " ".join(str(payload.get("summary") or "").split())[:1000]
+    if missing:
+        summary = (
+            f"The verifier omitted {len(missing)} required acceptance criterion "
+            f"or criteria. {summary}"
+        ).strip()[:1000]
+    if not verified and not blockers:
+        blockers.append(
+            "The verifier did not return complete, evidence-backed checks for every required criterion."
+        )
+    if not summary:
+        summary = (
+            "All required acceptance criteria have exact, evidence-backed checks."
+            if verified else "One or more required acceptance criteria remain unverified."
+        )
+    return {
+        "verified": verified,
+        "decision": "VERIFIED" if verified else "INCOMPLETE",
+        "summary": summary,
+        "checks": ordered_checks[:24],
+        "blockers": blockers[:24],
+    }
+
+
 def _task_plan_has_required_sections(plan: str | None) -> bool:
     """Accept a model plan only when every mandatory analysis section has substance."""
     text = str(plan or "").strip()
