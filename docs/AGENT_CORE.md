@@ -153,3 +153,29 @@ This is local parsing of data supplied to the agent, not a network connector or 
 
 
 Row-level report period validation: an optional \`report_date\` source-column mapping is available for CSV/JSON imports. When mapped, the importer requires both period bounds and validates every row's strict ISO date against the inclusive reporting period. The integrity result records whether row-level date validation actually occurred; period metadata alone is not evidence that individual report rows fall inside the period.
+
+
+## eco33 owner-approved connector continuation
+
+A connected-service write that lacks the agent's saved operation grant pauses the
+originating workflow at the exact unexecuted model tool call. The checkpoint retains the
+current agent, tool history, remaining calls, planning/research context, counters, and the
+specific pending action ID. The run enters `waiting_for_tool_approval`; it does not continue
+to a final deliverable while a required write remains unresolved.
+
+The owner decision is bound to that run, action ID, connector operation, target, and exact
+arguments. An approval without a persistence option is a one-invocation grant: it does not
+modify the agent's saved write permissions. The action is marked `authorized`, then the
+original run is queued from its checkpoint. The resumed agent consumes the authorization
+through the same action fingerprint and dispatch path used by other connector writes. A
+denial or a revoked/changed service also resumes the agent with the recorded decision so it
+can adapt rather than leaving the workflow stranded.
+
+The authorization endpoint no longer performs network writes for run-bound actions. The
+resumed worker reserves the action fingerprint and commits `started` before dispatch;
+completed and uncertain outcomes remain non-replayable. If the process stops after a remote
+write but before persisting its result, recovery sees the started action and blocks an
+automatic repeat. Legacy standalone action records without a workflow retain a conservative
+direct-dispatch fallback, which also commits `started` before sending and records ambiguous
+exceptions as `outcome_unknown`.
+

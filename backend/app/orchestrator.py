@@ -1297,6 +1297,20 @@ class ServiceAuthPause(Exception):
         self.agent_state = agent_state
 
 
+class ServiceToolApprovalPause(ServiceAuthPause):
+    """Pause at an unexecuted connector write until its exact invocation is authorized."""
+
+    def __init__(self, action_id: str, agent_state: dict):
+        self.action_id = str(action_id)
+        super().__init__(
+            "tool-action:" + self.action_id,
+            "Workspace owner approval required",
+            "An external connector action is waiting for workspace-owner approval.",
+            "/?tab=integrations",
+            agent_state,
+        )
+
+
 def _github_reconnect_required(error: Exception | str) -> bool:
     """Pause a run when GitHub rejects the saved sign-in or repository write access."""
     diagnostic = str(error).lower()
@@ -1511,9 +1525,11 @@ async def _persist_external_action_start(
 
     if previous is not None:
         previous_status = str(previous.status or "unknown")
-        if previous_status in {"waiting_for_auth", "not_dispatched"}:
+        if previous_status in {"waiting_for_auth", "not_dispatched", "authorized"}:
             previous.invocation_fingerprint = None
-            # Release the unique key before the replacement row is inserted.
+            # An owner-approved action may be dispatched exactly once by the
+            # resumed workflow; release its one-time authorization fingerprint
+            # so the new started action can reserve it before the network call.
             await session.flush([previous])
         else:
             if action in session.sync_session:
@@ -8435,24 +8451,47 @@ class AgentOrchestrator:
                                                 session.add(action)
                                                 await session.flush()
 
-                                                if is_write and not has_integration_write_permission(
+                                                invocation_fingerprint = (
+                                                    _external_action_fingerprint(action, tool_name, arguments)
+                                                    if is_write else None
+                                                )
+                                                prior_invocation = None
+                                                if invocation_fingerprint:
+                                                    # Preserve run-before-action locking while checking whether
+                                                    # this exact tool call already has an owner decision.
+                                                    with session.no_autoflush:
+                                                        await _assert_run_execution_lease(
+                                                            session, run.id, execution_lease_token, lock=True
+                                                        )
+                                                        prior_invocation = await session.scalar(
+                                                            select(AgentToolAction)
+                                                            .where(
+                                                                AgentToolAction.run_id == run.id,
+                                                                AgentToolAction.agent_id == agent.id,
+                                                                AgentToolAction.invocation_fingerprint == invocation_fingerprint,
+                                                            )
+                                                            .order_by(AgentToolAction.created_at.desc())
+                                                            .limit(1)
+                                                            .with_for_update()
+                                                            .execution_options(populate_existing=True)
+                                                        )
+
+                                                has_invocation_decision = prior_invocation is not None
+                                                has_saved_write_permission = has_integration_write_permission(
                                                     access,
                                                     str(operation.get("name") or operation.get("operation_id") or ""),
-                                                ):
+                                                )
+                                                if is_write and not has_saved_write_permission and not has_invocation_decision:
+                                                    # No remote write has been dispatched. Persist the exact
+                                                    # invocation identity and checkpoint this tool call so the
+                                                    # agent can continue after the owner decides.
+                                                    action.invocation_fingerprint = invocation_fingerprint
                                                     action.status = "pending_permission"
                                                     action.result = "Waiting for workspace owner permission."
-                                                    tool_result = {
-                                                        "status": "permission_required",
-                                                        "action_id": action.id,
-                                                        "integration_id": integration.id,
-                                                        "operation_id": str(operation.get("name") or operation.get("operation_id") or ""),
-                                                        "message": (
-                                                            "This action needs authorization from the workspace owner. "
-                                                            "The action has not been executed. Wait for the permission decision."
-                                                        ),
-                                                    }
-                                                    research_notes.append(
-                                                        f"Write action {integration.name}.{operation.get('name') or operation.get('operation_id')} is awaiting permission."
+                                                    await session.flush()
+                                                    raise ServiceToolApprovalPause(
+                                                        action.id,
+                                                        build_pause_state(calls[call_index:]),
                                                     )
                                                 else:
                                                     await persist_external_action_start(
@@ -9161,12 +9200,22 @@ class AgentOrchestrator:
                         "current_agent_id": agent.id,
                         "current_agent_state": pause.agent_state,
                     }
-                    run.status = "waiting_for_connection"
+                    waiting_for_tool_approval = isinstance(pause, ServiceToolApprovalPause)
+                    if waiting_for_tool_approval:
+                        run.execution_state["pending_tool_approval_action_id"] = pause.action_id
+                    run.status = (
+                        "waiting_for_tool_approval"
+                        if waiting_for_tool_approval else "waiting_for_connection"
+                    )
                     run.execution_lease_token = None
                     run.execution_lease_expires_at = None
                     run.result = (
-                        f"Paused while waiting for {pause.service} authentication. "
-                        "The workflow will continue automatically after the service is connected."
+                        f"Paused while waiting for workspace owner approval of action {pause.action_id}."
+                        if waiting_for_tool_approval
+                        else (
+                            f"Paused while waiting for {pause.service} authentication. "
+                            "The workflow will continue automatically after the service is connected."
+                        )
                     )
                     run.completed_at = None
                     await session.commit()

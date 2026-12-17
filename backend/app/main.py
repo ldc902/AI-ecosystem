@@ -1693,6 +1693,7 @@ async def delete_agent_run_history(
         "running",
         "waiting_for_connection",
         "waiting_for_auth",
+        "waiting_for_tool_approval",
         "awaiting_user_approval",
         "awaiting_agent_revision",
     )
@@ -1821,6 +1822,7 @@ async def delete_all_agent_run_history(
         "running",
         "waiting_for_connection",
         "waiting_for_auth",
+        "waiting_for_tool_approval",
         "awaiting_user_approval",
         "awaiting_agent_revision",
     )
@@ -4323,41 +4325,121 @@ async def list_run_tool_actions(
     return actions
 
 
+async def _queue_tool_action_run_after_decision(
+    session: AsyncSession,
+    run: RunRecord | None,
+    action: AgentToolAction,
+) -> RunCreate | None:
+    """Queue the paused run only when this exact action owns its approval checkpoint."""
+    if run is None:
+        return None
+    checkpoint = dict(run.execution_state or {})
+    if (
+        run.status != "waiting_for_tool_approval"
+        or checkpoint.get("pending_tool_approval_action_id") != action.id
+    ):
+        raise HTTPException(
+            status_code=409,
+            detail="The originating workflow is not waiting for approval of this exact tool action.",
+        )
+    request_payload = checkpoint.get("request")
+    if not isinstance(request_payload, dict):
+        raise HTTPException(
+            status_code=409,
+            detail="The paused workflow has no valid saved request and cannot be resumed.",
+        )
+    try:
+        saved_request = RunCreate.model_validate(request_payload)
+        _validate_interrupted_workflow_checkpoint(checkpoint, saved_request)
+        await _validate_workflow_request(session, saved_request)
+    except HTTPException as exc:
+        raise HTTPException(
+            status_code=409,
+            detail="The paused workflow is no longer valid and must be repaired before continuation.",
+        ) from exc
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(
+            status_code=409,
+            detail="The paused workflow checkpoint is invalid and cannot be resumed.",
+        ) from exc
+
+    checkpoint.pop("pending_tool_approval_action_id", None)
+    run.execution_state = checkpoint
+    run.status = "queued"
+    run.result = None
+    run.completed_at = None
+    run.execution_lease_token = None
+    run.execution_lease_expires_at = None
+    return saved_request
+
+
 @app.post("/api/v1/tool-actions/{action_id}/decision", response_model=ToolActionOut)
 async def decide_tool_action(
     action_id: str,
     payload: ToolActionDecision,
     session: AsyncSession = Depends(get_session),
 ):
-    # Serialize approval decisions for this exact action. The lock is held
-    # through the remote dispatch and result commit so concurrent clicks or
-    # retried requests cannot execute the same side effect twice.
+    # Use the same run-before-action lock order as worker checkpoints and
+    # external action commits. The remote side effect is dispatched only by
+    # the resumed worker after its durable replay reservation is committed.
+    candidate_run_id = await session.scalar(
+        select(AgentToolAction.run_id).where(AgentToolAction.id == action_id)
+    )
+    run = None
+    if candidate_run_id:
+        run = await session.scalar(
+            select(RunRecord)
+            .where(RunRecord.id == candidate_run_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
     action = await session.scalar(
         select(AgentToolAction)
         .where(AgentToolAction.id == action_id)
         .with_for_update()
+        .execution_options(populate_existing=True)
     )
     if action is None:
         raise HTTPException(status_code=404, detail="Tool action not found.")
+    if action.run_id and (run is None or run.id != action.run_id):
+        raise HTTPException(status_code=409, detail="The originating workflow is no longer available.")
+    if action.run_id and (
+        run.status != "waiting_for_tool_approval"
+        or (run.execution_state or {}).get("pending_tool_approval_action_id") != action.id
+    ):
+        raise HTTPException(
+            status_code=409,
+            detail="The originating workflow is not waiting for approval of this exact tool action.",
+        )
     if action.status not in {"pending_permission", "pending_approval"}:
         raise HTTPException(status_code=409, detail="This tool action is no longer awaiting authorization.")
 
     permission_request = action.status == "pending_permission"
     action.approval_note = payload.note.strip() or None
+
+    async def queue_resumed_run():
+        return await _queue_tool_action_run_after_decision(session, run, action)
+
     if not payload.approved:
         action.status = "denied"
         action.completed_at = datetime.now(timezone.utc)
         action.result = "The workspace owner denied this action."
+        resume_request = await queue_resumed_run()
         await session.commit()
         await session.refresh(action)
+        if resume_request is not None:
+            schedule_queued_run(run.id, resume_request)
         return action
 
     async def revoke_pending_action(reason: str):
         action.status = "revoked"
         action.error = reason[:1000]
         action.completed_at = datetime.now(timezone.utc)
+        resume_request = await queue_resumed_run()
         await session.commit()
         await session.refresh(action)
+        if resume_request is not None:
+            schedule_queued_run(run.id, resume_request)
         return action
 
     integration = await session.get(IntegrationConnection, action.integration_id)
@@ -4414,6 +4496,40 @@ async def decide_tool_action(
             access.allow_write = False
         access.updated_at = datetime.now(timezone.utc)
 
+    if run is not None:
+        if is_write and not action.invocation_fingerprint and not (
+            payload.persist_operation_permission or payload.grant_all_write_operations
+        ):
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    "This legacy action has no durable invocation identity for a one-time grant. "
+                    "Persist this operation's permission or start a fresh workflow."
+                ),
+            )
+        action.status = "authorized"
+        action.result = (
+            "The workspace owner authorized this exact invocation. "
+            "The paused workflow has been queued to execute it through the durable action ledger."
+        )
+        action.error = None
+        action.completed_at = datetime.now(timezone.utc)
+        resume_request = await queue_resumed_run()
+        await session.commit()
+        await session.refresh(action)
+        if resume_request is not None:
+            schedule_queued_run(run.id, resume_request)
+        return action
+
+    # Standalone legacy action rows have no originating workflow to resume.
+    # Commit the started state before dispatch so a process crash cannot leave
+    # the action looking pending and make the same remote write approvable again.
+    action.status = "started"
+    action.result = None
+    action.error = None
+    action.completed_at = None
+    await session.commit()
+
     try:
         if integration.connector_type == "mcp":
             credential_headers = {
@@ -4455,8 +4571,11 @@ async def decide_tool_action(
             if action.status == "failed":
                 action.error = f"External API returned HTTP {status_code}."
     except Exception as exc:
-        action.error = str(exc)[:1000]
-        action.status = "failed"
+        action.error = (
+            "The remote outcome could not be confirmed after dispatch. Inspect the service "
+            "before any retry. " + str(exc)[:700]
+        )
+        action.status = "outcome_unknown"
     action.completed_at = datetime.now(timezone.utc)
     await session.commit()
     await session.refresh(action)

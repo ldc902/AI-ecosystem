@@ -2298,6 +2298,131 @@ def test_agent_generates_image_with_workspace_openai_key_and_saves_shared_asset(
 
     asyncio.run(scenario())
 
+
+def test_ungranted_connected_service_write_pauses_at_exact_call_before_dispatch(monkeypatch):
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        agent = Agent(
+            id="approval-pause-agent",
+            name="Customer operations",
+            role="General-purpose workflow agent",
+            query=(
+                "Create a customer record now with name 'Approval pause test'. "
+                "Do not omit the requested creation."
+            ),
+            model="stub/test-model",
+            system_prompt="Complete the requested customer-record operation.",
+            web_research_enabled=False,
+            max_research_searches=1,
+            research_instructions="",
+        )
+        integration = IntegrationConnection(
+            id="approval-pause-integration",
+            name="Customer records API",
+            base_url="https://api.example.com",
+            connector_type="openapi",
+            openapi_spec={
+                "openapi": "3.0.3",
+                "info": {"title": "Customer API", "version": "1.0.0"},
+                "paths": {
+                    "/records": {
+                        "post": {
+                            "operationId": "createRecord",
+                            "summary": "Create a customer record",
+                            "requestBody": {
+                                "required": True,
+                                "content": {
+                                    "application/json": {"schema": {"type": "object"}},
+                                },
+                            },
+                            "responses": {"201": {"description": "Created"}},
+                        },
+                    },
+                },
+            },
+            auth_type="none",
+            enabled=True,
+        )
+        access = AgentIntegrationAccess(
+            id="approval-pause-access",
+            agent_id=agent.id,
+            integration_id=integration.id,
+            allowed_operations=["createRecord"],
+            allowed_write_operations=[],
+            allow_write=False,
+        )
+        dispatched = []
+
+        async def fake_execute(*args, **kwargs):
+            dispatched.append((args, kwargs))
+            return {"status_code": 201, "body": {"id": "must-not-run"}}
+
+        monkeypatch.setattr("app.orchestrator.execute_openapi_operation", fake_execute)
+
+        class OneWriteCallLLM:
+            async def complete_with_tools(self, **kwargs):
+                tool = next(
+                    item for item in kwargs["tools"]
+                    if "createRecord" in item["function"]["name"]
+                )
+                call = {
+                    "id": "create-record-awaiting-owner",
+                    "name": tool["function"]["name"],
+                    "arguments": json.dumps({
+                        "body": {"name": "Approval pause test"},
+                    }),
+                }
+                return {
+                    "tool_calls": [call],
+                    "assistant_message": {
+                        "role": "assistant",
+                        "content": None,
+                        "tool_calls": [{
+                            "id": call["id"],
+                            "type": "function",
+                            "function": {
+                                "name": call["name"],
+                                "arguments": call["arguments"],
+                            },
+                        }],
+                    },
+                }
+
+        async with sessions() as session:
+            session.add_all([agent, integration, access])
+            await session.commit()
+            run = await AgentOrchestrator(OneWriteCallLLM()).execute(
+                session,
+                RunCreate(agent_ids=[agent.id], operating_mode="unsupervised"),
+            )
+            assert run.status == "waiting_for_tool_approval"
+            assert run.execution_state["pending_tool_approval_action_id"]
+            current_state = run.execution_state["current_agent_state"]
+            assert current_state["pending_tool_calls"][0]["name"].endswith("createRecord")
+            assert current_state["pending_tool_calls_counted"] == 1
+            action = await session.scalar(
+                select(AgentToolAction).where(
+                    AgentToolAction.run_id == run.id,
+                    AgentToolAction.operation_id == "createRecord",
+                )
+            )
+            assert action is not None
+            assert action.status == "pending_permission"
+            assert action.invocation_fingerprint and len(action.invocation_fingerprint) == 64
+            assert dispatched == []
+            saved_access = await session.get(AgentIntegrationAccess, access.id)
+            assert saved_access is not None
+            assert saved_access.allowed_write_operations == []
+            assert saved_access.allow_write is False
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
 def test_agent_can_use_a_saved_mcp_write_grant_without_repeating_action_verbs(monkeypatch):
     async def scenario():
         engine, sessions = _database()

@@ -115,6 +115,7 @@ function Status ({ good, children }: { good: boolean; children: ReactNode }) {
 function formatRunStatus (status: string) {
   if (status === 'waiting_for_connection' || status === 'waiting_for_auth')
     return 'Waiting for service connection'
+  if (status === 'waiting_for_tool_approval') return 'Waiting for tool permission'
   if (status === 'awaiting_user_approval') return 'Awaiting your approval'
   if (status === 'awaiting_agent_revision') return 'Reviewer requested revisions'
   if (status === 'review_failed') return 'Review failed'
@@ -583,7 +584,7 @@ function App () {
   }, [])
 
   const hasActiveRuns = runs.some(run =>
-    ['queued', 'running', 'waiting_for_connection', 'waiting_for_auth'].includes(run.status)
+    ['queued', 'running', 'waiting_for_connection', 'waiting_for_auth', 'waiting_for_tool_approval'].includes(run.status)
   )
 
   useEffect(() => {
