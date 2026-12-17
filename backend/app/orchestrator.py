@@ -2360,17 +2360,6 @@ class AgentOrchestrator:
             )
             if private_memory:
                 model_context.append(("Private working memory from your own prior sessions", private_memory))
-            # A downstream successor must never receive the source agent's private
-            # memory string: it can contain raw Gmail/Drive/API tool transcripts.
-            # Reuse only the separately persisted, sanitized shared-memory view,
-            # scoped to this source agent and excluding the active run.
-            handoff_memory = await load_workflow_memory(
-                session,
-                workflow_id="workspace",
-                agent_ids=[agent.id],
-                exclude_run_id=run.id,
-                query=actual_prompt,
-            )
             research_notes.append(
                 "Workflow automatic child-agent creation mode: "
                 + ("enabled; specialist fan-out remains bounded." if request.allow_auto_spawn
@@ -9105,6 +9094,15 @@ class AgentOrchestrator:
                     response=output,
                     status=step.status,
                 )
+                # The current turn is now in the sanitized shared store. Read it
+                # after persistence so the immediate successor receives this
+                # query/context/outcome plus retained history, never private transcripts.
+                handoff_memory = await load_workflow_memory(
+                    session,
+                    workflow_id="workspace",
+                    agent_ids=[agent.id],
+                    query=actual_prompt,
+                )
                 return step, output, build_handoff(
                     agent,
                     output,
@@ -9171,6 +9169,12 @@ class AgentOrchestrator:
                     response=failure_output,
                     status="failed",
                 )
+                failure_handoff_memory = await load_workflow_memory(
+                    session,
+                    workflow_id="workspace",
+                    agent_ids=[agent.id],
+                    query=actual_prompt,
+                )
                 failure_handoff = build_handoff(
                     agent,
                     failure_output,
@@ -9183,7 +9187,7 @@ class AgentOrchestrator:
                     locals().get("tool_history", []),
                     locals().get("tool_execution_failed", False),
                     locals().get("tool_execution_error", str(exc)[:500]),
-                    locals().get("handoff_memory", ""),
+                    failure_handoff_memory,
                     task_plan=str(locals().get("task_plan") or ""),
                 )
                 return step, failure_output, failure_handoff
