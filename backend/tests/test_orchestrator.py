@@ -1567,7 +1567,7 @@ def test_downstream_handoff_uses_sanitized_shared_memory_not_private_memory():
             assert "SAFE_SHARED_MEMORY_SENTINEL" in handoff
             assert "delivery milestone" in handoff
             memory_start = handoff.index("## Sanitized shared workflow memory")
-            assert "Recorded outcome: Answer from Researcher" in handoff[memory_start:]
+            assert "Recorded outcome: Answer from Market brief" in handoff[memory_start:]
             assert "PRIVATE_PRIOR_TOOL_TRANSCRIPT_SENTINEL" not in handoff
             assert "read_gmail_message" not in handoff
             assert "private-message-123" not in handoff
