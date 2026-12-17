@@ -14,6 +14,14 @@ The runtime extends the existing workflow orchestrator with durable memory, spaw
 
 Existing orchestration continues to provide graph execution, per-agent research and tool use, complete upstream hand-offs, checkpoints/resume, private agent project warehouses, workspace-wide repositories, and subset group repositories. The existing LiteLLM, MCP/OpenAPI, Google Workspace read-only OAuth, sandbox, media, email, and GitHub adapters remain the execution and integration layer.
 
+## Universal general-purpose capability contract
+
+The capability contract is identical for every agent regardless of display name, role, specialty, preset, or workflow position. Agents must be able to analyze and plan; research documentation, standards, APIs, and code; design and create; write and integrate code; build websites, applications, games, services, and automation; create images, animations, films, and videos; prepare complete written and email drafts; and undertake lawful business development, sales, and affiliate-marketing work.
+
+The native capability surface includes workspace software-product creation and checks, investment and project cash-flow modelling, business unit economics, affiliate funnel modelling, campaign-performance reconciliation, affiliate report import, repository operations, source-control operations, and workflow delegation. Provider-backed image/video and email operations are exposed to every agent when the relevant workspace provider and applicable grants are available. Connected CRM, commerce, affiliate-network, billing, storage, and other services are discovered through shared MCP/OpenAPI integrations rather than assigned by agent specialty.
+
+The capability inventory lists only the tools and schemas actually exposed to the current agent and run. Missing providers, account sign-in, per-agent operation grants, budgets, and approvals are runtime prerequisites—not reasons to refuse a task because of an agent's specialty. Agents must continue with the permitted portions, discover eligible services when needed, and report exact blockers. Revenue models are estimates, not guaranteed earnings; financial analysis does not authorize trades, advertising spend, purchases, invoices, charges, or payments. Email sending requires the explicit original-user request, named recipients, and an authorized send operation.
+
 ## Budget operations
 
 The workspace budget is a singleton ledger row. First access uses a nested transaction/savepoint for creation; if concurrent requests or agents race to initialize it, the losing insert reloads the winning row without invalidating the caller's outer transaction. Budget allocations and expenses continue to serialize against the locked workspace ledger, and expense retries re-check idempotency after acquiring that lock. Currency input is normalized and checked against the ISO 4217 registry in one shared validator used by both the API schema and agent-kernel budget operations.

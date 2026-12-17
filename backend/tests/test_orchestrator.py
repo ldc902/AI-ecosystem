@@ -89,6 +89,18 @@ def test_agent_capability_inventory_lists_only_tools_exposed_to_this_agent():
             "description": "Calculate business margins, break-even and customer lifetime value.",
         }},
         {"type": "function", "function": {
+            "name": "analyze_affiliate_marketing_economics",
+            "description": "Model affiliate sales funnels and approved commissions.",
+        }},
+        {"type": "function", "function": {
+            "name": "analyze_affiliate_campaign_performance",
+            "description": "Reconcile affiliate campaign sales and payouts.",
+        }},
+        {"type": "function", "function": {
+            "name": "import_affiliate_report",
+            "description": "Import and reconcile a documented affiliate network report.",
+        }},
+        {"type": "function", "function": {
             "name": "billing_create_invoice",
             "description": "Create an invoice in the connected billing service.",
         }},
@@ -111,8 +123,11 @@ def test_agent_capability_inventory_lists_only_tools_exposed_to_this_agent():
     assert "create_or_update_workspace_product" in inventory
     assert "Image, animation and video creation" in inventory
     assert "Financial research and scenario modelling" in inventory
-    assert "Business, revenue and unit economics modelling" in inventory
+    assert "Business development, sales and lawful monetization" in inventory
     assert "analyze_business_unit_economics" in inventory
+    assert "analyze_affiliate_marketing_economics" in inventory
+    assert "analyze_affiliate_campaign_performance" in inventory
+    assert "import_affiliate_report" in inventory
     assert "analyze_investment_case" in inventory
     assert "analyze_investment_sensitivity" in inventory
     assert "compare_investment_scenarios" in inventory
@@ -4537,6 +4552,30 @@ def test_autonomous_agent_policy_is_not_limited_to_provider_specific_trigger_phr
     assert "Autonomy does not grant authority" in AUTONOMOUS_AGENT_POLICY
     assert "Every agent is a general-purpose executor." in AUTONOMOUS_AGENT_POLICY
     assert "not a capability ceiling" in AUTONOMOUS_AGENT_POLICY
+
+
+def test_every_agent_has_an_explicit_role_agnostic_general_purpose_capability_contract():
+    policy = AUTONOMOUS_AGENT_POLICY.casefold()
+    required_domains = (
+        "analyze, evaluate, forecast, plan and develop strategies",
+        "research current sources, documentation, standards, apis and code",
+        "build and integrate software, websites, apps, games, digital services and automation",
+        "design user experiences and create requested images, illustrations, animations, films or videos",
+        "write complete reports, proposals, specifications and communications",
+        "lawful business, sales and affiliate-marketing work",
+        "a specialty changes emphasis only, never the capability contract",
+        "discover authorized crm/commerce/affiliate services",
+        "never promise earnings",
+    )
+    assert all(domain in policy for domain in required_domains)
+
+    # Tool filtering stays permission/service based, not role/specialty based.
+    groups = "\\n".join(
+        label for label, _ in __import__("app.orchestrator", fromlist=["_AGENT_CAPABILITY_TOOL_GROUPS"])._AGENT_CAPABILITY_TOOL_GROUPS
+    )
+    assert "Business development, sales and lawful monetization" in groups
+    assert "Image, animation and video creation" in groups
+    assert "Software, code and digital-product engineering" in groups
 
 
 def test_connection_checks_are_driven_by_prerequisites_not_provider_phrasing():

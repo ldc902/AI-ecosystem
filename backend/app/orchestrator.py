@@ -175,20 +175,10 @@ _AGENT_CAPABILITY_TOOL_GROUPS = (
         }),
     ),
     (
-        "Business, revenue and unit economics modelling",
+        "Business development, sales and lawful monetization",
         frozenset({
             "analyze_business_unit_economics",
-        }),
-    ),
-    (
-        "Affiliate marketing and performance-revenue modelling",
-        frozenset({
             "analyze_affiliate_marketing_economics",
-        }),
-    ),
-    (
-        "Affiliate campaign reporting and commission reconciliation",
-        frozenset({
             "analyze_affiliate_campaign_performance",
             "import_affiliate_report",
         }),
