@@ -378,7 +378,10 @@ def test_provider_backed_tools_are_available_to_every_agent_profile_when_granted
 
         agents = _create_agents()
         for agent in agents:
-            agent.query = "Prepare a practical product launch plan and identify useful deliverables."
+            agent.query = (
+                "Create a product image, create a looping GIF animation, and create a short video "
+                "as part of a practical product launch plan. Prepare a launch update email."
+            )
 
         class CapabilityInventoryLLM:
             def __init__(self):
@@ -2887,7 +2890,7 @@ def test_agent_generates_mp4_video_with_saved_fal_key_and_persists_shared_asset(
             id="video-agent",
             name="Video producer",
             role="Video producer",
-            query="Create an MP4 video of a futuristic electric bus driving through a clean city.",
+            query="Please create a short 5-second video of a futuristic electric bus driving through a clean city.",
             model="stub/test-model",
             system_prompt="You are a video producer.",
             web_research_enabled=False,
@@ -2906,10 +2909,12 @@ def test_agent_generates_mp4_video_with_saved_fal_key_and_persists_shared_asset(
         class VideoToolLLM:
             def __init__(self):
                 self.tools = []
+                self.messages = []
                 self.turn = 0
 
             async def complete_with_tools(self, **kwargs):
                 self.tools = kwargs["tools"]
+                self.messages = kwargs.get("messages", [])
                 if self.turn == 0:
                     self.turn += 1
                     call = {
@@ -2992,14 +2997,6 @@ def test_agent_generates_mp4_video_with_saved_fal_key_and_persists_shared_asset(
 
         async with sessions() as session:
             session.add_all([agent, fal_provider])
-            _grant_native_plugin_actions(
-                session,
-                agent_id=agent.id,
-                integration_id="fal-video-generator",
-                name="fal.ai Kling 4.0 video",
-                base_url="https://queue.fal.run",
-                operation_ids=["generate_workspace_video"],
-            )
             await session.commit()
             run = await AgentOrchestrator(llm).execute(
                 session,
@@ -3007,6 +3004,18 @@ def test_agent_generates_mp4_video_with_saved_fal_key_and_persists_shared_asset(
             )
             assert run.status == "completed"
             assert "mp4 video was generated and saved" in run.result.lower()
+            assert "Integration fal.ai Kling 4.0 video was skipped" not in json.dumps(llm.messages)
+            assert "Integration GitHub was skipped" not in json.dumps(llm.messages)
+            video_access = await session.scalar(
+                select(AgentIntegrationAccess).where(
+                    AgentIntegrationAccess.agent_id == agent.id,
+                    AgentIntegrationAccess.integration_id == "fal-video-generator",
+                )
+            )
+            assert video_access is not None
+            assert video_access.allowed_operations == ["generate_workspace_video"]
+            assert video_access.allowed_write_operations == []
+            assert video_access.allow_write is False
             video_tool = next(
                 item for item in llm.tools
                 if item["function"]["name"] == "generate_workspace_video"

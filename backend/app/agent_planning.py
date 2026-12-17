@@ -208,24 +208,55 @@ def enforce_verification_coverage(
     missing: list[str] = []
     for criterion in required:
         matches = checks_by_criterion.get(criterion_key(criterion), [])
-        if matches:
-            ordered_checks.extend(matches)
-        else:
+        if not matches:
             missing.append(criterion)
             ordered_checks.append({
                 "criterion": criterion,
                 "status": "NOT_VERIFIED",
                 "evidence": "The verification response omitted this required acceptance criterion.",
             })
+            continue
+
+        statuses = {item["status"] for item in matches}
+        evidence_items = list(dict.fromkeys(
+            item["evidence"] for item in matches if item["evidence"]
+        ))
+        if len(statuses) > 1:
+            # Conflicting duplicate rows must fail closed rather than allowing a
+            # later VERIFIED duplicate to hide an earlier NOT_VERIFIED result.
+            ordered_checks.append({
+                "criterion": criterion,
+                "status": "NOT_VERIFIED",
+                "evidence": (
+                    "Conflicting verification statuses were returned for this criterion. "
+                    + " | ".join(evidence_items)
+                )[:1200],
+            })
+        else:
+            ordered_checks.append({
+                "criterion": criterion,
+                "status": next(iter(statuses)),
+                "evidence": " | ".join(evidence_items)[:1200],
+            })
     ordered_checks.extend(extra_checks)
 
     raw_blockers = payload.get("blockers")
     if isinstance(raw_blockers, str):
         raw_blockers = [raw_blockers] if raw_blockers.strip() else []
-    blockers = (
-        [" ".join(str(item).split())[:500] for item in raw_blockers[:24] if str(item).strip()]
-        if isinstance(raw_blockers, list) else []
-    )
+    blockers = []
+    if isinstance(raw_blockers, list):
+        for item in raw_blockers[:24]:
+            blocker = " ".join(str(item).split())[:500]
+            if not blocker:
+                continue
+            omitted_prefix = "verifier omitted required acceptance criterion:"
+            if blocker.casefold().startswith(omitted_prefix):
+                claimed_criterion = blocker[len(omitted_prefix):].strip()
+                # Drop a stale omission warning when the criterion has a check,
+                # even if duplicate checks conflict and still fail verification.
+                if criterion_key(claimed_criterion) in checks_by_criterion:
+                    continue
+            blockers.append(blocker)
     blockers.extend(
         "Verifier omitted required acceptance criterion: " + criterion[:400]
         for criterion in missing

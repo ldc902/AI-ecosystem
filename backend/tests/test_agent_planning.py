@@ -223,3 +223,60 @@ def test_kernel_verification_requires_exact_evidence_backed_coverage():
         "blockers": [],
     })
     assert evidence_free["verified"] is False
+
+
+def test_kernel_verification_collapses_conflicting_duplicate_criterion_checks():
+    from app.agent_planning import enforce_verification_coverage, extract_acceptance_criteria
+
+    plan = """Goal: Create a video and report its status.
+Acceptance criteria:
+- Produce the requested MP4 video.
+- Report unsupported items and evidence gaps truthfully.
+Known constraints and context: Do not claim an asset exists without evidence.
+Unknowns and prerequisites: Use the configured provider only when available.
+Ordered strategy:
+1. Confirm the user asked for a video.
+2. Generate the MP4 through the configured provider.
+3. Inspect the saved asset and report the result.
+Risks, permissions and approval gates: Do not bypass provider permissions.
+Verification and completion criteria: Inspect the MP4 asset and report blockers.
+"""
+    criteria = extract_acceptance_criteria(plan)
+    assert len(criteria) == 2
+
+    result = enforce_verification_coverage(plan, {
+        "verified": False,
+        "decision": "INCOMPLETE",
+        "summary": "The verifier returned contradictory duplicate rows.",
+        "checks": [
+            {
+                "criterion": criteria[0],
+                "status": "NOT_VERIFIED",
+                "evidence": "No MP4 asset was found.",
+            },
+            {
+                "criterion": criteria[1],
+                "status": "NOT_VERIFIED",
+                "evidence": "The evidence-gap statement was not confirmed.",
+            },
+            {
+                "criterion": criteria[0],
+                "status": "VERIFIED",
+                "evidence": "A saved MP4 asset was reported.",
+            },
+        ],
+        "blockers": [
+            "Verifier omitted required acceptance criterion: " + criteria[0],
+            "Verifier omitted required acceptance criterion: " + criteria[1],
+        ],
+    })
+
+    assert result["verified"] is False
+    assert [item["criterion"] for item in result["checks"]] == criteria
+    assert result["checks"][0]["status"] == "NOT_VERIFIED"
+    assert "Conflicting verification statuses" in result["checks"][0]["evidence"]
+    assert result["checks"][1]["status"] == "NOT_VERIFIED"
+    assert not any(
+        blocker.startswith("Verifier omitted required acceptance criterion:")
+        for blocker in result["blockers"]
+    )
