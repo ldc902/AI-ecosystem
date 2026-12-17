@@ -106,6 +106,8 @@ export type ToolAction = {
   completed_at: string | null;
 };
 
+export type ToolActionResolution = 'executed' | 'not_dispatched';
+
 export type WorkspaceAssetSummary = {
   id: string;
   name: string;
@@ -408,6 +410,14 @@ export const api = {
   ) => request<ToolAction>("/tool-actions/" + id + "/decision", {
     method: "POST",
     body: JSON.stringify({ approved, note, ...permissions })
+  }),
+  resolveToolAction: (
+    id: string,
+    resolution: ToolActionResolution,
+    note: string
+  ) => request<ToolAction>("/tool-actions/" + encodeURIComponent(id) + "/resolve", {
+    method: "POST",
+    body: JSON.stringify({ resolution, note })
   }),
   agents: () => request<Agent[]>("/agents"),
   workflowDiagram: () => request<WorkflowDiagram>("/workflow/diagram"),
