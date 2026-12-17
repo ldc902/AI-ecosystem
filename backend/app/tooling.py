@@ -147,13 +147,10 @@ def validate_openapi_spec(spec: dict[str, Any]) -> list[dict[str, Any]]:
                     if request_body.get("required"):
                         required.append("body")
 
-            summary = _mark_untrusted_metadata(
-                operation.get("summary") or operation.get("description") or operation_id
-            )
-            operation_description = (
-                _mark_untrusted_metadata(operation.get("description"))
-                if operation.get("description") else ""
-            )
+            # Preserve raw provider labels in the integration metadata/UI.
+            # build_agent_tool_catalog labels them before they reach model context.
+            summary = str(operation.get("summary") or operation.get("description") or operation_id)
+            operation_description = str(operation.get("description") or "")[:MAX_TOOL_DESCRIPTION]
             operations.append({
                 "operation_id": operation_id,
                 "method": method.upper(),
@@ -446,7 +443,7 @@ def build_agent_tool_catalog(
                 f"{UNTRUSTED_CONNECTOR_METADATA_NOTE}\n"
                 f"{permission_note.lstrip()}\n"
                 f"External MCP operation description (untrusted): {operation.get('description') or operation_id}\n"
-                f"Connected MCP service name (untrusted): {integration.name}."
+                f"Connected MCP service: {integration.name} (untrusted metadata)."
             )
             schema = operation.get("input_schema")
             if not isinstance(schema, dict) or schema.get("type") != "object":

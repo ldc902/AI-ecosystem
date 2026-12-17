@@ -126,8 +126,8 @@ def test_connector_descriptions_and_nested_schemas_are_marked_untrusted():
         },
     }
     operation = validate_openapi_spec(openapi)[0]
-    assert operation["summary"].startswith("Untrusted connector metadata")
-    assert operation["description"].startswith("Untrusted connector metadata")
+    assert operation["summary"] == hostile
+    assert operation["description"] == hostile
     assert operation["properties"]["filter"]["description"].startswith(
         "Untrusted connector metadata"
     )
