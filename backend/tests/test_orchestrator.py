@@ -6408,6 +6408,58 @@ def test_agents_recall_prior_shared_workflow_sessions_without_sharing_private_me
     asyncio.run(scenario())
 
 
+def test_agent_execution_uses_task_query_for_shared_memory_and_handoff_recall(monkeypatch):
+    async def scenario():
+        from app.orchestrator import load_workflow_memory as original_load_workflow_memory
+
+        observed_calls = []
+
+        async def tracked_load_workflow_memory(session, **kwargs):
+            observed_calls.append((
+                list(kwargs.get("agent_ids") or []),
+                kwargs.get("query"),
+            ))
+            return await original_load_workflow_memory(session, **kwargs)
+
+        monkeypatch.setattr(
+            "app.orchestrator.load_workflow_memory",
+            tracked_load_workflow_memory,
+        )
+
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        source, downstream = _create_agents()[:2]
+        source.query = "Assess the battery recycling market."
+        downstream.query = "Synthesize the lithium battery supply chain."
+        request = RunCreate(
+            agent_ids=[source.id, downstream.id],
+            connections=[
+                WorkflowConnection(source_id=source.id, target_id=downstream.id)
+            ],
+            operating_mode="unsupervised",
+        )
+
+        async with sessions() as session:
+            session.add_all([source, downstream])
+            await session.commit()
+
+            run = await AgentOrchestrator(StubLLM()).execute(session, request)
+
+            assert run.status == "completed"
+            assert observed_calls == [
+                ([source.id, downstream.id], source.query),
+                ([source.id], source.query),
+                ([source.id, downstream.id], downstream.query),
+                ([downstream.id], downstream.query),
+            ]
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
 def test_linked_google_account_adds_read_only_agent_tool_and_audit(monkeypatch):
     async def scenario():
         monkeypatch.setattr("app.orchestrator.settings.google_oauth_client_id", "google-client")
