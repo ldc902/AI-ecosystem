@@ -9342,7 +9342,7 @@ def test_agent_verification_failure_marks_the_work_step_partial_and_visible_to_d
                 select(AgentExecution).where(AgentExecution.run_id == run.id)
             )).all())
             step_by_agent = {step.agent_id: step for step in steps}
-            assert run.status == "completed"
+            assert run.status == "partial"
             assert len(steps) == 2
             assert all(step.status == "partial" for step in steps)
             assert "INCOMPLETE / NOT VERIFIED" in step_by_agent[upstream.id].output

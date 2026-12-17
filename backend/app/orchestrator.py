@@ -9359,7 +9359,16 @@ class AgentOrchestrator:
                 final_result = None
 
             if final_result:
-                incomplete_work_steps = _incomplete_workflow_step_summaries(steps)
+                # Add a user-facing summary for the new verification gate without
+                # changing legacy result text for pre-existing failure handoffs.
+                incomplete_verification_steps = [
+                    step for step in steps
+                    if str(getattr(step, "status", "") or "").casefold() != "completed"
+                    and "## Kernel verification" in str(getattr(step, "output", "") or "")
+                ]
+                incomplete_work_steps = _incomplete_workflow_step_summaries(
+                    incomplete_verification_steps
+                )
                 if incomplete_work_steps:
                     final_result = (
                         str(final_result).rstrip()
