@@ -30,8 +30,8 @@ def _pending_action(connector_type: str):
 
 def _session(action, integration, access):
     session = SimpleNamespace(
-        get=AsyncMock(side_effect=[action, integration]),
-        scalar=AsyncMock(return_value=access),
+        get=AsyncMock(return_value=integration),
+        scalar=AsyncMock(side_effect=[action, access]),
         commit=AsyncMock(),
         refresh=AsyncMock(),
     )
@@ -79,6 +79,8 @@ def test_owner_can_approve_a_write_once_without_saving_future_permission(monkeyp
     assert called == [("https://api.example.com/mcp", "create_task", {"title": "test"})]
     assert access.allowed_write_operations == []
     assert access.allow_write is False
+    locked_action_query = session.scalar.await_args_list[0].args[0]
+    assert locked_action_query._for_update_arg is not None
     session.commit.assert_awaited_once()
 
 

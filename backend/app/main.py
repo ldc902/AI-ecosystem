@@ -4329,7 +4329,14 @@ async def decide_tool_action(
     payload: ToolActionDecision,
     session: AsyncSession = Depends(get_session),
 ):
-    action = await session.get(AgentToolAction, action_id)
+    # Serialize approval decisions for this exact action. The lock is held
+    # through the remote dispatch and result commit so concurrent clicks or
+    # retried requests cannot execute the same side effect twice.
+    action = await session.scalar(
+        select(AgentToolAction)
+        .where(AgentToolAction.id == action_id)
+        .with_for_update()
+    )
     if action is None:
         raise HTTPException(status_code=404, detail="Tool action not found.")
     if action.status not in {"pending_permission", "pending_approval"}:
