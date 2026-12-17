@@ -38,6 +38,8 @@ from app.orchestrator import (
     _AGENT_CAPABILITY_TOOL_GROUPS,
     _upsert_agent_context_section,
     _checkpoint_agent_execution_state,
+    _persist_external_action_start,
+    _prior_invocation_blocks_permission_prompt,
     RunExecutionLeaseLost,
     AGENT_BUDGET_TOOL_DESCRIPTION,
 )
@@ -726,6 +728,96 @@ def test_capability_inventory_is_upserted_into_both_execution_contexts():
         assert matching_sections == [inventory]
         assert "No structured execution tools are currently exposed" in matching_sections[0]
         assert context[0] == ("Task", "Build and test the requested artifact.")
+
+
+
+
+@pytest.mark.parametrize(
+    ("prior_status", "blocks_permission_prompt"),
+    [
+        (None, False),
+        ("waiting_for_auth", False),
+        ("not_dispatched", False),
+        ("authorized", True),
+        ("executed", True),
+        ("started", True),
+        ("outcome_unknown", True),
+        ("denied", True),
+        ("revoked", True),
+        ("failed", True),
+    ],
+)
+def test_prior_action_status_only_suppresses_permission_prompt_when_not_retryable(
+    prior_status, blocks_permission_prompt
+):
+    assert _prior_invocation_blocks_permission_prompt(prior_status) is blocks_permission_prompt
+
+
+@pytest.mark.parametrize("prior_status", ["waiting_for_auth", "not_dispatched"])
+def test_safe_retry_releases_previous_fingerprint_before_reserving_new_attempt(prior_status):
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        fingerprint = "f" * 64
+        async with sessions() as session:
+            run = RunRecord(
+                id="retry-fingerprint-run",
+                prompt="Retry one authorized connector action",
+                strategy="workflow",
+                status="running",
+            )
+            previous = AgentToolAction(
+                id="previous-retry-action",
+                run_id=run.id,
+                agent_id="retry-agent",
+                agent_name="Retry agent",
+                integration_id="retry-integration",
+                integration_name="Retry integration",
+                tool_name="mcp_retry_tool",
+                operation_id="create_task",
+                http_method="MCP",
+                path="https://mcp.example.com/tasks",
+                arguments={"title": "one task"},
+                invocation_fingerprint=fingerprint,
+                status=prior_status,
+            )
+            replacement = AgentToolAction(
+                id="replacement-retry-action",
+                run_id=run.id,
+                agent_id="retry-agent",
+                agent_name="Retry agent",
+                integration_id="retry-integration",
+                integration_name="Retry integration",
+                tool_name="mcp_retry_tool",
+                operation_id="create_task",
+                http_method="MCP",
+                path="https://mcp.example.com/tasks",
+                arguments={"title": "one task"},
+                status="started",
+            )
+            session.add_all([run, previous, replacement])
+            await session.flush()
+
+            await _persist_external_action_start(
+                session,
+                run.id,
+                None,
+                replacement,
+                fingerprint,
+            )
+
+            await session.refresh(previous)
+            await session.refresh(replacement)
+            assert previous.status == prior_status
+            assert previous.invocation_fingerprint is None
+            assert replacement.invocation_fingerprint == fingerprint
+            assert replacement.status == "started"
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
 
 
 def test_checkpoint_agent_execution_state_preserves_other_checkpoint_metadata():

@@ -1488,6 +1488,12 @@ def _external_action_fingerprint(
     return _tool_call_fingerprint(scope, arguments)
 
 
+def _prior_invocation_blocks_permission_prompt(status: str | None) -> bool:
+    """Only safe-to-retry prior outcomes may require a fresh write authorization."""
+    normalized = str(status or "").strip().lower()
+    return bool(normalized) and normalized not in {"waiting_for_auth", "not_dispatched"}
+
+
 async def _persist_external_action_start(
     session: AsyncSession,
     run_id: str,
@@ -8476,12 +8482,26 @@ class AgentOrchestrator:
                                                             .execution_options(populate_existing=True)
                                                         )
 
-                                                has_invocation_decision = prior_invocation is not None
+                                                has_invocation_decision = _prior_invocation_blocks_permission_prompt(
+                                                    str(prior_invocation.status or "")
+                                                    if prior_invocation is not None else None
+                                                )
                                                 has_saved_write_permission = has_integration_write_permission(
                                                     access,
                                                     str(operation.get("name") or operation.get("operation_id") or ""),
                                                 )
                                                 if is_write and not has_saved_write_permission and not has_invocation_decision:
+                                                    # Authentication failures and confirmed pre-dispatch lease
+                                                    # losses are retryable, not proof of continuing authorization.
+                                                    # Release their unique fingerprint before recording the new
+                                                    # owner-approval request for this exact invocation.
+                                                    if (
+                                                        prior_invocation is not None
+                                                        and str(prior_invocation.status or "")
+                                                        in {"waiting_for_auth", "not_dispatched"}
+                                                    ):
+                                                        prior_invocation.invocation_fingerprint = None
+                                                        await session.flush([prior_invocation])
                                                     # No remote write has been dispatched. Persist the exact
                                                     # invocation identity and checkpoint this tool call so the
                                                     # agent can continue after the owner decides.
