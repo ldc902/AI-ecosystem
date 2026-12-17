@@ -37,6 +37,7 @@ from app.agent_planning import (
     TASK_PLAN_REQUIRED_SECTIONS,
     _task_plan_has_required_sections,
     build_fallback_task_plan,
+    enforce_verification_coverage,
 )
 from app.agent_core import (
     allocate_agent_budget, create_specialist_agent, ecosystem_budget_snapshot,
@@ -8997,6 +8998,10 @@ class AgentOrchestrator:
                                 max_tokens=min(768, max(256, int(agent.max_tokens or 512))),
                                 usage_callback=usage_events.append,
                             )
+                        verification = enforce_verification_coverage(
+                            task_plan,
+                            verification,
+                        )
                         verification_failed = not bool(
                             isinstance(verification, dict) and verification.get("verified") is True
                         )
