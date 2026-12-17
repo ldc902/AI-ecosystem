@@ -159,4 +159,4 @@ def test_acceptance_criteria_extraction_preserves_long_criteria_without_truncati
 
     long_criterion = "Verify every required item and supporting evidence. " + ("Preserve detail. " * 40)
     plan = "Acceptance criteria:\n- " + long_criterion + "\n"
-    assert extract_acceptance_criteria(plan) == [long_criterion]
+    assert extract_acceptance_criteria(plan) == [long_criterion.strip()]
