@@ -6165,7 +6165,6 @@ class AgentOrchestrator:
                                                     is_repository_member = (
                                                         agent.id in saved_workflow_ids
                                                         and agent.id in set(request.agent_ids or [])
-                                                        and agent.enabled
                                                     )
                                                 else:
                                                     is_repository_member = False
