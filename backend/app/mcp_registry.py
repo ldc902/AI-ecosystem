@@ -17,6 +17,19 @@ MAX_MCP_TOOLS = 40
 MAX_MCP_TOOL_SCHEMA_BYTES = 12_000
 MAX_MCP_RESPONSE_BYTES = 32_000_000
 MAX_MCP_MEDIA_BYTES = 24_000_000
+MCP_SEARCH_TERM_LIMIT = 6
+MCP_SEARCH_SYNONYMS = {
+    "affiliate": ("commission", "commerce"),
+    "affiliates": ("commission", "commerce"),
+    "marketing": ("advertising", "campaign", "social"),
+    "advertising": ("ads", "campaign", "marketing"),
+    "ecommerce": ("e-commerce", "storefront", "commerce"),
+    "e-commerce": ("ecommerce", "storefront", "commerce"),
+    "storefront": ("ecommerce", "shop", "commerce"),
+    "commerce": ("ecommerce", "storefront", "checkout"),
+    "sales": ("crm", "checkout", "commerce"),
+    "crm": ("sales", "customer", "commerce"),
+}
 
 
 class MCPProtocolError(ValueError):
@@ -111,6 +124,17 @@ async def search_mcp_registry(query: str, limit: int = MAX_REGISTRY_RESULTS) -> 
         if len(token) >= 3 and token not in stop_words and token not in terms:
             terms.append(token)
     search_terms = (terms or [normalized])[:4]
+    # Search aliases as well as the user's exact words. Registry matching is
+    # name-oriented, so domain vocabulary helps locate providers whose product
+    # names differ from the capability language in a task.
+    for term in terms[:4]:
+        for synonym in MCP_SEARCH_SYNONYMS.get(term, ()):
+            if synonym not in search_terms:
+                search_terms.append(synonym)
+            if len(search_terms) >= MCP_SEARCH_TERM_LIMIT:
+                break
+        if len(search_terms) >= MCP_SEARCH_TERM_LIMIT:
+            break
     bounded_limit = max(1, min(limit, MAX_REGISTRY_RESULTS))
 
     found: dict[str, dict[str, Any]] = {}

@@ -501,6 +501,74 @@ def test_modern_mcp_tool_call_includes_required_headers_and_schema_parameters(mo
 
 
 
+def test_registry_search_expands_affiliate_and_commerce_vocabulary(monkeypatch):
+    requested_terms = []
+    records = {
+        "affiliate": [_registry_record(name="com.example/affiliate-tools", title="Affiliate Tools")],
+        "marketing": [_registry_record(name="com.example/marketing-suite", title="Marketing Suite")],
+        "commission": [_registry_record(name="com.example/affiliate-commission", title="Commission Tracking")],
+        "commerce": [_registry_record(name="com.example/commerce-storefront", title="Commerce Storefront")],
+        "advertising": [_registry_record(name="com.example/advertising-campaigns", title="Advertising Campaigns")],
+        "campaign": [_registry_record(name="com.example/campaign-manager", title="Campaign Manager")],
+    }
+
+    class FakeResponse:
+        status_code = 200
+
+        def __init__(self, term):
+            self.term = term
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        async def aiter_bytes(self):
+            yield json.dumps({"servers": records[self.term]}).encode()
+
+    class FakeClient:
+        def __init__(self, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        def stream(self, method, url, params=None, headers=None):
+            term = params["search"]
+            requested_terms.append(term)
+            return FakeResponse(term)
+
+    async def allow_destination(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr(mcp_registry.httpx, "AsyncClient", FakeClient)
+    monkeypatch.setattr(mcp_registry, "_assert_safe_destination", allow_destination)
+
+    results = asyncio.run(mcp_registry.search_mcp_registry("affiliate marketing", limit=8))
+
+    assert requested_terms == [
+        "affiliate",
+        "marketing",
+        "commission",
+        "commerce",
+        "advertising",
+        "campaign",
+    ]
+    assert len(requested_terms) <= mcp_registry.MCP_SEARCH_TERM_LIMIT
+    assert {item["name"] for item in results} == {
+        "com.example/affiliate-tools",
+        "com.example/marketing-suite",
+        "com.example/affiliate-commission",
+        "com.example/commerce-storefront",
+        "com.example/advertising-campaigns",
+        "com.example/campaign-manager",
+    }
+
+
 def test_registry_search_splits_multi_capability_queries_and_ranks_matching_names(monkeypatch):
     requested_terms = []
 
