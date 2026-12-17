@@ -48,7 +48,7 @@ from app.agent_core import (
 )
 from app.security import decrypt_secret
 from app.tooling import (
-    build_agent_tool_catalog, execute_openapi_operation,
+    _redact_text, build_agent_tool_catalog, execute_openapi_operation,
     has_integration_write_permission,
     mcp_tool_is_read_only, mcp_write_matches_task, task_requests_animation,
     validate_openapi_spec,
@@ -8973,6 +8973,82 @@ class AgentOrchestrator:
                             web_search_status=web_search_status,
                             usage_callback=usage_events.append,
                         )
+                verification_report = ""
+                verification_failed = False
+                verifier = getattr(self.llm, "verify_task_result", None)
+                verification_provider = provider_for(agent)
+                if callable(verifier) and verification_provider is not None:
+                    try:
+                        async with self._llm_semaphore:
+                            verification = await verifier(
+                                agent=agent,
+                                provider=verification_provider,
+                                prompt=actual_prompt,
+                                task_plan=task_plan,
+                                candidate_output=output,
+                                tool_history=locals().get("tool_history", []),
+                                web_evidence=web_evidence or None,
+                                max_tokens=min(768, max(256, int(agent.max_tokens or 512))),
+                                usage_callback=usage_events.append,
+                            )
+                        verification_failed = not bool(
+                            isinstance(verification, dict) and verification.get("verified") is True
+                        )
+                        verification_lines = [
+                            "Status: " + (
+                                "VERIFIED" if not verification_failed else "INCOMPLETE / NOT VERIFIED"
+                            ),
+                            "Assessment: " + _redact_text(str(
+                                verification.get("summary") if isinstance(verification, dict)
+                                else "The verification adapter returned an invalid result."
+                            ))[:1000],
+                        ]
+                        raw_checks = (
+                            verification.get("checks", [])
+                            if isinstance(verification, dict) else []
+                        )
+                        if isinstance(raw_checks, list):
+                            for check in raw_checks[:12]:
+                                if not isinstance(check, dict):
+                                    continue
+                                verification_lines.append(
+                                    "- [" + str(check.get("status") or "NOT_VERIFIED")[:40] + "] "
+                                    + _redact_text(str(check.get("criterion") or ""))[:400]
+                                    + (
+                                        " — supporting evidence was supplied."
+                                        if str(check.get("evidence") or "").strip()
+                                        else " — no supporting evidence was supplied."
+                                    )
+                                )
+                        raw_blockers = (
+                            verification.get("blockers", [])
+                            if isinstance(verification, dict) else []
+                        )
+                        if isinstance(raw_blockers, str):
+                            raw_blockers = [raw_blockers]
+                        if isinstance(raw_blockers, list):
+                            for blocker in raw_blockers[:12]:
+                                if str(blocker).strip():
+                                    verification_lines.append(
+                                        "- Blocker: " + _redact_text(str(blocker))[:500]
+                                    )
+                        verification_report = "\n".join(verification_lines)[:5000]
+                    except Exception as verification_error:
+                        verification_failed = True
+                        verification_report = (
+                            "Status: INCOMPLETE / NOT VERIFIED\n"
+                            "Assessment: The post-execution verification pass failed: "
+                            + _redact_text(str(verification_error))[:700]
+                        )
+                    if verification_failed:
+                        research_notes.append(
+                            "Post-execution verification did not confirm every material acceptance criterion."
+                        )
+                    output = (
+                        str(output or "").rstrip()
+                        + "\n\n## Kernel verification\n"
+                        + verification_report
+                    )
                 await persist_usage_events()
                 step = AgentExecution(
                     run_id=run.id,
@@ -8980,7 +9056,7 @@ class AgentOrchestrator:
                     agent_name=agent.name,
                     model=agent.model,
                     phase="work",
-                    status="partial" if tool_execution_failed else "completed",
+                    status="partial" if tool_execution_failed or verification_failed else "completed",
                     input_summary=(
                         summarize_input(
                             actual_prompt,
@@ -9281,6 +9357,18 @@ class AgentOrchestrator:
                 )
             else:
                 final_result = None
+
+            if final_result:
+                incomplete_work_steps = _incomplete_workflow_step_summaries(steps)
+                if incomplete_work_steps:
+                    final_result = (
+                        str(final_result).rstrip()
+                        + "\n\n## Workflow execution and verification status\n"
+                        + "The workflow returned a result, but these agent work steps did not complete "
+                        + "with fully verified outcomes:\n"
+                        + "\n".join(f"- {item}" for item in incomplete_work_steps)
+                        + "\nReview the corresponding execution-trace entries before relying on the affected work."
+                    )
 
             if not final_result:
                 await _assert_run_execution_lease(

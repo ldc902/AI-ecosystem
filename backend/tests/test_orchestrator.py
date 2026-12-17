@@ -9279,3 +9279,80 @@ def test_every_agent_receives_and_can_execute_affiliate_report_import():
         await engine.dispose()
 
     asyncio.run(scenario())
+
+
+def test_agent_verification_failure_marks_the_work_step_partial_and_visible_to_downstream():
+    class IncompleteVerificationLLM(StubLLM):
+        async def verify_task_result(self, **kwargs):
+            return {
+                "verified": False,
+                "decision": "INCOMPLETE",
+                "summary": "The requested repository change has no recorded commit result.",
+                "checks": [{
+                    "criterion": "Commit the requested change to the target repository.",
+                    "status": "NOT_VERIFIED",
+                    "evidence": "The recorded tool history contains no successful commit operation.",
+                }],
+                "blockers": ["A successful commit result is missing."],
+            }
+
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+        upstream = Agent(
+            id="verification-agent",
+            name="Build agent",
+            query="Implement the requested repository change and verify the commit.",
+            model="stub/build-model",
+            system_prompt="Build the requested change and report evidence.",
+            web_research_enabled=False,
+        )
+        downstream = Agent(
+            id="verification-reviewer",
+            name="Downstream agent",
+            query="Independently assess the upstream deliverable.",
+            model="stub/review-model",
+            system_prompt="Review the upstream result carefully.",
+            web_research_enabled=False,
+        )
+        async with sessions() as session:
+            session.add_all([
+                upstream,
+                downstream,
+                Provider(
+                    id="verification-stub-provider",
+                    provider_type="stub",
+                    name="Stub provider",
+                    api_key_encrypted=None,
+                    enabled=True,
+                ),
+            ])
+            await session.commit()
+            llm = IncompleteVerificationLLM()
+            run = await AgentOrchestrator(llm).execute(
+                session,
+                RunCreate(
+                    agent_ids=[upstream.id, downstream.id],
+                    connections=[{"source_id": upstream.id, "target_id": downstream.id}],
+                    operating_mode="unsupervised",
+                ),
+            )
+            steps = list((await session.scalars(
+                select(AgentExecution).where(AgentExecution.run_id == run.id)
+            )).all())
+            step_by_agent = {step.agent_id: step for step in steps}
+            assert run.status == "completed"
+            assert len(steps) == 2
+            assert all(step.status == "partial" for step in steps)
+            assert "INCOMPLETE / NOT VERIFIED" in step_by_agent[upstream.id].output
+            assert "successful commit result is missing" in step_by_agent[upstream.id].output
+            assert any(
+                "INCOMPLETE / NOT VERIFIED" in content
+                for _, content in llm.calls[1]["context"]
+            )
+            assert "Build agent (phase=work, status=partial)" in run.result
+        await engine.dispose()
+
+    asyncio.run(scenario())
+

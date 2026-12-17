@@ -1668,3 +1668,131 @@ def test_affiliate_campaign_performance_policy_distinguishes_approved_and_paid_c
     assert "gross, approved, and paid commissions separately" in policy
     assert "cash results only on paid amounts" in policy
     assert "approved-but-unpaid commissions as cash received" in policy
+
+
+def test_post_execution_verification_requires_evidence_for_every_acceptance_check(monkeypatch):
+    captured = {}
+
+    async def fake_acompletion(**kwargs):
+        captured.update(kwargs)
+        return SimpleNamespace(
+            choices=[
+                SimpleNamespace(
+                    message=SimpleNamespace(content=json.dumps({
+                        "decision": "VERIFIED",
+                        "summary": "The requested model and its reported result agree.",
+                        "checks": [{
+                            "criterion": "Calculate the requested investment scenario.",
+                            "status": "VERIFIED",
+                            "evidence": "The recorded analysis tool result contains the expected NPV.",
+                        }],
+                        "blockers": [],
+                    })),
+                    finish_reason="stop",
+                )
+            ],
+            usage=SimpleNamespace(prompt_tokens=120, completion_tokens=30, total_tokens=150),
+        )
+
+    monkeypatch.setattr("app.llm.acompletion", fake_acompletion)
+    agent = Agent(
+        id="agent-verification",
+        name="Verification agent",
+        model="stub/verification-model",
+        system_prompt="Verify the assigned deliverable carefully.",
+    )
+    provider = ProviderRuntime(
+        provider_type="stub",
+        api_base=None,
+        api_key="test-key",
+        enabled=True,
+    )
+    usage = []
+    result = asyncio.run(
+        LLMService().verify_task_result(
+            agent=agent,
+            provider=provider,
+            prompt="Calculate the scenario and report its NPV.",
+            task_plan=(
+                "Goal: Calculate NPV. Acceptance criteria: Give the NPV and show the assumptions. "
+                "Known constraints: Use the supplied cash flows. Unknowns: None. "
+                "Ordered strategy: 1. Calculate NPV. 2. Check the result. "
+                "Risks: Do not invent inputs. Verification: Confirm the computed value."
+            ),
+            candidate_output="The NPV is 4.13 USD.",
+            tool_history=[
+                {"role": "assistant", "content": None, "tool_calls": [{"id": "call-1", "function": {"name": "analyze_investment_case"}}]},
+                {"role": "tool", "tool_call_id": "call-1", "content": '{"metrics":{"npv":4.13},"currency":"USD"}'},
+            ],
+            usage_callback=usage.append,
+        )
+    )
+
+    assert result["verified"] is True
+    assert result["decision"] == "VERIFIED"
+    assert result["checks"][0]["status"] == "VERIFIED"
+    assert [item["operation"] for item in usage] == ["task_verification"]
+    assert "Mandatory no-tools verification pass" in captured["messages"][1]["content"]
+    assert "recorded tool transcript" in captured["messages"][1]["content"].lower()
+    assert "tools" not in captured
+
+
+def test_post_execution_verification_fails_closed_on_missing_checks_or_failed_evidence(monkeypatch):
+    responses = [
+        json.dumps({
+            "decision": "VERIFIED",
+            "summary": "The request is complete.",
+            "checks": [],
+            "blockers": [],
+        }),
+        json.dumps({
+            "decision": "VERIFIED",
+            "summary": "The request is complete.",
+            "checks": [{
+                "criterion": "Update the named external resource.",
+                "status": "NOT_VERIFIED",
+                "evidence": "No successful tool result was recorded.",
+            }],
+            "blockers": [],
+        }),
+        "The verifier did not return JSON.",
+    ]
+
+    async def fake_acompletion(**kwargs):
+        content = responses.pop(0)
+        return SimpleNamespace(
+            choices=[
+                SimpleNamespace(
+                    message=SimpleNamespace(content=content),
+                    finish_reason="stop",
+                )
+            ]
+        )
+
+    monkeypatch.setattr("app.llm.acompletion", fake_acompletion)
+    agent = Agent(
+        id="agent-verification-fail-closed",
+        name="Verification agent",
+        model="stub/verification-model",
+        system_prompt="Verify the assigned deliverable carefully.",
+    )
+    provider = ProviderRuntime(
+        provider_type="stub",
+        api_base=None,
+        api_key="test-key",
+        enabled=True,
+    )
+    service = LLMService()
+    for _ in range(3):
+        result = asyncio.run(
+            service.verify_task_result(
+                agent=agent,
+                provider=provider,
+                prompt="Update the external resource.",
+                task_plan="Acceptance criteria: Update the resource and confirm the result.",
+                candidate_output="The resource was updated.",
+            )
+        )
+        assert result["verified"] is False
+        assert result["decision"] == "INCOMPLETE"
+
