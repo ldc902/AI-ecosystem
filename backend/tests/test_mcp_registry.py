@@ -89,6 +89,8 @@ def test_remote_configuration_refuses_missing_secret_or_tenant_values():
 
 
 def test_registry_search_returns_only_latest_active_supported_entries(monkeypatch):
+    requested_terms = []
+
     class FakeResponse:
         status_code = 200
         headers = {"content-type": "application/json"}
@@ -141,7 +143,7 @@ def test_registry_search_returns_only_latest_active_supported_entries(monkeypatc
         def stream(self, method, url, params=None, headers=None):
             assert method == "GET"
             assert url == "https://registry.modelcontextprotocol.io/v0.1/servers"
-            assert params["search"] == "email"
+            requested_terms.append(params["search"])
             assert params["version"] == "latest"
             return FakeResponse()
 
@@ -153,6 +155,7 @@ def test_registry_search_returns_only_latest_active_supported_entries(monkeypatc
 
     results = asyncio.run(mcp_registry.search_mcp_registry("email"))
 
+    assert requested_terms == ["email", "mail", "messaging", "newsletter"]
     assert [item["name"] for item in results] == ["io.github.example/email-tools"]
 
 
