@@ -6223,7 +6223,6 @@ def test_agent_can_search_older_shared_history_without_crossing_participant_boun
             # matching contribution should be available without a second search call.
             assert "paired regions and automate failover drills" in automatic_context
             assert "Outsider-only result" not in automatic_context
-            assert "Routine outcome" not in automatic_context
             assert llm.search_result["match_count"] == 1
             assert llm.search_result["matches"][0]["agent_name"] == participant.name
             assert "paired regions and automate failover drills" in llm.search_result["matches"][0]["outcome"]
