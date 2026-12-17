@@ -3,8 +3,16 @@ from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
+import pytest
+
 from app import main
-from app.schemas import AgentIntegrationAccessUpsert, RunCreate, ToolActionDecision
+from app.schemas import (
+    AgentIntegrationAccessUpsert,
+    IntegrationCreate,
+    IntegrationCredentialUpdate,
+    RunCreate,
+    ToolActionDecision,
+)
 
 
 def _pending_action(connector_type: str):
@@ -363,3 +371,224 @@ def test_deleting_agent_revokes_pending_permission_and_fails_paused_run():
     assert run.completed_at is not None
     assert session.commit.await_count == 1
     session.delete.assert_awaited_once_with(agent)
+
+
+
+@pytest.mark.parametrize(
+    ("enabled", "replace_spec", "replace_credentials", "reset_write_grants"),
+    [
+        (False, False, False, False),
+        (True, True, False, True),
+        (True, False, True, True),
+    ],
+)
+def test_integration_reconfiguration_revokes_pending_action_and_resumes_run(
+    monkeypatch, enabled, replace_spec, replace_credentials, reset_write_grants
+):
+    action = _pending_action("openapi")
+    action.run_id = "run-one"
+    run = _paused_run(action)
+    old_spec = {
+        "openapi": "3.0.3",
+        "info": {"title": "Shared plugin", "version": "1.0.0"},
+        "paths": {
+            "/messages": {
+                "post": {"operationId": "sendMessage", "summary": "Send a message"}
+            }
+        },
+    }
+    new_spec = (
+        {
+            "openapi": "3.0.3",
+            "info": {"title": "Shared plugin", "version": "2.0.0"},
+            "paths": {
+                "/messages": {
+                    "post": {"operationId": "sendMessage", "summary": "Send a message"}
+                }
+            },
+        }
+        if replace_spec else old_spec
+    )
+    integration = SimpleNamespace(
+        id="plugin-one",
+        name="Shared plugin",
+        base_url="https://api.example.com",
+        connector_type="openapi",
+        openapi_spec=old_spec,
+        auth_type="none",
+        credential_encrypted=None,
+        credential_header="Authorization",
+        credential_prefix="Bearer ",
+        allow_private_network=False,
+        enabled=True,
+        connection_status="connected",
+        last_connected_at=None,
+        updated_at=None,
+    )
+    access = SimpleNamespace(
+        agent_id="agent-one",
+        allowed_write_operations=["sendMessage"],
+        allow_write=True,
+        permissions_initialized=True,
+        updated_at=None,
+    )
+    scalar_rows = [_scalar_rows([action])]
+    if reset_write_grants:
+        scalar_rows.append(_scalar_rows([access]))
+    session = SimpleNamespace(
+        scalar=AsyncMock(side_effect=[integration, run, action]),
+        scalars=AsyncMock(side_effect=scalar_rows),
+        flush=AsyncMock(),
+        commit=AsyncMock(),
+        refresh=AsyncMock(),
+    )
+    scheduled = []
+    monkeypatch.setattr(main, "validate_openapi_spec", lambda _: [])
+    monkeypatch.setattr(main, "ensure_workspace_agent_accesses", AsyncMock())
+    monkeypatch.setattr(main, "integration_output", lambda _: "integration-output")
+    monkeypatch.setattr(main, "_validate_workflow_request", AsyncMock(return_value="valid"))
+    monkeypatch.setattr(main, "encrypt_secret", lambda _: "encrypted-new-credential")
+    monkeypatch.setattr(
+        main,
+        "schedule_queued_run",
+        lambda run_id, request: scheduled.append((run_id, request)),
+    )
+
+    payload = IntegrationCreate(
+        name="Shared plugin",
+        base_url="https://api.example.com",
+        openapi_spec=new_spec,
+        auth_type="bearer" if replace_credentials else "none",
+        credential="new-account-secret" if replace_credentials else None,
+        enabled=enabled,
+    )
+    result = asyncio.run(main.create_integration(payload, session))
+
+    assert result == "integration-output"
+    assert action.status == "revoked"
+    assert "configuration changed" in action.error
+    assert run.status == "queued"
+    assert scheduled and scheduled[0][0] == "run-one"
+    assert integration.enabled is enabled
+    if reset_write_grants:
+        assert access.allowed_write_operations == []
+        assert access.allow_write is False
+    else:
+        assert access.allowed_write_operations == ["sendMessage"]
+        assert access.allow_write is True
+
+
+def test_reconnecting_credentials_revokes_pending_approval_and_saved_write_grants(monkeypatch):
+    action = _pending_action("openapi")
+    action.run_id = "run-one"
+    run = _paused_run(action)
+    integration = SimpleNamespace(
+        id="plugin-one",
+        auth_type="bearer",
+        credential_header="Authorization",
+        credential_prefix="Bearer ",
+        connection_status="needs_auth",
+        enabled=False,
+        last_connected_at=None,
+        updated_at=None,
+    )
+    access = SimpleNamespace(
+        agent_id="agent-one",
+        allowed_write_operations=["sendMessage"],
+        allow_write=True,
+        permissions_initialized=True,
+        updated_at=None,
+    )
+    session = SimpleNamespace(
+        get=AsyncMock(return_value=integration),
+        scalars=AsyncMock(side_effect=[
+            _scalar_rows([]),
+            _scalar_rows([action]),
+            _scalar_rows([access]),
+        ]),
+        scalar=AsyncMock(side_effect=[run, action]),
+        commit=AsyncMock(),
+        refresh=AsyncMock(),
+    )
+    queued = []
+    paused = []
+    monkeypatch.setattr(main, "encrypt_secret", lambda _: "encrypted-new-credential")
+    monkeypatch.setattr(main, "integration_output", lambda _: "integration-output")
+    monkeypatch.setattr(main, "_validate_workflow_request", AsyncMock(return_value="valid"))
+    monkeypatch.setattr(
+        main,
+        "schedule_queued_run",
+        lambda run_id, request: queued.append((run_id, request)),
+    )
+    monkeypatch.setattr(main, "schedule_paused_run_resume", lambda run_id: paused.append(run_id))
+
+    result = asyncio.run(main.reconnect_integration_credential(
+        "plugin-one",
+        IntegrationCredentialUpdate(
+            auth_type="bearer",
+            credential="new-account-secret",
+        ),
+        session,
+    ))
+
+    assert result == "integration-output"
+    assert action.status == "revoked"
+    assert "credentials changed" in action.error
+    assert run.status == "queued"
+    assert queued and queued[0][0] == "run-one"
+    assert paused == []
+    assert access.allowed_write_operations == []
+    assert access.allow_write is False
+
+
+def test_integration_reconfiguration_revokes_authorized_queued_action_before_dispatch():
+    action = _pending_action("openapi")
+    action.run_id = "run-one"
+    action.status = "authorized"
+    run = _paused_run(action)
+    run.status = "queued"
+    run.execution_state.pop("pending_tool_approval_action_id", None)
+    session = SimpleNamespace(
+        scalars=AsyncMock(return_value=_scalar_rows([action])),
+        scalar=AsyncMock(side_effect=[run, action]),
+    )
+
+    resumed = asyncio.run(main._revoke_pending_integration_actions(
+        session,
+        "plugin-one",
+        "Integration configuration changed before dispatch.",
+    ))
+
+    assert action.status == "revoked"
+    assert "configuration changed" in action.error
+    assert run.status == "queued"
+    assert resumed == []
+    # The run lock is acquired before the action lock, so a worker cannot
+    # dispatch the one-time authorization concurrently with this revocation.
+    assert session.scalar.await_args_list[0].args[0]._for_update_arg is not None
+    assert session.scalar.await_args_list[1].args[0]._for_update_arg is not None
+
+
+def test_deleting_agent_fails_queued_run_with_undispatched_authorization():
+    action = _pending_action("openapi")
+    action.run_id = "run-one"
+    action.status = "authorized"
+    run = _paused_run(action)
+    run.status = "queued"
+    run.execution_state.pop("pending_tool_approval_action_id", None)
+    session = SimpleNamespace(
+        scalar=AsyncMock(side_effect=[run, action]),
+    )
+
+    resumed = asyncio.run(main._revoke_pending_tool_actions(
+        session,
+        [action],
+        "Agent was deleted before the authorized connector action was dispatched.",
+        agent_deleted=True,
+    ))
+
+    assert action.status == "revoked"
+    assert run.status == "failed"
+    assert "agent was deleted" in run.result.lower()
+    assert run.completed_at is not None
+    assert resumed == []

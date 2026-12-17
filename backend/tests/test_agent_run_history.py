@@ -339,3 +339,43 @@ def test_clear_all_agent_run_history_clears_completed_runs_and_preserves_active_
         await engine.dispose()
 
     asyncio.run(scenario())
+
+
+
+def test_clear_agent_history_preserves_queued_run_with_authorized_connector_action():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        async with sessions() as session:
+            session.add(_agent("agent-a", "Research agent"))
+            session.add(_run(
+                "authorized-run",
+                status="queued",
+                execution_state={"request": {"agent_ids": ["agent-a"]}},
+            ))
+            await session.flush()
+            action = _tool_action(
+                "authorized-action",
+                "authorized-run",
+                "agent-a",
+                "Research agent",
+            )
+            action.status = "authorized"
+            session.add(action)
+            await session.commit()
+
+            result = await main.delete_agent_run_history("agent-a", session)
+
+            assert result.deleted_executions == 0
+            assert result.deleted_tool_actions == 0
+            assert result.deleted_runs == 0
+            assert result.preserved_active_runs == 1
+            assert result.preserved_pending_tool_actions == 1
+            assert await session.get(RunRecord, "authorized-run") is not None
+            assert await session.get(AgentToolAction, "authorized-action") is not None
+
+        await engine.dispose()
+
+    asyncio.run(scenario())

@@ -1604,7 +1604,7 @@ async def _revoke_pending_tool_actions(
     *,
     agent_deleted: bool = False,
 ) -> list[tuple[str, RunCreate]]:
-    """Revoke stale approvals and safely release or terminate their paused runs.
+    """Revoke pending or authorized-but-undispatched actions and release affected runs.
 
     Acquire every affected run row before any action row to preserve the
     run-before-action lock order used by execution leases and connector writes.
@@ -1612,7 +1612,7 @@ async def _revoke_pending_tool_actions(
     pending_ids = {
         str(action.id)
         for action in actions
-        if action.status in {"pending_permission", "pending_approval"}
+        if action.status in {"pending_permission", "pending_approval", "authorized"}
     }
     if not pending_ids:
         return []
@@ -1641,34 +1641,40 @@ async def _revoke_pending_tool_actions(
             .with_for_update()
             .execution_options(populate_existing=True)
         )
-        if action is not None and action.status in {"pending_permission", "pending_approval"}:
+        if action is not None and action.status in {"pending_permission", "pending_approval", "authorized"}:
             locked_actions.append(action)
 
     resumed: list[tuple[str, RunCreate]] = []
     completed_at = datetime.now(timezone.utc)
     for action in locked_actions:
+        previous_status = action.status
         action.status = "revoked"
         action.error = reason[:1000]
         action.result = reason[:12_000]
         action.completed_at = completed_at
 
         run = runs.get(str(action.run_id or ""))
-        if (
-            run is None
-            or run.status != "waiting_for_tool_approval"
-            or (run.execution_state or {}).get("pending_tool_approval_action_id") != action.id
-        ):
+        if run is None:
             continue
-
-        if agent_deleted:
+        exact_approval_pause = (
+            run.status == "waiting_for_tool_approval"
+            and (run.execution_state or {}).get("pending_tool_approval_action_id") == action.id
+        )
+        queued_authorization = previous_status == "authorized" and run.status == "queued"
+        if agent_deleted and (exact_approval_pause or queued_authorization):
             run.status = "failed"
             run.result = (
                 "The workflow was stopped because its agent was deleted while a connector "
-                "write was awaiting approval. No pending connector write was executed."
+                "write was awaiting authorization. No pending connector write was executed."
             )
             run.completed_at = completed_at
             run.execution_lease_token = None
             run.execution_lease_expires_at = None
+            continue
+        if not exact_approval_pause:
+            # An authorized run-bound action is queued but not yet dispatched.
+            # Revoking its ledger row is sufficient: the replay guard will
+            # return this recorded decision instead of sending the write.
             continue
 
         try:
@@ -1691,6 +1697,40 @@ async def _revoke_pending_tool_actions(
             resumed.append((run.id, saved_request))
 
     return resumed
+
+
+async def _revoke_pending_integration_actions(
+    session: AsyncSession,
+    integration_id: str,
+    reason: str,
+) -> list[tuple[str, RunCreate]]:
+    """Revoke outstanding approvals after an integration's execution context changes."""
+    pending_actions = list((await session.scalars(
+        select(AgentToolAction).where(
+            AgentToolAction.integration_id == integration_id,
+            AgentToolAction.status.in_(["pending_approval", "pending_permission", "authorized"]),
+        )
+    )).all())
+    return await _revoke_pending_tool_actions(session, pending_actions, reason)
+
+
+async def _reset_integration_write_grants(
+    session: AsyncSession,
+    integration_id: str,
+) -> None:
+    """Require fresh owner grants after an API contract or service identity changes."""
+    accesses = list((await session.scalars(
+        select(AgentIntegrationAccess)
+        .where(AgentIntegrationAccess.integration_id == integration_id)
+        .order_by(AgentIntegrationAccess.agent_id.asc())
+        .with_for_update()
+    )).all())
+    now = datetime.now(timezone.utc)
+    for access in accesses:
+        access.allowed_write_operations = []
+        access.allow_write = False
+        access.permissions_initialized = True
+        access.updated_at = now
 
 
 @app.delete("/api/v1/agents/{agent_id}", status_code=204)
@@ -1722,7 +1762,7 @@ async def delete_agent(agent_id: str, session: AsyncSession = Depends(get_sessio
     pending_actions = list((await session.scalars(
         select(AgentToolAction).where(
             AgentToolAction.agent_id == agent_id,
-            AgentToolAction.status.in_(["pending_approval", "pending_permission"]),
+            AgentToolAction.status.in_(["pending_approval", "pending_permission", "authorized"]),
         )
     )).all())
     await _revoke_pending_tool_actions(
@@ -1825,7 +1865,7 @@ async def delete_agent_run_history(
             await session.scalars(
                 select(AgentToolAction).where(
                     action_scope,
-                    AgentToolAction.status.in_(["pending_approval", "pending_permission"]),
+                    AgentToolAction.status.in_(["pending_approval", "pending_permission", "authorized"]),
                 )
             )
         ).all()
@@ -1849,7 +1889,7 @@ async def delete_agent_run_history(
 
     action_delete = delete(AgentToolAction).where(
         action_scope,
-        AgentToolAction.status.not_in(["pending_approval", "pending_permission"]),
+        AgentToolAction.status.not_in(["pending_approval", "pending_permission", "authorized"]),
     )
     if protected_run_ids:
         action_delete = action_delete.where(
@@ -1947,7 +1987,7 @@ async def delete_all_agent_run_history(
 
     execution_delete = delete(AgentExecution)
     action_delete = delete(AgentToolAction).where(
-        AgentToolAction.status.not_in(["pending_approval", "pending_permission"])
+        AgentToolAction.status.not_in(["pending_approval", "pending_permission", "authorized"])
     )
     if protected_run_ids:
         execution_delete = execution_delete.where(
@@ -4202,7 +4242,26 @@ async def create_integration(
             func.lower(IntegrationConnection.base_url) == payload.base_url.lower(),
         )
     )
+    resumed_runs: list[tuple[str, RunCreate]] = []
     if integration is not None:
+        spec_changed = integration.openapi_spec != openapi_spec
+        auth_context_changed = (
+            integration.auth_type != payload.auth_type
+            or integration.credential_header != payload.credential_header
+            or integration.credential_prefix != payload.credential_prefix
+            or payload.credential is not None
+            or (
+                payload.auth_type == "none"
+                and bool(integration.credential_encrypted)
+            )
+        )
+        approval_context_changed = (
+            not payload.enabled
+            or integration.enabled != payload.enabled
+            or spec_changed
+            or auth_context_changed
+            or integration.allow_private_network != payload.allow_private_network
+        )
         integration.name = payload.name
         integration.openapi_spec = openapi_spec
         integration.auth_type = payload.auth_type
@@ -4217,6 +4276,19 @@ async def create_integration(
         integration.connection_status = "connected"
         integration.last_connected_at = datetime.now(timezone.utc)
         integration.updated_at = datetime.now(timezone.utc)
+
+        if approval_context_changed:
+            resumed_runs = await _revoke_pending_integration_actions(
+                session,
+                integration.id,
+                "Integration configuration changed while this action was awaiting owner approval.",
+            )
+        if spec_changed or auth_context_changed:
+            # An operation ID can survive a changed schema or a new service
+            # account while referring to materially different write authority.
+            # Preserve read/operation visibility, but require the owner to
+            # explicitly re-grant all writes against the new execution context.
+            await _reset_integration_write_grants(session, integration.id)
     else:
         integration = IntegrationConnection(
             id=str(uuid4()),
@@ -4235,6 +4307,8 @@ async def create_integration(
     await ensure_workspace_agent_accesses(session, integration)
     await session.commit()
     await session.refresh(integration)
+    for run_id, saved_request in resumed_runs:
+        schedule_queued_run(run_id, saved_request)
     return integration_output(integration)
 
 
@@ -4269,13 +4343,26 @@ async def reconnect_integration_credential(
     resume_run_ids = {
         notification.run_id for notification in notifications if notification.run_id
     }
+    # A credential reconnect changes the service identity under which a
+    # previously approved write would execute. Revoke outstanding approvals
+    # and clear saved write grants before resuming any affected workflow.
+    resumed_runs = await _revoke_pending_integration_actions(
+        session,
+        integration.id,
+        "Integration credentials changed while this action was awaiting owner approval.",
+    )
+    await _reset_integration_write_grants(session, integration.id)
     resolved_at = datetime.now(timezone.utc)
     for notification in notifications:
         notification.status = "resolved"
         notification.resolved_at = resolved_at
     await session.commit()
     await session.refresh(integration)
-    for run_id in resume_run_ids:
+    queued_run_ids = set()
+    for run_id, saved_request in resumed_runs:
+        queued_run_ids.add(run_id)
+        schedule_queued_run(run_id, saved_request)
+    for run_id in resume_run_ids - queued_run_ids:
         schedule_paused_run_resume(run_id)
     return integration_output(integration)
 
@@ -4298,7 +4385,7 @@ async def delete_integration(
     pending_actions = list((await session.scalars(
         select(AgentToolAction).where(
             AgentToolAction.integration_id == integration_id,
-            AgentToolAction.status.in_(["pending_approval", "pending_permission"]),
+            AgentToolAction.status.in_(["pending_approval", "pending_permission", "authorized"]),
         )
     )).all())
     resumed_runs = await _revoke_pending_tool_actions(
@@ -4377,7 +4464,7 @@ async def set_agent_integration_access(
         select(AgentToolAction).where(
             AgentToolAction.integration_id == integration_id,
             AgentToolAction.agent_id == agent_id,
-            AgentToolAction.status.in_(["pending_approval", "pending_permission"]),
+            AgentToolAction.status.in_(["pending_approval", "pending_permission", "authorized"]),
         )
     )).all())
     revoked_actions = []
@@ -4386,7 +4473,7 @@ async def set_agent_integration_access(
             "*" in allowed_operations or action.operation_id in allowed_operations
         )
         write_allowed = (
-            action.status == "pending_permission"
+            action.status in {"pending_permission", "authorized"}
             or payload.allow_write
             or "*" in allowed_write_operations
             or action.operation_id in allowed_write_operations

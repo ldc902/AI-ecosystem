@@ -183,13 +183,22 @@ exceptions as `outcome_unknown`.
 
 ## Pending-action revocation and workflow cleanup
 
-Pending connector permission requests and pending supervised-action approvals are both
-retained by history cleanup, including their run context. Deleting an integration or
-removing an operation from an agent's allowed operation scope revokes affected pending
+Pending connector permission requests, pending supervised-action approvals, and
+run-bound one-time authorizations that are queued but not yet dispatched are retained by
+history cleanup, including their run context. Deleting an integration or removing an operation
+from an agent's allowed operation scope revokes affected pending or authorized-but-undispatched
 actions under the same run-before-action lock order and queues the matching paused workflow
-from its checkpoint. The agent can then adapt to the missing or revoked capability instead
-of leaving the run stuck in an approval-wait state.
+from its checkpoint. An already-queued authorized run remains queued, but its revoked action is
+returned by the replay guard rather than dispatched. The agent can then adapt to the missing or
+revoked capability instead of remaining stranded.
 
-Deleting an agent revokes both kinds of pending action. If that agent is the owner of the
-currently paused connector action, the originating run is marked failed with a clear reason
-rather than remaining indefinitely queued for an agent that no longer exists.
+Updating or disabling an existing OpenAPI integration also revokes pending approvals and
+queued one-time authorizations that have not yet dispatched, then queues affected paused
+workflows. Replacing its API definition or authentication identity, including reconnecting
+credentials, clears previously saved write grants; the workspace owner must grant write access
+again against the updated contract or account.
+
+Deleting an agent revokes both kinds of pending action and any queued one-time authorization
+that has not yet dispatched. If that agent owns the paused or queued action, the originating
+run is marked failed with a clear reason rather than remaining indefinitely queued for an
+agent that no longer exists.
