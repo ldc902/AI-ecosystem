@@ -95,13 +95,14 @@ The shared chunk reader also uses stored MIME metadata to classify binary files.
 
 Operations that mutate both the saved workflow graph and Agent rows use one
 transaction-scoped lock order: acquire the singleton workflow diagram row first,
-then acquire any required Agent rows in ascending ID order. Repository
-authorization uses the same graph-before-agent order. Specialist creation,
-specialist edge changes, workflow-diagram saves, and agent deletion must follow
-this protocol; reversing it can deadlock a PostgreSQL transaction that is
-simultaneously checking repository membership. Fresh locked reads also prevent
-a stale ORM identity-map snapshot from restoring deleted or revoked workflow
-members.
+then acquire the required Agent rows. Multi-agent membership selections use
+ascending Agent ID order; specialist mutations lock the parent before any
+direct-child rows, with child collections sorted by ID. Repository authorization
+uses the same graph-before-agent order. Specialist creation, specialist edge
+changes, workflow-diagram saves, and agent deletion must follow this protocol;
+reversing it can deadlock a PostgreSQL transaction that is simultaneously
+checking repository membership. Fresh locked reads also prevent a stale ORM
+identity-map snapshot from restoring deleted or revoked workflow members.
 
 
 ## eco33 general-purpose media intent

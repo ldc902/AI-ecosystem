@@ -15,6 +15,14 @@ from app.schemas import (
 )
 
 
+class _NestedTransaction:
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, exc_type, exc, traceback):
+        return False
+
+
 def test_reveal_provider_api_key_decrypts_saved_credential(monkeypatch):
     provider = SimpleNamespace(provider_type="openai", api_key_encrypted="encrypted-token")
     session = SimpleNamespace(get=AsyncMock(return_value=provider))
@@ -70,8 +78,10 @@ def test_save_workflow_diagram_persists_nodes_positions_sizes_and_arrows():
         SimpleNamespace(id="specialist-1", node_type="specialist"),
     ]
     session = SimpleNamespace(
+        scalar=AsyncMock(return_value=None),
         scalars=AsyncMock(return_value=SimpleNamespace(all=lambda: agents)),
-        get=AsyncMock(return_value=None),
+        begin_nested=Mock(return_value=_NestedTransaction()),
+        flush=AsyncMock(),
         add=Mock(),
         commit=AsyncMock(),
         refresh=AsyncMock(),
@@ -104,8 +114,10 @@ def test_save_workflow_diagram_allows_any_panel_to_receive_an_incoming_arrow():
         SimpleNamespace(id="agent-2"),
     ]
     session = SimpleNamespace(
+        scalar=AsyncMock(return_value=None),
         scalars=AsyncMock(return_value=SimpleNamespace(all=lambda: agents)),
-        get=AsyncMock(return_value=None),
+        begin_nested=Mock(return_value=_NestedTransaction()),
+        flush=AsyncMock(),
         add=Mock(),
         commit=AsyncMock(),
         refresh=AsyncMock(),
@@ -143,7 +155,7 @@ def test_deleting_agent_removes_its_saved_box_and_arrows():
         ],
     )
     session = SimpleNamespace(
-        get=AsyncMock(side_effect=[agent, diagram]),
+        scalar=AsyncMock(side_effect=[diagram, agent]),
         scalars=AsyncMock(
             side_effect=[
                 SimpleNamespace(all=lambda: []),

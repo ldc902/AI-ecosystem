@@ -353,10 +353,17 @@ def test_deleting_agent_revokes_pending_permission_and_fails_paused_run():
     action.run_id = "run-one"
     run = _paused_run(action)
     agent = SimpleNamespace(id="agent-one")
+    diagram = SimpleNamespace(
+        node_ids=[],
+        positions={},
+        scales={},
+        connections=[],
+        updated_at=None,
+    )
     session = SimpleNamespace(
-        get=AsyncMock(side_effect=[agent, None]),
+        get=AsyncMock(),
         scalars=AsyncMock(side_effect=[_scalar_rows([]), _scalar_rows([action])]),
-        scalar=AsyncMock(side_effect=[run, action]),
+        scalar=AsyncMock(side_effect=[diagram, agent, run, action]),
         delete=AsyncMock(),
         commit=AsyncMock(),
     )
