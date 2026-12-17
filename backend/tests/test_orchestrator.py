@@ -7927,6 +7927,58 @@ def test_review_target_parser_only_accepts_exact_agent_names_from_the_workflow()
     ) == []
 
 
+
+def test_workflow_review_target_resolution_distinguishes_missing_and_invalid_declarations():
+    from app.orchestrator import _workflow_review_target_resolution
+
+    agents = _create_agents()
+    assert _workflow_review_target_resolution(
+        "Review decision: REVISE\nResponsible agent IDs: agent-1",
+        agents,
+    ) == (["agent-1"], "resolved")
+    assert _workflow_review_target_resolution(
+        "Review decision: REVISE\nResponsible agent IDs: None",
+        agents,
+    ) == ([], "unspecified")
+    assert _workflow_review_target_resolution(
+        "Review decision: REVISE",
+        agents,
+    ) == ([], "unspecified")
+    assert _workflow_review_target_resolution(
+        "Review decision: REVISE\nResponsible agent IDs: agent-1, unknown-agent",
+        agents,
+    ) == ([], "invalid")
+
+    ambiguous_agents = [
+        Agent(
+            id="agent-research",
+            name="Research",
+            model="stub/reviewer-routing",
+            system_prompt="Complete the assigned task carefully.",
+        ),
+        Agent(
+            id="agent-development",
+            name="Development",
+            model="stub/reviewer-routing",
+            system_prompt="Complete the assigned task carefully.",
+        ),
+        Agent(
+            id="agent-combined",
+            name="Research, Development",
+            model="stub/reviewer-routing",
+            system_prompt="Complete the assigned task carefully.",
+        ),
+    ]
+    assert _workflow_review_target_resolution(
+        "Review decision: REVISE\nResponsible agents: Research, Development",
+        ambiguous_agents,
+    ) == ([], "invalid")
+    assert _workflow_review_target_resolution(
+        "Review decision: REVISE\nResponsible agent IDs: agent-1\nResponsible agents: Researcher",
+        agents,
+    ) == ([], "invalid")
+
+
 def test_revision_scope_recomputes_only_targets_and_their_downstream_dependents():
     from app.orchestrator import _workflow_revision_scope
 
