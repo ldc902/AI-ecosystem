@@ -1924,10 +1924,19 @@ async def _list_shared_repositories_for_agent(
 async def _current_saved_enabled_workflow_agent_ids(
     session: AsyncSession,
 ) -> set[str]:
-    """Read fresh saved-workflow membership and enabled state for authorization."""
+    """Lock and read the saved-workflow authorization snapshot for this transaction.
+
+    On databases with row-level locking, the saved diagram and enabled member
+    rows remain locked until the caller commits or rolls back. An administrator
+    changing workflow membership or disabling an included agent therefore
+    serializes before or after this repository operation instead of racing the
+    authorization decision. populate_existing also defeats stale ORM identity
+    map state when a prior tool turn loaded the diagram in this session.
+    """
     diagram = await session.scalar(
         select(WorkflowDiagram)
         .where(WorkflowDiagram.id == "workspace")
+        .with_for_update()
         .execution_options(populate_existing=True)
     )
     saved_ids = {
@@ -1938,10 +1947,13 @@ async def _current_saved_enabled_workflow_agent_ids(
     if not saved_ids:
         return set()
     enabled_ids = set((await session.scalars(
-        select(Agent.id).where(
+        select(Agent.id)
+        .where(
             Agent.enabled.is_(True),
             Agent.id.in_(saved_ids),
         )
+        .order_by(Agent.id.asc())
+        .with_for_update()
     )).all())
     return {str(agent_id) for agent_id in enabled_ids}
 
