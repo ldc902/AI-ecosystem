@@ -78,6 +78,76 @@ def _database():
     return engine, async_sessionmaker(engine, expire_on_commit=False)
 
 
+def test_invalid_supervisor_revision_targets_recompute_all_workflow_participants(monkeypatch):
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        scheduled = []
+        monkeypatch.setattr(
+            main,
+            "schedule_queued_run",
+            lambda run_id, request: scheduled.append((run_id, request)),
+        )
+        request = {
+            "agent_ids": ["agent-a", "agent-b"],
+            "connections": [],
+            "operating_mode": "supervised",
+            "user_feedback_target_agent_ids": [],
+        }
+        execution_state = {
+            "request": request,
+            "completed_agent_ids": ["agent-a", "agent-b"],
+            "outputs": {"agent-a": "A output", "agent-b": "B output"},
+            "handoffs": {"agent-a": "A handoff", "agent-b": "B handoff"},
+            "supervisor_review": {
+                "review_decision": "REVISE",
+                "review_output": "Review decision: REVISE\nFindings: Please correct the result.",
+                "target_agent_ids": [],
+                "target_resolution_status": "invalid",
+            },
+        }
+
+        async with sessions() as session:
+            session.add_all([
+                _agent("agent-a", "Producer A"),
+                _agent("agent-b", "Producer B"),
+                _run(
+                    "invalid-routing-run",
+                    status="awaiting_agent_revision",
+                    execution_state=execution_state,
+                ),
+            ])
+            await session.commit()
+
+            run = await main.decide_run(
+                "invalid-routing-run",
+                main.RunDecision(
+                    approved=False,
+                    feedback="Please complete the necessary corrections.",
+                ),
+                session,
+            )
+
+            assert run.status == "queued"
+            checkpoint = run.execution_state
+            assert checkpoint["revision_target_agent_ids"] == ["agent-a", "agent-b"]
+            assert checkpoint["revision_scope_agent_ids"] == ["agent-a", "agent-b"]
+            assert checkpoint["completed_agent_ids"] == []
+            assert checkpoint["outputs"] == {}
+            assert checkpoint["handoffs"] == {}
+            assert checkpoint["request"]["user_feedback_target_agent_ids"] == [
+                "agent-a",
+                "agent-b",
+            ]
+            assert "sent to all workflow participants" in checkpoint["request"]["user_feedback"]
+            assert scheduled and scheduled[0][0] == "invalid-routing-run"
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
 def test_clear_agent_history_preserves_other_agents_in_shared_runs_and_workspace_products():
     async def scenario():
         engine, sessions = _database()
