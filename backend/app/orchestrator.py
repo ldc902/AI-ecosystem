@@ -3013,7 +3013,7 @@ class AgentOrchestrator:
                             "Import a user-supplied CSV or JSON affiliate-network export and reconcile its totals for exactly one declared cohort and currency. "
                             "First inspect the provider's current report documentation and map every canonical field to the exact export column; never guess column meanings. "
                             "Required mapped metrics are sessions, clicks, conversions, orders, attributed_order_sales, gross_commissions, and approved_commissions. "
-                            "Optionally map paid_commissions, traffic_costs, fixed_costs, row_id, cohort_id, and currency. "
+                            "Optionally map paid_commissions, traffic_costs, fixed_costs, row_id, cohort_id, currency, and report_date; mapped row dates require a declared inclusive period. "
                             "Duplicate row IDs, inconsistent cohort/currency values, invalid counts, commission ordering, and partial paid-commission rows are rejected. "
                             "The report data is supplied by the user; this tool does not authenticate its source, call the network, or execute transactions."
                         ),
@@ -3038,6 +3038,7 @@ class AgentOrchestrator:
                                         "row_id": {"type": "string", "minLength": 1},
                                         "cohort_id": {"type": "string", "minLength": 1},
                                         "currency": {"type": "string", "minLength": 1},
+                                        "report_date": {"type": "string", "minLength": 1},
                                     },
                                     "required": ["sessions", "clicks", "conversions", "orders", "attributed_order_sales", "gross_commissions", "approved_commissions"],
                                     "additionalProperties": False,

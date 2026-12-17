@@ -27,6 +27,7 @@ MAPPING = {
     "row_id": "txid",
     "currency": "currency",
     "cohort_id": "cohort",
+    "report_date": "day",
 }
 
 
@@ -54,6 +55,7 @@ def test_import_affiliate_report_aggregates_csv_and_reconciles_cash_separately()
     assert result["import_integrity"]["row_ids_unique"] is True
     assert result["import_integrity"]["row_cohort_matches_declaration"] is True
     assert result["import_integrity"]["row_currency_matches_declaration"] is True
+    assert result["import_integrity"]["row_dates_within_reporting_period"] is True
 
     report = result["reconciliation"]
     assert report["activity"] == {
@@ -210,3 +212,27 @@ def test_import_affiliate_report_requires_paid_values_to_be_complete_when_mapped
         "cohort_id": "cohort", "currency": "USD",
     })
     assert result["reconciliation"]["commission_reconciliation"]["paid_commissions"] is None
+
+
+@pytest.mark.parametrize(
+    "report_data, message",
+    [
+        (
+            CSV_HEADER + "\n" + CSV_ROWS.replace("2026-11-02", "2026-12-02"),
+            "falls outside the declared reporting period",
+        ),
+        (
+            CSV_HEADER + "\n" + CSV_ROWS.replace("2026-11-02", "11/02/2026"),
+            "report_date must use YYYY-MM-DD format",
+        ),
+    ],
+)
+def test_import_affiliate_report_checks_each_mapped_row_date(report_data, message):
+    with pytest.raises(ValueError, match=message):
+        import_affiliate_report(_args(report_data=report_data))
+
+
+def test_import_affiliate_report_requires_declared_period_when_dates_are_mapped():
+    arguments = _args(period_start=None, period_end=None)
+    with pytest.raises(ValueError, match="report_date mapping requires period_start and period_end"):
+        import_affiliate_report(arguments)

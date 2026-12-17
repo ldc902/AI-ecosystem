@@ -37,7 +37,7 @@ _OPTIONAL_NUMERIC_FIELDS = (
     "fixed_costs",
 )
 _ALLOWED_MAPPING_FIELDS = frozenset(
-    (*_REQUIRED_NUMERIC_FIELDS, *_OPTIONAL_NUMERIC_FIELDS, "row_id", "cohort_id", "currency")
+    (*_REQUIRED_NUMERIC_FIELDS, *_OPTIONAL_NUMERIC_FIELDS, "row_id", "cohort_id", "currency", "report_date")
 )
 _AMOUNT_PATTERN = re.compile(r"^[+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+]?\d+)?$")
 
@@ -206,6 +206,10 @@ def import_affiliate_report(arguments: dict[str, Any]) -> dict[str, Any]:
     cohort_id = _clean_label(arguments.get("cohort_id"), "cohort_id", 120)
     currency = _validate_currency(arguments.get("currency"))
     period_start, period_end = _validate_period(arguments)
+    if "report_date" in mapping and (period_start is None or period_end is None):
+        raise ValueError("report_date mapping requires period_start and period_end.")
+    period_start_date = date.fromisoformat(period_start) if period_start else None
+    period_end_date = date.fromisoformat(period_end) if period_end else None
 
     sums = {field: Decimal("0") for field in (*_REQUIRED_NUMERIC_FIELDS, *(
         field for field in _OPTIONAL_NUMERIC_FIELDS if field in mapping
@@ -230,6 +234,16 @@ def import_affiliate_report(arguments: dict[str, Any]) -> dict[str, Any]:
             row_currency = _validate_currency(row.get(mapping["currency"]))
             if row_currency != currency:
                 raise ValueError(f"Report row {row_index} uses a different currency.")
+        if "report_date" in mapping:
+            raw_date = _clean_label(row.get(mapping["report_date"]), f"report_date at row {row_index}", 10)
+            try:
+                row_date = date.fromisoformat(raw_date)
+            except ValueError as exc:
+                raise ValueError(f"Report row {row_index} report_date must use YYYY-MM-DD format.") from exc
+            if row_date.isoformat() != raw_date:
+                raise ValueError(f"Report row {row_index} report_date must use YYYY-MM-DD format.")
+            if row_date < period_start_date or row_date > period_end_date:
+                raise ValueError(f"Report row {row_index} date falls outside the declared reporting period.")
 
         for field in _REQUIRED_NUMERIC_FIELDS:
             amount = _parse_amount(row.get(mapping[field]), field, row_index)
@@ -289,6 +303,7 @@ def import_affiliate_report(arguments: dict[str, Any]) -> dict[str, Any]:
             "row_id_column": mapping.get("row_id"),
             "row_cohort_matches_declaration": True if "cohort_id" in mapping else None,
             "row_currency_matches_declaration": True if "currency" in mapping else None,
+            "row_dates_within_reporting_period": True if "report_date" in mapping else None,
             "partial_paid_commission_rows_rejected": True,
             "raw_report_retained": False,
             "traffic_costs_mapped": "traffic_costs" in mapping,
@@ -300,6 +315,7 @@ def import_affiliate_report(arguments: dict[str, Any]) -> dict[str, Any]:
             "The importer processes only the report text supplied to this tool; it does not authenticate a network, account, report, attribution model, or statement.",
             "Column meanings and reporting definitions must be checked against the provider's current documentation before mapping.",
             "Rows are aggregated as one declared attribution cohort. Do not combine overlapping date ranges, currencies, campaigns, or attribution windows.",
+            "When report_date is mapped, every row is checked against the inclusive declared period; without that mapping, period metadata is not independently verified against row dates.",
             "A paid-commission column is reported as unknown when all its rows are blank; mixed blank and populated payout rows are rejected.",
             "Unmapped traffic costs or fixed costs are treated as zero; reported profit excludes any costs not mapped into the import.",
             "The importer does not fetch reports, create affiliate links, join programs, purchase traffic, send messages, or move money.",
