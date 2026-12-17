@@ -94,7 +94,7 @@ def test_reconnecting_plugin_resolves_dismissed_pause_and_schedules_original_run
     assert integration.connection_status == "connected"
     assert all(item.status == "resolved" for item in notifications)
     assert set(scheduled) == {"run-active", "run-dismissed"}
-    session.commit.assert_awaited_once()
+    assert session.commit.await_count == 1
 
 
 def test_github_oauth_resolves_dismissed_pause_and_schedules_original_run(monkeypatch):
@@ -155,7 +155,10 @@ def test_github_oauth_resolves_dismissed_pause_and_schedules_original_run(monkey
     )
     session = SimpleNamespace(
         scalar=AsyncMock(return_value=existing_github_provider),
-        scalars=AsyncMock(return_value=ScalarResults()),
+        scalars=AsyncMock(side_effect=[
+            ScalarResults([]),  # no legacy/native GitHub Tools row in this fixture
+            ScalarResults(),    # existing auth notifications
+        ]),
         add=Mock(),
         commit=AsyncMock(),
         rollback=AsyncMock(),
@@ -196,8 +199,13 @@ def test_github_disconnect_clears_the_single_workspace_credential():
         api_base=main.GITHUB_API_URL,
         updated_at=None,
     )
+    class ScalarResults:
+        def all(self):
+            return []
+
     session = SimpleNamespace(
         scalar=AsyncMock(return_value=provider),
+        scalars=AsyncMock(return_value=ScalarResults()),
         commit=AsyncMock(),
     )
 
@@ -211,15 +219,22 @@ def test_github_disconnect_clears_the_single_workspace_credential():
 
 
 def test_github_disconnect_is_idempotent_when_no_account_is_connected():
+    class ScalarResults:
+        def all(self):
+            return []
+
     session = SimpleNamespace(
         scalar=AsyncMock(return_value=None),
+        scalars=AsyncMock(return_value=ScalarResults()),
         commit=AsyncMock(),
     )
 
     result = asyncio.run(main.disconnect_github_oauth(session))
 
     assert result == {"disconnected": True}
-    session.commit.assert_not_awaited()
+    # The disconnect path still checks and invalidates a possibly stale native
+    # integration row even if the separate Provider credential is already gone.
+    session.commit.assert_awaited_once()
 
 
 def test_github_provider_is_managed_only_through_oauth_not_manual_tokens():

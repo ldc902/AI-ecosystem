@@ -49,6 +49,7 @@ from app.integration_permissions import (
     integration_operation_ids,
     integration_write_operation_ids,
     is_google_workspace_oauth_integration,
+    is_github_oauth_integration,
 )
 from app.schemas import (
     AgentAutonomyScheduleCreate,
