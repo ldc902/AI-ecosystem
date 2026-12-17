@@ -7879,6 +7879,53 @@ def test_review_target_parser_only_accepts_exact_agent_names_from_the_workflow()
         [comma_named_agent],
     ) == ["agent-comma-name"]
 
+    assert _parse_workflow_review_target_agent_ids(
+        "Responsible agents: Research, Development",
+        [comma_named_agent],
+    ) == ["agent-comma-name"]
+
+    ambiguous_agents = [
+        comma_named_agent,
+        Agent(
+            id="agent-research",
+            name="Research",
+            model="stub/reviewer-routing",
+            system_prompt="Complete the assigned task carefully.",
+        ),
+        Agent(
+            id="agent-development",
+            name="Development",
+            model="stub/reviewer-routing",
+            system_prompt="Complete the assigned task carefully.",
+        ),
+    ]
+    assert _parse_workflow_review_target_agent_ids(
+        "Responsible agents: Research, Development",
+        ambiguous_agents,
+    ) == []
+    duplicate_names = [
+        Agent(
+            id="agent-research-a",
+            name="Researcher",
+            model="stub/reviewer-routing",
+            system_prompt="Complete the assigned task carefully.",
+        ),
+        Agent(
+            id="agent-research-b",
+            name="Researcher",
+            model="stub/reviewer-routing",
+            system_prompt="Complete the assigned task carefully.",
+        ),
+    ]
+    assert _parse_workflow_review_target_agent_ids(
+        "Responsible agents: Researcher",
+        duplicate_names,
+    ) == []
+    assert _parse_workflow_review_target_agent_ids(
+        "Responsible agent IDs: agent-1, unknown-agent",
+        agents,
+    ) == []
+
 
 def test_revision_scope_recomputes_only_targets_and_their_downstream_dependents():
     from app.orchestrator import _workflow_revision_scope
