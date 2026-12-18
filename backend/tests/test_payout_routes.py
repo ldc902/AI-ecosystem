@@ -44,3 +44,24 @@ def test_route_requires_all_operational_approvals():
     )
     assert result["eligible"] is True
     assert result["transfer_authorized"] is False
+
+
+def test_any_supported_destination_selects_only_a_fully_eligible_route():
+    from app.payout_routes import select_any_verified_vietnam_payout_route
+
+    selected = select_any_verified_vietnam_payout_route([
+        {"provider": "Nium", "rail": "visa_direct_card", "eligible": False},
+        {"provider": "Nuvei", "rail": "visa_direct_account", "eligible": True},
+    ])
+    assert selected["provider"] == "Nuvei"
+    assert selected["rail"] == "visa_direct_account"
+    assert selected["transfer_authorized"] is False
+
+
+def test_any_supported_destination_returns_none_when_no_route_is_verified():
+    from app.payout_routes import select_any_verified_vietnam_payout_route
+
+    assert select_any_verified_vietnam_payout_route([
+        {"provider": "Nium", "rail": "visa_direct_card", "eligible": False},
+    ]) is None
+
