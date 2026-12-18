@@ -535,3 +535,29 @@ class AgentUsageRecord(Base):
     output_tokens: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
     total_tokens: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+class IncomeLedgerEntry(Base):
+    """Durable, idempotent record of an authenticated inbound payout event."""
+
+    __tablename__ = "income_ledger_entries"
+    __table_args__ = (
+        UniqueConstraint("provider", "provider_event_id", name="uq_income_ledger_provider_event"),
+        Index("ix_income_ledger_status_occurred", "status", "occurred_at"),
+        Index("ix_income_ledger_transaction_id", "provider", "provider_transaction_id"),
+        CheckConstraint("amount > 0", name="ck_income_ledger_positive_amount"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
+    provider: Mapped[str] = mapped_column(String(100), nullable=False)
+    provider_event_id: Mapped[str] = mapped_column(String(200), nullable=False)
+    provider_transaction_id: Mapped[str] = mapped_column(String(200), nullable=False)
+    event_type: Mapped[str] = mapped_column(String(40), nullable=False)
+    amount: Mapped[Decimal] = mapped_column(Numeric(24, 6), nullable=False)
+    currency: Mapped[str] = mapped_column(String(3), nullable=False)
+    status: Mapped[str] = mapped_column(String(24), nullable=False, default="pending", server_default="pending")
+    destination_reference: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    occurred_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    signature_verified: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=false())
+    actual_income_verified: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=false())
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
