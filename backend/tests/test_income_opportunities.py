@@ -5,6 +5,7 @@ from app.income_opportunities import (
     INCOME_DISCOVERY_PRINCIPLES,
     build_income_discovery_contract,
     classify_income_activity_categories,
+    is_income_related_task,
     evaluate_income_opportunity,
 )
 
@@ -87,3 +88,11 @@ def test_contract_does_not_claim_score_proves_realized_income():
     assert "cash actually received" in contract
     assert "not authorization" in contract
     assert len(INCOME_DISCOVERY_PRINCIPLES) >= 7
+
+
+
+def test_income_intent_detects_vietnamese_and_non_business_goals():
+    assert is_income_related_task("Tự tìm mọi cách kiếm tiền hợp pháp.")
+    assert is_income_related_task("Tìm việc làm trả lương từ xa.")
+    assert is_income_related_task("Find paid work without starting a business.")
+    assert not is_income_related_task("Explain how photosynthesis works.")
