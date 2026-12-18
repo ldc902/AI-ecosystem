@@ -1,0 +1,50 @@
+# Owner requirements traceability and delivery plan
+
+This document turns `docs/direct-instructions-from-the-owner.md` into an implementation ledger for the kernel. It is deliberately evidence-oriented: a model, table, endpoint, or test is evidence of a component, not proof that the complete owner requirement is satisfied.
+
+Status vocabulary:
+- **Present (partial)**: a concrete implementation exists, but end-to-end behavior or the full requirement still needs verification.
+- **Gap**: no complete implementation has yet been established by this audit.
+- **Not certified**: implementation may exist, but the available evidence does not prove the acceptance behavior.
+
+## Requirement ledger
+
+| Owner requirement | Current implementation evidence on main | Assessment / next acceptance work |
+| --- | --- | --- |
+| Private repository per agent | `WorkspaceRepository` with `scope='agent'`, unique `owner_agent_id`; `agent_repository.py` derives repository from the calling agent | Present (partial). Prove isolation across every read/write/list/delete path, concurrent first-use, owner uploads, and child-agent boundaries. |
+| Shared repository for all workflow agents | `WorkspaceRepository` supports workspace scope; `workspace_repository.py` and repository operation tools | Present (partial). Verify membership, workflow scoping, revocation, and concurrent mutation end to end. |
+| Shared repository for a group of agents, manual or automatic creation | Group scope and `agent_ids` membership; workspace/group repository operations and discovery | Present (partial). Verify group membership lifecycle, auto-create semantics, user-created semantics, and no cross-group disclosure. |
+| Tool repository for connected tools | `IntegrationConnection` stores discovered MCP/OpenAPI services and metadata; `AgentIntegrationAccess` stores per-agent allowlists and write policy | Present (partial). Establish a first-class lifecycle for browsing, connecting, versioning, health, revocation, ownership, and sharing connected tools. |
+| Independent, proactive agent operation | Agent execution/orchestration, autonomy schedules, planning, and task tools | Present (partial). Prove an agent can independently analyze, plan, execute, verify, persist memory, and resume without relying on another agent. |
+| Multitasking across research, engineering, business, finance, design, media, communications | Capability tool groups in `orchestrator.py`; financial, affiliate, media, GitHub, browser, email, and product modules | Present (partial). Audit each capability from user intent through permission, execution, artifact persistence, verification, and user-facing result. |
+| Analyze, evaluate, plan, strategize before actions | `agent_planning.py` requires goal, acceptance criteria, constraints, unknowns, ordered strategy, risks/permissions, and verification sections | Present (partial). Make planning a hard pre-side-effect gate for every execution entry point, including resumed and delegated work. |
+| Remember flow/session context and query history | `AgentMemoryEntry`, `WorkflowMemoryEntry`, memory retrieval and persistence | Present (partial). Verify bounded retention, retrieval relevance, session continuity, privacy, and correct treatment of untrusted recalled content. |
+| Pass query, context, response, and memory to the next connected agent | Workflow memory and orchestrator handoff/context mechanisms | Not certified. Require an explicit, typed handoff envelope; verify all four fields reach only the immediate downstream node and are preserved on resume. |
+| Independent and connected agents coexist | `WorkflowDiagram.connections` and workflow orchestration | Present (partial). Verify disconnected nodes can run independently while connected nodes receive ordered handoffs; test branching, fan-in, disabled nodes, and graph edits during runs. |
+| Two ports per agent (input and output) | Workflow diagram connection representation | Not certified. Enforce explicit input/output port identity, valid edge direction, compatible endpoints, and stable edge semantics in backend validation—not only in the UI. |
+| Workflow-shared automatic child-agent spawning with bounded count | `WorkflowDiagram.auto_spawn_enabled`, agent parent relationship, spawn/memory budget migrations, orchestrator delegation | Present (partial). Prove per-workflow shared mode, hard count/depth/budget limits, parent-defined constraints, and automatic query assignment to children. |
+| Unsupervised mode (default) | Workflow auto-spawn mode and run lifecycle support | Not certified. Confirm unsupervised is the default persisted mode and terminates automatically only after a verified result is returned. |
+| Supervised mode as primary ecosystem mode | Workflow review/retry mechanisms and tool approval records | Not certified. Require agent review/check/approval before user review; hold results pending user decision; stop only on user approval. |
+| User disagreement routed to the correct responsible agent | Workflow review retry support | Not certified. Persist reviewer feedback with the responsible node/agent and task lineage; route revisions to that agent, then re-run downstream checks and approvals. |
+
+## Delivery sequence for eco36
+
+1. **Make workflow semantics explicit in the kernel.** Introduce a validated workflow execution contract: mode (default `unsupervised`), node identity, input/output ports, directed edges, and immutable run-time graph snapshot. Reject malformed or ambiguous edges before execution.
+2. **Implement typed handoff envelopes.** Persist the upstream query, relevant context, response, and memory references as one versioned envelope. Deliver it to the immediate downstream agent only, with provenance and privacy labels. Make resume idempotent.
+3. **Complete supervised review as a state machine.** Model agent review, approval/rejection, user review, user approval/rejection, revision routing, and final stop conditions as explicit durable states. A missing reviewer or unresolved rejection must never be treated as approval.
+4. **Complete bounded delegation.** Make child-agent spawning a workflow-shared policy with hard limits, parent constraints, per-child task assignment, budget accounting, cancellation, and result aggregation.
+5. **Operationalize the tool repository.** Provide a coherent connected-tool inventory and lifecycle with per-agent grants, least privilege, health/version metadata, revocation, and auditable use.
+6. **Certify repository and memory boundaries.** Prove private, group, and workflow-wide isolation under concurrent access, handoffs, delegated execution, retries, and deletion.
+7. **Prove end-to-end multitasking.** For each capability family, demonstrate plan → permission → action → artifact/result → independent verification → memory/handoff, including supervised approval where required.
+
+## Definition of done
+
+A requirement is complete only when:
+- the behavior is implemented in the backend/kernel (not merely described in prompts or the frontend);
+- authorization and privacy are enforced at the execution boundary;
+- state survives process restart and supports safe retry/resume;
+- positive, negative, cross-agent, and concurrency cases are covered;
+- the end-to-end behavior is demonstrated with evidence; and
+- the corresponding row above is updated from partial/not-certified to complete with links to implementation and validation evidence.
+
+CI success alone is not requirement completion. This ledger must be updated as capabilities are implemented, and gaps must remain visible rather than being reported as complete.
