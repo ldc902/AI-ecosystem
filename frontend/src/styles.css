@@ -4523,3 +4523,29 @@ input:focus, textarea:focus, select:focus {
   .mcp-registry-server-heading { flex-direction: column; }
   .mcp-registry-card-actions { align-items: flex-start; flex-direction: column; }
 }
+
+
+.run-agent-plan {
+  display: grid;
+  gap: 8px;
+  padding: 12px;
+}
+
+.run-agent-plan > strong {
+  color: var(--text-primary);
+  font-size: 0.82rem;
+  margin-top: 4px;
+}
+
+.run-agent-plan > p,
+.run-agent-plan li {
+  color: var(--text-secondary);
+  font-size: 0.82rem;
+  line-height: 1.55;
+}
+
+.run-agent-plan ul,
+.run-agent-plan ol {
+  margin: 0;
+  padding-left: 22px;
+}

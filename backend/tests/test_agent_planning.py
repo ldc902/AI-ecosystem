@@ -323,3 +323,43 @@ Verification and completion criteria: Confirm every acceptance criterion indepen
     assert len(result["checks"]) == 2
     assert [item["status"] for item in result["checks"]] == ["VERIFIED", "VERIFIED"]
     assert result["blockers"] == []
+
+
+
+def test_valid_plan_becomes_a_versioned_structured_execution_artifact():
+    from app.agent_planning import build_task_plan_record
+
+    plan = """Goal: Build and ship a durable agent capability.
+Acceptance criteria:
+- Persist the agent's pre-action plan on its execution record.
+- Return the plan in run history for audit and review.
+Known constraints and context: Preserve agent-private memory and tool boundaries.
+Unknowns and prerequisites: Confirm the run API includes execution steps.
+Ordered strategy:
+1. Inspect the execution model and existing trace API.
+2. Implement the structured plan artifact and migration.
+3. Expose plan details in the run interface.
+Risks, permissions and approval gates: Avoid exposing private configuration or credentials.
+Verification and completion criteria: Confirm the plan is persisted and returned after completion.
+"""
+    record = build_task_plan_record(plan, source="model")
+
+    assert record is not None
+    assert record["version"] == 1
+    assert record["source"] == "model"
+    assert record["phase"] == "pre_action"
+    assert record["analysis_completed_before_actions"] is True
+    assert record["goal"] == "Build and ship a durable agent capability."
+    assert record["acceptance_criteria"] == [
+        "Persist the agent's pre-action plan on its execution record.",
+        "Return the plan in run history for audit and review.",
+    ]
+    assert len(record["ordered_strategy"]) == 3
+    assert record["risks_permissions_and_approval_gates"].startswith("Avoid exposing")
+    assert record["raw"] == plan
+
+
+def test_invalid_plan_is_not_promoted_to_a_durable_execution_artifact():
+    from app.agent_planning import build_task_plan_record
+
+    assert build_task_plan_record("Goal: do it.") is None

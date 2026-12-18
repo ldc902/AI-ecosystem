@@ -300,3 +300,52 @@ def test_mcp_integration_health_migration_adds_and_removes_health_columns(monkey
             assert "last_health_error" not in remaining
     finally:
         engine.dispose()
+
+
+
+def test_agent_execution_plan_migration_adds_and_removes_json_column(monkeypatch):
+    migration_path = (
+        Path(__file__).resolve().parents[1]
+        / "alembic"
+        / "versions"
+        / "0055_agent_execution_plans.py"
+    )
+    spec = importlib.util.spec_from_file_location(
+        "migration_0055_agent_execution_plans",
+        migration_path,
+    )
+    assert spec is not None and spec.loader is not None
+    migration = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(migration)
+
+    engine = create_engine("sqlite:///:memory:")
+    metadata = MetaData()
+    agent_executions = Table(
+        "agent_executions",
+        metadata,
+        Column("id", String(36), primary_key=True),
+    )
+    try:
+        metadata.create_all(engine)
+        with engine.begin() as connection:
+            connection.execute(insert(agent_executions).values(id="execution-plan-test"))
+            monkeypatch.setattr(
+                migration,
+                "op",
+                Operations(MigrationContext.configure(connection)),
+            )
+            migration.upgrade()
+            columns = {
+                item["name"]: item
+                for item in inspect(connection).get_columns("agent_executions")
+            }
+            assert "execution_plan" in columns
+            assert columns["execution_plan"]["nullable"] is True
+            assert isinstance(columns["execution_plan"]["type"], sa.JSON)
+
+            migration.downgrade()
+            assert "execution_plan" not in {
+                item["name"] for item in inspect(connection).get_columns("agent_executions")
+            }
+    finally:
+        engine.dispose()

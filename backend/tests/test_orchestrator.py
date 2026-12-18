@@ -1671,6 +1671,18 @@ def test_handoff_shares_task_and_result_without_exposing_agent_private_configura
             envelopes = run.workflow_handoffs
             source_envelope = envelopes["question-1"]
             downstream_envelope = envelopes["agent-1"]
+            source_step = await session.scalar(
+                select(AgentExecution).where(
+                    AgentExecution.run_id == run.id,
+                    AgentExecution.agent_id == "question-1",
+                    AgentExecution.phase == "work",
+                )
+            )
+            assert source_step is not None
+            assert source_step.execution_plan["analysis_completed_before_actions"] is True
+            assert source_step.execution_plan["phase"] == "pre_action"
+            assert source_step.execution_plan["version"] == 1
+            assert len(source_step.execution_plan["acceptance_criteria"]) >= 1
             assert source_envelope["version"] == 1
             assert source_envelope["run_id"] == run.id
             assert source_envelope["source_agent_id"] == "question-1"

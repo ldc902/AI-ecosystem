@@ -7750,6 +7750,38 @@ function RunsPage ({
                         {step.phase}
                       </Status>
                     </div>
+                    {step.execution_plan && (
+                      <details className='trace-input'>
+                        <summary>
+                          Pre-action plan · {step.execution_plan.acceptance_criteria.length} acceptance criteria
+                        </summary>
+                        <div className='run-agent-plan'>
+                          <small>
+                            {step.execution_plan.source.replace('_', ' ')} · validated before actions
+                          </small>
+                          <strong>Goal</strong>
+                          <p>{step.execution_plan.goal}</p>
+                          <strong>Acceptance criteria</strong>
+                          <ul>
+                            {step.execution_plan.acceptance_criteria.map((criterion, criterionIndex) => (
+                              <li key={criterionIndex}>{criterion}</li>
+                            ))}
+                          </ul>
+                          <strong>Ordered strategy</strong>
+                          <ol>
+                            {step.execution_plan.ordered_strategy.map((strategyStep, strategyIndex) => (
+                              <li key={strategyIndex}>{strategyStep}</li>
+                            ))}
+                          </ol>
+                          <strong>Risks and approval gates</strong>
+                          <p>{step.execution_plan.risks_permissions_and_approval_gates}</p>
+                          <details>
+                            <summary>Full analysis plan</summary>
+                            <pre>{step.execution_plan.raw}</pre>
+                          </details>
+                        </div>
+                      </details>
+                    )}
                     <details className='trace-input'>
                       <summary>Prompt and context sources</summary>
                       <pre>

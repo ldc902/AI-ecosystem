@@ -228,6 +228,21 @@ export type Agent = {
   created_at: string;
 };
 
+export type AgentExecutionPlan = {
+  version: number;
+  source: 'model' | 'kernel_fallback' | 'checkpoint' | 'reviewer_model';
+  phase: 'pre_action';
+  analysis_completed_before_actions: boolean;
+  goal: string;
+  acceptance_criteria: string[];
+  known_constraints_and_context: string;
+  unknowns_and_prerequisites: string;
+  ordered_strategy: string[];
+  risks_permissions_and_approval_gates: string;
+  verification_and_completion_criteria: string;
+  raw: string;
+};
+
 export type AgentExecution = {
   id: string;
   agent_id: string | null;
@@ -236,6 +251,7 @@ export type AgentExecution = {
   phase: string;
   status: string;
   input_summary: string;
+  execution_plan: AgentExecutionPlan | null;
   output: string | null;
   error: string | null;
   duration_ms: number;
