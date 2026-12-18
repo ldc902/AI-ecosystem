@@ -85,3 +85,12 @@ MB publicly describes an inbound international remittance service for MB Visa De
 
 The application must not ask users to paste full card numbers, CVV/CVC, expiry dates, PINs, one-time passcodes, or online banking credentials into chat or ordinary application fields. Use a provider-hosted PCI-compliant tokenization flow if a supported payout partner is later integrated. No live provider credentials, MB account connection, card token, or transfer authorization is configured by this profile alone.
 
+### Vietnam payout route candidates
+
+The read-only catalog in `backend/app/payout_routes.py` distinguishes two publicly documented candidate rails:
+
+- Nium Visa Direct card payout: its Vietnam route page lists Visa as a network participant, but says additional Visa approval is required and that some issuing banks may not allow transactions. MB-specific eligibility, physical versus virtual card acceptance, originating-country coverage, and provider onboarding remain unverified.
+- Nuvei Visa Direct to Account: its documentation lists Vietnam as a supported destination for bank-account payouts. This is an account rail, not a Visa card-number payout; MB account details, beneficiary requirements, currencies, fees, and onboarding must be confirmed separately.
+
+The catalog is evidence for route discovery only. It does not mean either provider has approved this application, that an account exists, or that a payout can currently be sent. Route assessment fails closed until the provider contract, destination-country enablement, product enablement, recipient KYC, and the relevant MB receiving eligibility are confirmed. The assessment never authorizes a transfer. The MB Visa Debit remittance page published in 2022 is historical evidence and must not be used as a current guarantee of coverage or limits. Official references: https://atlas.nium.com/country/vietnam, https://docs.nuvei.com/documentation/global-guides/visa-direct-to-account/, and https://developer.visa.com/docs/visa_direct.
+
