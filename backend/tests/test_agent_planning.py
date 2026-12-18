@@ -280,3 +280,46 @@ Verification and completion criteria: Inspect the MP4 asset and report blockers.
         blocker.startswith("Verifier omitted required acceptance criterion:")
         for blocker in result["blockers"]
     )
+
+
+def test_kernel_verification_matches_numbered_variants_without_duplicate_rows():
+    from app.agent_planning import enforce_verification_coverage
+
+    plan = """Goal: Create and validate the requested deliverable.
+Acceptance criteria:
+- Produce every explicit deliverable in the requested format and satisfy every stated constraint.
+- Report unsupported items and evidence gaps truthfully.
+Known constraints and context: Do not claim artifacts exist without evidence.
+Unknowns and prerequisites: Use only configured capabilities and valid permissions.
+Ordered strategy:
+1. Inspect the task and available services.
+2. Execute the requested operation through an authorized capability.
+3. Verify the resulting artifact and report the evidence.
+Risks, permissions and approval gates: Billable actions require task authorization.
+Verification and completion criteria: Confirm every acceptance criterion independently.
+"""
+    result = enforce_verification_coverage(plan, {
+        "verified": True,
+        "decision": "VERIFIED",
+        "summary": "Both requested checks are supported by the execution record.",
+        "checks": [
+            {
+                "criterion": "1. Produce every explicit deliverable in the requested format and satisfy every stated constraint.",
+                "status": "VERIFIED",
+                "evidence": "The generated MP4 asset is recorded with its media type and storage reference.",
+            },
+            {
+                "criterion": "2. Report unsupported items and evidence gaps truthfully.",
+                "status": "VERIFIED",
+                "evidence": "The execution report identifies the provider and authorization boundaries.",
+            },
+        ],
+        "blockers": [
+            "Verifier omitted required acceptance criterion: Produce every explicit deliverable in the requested format and satisfy every stated constraint."
+        ],
+    })
+
+    assert result["verified"] is True
+    assert len(result["checks"]) == 2
+    assert [item["status"] for item in result["checks"]] == ["VERIFIED", "VERIFIED"]
+    assert result["blockers"] == []
