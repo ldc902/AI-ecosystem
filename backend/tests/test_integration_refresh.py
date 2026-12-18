@@ -1,4 +1,5 @@
 import asyncio
+from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, Mock
 
 from sqlalchemy import select
@@ -262,6 +263,137 @@ def test_mcp_registry_refresh_marks_missing_required_secret_without_replacing_ca
                 refreshed = await session.get(IntegrationConnection, integration.id)
                 assert refreshed.registry_version == "1.0"
                 assert refreshed.mcp_tools == cached_tools
+        finally:
+            await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+
+def test_durable_scheduler_refreshes_only_due_healthy_registry_mcp_connections(monkeypatch):
+    async def scenario():
+        engine, sessions = _integration_database()
+        now = datetime(2026, 12, 18, 12, 0, tzinfo=timezone.utc)
+        stale_at = now - timedelta(
+            seconds=main._MCP_REGISTRY_HEALTH_INTERVAL_SECONDS + 60
+        )
+        recent_at = now - timedelta(minutes=5)
+
+        def make_connection(
+            connection_id,
+            *,
+            connector_type="mcp",
+            registry_name="example/projects",
+            status="connected",
+            enabled=True,
+            last_health_check_at=None,
+        ):
+            return IntegrationConnection(
+                id=connection_id,
+                name=connection_id,
+                base_url="https://mcp.example.com/server",
+                connector_type=connector_type,
+                remote_url="https://mcp.example.com/server",
+                registry_name=registry_name,
+                registry_version="1.0",
+                connection_status=status,
+                enabled=enabled,
+                last_health_check_at=last_health_check_at,
+            )
+
+        try:
+            async with engine.begin() as connection:
+                await connection.run_sync(Base.metadata.create_all)
+            async with sessions() as session:
+                session.add_all([
+                    make_connection("unchecked"),
+                    make_connection("stale", last_health_check_at=stale_at),
+                    make_connection("recent", last_health_check_at=recent_at),
+                    make_connection("needs-auth", status="needs_auth", last_health_check_at=stale_at),
+                    make_connection("disabled", enabled=False, last_health_check_at=stale_at),
+                    make_connection("not-registry", registry_name=None, last_health_check_at=stale_at),
+                    make_connection(
+                        "openapi",
+                        connector_type="openapi",
+                        registry_name=None,
+                        last_health_check_at=stale_at,
+                    ),
+                ])
+                await session.commit()
+
+            refreshed_ids = []
+
+            async def fake_refresh(integration_id, session):
+                refreshed_ids.append(integration_id)
+                item = await session.get(IntegrationConnection, integration_id)
+                item.connection_status = "connected"
+                item.last_health_error = None
+                await session.commit()
+
+            monkeypatch.setattr(main, "refresh_mcp_integration", fake_refresh)
+
+            claimed = await main.refresh_due_mcp_integrations(
+                session_factory=sessions,
+                now=now,
+            )
+
+            assert set(claimed) == {"unchecked", "stale"}
+            assert set(refreshed_ids) == set(claimed)
+
+            async with sessions() as session:
+                rows = {
+                    item.id: item
+                    for item in (await session.scalars(
+                        select(IntegrationConnection)
+                    )).all()
+                }
+                assert rows["unchecked"].last_health_check_at == now
+                assert rows["stale"].last_health_check_at == now
+                assert rows["recent"].last_health_check_at == recent_at
+                assert rows["needs-auth"].last_health_check_at == stale_at
+                assert rows["disabled"].last_health_check_at == stale_at
+                assert rows["not-registry"].last_health_check_at == stale_at
+                assert rows["openapi"].last_health_check_at == stale_at
+        finally:
+            await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_durable_scheduler_caps_registry_refresh_batch(monkeypatch):
+    async def scenario():
+        engine, sessions = _integration_database()
+        now = datetime(2026, 12, 18, 12, 0, tzinfo=timezone.utc)
+        try:
+            async with engine.begin() as connection:
+                await connection.run_sync(Base.metadata.create_all)
+            async with sessions() as session:
+                session.add_all([
+                    IntegrationConnection(
+                        id=f"due-{index}",
+                        name=f"Due MCP {index}",
+                        base_url=f"https://mcp-{index}.example.com/server",
+                        connector_type="mcp",
+                        registry_name=f"example/server-{index}",
+                        connection_status="connected",
+                        enabled=True,
+                    )
+                    for index in range(8)
+                ])
+                await session.commit()
+
+            refreshed = []
+
+            async def fake_refresh(integration_id, session):
+                refreshed.append(integration_id)
+
+            monkeypatch.setattr(main, "refresh_mcp_integration", fake_refresh)
+            claimed = await main.refresh_due_mcp_integrations(
+                session_factory=sessions,
+                now=now,
+            )
+            assert len(claimed) == main._MCP_REGISTRY_HEALTH_BATCH_SIZE
+            assert len(refreshed) == main._MCP_REGISTRY_HEALTH_BATCH_SIZE
         finally:
             await engine.dispose()
 

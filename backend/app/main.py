@@ -171,6 +171,8 @@ _queued_run_tasks: dict[str, asyncio.Task] = {}
 _autonomy_scheduler_task: asyncio.Task | None = None
 _AUTONOMY_SCHEDULER_INTERVAL_SECONDS = 15
 _AUTONOMY_SCHEDULER_BATCH_SIZE = 20
+_MCP_REGISTRY_HEALTH_INTERVAL_SECONDS = 900
+_MCP_REGISTRY_HEALTH_BATCH_SIZE = 3
 _AUTONOMY_MAX_ENABLED_SCHEDULES = 100
 _AUTONOMY_TERMINAL_RUN_STATES = {"completed", "failed", "cancelled", "review_failed"}
 _RUN_EXECUTION_LEASE_HEARTBEAT_SECONDS = 20
@@ -690,12 +692,80 @@ async def process_due_autonomy_schedules(
     return [run_id for run_id, _ in created_runs]
 
 
+async def refresh_due_mcp_integrations(
+    *,
+    session_factory=None,
+    now: datetime | None = None,
+    limit: int | None = None,
+) -> list[str]:
+    """Refresh a bounded batch of stale registry-backed MCP services.
+
+    A persisted health timestamp acts as a short claim before network calls.
+    Row-level SKIP LOCKED lets multiple application workers share this queue
+    without refreshing the same due connection in one scheduler pass.
+    """
+    factory = session_factory or SessionLocal
+    checked_at = now or datetime.now(timezone.utc)
+    stale_before = checked_at - timedelta(seconds=_MCP_REGISTRY_HEALTH_INTERVAL_SECONDS)
+    batch_size = max(1, min(int(limit or _MCP_REGISTRY_HEALTH_BATCH_SIZE), 20))
+
+    async with factory() as session:
+        due_connections = list((await session.scalars(
+            select(IntegrationConnection)
+            .where(
+                IntegrationConnection.connector_type == "mcp",
+                IntegrationConnection.registry_name.is_not(None),
+                IntegrationConnection.enabled.is_(True),
+                IntegrationConnection.connection_status.in_(["connected", "unavailable"]),
+                or_(
+                    IntegrationConnection.last_health_check_at.is_(None),
+                    IntegrationConnection.last_health_check_at <= stale_before,
+                ),
+            )
+            .order_by(
+                IntegrationConnection.last_health_check_at.asc().nullsfirst(),
+                IntegrationConnection.updated_at.asc(),
+            )
+            .limit(batch_size)
+            .with_for_update(skip_locked=True)
+        )).all())
+
+        claimed_ids = [item.id for item in due_connections]
+        for item in due_connections:
+            # Commit a freshness claim before performing remote I/O. A second
+            # worker will no longer consider this connection due.
+            item.last_health_check_at = checked_at
+        if claimed_ids:
+            await session.commit()
+
+    async def refresh_one(integration_id: str) -> None:
+        async with factory() as session:
+            try:
+                await refresh_mcp_integration(integration_id, session)
+            except HTTPException as exc:
+                logger.warning(
+                    "Scheduled MCP refresh for %s was not completed: HTTP %s",
+                    integration_id,
+                    exc.status_code,
+                )
+            except Exception:
+                logger.exception(
+                    "Scheduled MCP refresh failed for integration %s",
+                    integration_id,
+                )
+
+    if claimed_ids:
+        await asyncio.gather(*(refresh_one(item_id) for item_id in claimed_ids))
+    return claimed_ids
+
+
 async def _autonomy_scheduler_loop() -> None:
     """Poll durable schedules and reap abandoned execution leases."""
     while True:
         try:
             await recover_expired_running_runs()
             await process_due_autonomy_schedules()
+            await refresh_due_mcp_integrations()
         except asyncio.CancelledError:
             raise
         except Exception:
