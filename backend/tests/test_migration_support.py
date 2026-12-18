@@ -1,6 +1,8 @@
+import importlib.util
+from pathlib import Path
 from types import SimpleNamespace
 
-from sqlalchemy import String, create_engine, inspect
+from sqlalchemy import JSON, Column, MetaData, String, Table, create_engine, inspect, insert, select
 
 import app.migration_support as migration_support
 
@@ -79,3 +81,78 @@ def test_postgres_alembic_version_column_is_not_rewritten_when_already_wide(monk
     migration_support.ensure_alembic_version_table_capacity(connection)
 
     assert connection.statements == []
+
+
+
+def test_workflow_edge_migration_backfills_directional_ports_and_downgrade(monkeypatch):
+    migration_path = (
+        Path(__file__).resolve().parents[1]
+        / "alembic"
+        / "versions"
+        / "0051_workflow_connection_ports.py"
+    )
+    spec = importlib.util.spec_from_file_location(
+        "migration_0051_workflow_connection_ports",
+        migration_path,
+    )
+    assert spec is not None and spec.loader is not None
+    migration = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(migration)
+
+    engine = create_engine("sqlite:///:memory:")
+    metadata = MetaData()
+    diagrams = Table(
+        "workflow_diagrams",
+        metadata,
+        Column("id", String(36), primary_key=True),
+        Column("connections", JSON, nullable=False),
+    )
+    try:
+        metadata.create_all(engine)
+        original_edges = [
+            {"source_id": "agent-a", "target_id": "agent-b"},
+            {
+                "source_id": "agent-b",
+                "source_port": "output",
+                "target_id": "agent-c",
+                "target_port": "input",
+            },
+        ]
+        with engine.begin() as connection:
+            connection.execute(
+                insert(diagrams).values(id="workspace", connections=original_edges)
+            )
+            monkeypatch.setattr(
+                migration,
+                "op",
+                SimpleNamespace(get_bind=lambda: connection),
+            )
+            migration.upgrade()
+            migrated = connection.execute(
+                select(diagrams.c.connections).where(diagrams.c.id == "workspace")
+            ).scalar_one()
+            assert migrated == [
+                {
+                    "source_id": "agent-a",
+                    "source_port": "output",
+                    "target_id": "agent-b",
+                    "target_port": "input",
+                },
+                {
+                    "source_id": "agent-b",
+                    "source_port": "output",
+                    "target_id": "agent-c",
+                    "target_port": "input",
+                },
+            ]
+
+            migration.downgrade()
+            downgraded = connection.execute(
+                select(diagrams.c.connections).where(diagrams.c.id == "workspace")
+            ).scalar_one()
+            assert downgraded == [
+                {"source_id": "agent-a", "target_id": "agent-b"},
+                {"source_id": "agent-b", "target_id": "agent-c"},
+            ]
+    finally:
+        engine.dispose()
