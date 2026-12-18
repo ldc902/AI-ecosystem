@@ -1,4 +1,6 @@
 import asyncio
+from contextlib import contextmanager
+from contextvars import ContextVar
 import hashlib
 import json
 import logging
@@ -307,6 +309,56 @@ def _explicit_video_generation_call(
             "aspect_ratio": aspect_ratio,
         }),
     }
+
+
+
+class _ContextBoundProxy:
+    """Route a shared closure reference to the database session/run for the current async task."""
+
+    def __init__(self, fallback: Any, label: str):
+        object.__setattr__(self, "_fallback", fallback)
+        object.__setattr__(self, "_active", ContextVar(f"workflow-{label}-{id(self)}", default=None))
+
+    def _target(self):
+        return self._active.get() or self._fallback
+
+    @property
+    def fallback(self):
+        return self._fallback
+
+    def set_fallback(self, value: Any) -> None:
+        object.__setattr__(self, "_fallback", value)
+
+    @contextmanager
+    def override(self, value: Any):
+        token = self._active.set(value)
+        try:
+            yield value
+        finally:
+            self._active.reset(token)
+
+    def __getattr__(self, name: str):
+        return getattr(self._target(), name)
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        if name in {"_fallback", "_active"}:
+            object.__setattr__(self, name, value)
+        else:
+            setattr(self._target(), name, value)
+
+
+def _workflow_ready_agent_ids(
+    agent_ids: list[str],
+    incoming: dict[str, list[str]],
+    completed_agent_ids: set[str],
+) -> list[str]:
+    """Return the next stable DAG wave: agents whose every predecessor is complete."""
+    return [
+        agent_id
+        for agent_id in agent_ids
+        if agent_id not in completed_agent_ids
+        and all(parent_id in completed_agent_ids for parent_id in incoming.get(agent_id, []))
+    ]
 
 
 UNTRUSTED_DATA_BOUNDARY = (
@@ -2158,6 +2210,7 @@ class AgentOrchestrator:
         worker_lease_token: str | None = None,
         preallocated_run_id: str | None = None,
     ) -> RunRecord:
+        session = _ContextBoundProxy(session, "session")
         if not request.agent_ids:
             raise ValueError("Add at least one agent box to the workflow.")
 
@@ -2332,13 +2385,13 @@ class AgentOrchestrator:
             if run.status != expected_status:
                 # A duplicate resume/queue dispatch is a harmless no-op. In
                 # particular, never reset a checkpoint owned by another worker.
-                return run
+                return run.fallback
             if (
                 resume_run_id
                 and queued_run_lease_token
                 and run.execution_lease_token != queued_run_lease_token
             ):
-                return run
+                return run.fallback
             execution_state = dict(run.execution_state or {})
             raw_snapshot = execution_state.get("workflow_snapshot") or run.workflow_snapshot
             if raw_snapshot is not None:
@@ -2593,6 +2646,9 @@ class AgentOrchestrator:
                 parts.append(f"Prior context from: {contributor_names}")
             parts.append("Agent query: " + actual_prompt[:1200])
             return "\n".join(parts)[:6000]
+
+        run = _ContextBoundProxy(run, "run")
+        workflow_checkpoint_lock = asyncio.Lock()
 
         def build_handoff(
             agent: Agent,
@@ -5333,24 +5389,42 @@ class AgentOrchestrator:
                 ) -> None:
                     """Commit confirmed tool progress before another action can begin."""
                     await persist_usage_events()
-                    await _assert_run_execution_lease(
-                        session, run.id, execution_lease_token, lock=True
+                    agent_pause_state = build_pause_state(
+                        pending_calls,
+                        # Remaining calls in the model's batch have not yet
+                        # consumed a call slot. Recount them after a restart.
+                        pending_calls_counted=0,
                     )
-                    run.execution_state = _checkpoint_agent_execution_state(
-                        run.execution_state or execution_state,
-                        request=request,
-                        completed_agent_ids=completed_agent_ids,
-                        outputs=outputs,
-                        handoffs=handoffs,
-                        current_agent_id=agent.id,
-                        current_agent_state=build_pause_state(
-                            pending_calls,
-                            # Remaining calls in the model's batch have not yet
-                            # consumed a call slot. Recount them after a restart.
-                            pending_calls_counted=0,
-                        ),
-                    )
-                    await session.commit()
+                    async with workflow_checkpoint_lock:
+                        await _assert_run_execution_lease(
+                            session, run.id, execution_lease_token, lock=True
+                        )
+                        persisted_run = await session.scalar(
+                            _workflow_run_lock_statement(run.id)
+                        )
+                        if persisted_run is None:
+                            raise RunExecutionLeaseLost(
+                                "The workflow run disappeared before an agent checkpoint could be saved."
+                            )
+                        existing_checkpoint = dict(
+                            persisted_run.execution_state or execution_state or {}
+                        )
+                        active_states = dict(
+                            existing_checkpoint.get("active_agent_states") or {}
+                        )
+                        active_states[agent.id] = agent_pause_state
+                        checkpoint = _checkpoint_agent_execution_state(
+                            existing_checkpoint,
+                            request=request,
+                            completed_agent_ids=completed_agent_ids,
+                            outputs=outputs,
+                            handoffs=handoffs,
+                            current_agent_id=agent.id,
+                            current_agent_state=agent_pause_state,
+                        )
+                        checkpoint["active_agent_states"] = active_states
+                        persisted_run.execution_state = checkpoint
+                        await session.commit()
 
                 if (
                     resume_state is None
@@ -9772,6 +9846,26 @@ class AgentOrchestrator:
                 )
                 return step, failure_output, failure_handoff
 
+        async def invoke_in_isolated_session(
+            agent: Agent,
+            context: list[tuple[str, str]],
+            resume_state: dict | None,
+        ) -> tuple[AgentExecution, str | None, dict | None]:
+            session_factory = async_sessionmaker(
+                bind=session.bind,
+                expire_on_commit=False,
+            )
+            async with session_factory() as agent_session:
+                agent_record = await agent_session.get(Agent, agent.id)
+                run_record = await agent_session.get(RunRecord, run.id)
+                if agent_record is None or run_record is None:
+                    raise ValueError("The agent or workflow run disappeared before parallel execution.")
+                agent_record.common_agent_configuration = getattr(
+                    agent, "common_agent_configuration", ""
+                )
+                with session.override(agent_session), run.override(run_record):
+                    return await invoke(agent_record, context, resume_state)
+
         steps = list((await session.scalars(
             select(AgentExecution).where(AgentExecution.run_id == run.id).order_by(AgentExecution.created_at.asc())
         )).all())
@@ -9786,6 +9880,9 @@ class AgentOrchestrator:
         outputs: dict[str, str] = dict(saved_state.get("outputs") or {})
         current_agent_id = saved_state.get("current_agent_id")
         current_agent_state = saved_state.get("current_agent_state")
+        active_agent_states: dict[str, dict] = dict(
+            saved_state.get("active_agent_states") or {}
+        )
         lease_heartbeat_task = None
         if execution_lease_token:
             lease_session_factory = async_sessionmaker(
@@ -9813,7 +9910,7 @@ class AgentOrchestrator:
                     raise ValueError(
                         "The queued workflow is missing its saved execution request."
                     )
-                run = claimed_run
+                run.set_fallback(claimed_run)
                 run.status = "running"
                 run.result = None
                 run.completed_at = None
@@ -9840,6 +9937,261 @@ class AgentOrchestrator:
                 outputs = dict(saved_state.get("outputs") or {})
                 current_agent_id = saved_state.get("current_agent_id")
                 current_agent_state = saved_state.get("current_agent_state")
+                active_agent_states = dict(
+                    saved_state.get("active_agent_states") or {}
+                )
+
+            enabled_integrations = list((await session.scalars(
+                select(IntegrationConnection).where(IntegrationConnection.enabled.is_(True))
+            )).all())
+            has_enabled_tool_writes = any(
+                any(
+                    str(operation.get("permission") or "read").casefold() != "read"
+                    for operation in integration_operation_details(integration)
+                )
+                for integration in enabled_integrations
+            )
+            has_google_oauth = await session.get(WorkspaceOAuthAccount, "google") is not None
+            database_url = getattr(session.bind, "url", None)
+            in_memory_sqlite = (
+                getattr(getattr(session.bind, "dialect", None), "name", None) == "sqlite"
+                and getattr(database_url, "database", None) in (None, "", ":memory:")
+            )
+            parallel_execution_enabled = (
+                len(agents) > 1
+                and not request.allow_auto_spawn
+                and not has_enabled_tool_writes
+                and not has_google_oauth
+                and not settings.github_remote_enabled
+                and not in_memory_sqlite
+            )
+
+            if parallel_execution_enabled:
+                # Execute independent DAG branches in readiness waves. Tool-enabled
+                # workflows with write integrations or dynamic child spawning remain
+                # sequential so approval and graph-mutation ordering stays explicit.
+                parallel_limit = asyncio.Semaphore(min(4, max(2, len(agents))))
+                while True:
+                    current_agent_order = [item.id for item in agents]
+                    ready_ids = _workflow_ready_agent_ids(
+                        current_agent_order,
+                        incoming,
+                        completed_agent_ids,
+                    )
+                    if not ready_ids:
+                        remaining = [
+                            agent_id for agent_id in current_agent_order
+                            if agent_id not in completed_agent_ids
+                        ]
+                        if remaining:
+                            raise ValueError(
+                                "The workflow scheduler could not find a dependency-ready agent; "
+                                "the active graph may contain an unresolved dependency."
+                            )
+                        break
+
+                    batch_agents = [by_id[agent_id] for agent_id in ready_ids]
+                    batch_invocations: list[tuple[Agent, list[tuple[str, str]], dict | None]] = []
+                    batch_processed_ids: set[str] = set()
+                    paused_agents: list[tuple[Agent, ServiceAuthPause]] = []
+
+                    for agent in batch_agents:
+                        parent_ids = incoming.get(agent.id, [])
+                        missing_parents = [
+                            parent_id for parent_id in parent_ids
+                            if parent_id not in handoffs
+                        ]
+                        if missing_parents:
+                            parent_names = ", ".join(
+                                by_id[parent_id].name
+                                for parent_id in missing_parents
+                                if parent_id in by_id
+                            )
+                            step = AgentExecution(
+                                run_id=run.id,
+                                agent_id=agent.id,
+                                agent_name=agent.name,
+                                model=agent.model,
+                                phase="skipped",
+                                status="failed",
+                                input_summary=(
+                                    "This box was not run because an incoming connection did not "
+                                    f"complete successfully: {parent_names or ', '.join(missing_parents)}."
+                                ),
+                                error="Skipped because one or more upstream boxes failed.",
+                                duration_ms=0,
+                            )
+                            steps.append(step)
+                            session.add(step)
+                            completed_agent_ids.add(agent.id)
+                            active_agent_states.pop(agent.id, None)
+                            batch_processed_ids.add(agent.id)
+                            continue
+
+                        input_context: list[tuple[str, str]] = []
+                        for parent_id in parent_ids:
+                            contribution = handoffs[parent_id]
+                            envelope_data = handoff_envelopes.get(parent_id)
+                            if envelope_data is not None:
+                                envelope = WorkflowHandoffEnvelope.model_validate(envelope_data)
+                                if (
+                                    envelope.handoff_id != f"{run.id}:{parent_id}:v1"
+                                    or envelope.run_id != run.id
+                                    or envelope.source_agent_id != parent_id
+                                    or envelope.recipient_agent_ids != list(outgoing.get(parent_id, []))
+                                    or agent.id not in envelope.recipient_agent_ids
+                                    or envelope.rendered != contribution
+                                ):
+                                    raise ValueError(
+                                        "An upstream handoff envelope failed provenance or recipient validation."
+                                    )
+                                contribution = envelope.rendered
+                            input_context.append((by_id[parent_id].name, contribution))
+
+                        resume_state_for_agent = active_agent_states.get(agent.id)
+                        if resume_state_for_agent is None and agent.id == current_agent_id:
+                            resume_state_for_agent = current_agent_state
+                        batch_invocations.append(
+                            (agent, input_context, resume_state_for_agent)
+                        )
+
+                    async def run_parallel_agent(
+                        agent: Agent,
+                        input_context: list[tuple[str, str]],
+                        resume_state: dict | None,
+                    ):
+                        async with parallel_limit:
+                            return await invoke_in_isolated_session(
+                                agent,
+                                input_context,
+                                resume_state,
+                            )
+
+                    if batch_invocations:
+                        results = await asyncio.gather(
+                            *(
+                                run_parallel_agent(agent, context, resume_state)
+                                for agent, context, resume_state in batch_invocations
+                            ),
+                            return_exceptions=True,
+                        )
+                        for (agent, _context, _resume_state), result in zip(batch_invocations, results):
+                            if isinstance(result, ServiceAuthPause):
+                                paused_agents.append((agent, result))
+                                active_agent_states[agent.id] = result.agent_state
+                                continue
+                            if isinstance(result, RunExecutionLeaseLost):
+                                raise result
+                            if isinstance(result, BaseException):
+                                raise result
+
+                            step, output, next_handoff = result
+                            await _assert_run_execution_lease(
+                                session, run.id, execution_lease_token, lock=True
+                            )
+                            steps.append(step)
+                            session.add(step)
+                            if output and next_handoff is not None:
+                                outputs[agent.id] = output
+                                handoff_envelopes[agent.id] = next_handoff
+                                handoffs[agent.id] = str(next_handoff.get("rendered") or "")
+                                run.workflow_handoffs = dict(handoff_envelopes)
+                            completed_agent_ids.add(agent.id)
+                            active_agent_states.pop(agent.id, None)
+                            batch_processed_ids.add(agent.id)
+
+                    if paused_agents:
+                        # Persist successful siblings first, then pause on one
+                        # owner action. Other paused branches retain their own
+                        # resumable state in active_agent_states and are picked
+                        # up after this action is resolved.
+                        async with workflow_checkpoint_lock:
+                            await _assert_run_execution_lease(
+                                session, run.id, execution_lease_token, lock=True
+                            )
+                            await session.refresh(
+                                run.fallback,
+                                attribute_names=["execution_state", "workflow_handoffs"],
+                            )
+                            latest_checkpoint = dict(
+                                run.execution_state or execution_state or {}
+                            )
+                            persisted_active_states = dict(
+                                latest_checkpoint.get("active_agent_states") or {}
+                            )
+                            for completed_id in batch_processed_ids:
+                                persisted_active_states.pop(completed_id, None)
+                            persisted_active_states.update(active_agent_states)
+                            agent, pause = paused_agents[0]
+                            persisted_active_states[agent.id] = pause.agent_state
+                            active_agent_states = persisted_active_states
+                            run.execution_state = {
+                                "version": 1,
+                                "request": request.model_dump(mode="json"),
+                                "workflow_snapshot": workflow_snapshot.model_dump(mode="json"),
+                                "completed_agent_ids": sorted(completed_agent_ids),
+                                "outputs": outputs,
+                                "handoffs": handoffs,
+                                "handoff_envelopes": handoff_envelopes,
+                                "active_agent_states": active_agent_states,
+                                "current_agent_id": agent.id,
+                                "current_agent_state": pause.agent_state,
+                            }
+                            waiting_for_tool_approval = isinstance(pause, ServiceToolApprovalPause)
+                            if waiting_for_tool_approval:
+                                run.execution_state["pending_tool_approval_action_id"] = pause.action_id
+                            run.status = (
+                                "waiting_for_tool_approval"
+                                if waiting_for_tool_approval else "waiting_for_connection"
+                            )
+                            run.execution_lease_token = None
+                            run.execution_lease_expires_at = None
+                            run.result = (
+                                f"Paused while waiting for workspace owner approval of action {pause.action_id}."
+                                if waiting_for_tool_approval
+                                else (
+                                    f"Paused while waiting for {pause.service} authentication. "
+                                    "The workflow will continue automatically after the service is connected."
+                                )
+                            )
+                            run.completed_at = None
+                            await session.commit()
+                        await session.refresh(run.fallback, attribute_names=["steps"])
+                        return run.fallback.fallback
+
+                    async with workflow_checkpoint_lock:
+                        await _assert_run_execution_lease(
+                            session, run.id, execution_lease_token, lock=True
+                        )
+                        await session.refresh(
+                            run.fallback,
+                            attribute_names=["execution_state", "workflow_handoffs"],
+                        )
+                        latest_checkpoint = dict(
+                            run.execution_state or execution_state or {}
+                        )
+                        persisted_active_states = dict(
+                            latest_checkpoint.get("active_agent_states") or {}
+                        )
+                        for completed_id in batch_processed_ids:
+                            persisted_active_states.pop(completed_id, None)
+                        # Preserve any sibling branch that saved a pause state in
+                        # its independent session while this batch was executing.
+                        persisted_active_states.update(active_agent_states)
+                        active_agent_states = persisted_active_states
+                        run.execution_state = {
+                            "version": 1,
+                            "request": request.model_dump(mode="json"),
+                            "workflow_snapshot": workflow_snapshot.model_dump(mode="json"),
+                            "completed_agent_ids": sorted(completed_agent_ids),
+                            "outputs": outputs,
+                            "handoffs": handoffs,
+                            "handoff_envelopes": handoff_envelopes,
+                            "active_agent_states": active_agent_states,
+                            "current_agent_id": None,
+                            "current_agent_state": None,
+                        }
+                        await session.commit()
 
             for agent in agents:
                 if agent.id in completed_agent_ids:
@@ -9906,15 +10258,19 @@ class AgentOrchestrator:
                         contribution = envelope.rendered
                     input_context.append((by_id[parent_id].name, contribution))
                 try:
+                    resume_state_for_agent = active_agent_states.get(agent.id)
+                    if resume_state_for_agent is None and agent.id == current_agent_id:
+                        resume_state_for_agent = current_agent_state
                     step, output, next_handoff = await invoke(
                         agent,
                         input_context,
-                        current_agent_state if agent.id == current_agent_id else None,
+                        resume_state_for_agent,
                     )
                 except ServiceAuthPause as pause:
                     await _assert_run_execution_lease(
                         session, run.id, execution_lease_token, lock=True
                     )
+                    active_agent_states[agent.id] = pause.agent_state
                     run.execution_state = {
                         "version": 1,
                         "request": request.model_dump(mode="json"),
@@ -9923,6 +10279,7 @@ class AgentOrchestrator:
                         "outputs": outputs,
                         "handoffs": handoffs,
                         "handoff_envelopes": handoff_envelopes,
+                        "active_agent_states": active_agent_states,
                         "current_agent_id": agent.id,
                         "current_agent_state": pause.agent_state,
                     }
@@ -9946,7 +10303,7 @@ class AgentOrchestrator:
                     run.completed_at = None
                     await session.commit()
                     await session.refresh(run, attribute_names=["steps"])
-                    return run
+                    return run.fallback
 
                 await _assert_run_execution_lease(
                     session, run.id, execution_lease_token, lock=True
@@ -9959,6 +10316,7 @@ class AgentOrchestrator:
                     run.workflow_handoffs = dict(handoff_envelopes)
                     handoffs[agent.id] = str(next_handoff.get("rendered") or "")
                 completed_agent_ids.add(agent.id)
+                active_agent_states.pop(agent.id, None)
                 current_agent_id = None
                 current_agent_state = None
                 run.execution_state = {
@@ -9969,12 +10327,13 @@ class AgentOrchestrator:
                     "outputs": outputs,
                     "handoffs": handoffs,
                     "handoff_envelopes": handoff_envelopes,
+                    "active_agent_states": active_agent_states,
                     "current_agent_id": None,
                     "current_agent_state": None,
                 }
                 await session.commit()
 
-            terminal_ids = [
+            terminal_ids =
                 agent.id for agent in agents if not outgoing[agent.id]
             ]
             terminal_outputs = [
@@ -10359,7 +10718,7 @@ class AgentOrchestrator:
                 await asyncio.gather(lease_heartbeat_task, return_exceptions=True)
 
         await session.refresh(run, attribute_names=["steps"])
-        return run
+        return run.fallback
 
     async def resume_waiting_run(
         self,
@@ -10407,7 +10766,7 @@ class AgentOrchestrator:
                 run.execution_lease_token = None
                 run.execution_lease_expires_at = None
                 await session.commit()
-                return run
+                return run.fallback
 
             request = RunCreate.model_validate(request_payload)
             lease_token = worker_lease_token or str(uuid4())

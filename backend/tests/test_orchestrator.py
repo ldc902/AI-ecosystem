@@ -36,6 +36,7 @@ from app.orchestrator import (
     _renew_run_execution_lease,
     _task_plan_has_required_sections,
     _workflow_revision_scope,
+    _workflow_ready_agent_ids,
     _agent_capability_inventory,
     _AGENT_CAPABILITY_TOOL_GROUPS,
     _upsert_agent_context_section,
@@ -1119,8 +1120,8 @@ def _create_agents():
     ]
 
 
-def _database():
-    engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+def _database(database_url: str = "sqlite+aiosqlite:///:memory:"):
+    engine = create_async_engine(database_url)
     return engine, async_sessionmaker(engine, expire_on_commit=False)
 
 
@@ -10015,3 +10016,120 @@ def test_explicit_video_generation_router_rejects_missing_capability_and_unsuppo
         [tool],
     ) is None
 
+
+
+
+def test_workflow_ready_agent_batches_respect_dag_fan_in_and_stable_order():
+    incoming = {
+        "research-a": [],
+        "research-b": [],
+        "merge": ["research-a", "research-b"],
+        "delivery": ["merge"],
+    }
+    completed = set()
+
+    first = _workflow_ready_agent_ids(
+        ["research-a", "research-b", "merge", "delivery"],
+        incoming,
+        completed,
+    )
+    assert first == ["research-a", "research-b"]
+
+    completed.update(first)
+    second = _workflow_ready_agent_ids(
+        ["research-a", "research-b", "merge", "delivery"],
+        incoming,
+        completed,
+    )
+    assert second == ["merge"]
+
+    completed.update(second)
+    third = _workflow_ready_agent_ids(
+        ["research-a", "research-b", "merge", "delivery"],
+        incoming,
+        completed,
+    )
+    assert third == ["delivery"]
+
+
+def test_independent_dag_branches_execute_concurrently_before_fan_in(tmp_path, monkeypatch):
+    class ConcurrentLLM(StubLLM):
+        def __init__(self):
+            super().__init__()
+            self.active_calls = 0
+            self.max_active_calls = 0
+            self.active_lock = asyncio.Lock()
+            self.started = set()
+            self.fan_in_context = []
+
+        async def complete(self, agent, provider, prompt, **kwargs):
+            async with self.active_lock:
+                self.active_calls += 1
+                self.max_active_calls = max(self.max_active_calls, self.active_calls)
+                self.started.add(agent.id)
+                if agent.id == "parallel-merge":
+                    self.fan_in_context = list(kwargs.get("context") or [])
+            await asyncio.sleep(0.08)
+            try:
+                if agent.id == "parallel-merge":
+                    assert {"parallel-a", "parallel-b"}.issubset(self.started)
+                return await super().complete(agent, provider, prompt, **kwargs)
+            finally:
+                async with self.active_lock:
+                    self.active_calls -= 1
+
+    async def scenario():
+        database_path = tmp_path / "parallel-workflow.db"
+        engine, sessions = _database(f"sqlite+aiosqlite:///{database_path}")
+        try:
+            async with engine.begin() as connection:
+                await connection.run_sync(Base.metadata.create_all)
+            agents = [
+                Agent(
+                    id=agent_id,
+                    name=name,
+                    query=query,
+                    model="stub/parallel",
+                    system_prompt="Complete the assigned independent workflow task.",
+                    web_research_enabled=False,
+                )
+                for agent_id, name, query in [
+                    ("parallel-a", "Research A", "Assess the market opportunity."),
+                    ("parallel-b", "Research B", "Assess the engineering feasibility."),
+                    ("parallel-merge", "Delivery lead", "Combine the two independent assessments."),
+                ]
+            ]
+            llm = ConcurrentLLM()
+            monkeypatch.setattr("app.orchestrator.settings.github_remote_enabled", False)
+
+            async with sessions() as session:
+                session.add_all(agents)
+                await session.commit()
+                run = await AgentOrchestrator(llm, max_concurrent_calls=4).execute(
+                    session,
+                    RunCreate(
+                        agent_ids=["parallel-a", "parallel-b", "parallel-merge"],
+                        connections=[
+                            WorkflowConnection(source_id="parallel-a", target_id="parallel-merge"),
+                            WorkflowConnection(source_id="parallel-b", target_id="parallel-merge"),
+                        ],
+                        allow_auto_spawn=False,
+                        operating_mode="unsupervised",
+                    ),
+                )
+
+                assert run.status == "completed"
+                assert llm.max_active_calls >= 2
+                assert [step.agent_id for step in run.steps if step.phase == "work"] == [
+                    "parallel-a",
+                    "parallel-b",
+                    "parallel-merge",
+                ]
+                merge_call = next(call for call in llm.calls if call["agent_id"] == "parallel-merge")
+                handoff_text = "\n".join(str(item) for item in merge_call["context"])
+                assert "Answer from Research A" in handoff_text
+                assert "Answer from Research B" in handoff_text
+        finally:
+            await engine.dispose()
+
+    asyncio.run(scenario())
