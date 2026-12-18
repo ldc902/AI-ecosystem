@@ -134,7 +134,10 @@ def is_income_related_task(task: str) -> bool:
         "earn money", "make money", "generate income", "income", "get paid",
         "paid work", "monetiz", "revenue", "profit", "kiếm tiền", "kiem tien",
         "thu nhập", "thu nhap", "tạo thu nhập", "tao thu nhap", "có tiền",
-        "co tien", "việc làm trả lương", "cong viec tra luong", "làm thêm", "lam them",\n        "tìm việc", "tim viec", "kiếm thêm thu nhập", "kiem them thu nhap",\n        "tạo nguồn thu", "tao nguon thu", "có thu nhập", "co thu nhap",\n        "side hustle", "earn extra", "extra income", "paid opportunity",
+        "co tien", "việc làm trả lương", "cong viec tra luong", "làm thêm", "lam them",
+        "tìm việc", "tim viec", "kiếm thêm thu nhập", "kiem them thu nhap",
+        "tạo nguồn thu", "tao nguon thu", "có thu nhập", "co thu nhap",
+        "side hustle", "earn extra", "extra income", "paid opportunity",
     )
     return bool(classify_income_activity_categories(text)) or any(
         phrase in text for phrase in explicit_intent
