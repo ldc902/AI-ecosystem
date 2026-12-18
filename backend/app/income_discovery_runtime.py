@@ -337,7 +337,7 @@ def normalize_income_lead(
         "required_capabilities": [
             _clean_text(item, 100) for item in capabilities if _clean_text(item, 100)
         ][:20],
-        "economics_complete: payout is not None and hours is not None and currency is not None,
+        "economics_complete": payout is not None and hours is not None and currency is not None,
         "status": "discovered",
         "actual_income_verified": False,
         "lead_is_not_an_offer": True,
