@@ -144,7 +144,7 @@ def test_income_evidence_context_preserves_urls_and_does_not_infer_missing_payou
     assert "must remain unknown" in rendered
     assert "Do not invent payout" in rendered
     assert "international income-opportunity research evidence" in rendered
-    assert "exclude Vietnam-domestic listings" in rendered
+    assert "exclude home-country domestic listings" in rendered
     assert "payout-country support" in rendered
     assert "never infer either" in rendered
 
