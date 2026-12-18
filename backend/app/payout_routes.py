@@ -96,3 +96,19 @@ def assess_vietnam_payout_route(
         "transfer_authorized": False,
         "live_integration": bool(route.get("live_integration")),
     }
+
+def select_any_verified_vietnam_payout_route(
+    assessments: list[dict[str, Any]],
+) -> dict[str, Any] | None:
+    """Choose the first fully eligible route when the owner accepts any rail."""
+    for assessment in assessments:
+        if assessment.get("eligible") is True:
+            return {
+                "provider": assessment.get("provider"),
+                "rail": assessment.get("rail"),
+                "selected": True,
+                "transfer_authorized": False,
+                "requires_owner_approval_before_transfer": True,
+            }
+    return None
+
