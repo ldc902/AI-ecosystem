@@ -2348,10 +2348,13 @@ class AgentOrchestrator:
                     expected_run_id=run.id,
                 )
                 if request.connections is None:
-                    request = request.model_copy(update={"connections": workflow_snapshot.connections})
+                    # Keep the caller-owned RunCreate instance live: dynamic
+                    # specialist links are appended to this request as the run
+                    # expands, while the separate snapshot remains immutable.
+                    request.connections = list(workflow_snapshot.connections)
             else:
                 workflow_snapshot = WorkflowExecutionSnapshot.from_request(run.id, request)
-                request = request.model_copy(update={"connections": workflow_snapshot.connections})
+                request.connections = list(workflow_snapshot.connections)
                 execution_state["workflow_snapshot"] = workflow_snapshot.model_dump(mode="json")
                 execution_state["request"] = request.model_dump(mode="json")
                 run.workflow_snapshot = workflow_snapshot.model_dump(mode="json")
@@ -2367,7 +2370,9 @@ class AgentOrchestrator:
         else:
             run_id = preallocated_run_id or str(uuid4())
             workflow_snapshot = WorkflowExecutionSnapshot.from_request(run_id, request)
-            request = request.model_copy(update={"connections": workflow_snapshot.connections})
+            # Preserve request identity for live child-agent graph extension.
+            # The snapshot keeps its own independent list of immutable base edges.
+            request.connections = list(workflow_snapshot.connections)
             execution_state = {
                 "version": 1,
                 "request": request.model_dump(mode="json"),

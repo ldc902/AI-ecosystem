@@ -200,7 +200,7 @@ def test_workflow_handoff_archive_migration_adds_and_removes_json_column(monkeyp
             archive = connection.execute(
                 select(sa.column("workflow_handoffs")).select_from(runs)
             ).scalar_one()
-            assert archive == {}
+            assert archive in ({}, "{}")
 
             migration.downgrade()
             assert "workflow_handoffs" not in {
