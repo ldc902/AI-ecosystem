@@ -10333,7 +10333,7 @@ class AgentOrchestrator:
                 }
                 await session.commit()
 
-            terminal_ids =
+            terminal_ids = [
                 agent.id for agent in agents if not outgoing[agent.id]
             ]
             terminal_outputs = [
