@@ -192,7 +192,9 @@ def enforce_verification_coverage(
             })
 
     def criterion_key(value: str) -> str:
-        return " ".join(str(value or "").split()).casefold()
+        normalized = " ".join(str(value or "").split())
+        normalized = re.sub(r"^(?:(?:\d{1,2}[.)])|[-*+])\s+", "", normalized)
+        return normalized.casefold()
 
     checks_by_criterion: dict[str, list[dict]] = {}
     extra_checks: list[dict] = []
