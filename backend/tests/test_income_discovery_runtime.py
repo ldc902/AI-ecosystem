@@ -6,7 +6,7 @@ from app.income_discovery_runtime import (
     discover_income_opportunities,
     normalize_income_opportunity,
     transition_income_opportunity,
-    build_income_evidence_context,
+    build_income_evidence_context,\n    discover_income_leads,
 )
 
 
@@ -120,3 +120,41 @@ def test_income_evidence_context_preserves_urls_and_does_not_infer_missing_payou
     assert "https://jobs.example.org/role/1" in rendered
     assert "must remain unknown" in rendered
     assert "Do not invent payout" in rendered
+
+
+
+def test_lead_discovery_keeps_unknown_economics_instead_of_dropping_opportunities():
+    result = asyncio.run(discover_income_leads(
+        "remote paid work",
+        [FakeSource("general-search", [
+            {
+                "title": "Remote contributor opportunity",
+                "url": "https://jobs.example.org/contributor",
+                "description": "Paid contributor work; compensation discussed with applicants.",
+            },
+            listing("https://jobs.example.org/known", gross_payout=75),
+        ])],
+    ))
+    assert len(result["leads"]) == 2
+    unknown = result["leads"][0]
+    assert unknown["gross_payout"] is None
+    assert unknown["payout_currency"] is None
+    assert unknown["estimated_hours"] is None
+    assert unknown["economics_complete"] is False
+    assert unknown["lead_is_not_an_offer"] is True
+    assert result["actual_income_verified"] is False
+
+
+def test_lead_normalization_rejects_non_public_urls_and_marks_partial_economics():
+    from app.income_discovery_runtime import normalize_income_lead
+
+    with pytest.raises(ValueError):
+        normalize_income_lead({"url": "file:///etc/passwd"}, source_name="bad")
+    lead = normalize_income_lead({
+        "url": "https://example.org/role",
+        "gross_payout": 100,
+        "payout_currency": "USD",
+    }, source_name="board")
+    assert lead["gross_payout"] == 100
+    assert lead["estimated_hours"] is None
+    assert lead["economics_complete"] is False
