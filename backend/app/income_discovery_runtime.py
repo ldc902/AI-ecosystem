@@ -248,7 +248,7 @@ def build_income_evidence_context(query: str, sources: Sequence[Any]) -> str:
     sections = [
         "Live international income-opportunity research evidence",
         "Default market scope: foreign employers, clients, platforms, buyers, and customers; "
-        "exclude Vietnam-domestic listings and Vietnamese-market datasets unless explicitly requested. "
+        "exclude home-country domestic listings and local-market datasets unless explicitly requested. "
         "Do not assume a listing is accessible just because it says remote or worldwide. Verify "
         "applicant-country eligibility, work/residency restrictions, payout-country support, "
         "payment rails, currency, fees, tax obligations, and withdrawal access from the source. "
