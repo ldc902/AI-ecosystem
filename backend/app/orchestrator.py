@@ -9748,7 +9748,11 @@ class AgentOrchestrator:
         saved_state = dict(run.execution_state or execution_state or {})
         completed_agent_ids = set(saved_state.get("completed_agent_ids") or [])
         handoffs: dict[str, str] = dict(saved_state.get("handoffs") or {})
-        handoff_envelopes: dict[str, dict] = dict(saved_state.get("handoff_envelopes") or {})
+        handoff_envelopes: dict[str, dict] = dict(
+            saved_state.get("handoff_envelopes")
+            or getattr(run, "workflow_handoffs", None)
+            or {}
+        )
         outputs: dict[str, str] = dict(saved_state.get("outputs") or {})
         current_agent_id = saved_state.get("current_agent_id")
         current_agent_state = saved_state.get("current_agent_state")
@@ -9798,7 +9802,11 @@ class AgentOrchestrator:
                 saved_state = claimed_state
                 completed_agent_ids = set(saved_state.get("completed_agent_ids") or [])
                 handoffs = dict(saved_state.get("handoffs") or {})
-                handoff_envelopes = dict(saved_state.get("handoff_envelopes") or {})
+                handoff_envelopes = dict(
+                    saved_state.get("handoff_envelopes")
+                    or getattr(run, "workflow_handoffs", None)
+                    or {}
+                )
                 outputs = dict(saved_state.get("outputs") or {})
                 current_agent_id = saved_state.get("current_agent_id")
                 current_agent_state = saved_state.get("current_agent_state")
@@ -9916,6 +9924,7 @@ class AgentOrchestrator:
                 if output and next_handoff is not None:
                     outputs[agent.id] = output
                     handoff_envelopes[agent.id] = next_handoff
+                    run.workflow_handoffs = dict(handoff_envelopes)
                     handoffs[agent.id] = str(next_handoff.get("rendered") or "")
                 completed_agent_ids.add(agent.id)
                 current_agent_id = None
@@ -10282,6 +10291,10 @@ class AgentOrchestrator:
                 run.status = "completed"
                 run.execution_state = None
                 run.completed_at = datetime.now(timezone.utc)
+            # Preserve typed handoffs after the resumable execution checkpoint
+            # is cleared for a terminal run. This archive contains only bounded,
+            # workflow-shared records with explicit provenance and exclusions.
+            run.workflow_handoffs = dict(handoff_envelopes)
             run.execution_lease_token = None
             run.execution_lease_expires_at = None
             await session.commit()

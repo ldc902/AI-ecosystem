@@ -1667,7 +1667,7 @@ def test_handoff_shares_task_and_result_without_exposing_agent_private_configura
             assert "Answer from Market brief" in handoff
             assert "Prepare an initial battery recycling assessment." in handoff
             assert "Also compare the regulatory risks and state your assumptions." in handoff
-            envelopes = run.execution_state["handoff_envelopes"]
+            envelopes = run.workflow_handoffs
             source_envelope = envelopes["question-1"]
             downstream_envelope = envelopes["agent-1"]
             assert source_envelope["version"] == 1

@@ -2265,6 +2265,7 @@ async def _queue_workflow_run(
         prompt=prompt,
         strategy="workflow",
         status="queued",
+        workflow_handoffs={},
         execution_state={
             "version": 1,
             "request": payload.model_dump(mode="json"),
@@ -2662,7 +2663,11 @@ async def decide_run(
     completed_agent_ids.difference_update(recompute_scope)
     outputs = dict(checkpoint.get("outputs") or {})
     handoffs = dict(checkpoint.get("handoffs") or {})
-    handoff_envelopes = dict(checkpoint.get("handoff_envelopes") or {})
+    handoff_envelopes = dict(
+        checkpoint.get("handoff_envelopes")
+        or getattr(run, "workflow_handoffs", None)
+        or {}
+    )
     for target_agent_id in recompute_scope:
         outputs.pop(target_agent_id, None)
         handoffs.pop(target_agent_id, None)
@@ -2681,6 +2686,7 @@ async def decide_run(
     })
     checkpoint.pop("supervisor_review", None)
     run.execution_state = checkpoint
+    run.workflow_handoffs = dict(handoff_envelopes)
     run.status = "queued"
     run.result = None
     run.completed_at = None

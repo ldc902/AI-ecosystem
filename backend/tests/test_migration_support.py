@@ -2,6 +2,7 @@ import importlib.util
 from pathlib import Path
 from types import SimpleNamespace
 
+import sqlalchemy as sa
 from sqlalchemy import JSON, Column, MetaData, String, Table, create_engine, inspect, insert, select
 
 import app.migration_support as migration_support
@@ -154,5 +155,54 @@ def test_workflow_edge_migration_backfills_directional_ports_and_downgrade(monke
                 {"source_id": "agent-a", "target_id": "agent-b"},
                 {"source_id": "agent-b", "target_id": "agent-c"},
             ]
+    finally:
+        engine.dispose()
+
+
+
+def test_workflow_handoff_archive_migration_adds_and_removes_json_column(monkeypatch):
+    migration_path = (
+        Path(__file__).resolve().parents[1]
+        / "alembic"
+        / "versions"
+        / "0052_workflow_handoff_archive.py"
+    )
+    spec = importlib.util.spec_from_file_location(
+        "migration_0052_workflow_handoff_archive",
+        migration_path,
+    )
+    assert spec is not None and spec.loader is not None
+    migration = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(migration)
+
+    engine = create_engine("sqlite:///:memory:")
+    metadata = MetaData()
+    runs = Table(
+        "runs",
+        metadata,
+        Column("id", String(36), primary_key=True),
+    )
+    try:
+        metadata.create_all(engine)
+        with engine.begin() as connection:
+            connection.execute(insert(runs).values(id="run-archive"))
+            monkeypatch.setattr(
+                migration,
+                "op",
+                SimpleNamespace(get_bind=lambda: connection),
+            )
+            migration.upgrade()
+            assert "workflow_handoffs" in {
+                item["name"] for item in inspect(connection).get_columns("runs")
+            }
+            archive = connection.execute(
+                select(sa.column("workflow_handoffs")).select_from(runs)
+            ).scalar_one()
+            assert archive == {}
+
+            migration.downgrade()
+            assert "workflow_handoffs" not in {
+                item["name"] for item in inspect(connection).get_columns("runs")
+            }
     finally:
         engine.dispose()
