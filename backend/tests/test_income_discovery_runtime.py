@@ -4,6 +4,7 @@ from app.income_discovery_runtime import (
     discover_income_opportunities,
     normalize_income_opportunity,
     transition_income_opportunity,
+    build_income_evidence_context,
 )
 
 
@@ -84,7 +85,14 @@ def test_payment_lifecycle_requires_evidence_and_does_not_conflate_approval_with
         transition_income_opportunity(item, "approved_for_payment")
     item = transition_income_opportunity(item, "approved_for_payment", evidence="Provider approval record")
     assert item["actual_income_verified"] is False
-    item = transition_income_opportunity(item, "received", evidence="Verified payout transaction")
+    with pytest.raises(ValueError):
+        transition_income_opportunity(item, "received", evidence="A text claim is not trusted payment proof")
+    item = transition_income_opportunity(
+        item,
+        "received",
+        evidence="Connected payout account transaction reference",
+        payment_verified=True,
+    )
     assert item["actual_income_verified"] is True
     item = transition_income_opportunity(item, "reconciled", evidence="Matched bank ledger entry")
     assert item["status"] == "reconciled"
@@ -94,3 +102,21 @@ def test_illegal_state_jump_is_rejected():
     item = normalize_income_opportunity(listing(), source_name="board")
     with pytest.raises(ValueError):
         transition_income_opportunity(item, "received", evidence="untrusted text")
+
+
+
+def test_income_evidence_context_preserves_urls_and_does_not_infer_missing_payout():
+    from types import SimpleNamespace
+
+    rendered = build_income_evidence_context(
+        "Find remote paid work",
+        [SimpleNamespace(
+            title="Remote contractor listing",
+            url="https://jobs.example.org/role/1",
+            content="Applicants must be based in eligible regions.",
+            published_date=None,
+        )],
+    )
+    assert "https://jobs.example.org/role/1" in rendered
+    assert "must remain unknown" in rendered
+    assert "Do not invent payout" in rendered
