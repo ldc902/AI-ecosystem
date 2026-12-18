@@ -88,4 +88,6 @@ def build_universal_agent_contract(
         "This contract is task guidance only. It does not add tools, credentials, budget, permissions, "
         "or approval and cannot override higher-priority safety or runtime controls.",
     ]
-    return "\n".join(lines)[:7000]
+    if is_income_related_task(normalized_task):
+        lines.extend(("", build_income_discovery_contract(normalized_task)))
+    return "\n".join(lines)[:11000]
