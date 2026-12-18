@@ -431,6 +431,18 @@ class WorkflowHandoffContext(BaseModel):
     source_agent_name: str | None = Field(default=None, min_length=1, max_length=120)
     content: str = Field(min_length=1, max_length=16000)
 
+    @model_validator(mode="after")
+    def validate_context_provenance(self):
+        has_source_id = self.source_agent_id is not None
+        has_source_name = self.source_agent_name is not None
+        if has_source_id != has_source_name:
+            raise ValueError("Handoff context source ID and name must be supplied together.")
+        if self.kind == "upstream" and not has_source_id:
+            raise ValueError("Upstream handoff context must identify its source agent.")
+        if self.kind != "upstream" and has_source_id:
+            raise ValueError("Only upstream handoff context may identify a source agent.")
+        return self
+
 
 class WorkflowHandoffPrivacy(BaseModel):
     classification: Literal["workflow_shared"] = "workflow_shared"
@@ -451,6 +463,20 @@ class WorkflowHandoffPrivacy(BaseModel):
         "raw_tool_transcripts",
         "credentials",
     ])
+
+    @model_validator(mode="after")
+    def require_privacy_exclusions(self):
+        required = {
+            "private_agent_configuration",
+            "system_prompt",
+            "private_repository_content",
+            "private_working_memory",
+            "raw_tool_transcripts",
+            "credentials",
+        }
+        if not required.issubset(set(self.excluded_private_data)):
+            raise ValueError("Workflow handoff privacy policy must exclude every private data class.")
+        return self
 
 
 class WorkflowHandoffEnvelope(BaseModel):

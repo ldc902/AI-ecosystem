@@ -1737,11 +1737,14 @@ function WorkflowPage ({
         window.localStorage.getItem('ai-ecosystem-workflow') ?? '[]'
       )
       if (!Array.isArray(legacyIds)) return []
-      const oldOrder = legacyIds
-        .filter((id): id is string => typeof id === 'string')
-              return oldOrder.slice(1).map((target_id, index) => ({
+      const oldOrder = legacyIds.filter(
+        (id): id is string => typeof id === 'string'
+      )
+      return oldOrder.slice(1).map((target_id, index) => ({
         source_id: oldOrder[index],
-        target_id
+        source_port: 'output' as const,
+        target_id,
+        target_port: 'input' as const
       }))
     } catch {
       return []

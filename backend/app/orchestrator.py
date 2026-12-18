@@ -9846,6 +9846,7 @@ class AgentOrchestrator:
                             envelope.handoff_id != f"{run.id}:{parent_id}:v1"
                             or envelope.run_id != run.id
                             or envelope.source_agent_id != parent_id
+                            or envelope.recipient_agent_ids != list(outgoing.get(parent_id, []))
                             or agent.id not in envelope.recipient_agent_ids
                             or envelope.rendered != contribution
                         ):

@@ -568,6 +568,33 @@ def test_workflow_handoff_envelope_is_versioned_bounded_and_privacy_labelled():
             run_id="run-1",
             source_agent_id="agent-a",
             source_agent_name="Researcher",
+            recipient_agent_ids=["agent-b"],
+            query="Research the market.",
+            context=[{"kind": "upstream", "content": "Missing source."}],
+            response="Market research result.",
+            rendered="Rendered prompt context.",
+            created_at="2026-12-18T00:00:00Z",
+        )
+    with pytest.raises(ValidationError):
+        WorkflowHandoffEnvelope(
+            handoff_id="run-1:agent-a:v1",
+            run_id="run-1",
+            source_agent_id="agent-a",
+            source_agent_name="Researcher",
+            recipient_agent_ids=["agent-b"],
+            query="Research the market.",
+            response="Market research result.",
+            privacy={"excluded_private_data": []},
+            rendered="Rendered prompt context.",
+            created_at="2026-12-18T00:00:00Z",
+        )
+
+    with pytest.raises(ValidationError):
+        WorkflowHandoffEnvelope(
+            handoff_id="run-1:agent-a:v1",
+            run_id="run-1",
+            source_agent_id="agent-a",
+            source_agent_name="Researcher",
             recipient_agent_ids=["agent-b", "agent-b"],
             query="Research the market.",
             response="Market research result.",

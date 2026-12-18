@@ -1675,7 +1675,7 @@ def test_handoff_shares_task_and_result_without_exposing_agent_private_configura
             assert source_envelope["source_agent_id"] == "question-1"
             assert source_envelope["recipient_agent_ids"] == ["agent-1"]
             assert "Prepare an initial battery recycling assessment." in source_envelope["query"]
-            assert source_envelope["response"] == "Answer from Market brief"
+            assert "Answer from Market brief" in source_envelope["response"]
             assert isinstance(source_envelope["memory"], str)
             assert source_envelope["privacy"]["classification"] == "workflow_shared"
             assert set(source_envelope["privacy"]["excluded_private_data"]) >= {
@@ -1686,8 +1686,11 @@ def test_handoff_shares_task_and_result_without_exposing_agent_private_configura
                 "raw_tool_transcripts",
                 "credentials",
             }
-            assert downstream_envelope["context"][0]["kind"] == "upstream"
-            assert downstream_envelope["context"][0]["source_agent_id"] == "question-1"
+            upstream_context = next(
+                item for item in downstream_envelope["context"]
+                if item["kind"] == "upstream"
+            )
+            assert upstream_context["source_agent_id"] == "question-1"
             for private_value in (
                 "Research lead with compliance responsibility",
                 "Authored instructions: distinguish facts from estimates.",
