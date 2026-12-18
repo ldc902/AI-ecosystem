@@ -198,8 +198,9 @@ def transition_income_opportunity(
     next_state: str,
     *,
     evidence: str | None = None,
+    payment_verified: bool = False,
 ) -> dict[str, Any]:
-    """Apply a legal lifecycle transition; payment states require evidence."""
+    """Apply a legal transition; receipt requires an explicit trusted-verifier signal."""
     current = str(opportunity.get("status") or "discovered")
     target = str(next_state or "")
     if current not in _ALLOWED_TRANSITIONS or target not in _ALLOWED_TRANSITIONS[current]:
@@ -207,10 +208,19 @@ def transition_income_opportunity(
     proof = _clean_text(evidence, 2000)
     if target in {"approved_for_payment", "received", "reconciled"} and not proof:
         raise ValueError(f"Evidence is required before marking an opportunity {target}.")
+    if target == "received" and payment_verified is not True:
+        raise ValueError("A trusted payment-verifier signal is required before marking income received.")
+    if target != "received" and payment_verified is not False:
+        raise ValueError("Payment verification is accepted only on the received transition.")
+    if target == "reconciled" and opportunity.get("actual_income_verified") is not True:
+        raise ValueError("Only verified received income can be reconciled.")
     updated = dict(opportunity)
     updated["status"] = target
     updated["status_evidence"] = proof or None
-    updated["actual_income_verified"] = target in {"received", "reconciled"} and bool(proof)
+    updated["actual_income_verified"] = (
+        True if target == "received" and payment_verified is True
+        else opportunity.get("actual_income_verified") is True
+    )
     return updated
 
 
