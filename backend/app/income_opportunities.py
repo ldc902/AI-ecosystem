@@ -129,7 +129,7 @@ def evaluate_income_opportunity(opportunity: Mapping[str, Any]) -> dict[str, Any
 
 def is_income_related_task(task: str) -> bool:
     """Recognize income goals in English and Vietnamese without requiring business wording."""
-    text = re.sub(r"\\s+", " ", str(task or "")).casefold()
+    text = re.sub(r"\s+", " ", str(task or "")).casefold()
     explicit_intent = (
         "earn money", "make money", "generate income", "income", "get paid",
         "paid work", "monetiz", "revenue", "profit", "kiếm tiền", "kiem tien",
