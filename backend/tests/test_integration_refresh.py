@@ -447,6 +447,21 @@ def test_mcp_registry_onboarding_installs_live_tools_and_seeds_read_only_agent_a
             }
             observed = {}
 
+            # The production route must encrypt the credential bundle. The test
+            # environment intentionally has no workspace encryption key, so use
+            # a reversible test-only cipher while still asserting plaintext never
+            # reaches the database or remote configuration JSON.
+            monkeypatch.setattr(
+                main,
+                "encrypt_secret",
+                lambda value: "test-encrypted::" + value,
+            )
+            monkeypatch.setattr(
+                main,
+                "decrypt_secret",
+                lambda value: value.removeprefix("test-encrypted::"),
+            )
+
             async def fake_get_server(name):
                 assert name == "example/projects"
                 return registry_record
