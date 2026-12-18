@@ -70,6 +70,14 @@ def build_mb_visa_debit_destination(
     }
 
 
+def build_mb_visa_debit_destinations(**shared: Any) -> list[dict[str, Any]]:
+    """Build profiles for both the physical and virtual cards without card secrets."""
+    return [
+        build_mb_visa_debit_destination(card_form_factor=form_factor, **shared)
+        for form_factor in ("physical", "virtual")
+    ]
+
+
 def evaluate_mb_visa_payout_route(
     destination: Mapping[str, Any],
     *,
