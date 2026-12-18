@@ -997,6 +997,7 @@ class StubLLM:
                     if item[0] not in {
                         "Independent execution capability assessment",
                         "Mandatory pre-action analysis and execution plan",
+                        "Universal general-purpose execution contract",
                         "Current executable capability inventory",
                     }
                 ],
