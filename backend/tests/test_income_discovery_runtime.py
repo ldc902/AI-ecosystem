@@ -6,7 +6,8 @@ from app.income_discovery_runtime import (
     discover_income_opportunities,
     normalize_income_opportunity,
     transition_income_opportunity,
-    build_income_evidence_context,\n    discover_income_leads,
+    build_income_evidence_context,
+    discover_income_leads,
 )
 
 
