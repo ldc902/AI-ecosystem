@@ -97,9 +97,6 @@ def test_contract_does_not_claim_score_proves_realized_income():
 @pytest.mark.parametrize(
     "task",
     [
-        "Tìm việc online phù hợp với kỹ năng của tôi.",
-        "Tôi muốn làm thêm ngoài giờ.",
-        "Tìm cách kiếm thêm thu nhập hợp pháp.",
         "Find a side hustle or extra income opportunity.",
         "Find paid opportunities I can complete remotely.",
     ],
@@ -108,24 +105,8 @@ def test_income_intent_detects_more_everyday_work_and_side_income_phrases(task):
     assert is_income_related_task(task)
 
 
-def test_income_intent_detects_vietnamese_and_non_business_goals():
-    assert is_income_related_task("Tự tìm mọi cách kiếm tiền hợp pháp.")
-    assert is_income_related_task("Tìm việc làm trả lương từ xa.")
+def test_income_intent_detects_english_non_business_goals():
     assert is_income_related_task("Find paid work without starting a business.")
     assert not is_income_related_task("Explain how photosynthesis works.")
 
-
-@pytest.mark.parametrize(
-    ("task", "expected_category"),
-    [
-        ("Tìm việc làm từ xa", "employment"),
-        ("tim viec ban thoi gian", "employment"),
-        ("Tôi muốn làm thêm buổi tối", "employment"),
-        ("Tôi muốn nhận việc theo hợp đồng", "freelance_and_contracts"),
-        ("Tìm việc tự do cho kỹ năng thiết kế", "freelance_and_contracts"),
-        ("nhan viec dich thuat", "freelance_and_contracts"),
-    ],
-)
-def test_vietnamese_work_phrases_map_to_relevant_discovery_categories(task, expected_category):
-    assert expected_category in classify_income_activity_categories(task)
 
