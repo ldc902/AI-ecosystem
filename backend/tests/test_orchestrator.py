@@ -6879,6 +6879,10 @@ def test_specialists_spawned_by_agents_execute_recursively_in_the_same_run():
                 (edge["source_id"], edge["target_id"])
                 for edge in diagram.connections
             } == {(root.id, first.id), (first.id, second.id)}
+            assert all(
+                edge["source_port"] == "output" and edge["target_port"] == "input"
+                for edge in diagram.connections
+            )
 
             second_call = next(call for call in llm.calls if call["agent_id"] == second.id)
             assert any(
@@ -8444,7 +8448,12 @@ def test_parent_can_establish_a_dependency_to_its_direct_child_during_a_run():
             ]
             diagram = await session.get(WorkflowDiagram, "workspace")
             assert diagram is not None
-            assert {"source_id": parent.id, "target_id": child.id} in diagram.connections
+            assert {
+                "source_id": parent.id,
+                "source_port": "output",
+                "target_id": child.id,
+                "target_port": "input",
+            } in diagram.connections
         await engine.dispose()
     asyncio.run(scenario())
 
@@ -8670,6 +8679,10 @@ def test_parent_can_manage_dependency_between_its_direct_children_during_a_run()
                 (edge["source_id"], edge["target_id"])
                 for edge in diagram.connections
             } == {(first.id, second.id)}
+            assert all(
+                edge["source_port"] == "output" and edge["target_port"] == "input"
+                for edge in diagram.connections
+            )
 
             second_call = next(
                 item for item in llm.calls

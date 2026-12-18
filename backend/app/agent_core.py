@@ -1176,7 +1176,15 @@ async def create_specialist_agent(
         raise ValueError(
             f"A workflow can contain at most {MAX_WORKFLOW_AGENTS} agents, including dynamically created specialists."
         )
-    connections = list(diagram.connections or [])
+    connections = [
+        {
+            **edge,
+            "source_port": "output",
+            "target_port": "input",
+        }
+        for edge in (diagram.connections or [])
+        if isinstance(edge, dict) and edge.get("source_id") and edge.get("target_id")
+    ]
     if len(connections) >= MAX_WORKFLOW_CONNECTIONS:
         raise ValueError(
             f"A workflow can contain at most {MAX_WORKFLOW_CONNECTIONS} dependency connections."
@@ -1199,7 +1207,12 @@ async def create_specialist_agent(
         edge.get("source_id") == parent.id and edge.get("target_id") == child.id
         for edge in connections if isinstance(edge, dict)
     ):
-        connections.append({"source_id": parent.id, "target_id": child.id})
+        connections.append({
+            "source_id": parent.id,
+            "source_port": "output",
+            "target_id": child.id,
+            "target_port": "input",
+        })
     diagram.connections = connections
     positions = dict(diagram.positions or {})
     parent_position = positions.get(parent.id) or {}
@@ -1267,7 +1280,12 @@ async def set_specialist_connection(
         + [parent_agent_id, child_agent_id]
     ))
     connections = [
-        {"source_id": str(edge.get("source_id") or ""), "target_id": str(edge.get("target_id") or "")}
+        {
+            "source_id": str(edge.get("source_id") or ""),
+            "source_port": "output",
+            "target_id": str(edge.get("target_id") or ""),
+            "target_port": "input",
+        }
         for edge in (diagram.connections or [])
         if isinstance(edge, dict) and edge.get("source_id") and edge.get("target_id")
     ]
@@ -1286,7 +1304,12 @@ async def set_specialist_connection(
                 )
             if _workflow_path_exists(connections, start_id=child_agent_id, target_id=parent_agent_id):
                 raise ValueError("This specialist connection would create a workflow cycle.")
-            connections.append({"source_id": parent_agent_id, "target_id": child_agent_id})
+            connections.append({
+                "source_id": parent_agent_id,
+                "source_port": "output",
+                "target_id": child_agent_id,
+                "target_port": "input",
+            })
             changed = True
     else:
         filtered = [edge for edge in connections if (edge["source_id"], edge["target_id"]) != pair]
@@ -1359,7 +1382,9 @@ async def set_specialist_dependency(
     connections = [
         {
             "source_id": str(edge.get("source_id") or ""),
+            "source_port": "output",
             "target_id": str(edge.get("target_id") or ""),
+            "target_port": "input",
         }
         for edge in (diagram.connections or [])
         if (
@@ -1392,7 +1417,9 @@ async def set_specialist_dependency(
                 raise ValueError("This specialist dependency would create a workflow cycle.")
             connections.append({
                 "source_id": source_child_agent_id,
+                "source_port": "output",
                 "target_id": target_child_agent_id,
+                "target_port": "input",
             })
             changed = True
     else:
