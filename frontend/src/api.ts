@@ -18,6 +18,25 @@ export type IntegrationAccess = {
   allow_write: boolean;
 };
 
+export type MCPRegistryFieldRequirement = {
+  name: string;
+  description: string;
+  required: boolean;
+  secret: boolean;
+  has_default: boolean;
+};
+
+export type MCPRegistryServer = {
+  name: string;
+  title: string;
+  description: string;
+  version: string;
+  repository_url: string;
+  website_url: string;
+  headers: MCPRegistryFieldRequirement[];
+  variables: MCPRegistryFieldRequirement[];
+};
+
 export type IntegrationOperation = {
   operation_id: string;
   method: string;
@@ -34,6 +53,8 @@ export type IntegrationConnection = {
   remote_url: string | null;
   registry_name: string | null;
   registry_version: string | null;
+  registry_headers: MCPRegistryFieldRequirement[];
+  registry_variables: MCPRegistryFieldRequirement[];
   connection_status: string;
   auth_type: "none" | "bearer" | "api_key";
   credential_header: string;
@@ -376,6 +397,25 @@ export const api = {
   deleteProvider: (id: string) => request<void>("/providers/" + id, { method: "DELETE" }),
 
   integrations: () => request<IntegrationConnection[]>("/integrations"),
+  searchMcpRegistry: (query: string, limit = 8) =>
+    request<MCPRegistryServer[]>(
+      "/mcp-registry/search?query=" + encodeURIComponent(query) + "&limit=" + encodeURIComponent(String(limit))
+    ),
+  connectMcpRegistryServer: (body: {
+    registry_name: string;
+    headers: Record<string, string>;
+    variables: Record<string, string>;
+  }) => request<IntegrationConnection>("/integrations/mcp", {
+    method: "POST",
+    body: JSON.stringify(body)
+  }),
+  updateMcpRegistryConfiguration: (id: string, body: {
+    headers: Record<string, string>;
+    variables: Record<string, string>;
+  }) => request<IntegrationConnection>("/integrations/" + encodeURIComponent(id) + "/registry-configuration", {
+    method: "PUT",
+    body: JSON.stringify(body)
+  }),
   refreshMcpIntegration: (id: string) =>
     request<IntegrationConnection>("/integrations/" + encodeURIComponent(id) + "/refresh", { method: "POST" }),
   googleOAuthStatus: () => request<GoogleOAuthStatus>("/oauth/google/status"),

@@ -67,6 +67,8 @@ import {
   type AgentRunHistoryDeleteResult,
   type IntegrationConnection,
   type IntegrationAccess,
+  type MCPRegistryServer,
+  type MCPRegistryFieldRequirement,
   type ToolAction,
   type WorkspaceProductSummary,
   type WorkspaceProductDetail,
@@ -4226,6 +4228,272 @@ function getNativeServiceKind (integration: IntegrationConnection): 'github' | '
   return null
 }
 
+function MCPRegistryConnectCard ({
+  server,
+  onConnected
+}: {
+  server: MCPRegistryServer
+  onConnected: () => Promise<void>
+}) {
+  const [busy, setBusy] = useState(false)
+  const [message, setMessage] = useState('')
+  const [error, setError] = useState('')
+  const headerFields = server.headers.filter(field => !field.has_default)
+  const variableFields = server.variables.filter(field => !field.has_default)
+  const unsupportedSecretVariable = server.variables.some(field => field.secret)
+
+  return (
+    <article className='panel mcp-registry-server-card'>
+      <div className='mcp-registry-server-heading'>
+        <div>
+          <strong>{server.title}</strong>
+          <small>{server.name} · v{server.version || 'latest'}</small>
+        </div>
+        <span className='status status-muted'>Official Registry</span>
+      </div>
+      {server.description && <p>{server.description}</p>}
+      <div className='integration-meta'>
+        {server.repository_url && <a href={server.repository_url} target='_blank' rel='noreferrer'>Source repository</a>}
+        {server.website_url && <a href={server.website_url} target='_blank' rel='noreferrer'>Website</a>}
+        <span>{server.headers.length} header setting{server.headers.length === 1 ? '' : 's'}</span>
+      </div>
+      {unsupportedSecretVariable && (
+        <small className='inline-error'>
+          This server requires a secret URL-template value. It is not connected because secret values must never be embedded in endpoint URLs.
+        </small>
+      )}
+      <form onSubmit={async event => {
+        event.preventDefault()
+        const form = event.currentTarget
+        const values = new FormData(form)
+        const headers: Record<string, string> = {}
+        const variables: Record<string, string> = {}
+        for (const field of headerFields) {
+          const value = String(values.get('header:' + field.name) || '')
+          if (value) headers[field.name] = value
+        }
+        for (const field of variableFields) {
+          const value = String(values.get('variable:' + field.name) || '')
+          if (value) variables[field.name] = value
+        }
+        setBusy(true)
+        setMessage('')
+        setError('')
+        try {
+          const connected = await api.connectMcpRegistryServer({
+            registry_name: server.name,
+            headers,
+            variables
+          })
+          setMessage(
+            connected.connection_status === 'connected'
+              ? 'Connected with ' + connected.operation_ids.length + ' discovered tools. Write permissions remain off until explicitly granted.'
+              : connected.last_health_error || 'Registered with status ' + connected.connection_status.replace('_', ' ') + '.'
+          )
+          form.reset()
+          await onConnected()
+        } catch (issue) {
+          setError(issue instanceof Error ? issue.message : 'Could not connect this MCP Registry server.')
+        } finally {
+          setBusy(false)
+        }
+      }}>
+        {(headerFields.length > 0 || variableFields.length > 0) && (
+          <div className='mcp-registry-config-grid'>
+            {headerFields.map(field => (
+              <label key={'header-' + field.name}>
+                {field.name}{field.required ? ' · required' : ' · optional'}
+                {field.description && <small>{field.description}</small>}
+                <input
+                  name={'header:' + field.name}
+                  type={field.secret ? 'password' : 'text'}
+                  autoComplete='off'
+                  required={field.required}
+                  placeholder={field.secret ? 'Enter service credential' : 'Enter value'}
+                />
+              </label>
+            ))}
+            {variableFields.map(field => (
+              <label key={'variable-' + field.name}>
+                {field.name}{field.required ? ' · required' : ' · optional'}
+                {field.description && <small>{field.description}</small>}
+                <input
+                  name={'variable:' + field.name}
+                  type='text'
+                  autoComplete='off'
+                  required={field.required}
+                  placeholder='Enter endpoint variable'
+                />
+              </label>
+            ))}
+          </div>
+        )}
+        <div className='mcp-registry-card-actions'>
+          <button className='button button-primary button-small' type='submit' disabled={busy || unsupportedSecretVariable}>
+            {busy ? 'Connecting and discovering tools…' : 'Connect and import tools'}
+          </button>
+          {server.version && <small>Registry version {server.version}</small>}
+        </div>
+        {message && <small className='workflow-library-warning'>{message}</small>}
+        {error && <small className='inline-error'>{error}</small>}
+      </form>
+    </article>
+  )
+}
+
+
+function MCPRegistryDiscovery ({ onConnected }: { onConnected: () => Promise<void> }) {
+  const [query, setQuery] = useState('')
+  const [results, setResults] = useState<MCPRegistryServer[]>([])
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const [searched, setSearched] = useState(false)
+
+  return (
+    <details className='mcp-registry-discovery'>
+      <summary>
+        <span>
+          <strong>Discover tools from the official MCP Registry</strong>
+          <small>Search capability providers, review configuration needs, and add a live tool inventory to the shared workspace.</small>
+        </span>
+        <span className='tool-add-service-summary-action'>Discover</span>
+      </summary>
+      <div className='mcp-registry-discovery-body'>
+        <form className='mcp-registry-search-form' onSubmit={async event => {
+          event.preventDefault()
+          setBusy(true)
+          setError('')
+          setSearched(true)
+          try {
+            setResults(await api.searchMcpRegistry(query, 8))
+          } catch (issue) {
+            setResults([])
+            setError(issue instanceof Error ? issue.message : 'Could not search the MCP Registry.')
+          } finally {
+            setBusy(false)
+          }
+        }}>
+          <label>
+            What capability does an agent need?
+            <input
+              value={query}
+              onChange={event => setQuery(event.target.value)}
+              minLength={3}
+              maxLength={120}
+              placeholder='e.g. project management, email, design, finance'
+              required
+            />
+          </label>
+          <button className='button button-secondary' type='submit' disabled={busy || query.trim().length < 3}>
+            <Search size={14} /> {busy ? 'Searching Registry…' : 'Search MCP Registry'}
+          </button>
+        </form>
+        {error && <small className='inline-error'>{error}</small>}
+        {searched && !busy && !error && !results.length && (
+          <small className='muted-copy'>No active latest Streamable HTTP servers matched this query.</small>
+        )}
+        {results.length > 0 && (
+          <div className='mcp-registry-results'>
+            {results.map(server => (
+              <MCPRegistryConnectCard key={server.name} server={server} onConnected={onConnected} />
+            ))}
+          </div>
+        )}
+      </div>
+    </details>
+  )
+}
+
+
+function MCPRegistryConfigurationForm ({
+  integration,
+  onRefresh
+}: {
+  integration: IntegrationConnection
+  onRefresh: () => Promise<void>
+}) {
+  const [busy, setBusy] = useState(false)
+  const [message, setMessage] = useState('')
+  const [error, setError] = useState('')
+  const headerFields = (integration.registry_headers || []).filter(field => !field.has_default)
+  const variableFields = (integration.registry_variables || []).filter(field => !field.has_default)
+  const unsupportedSecretVariable = (integration.registry_variables || []).some(field => field.secret)
+
+  if (!headerFields.length && !variableFields.length) return null
+
+  return (
+    <details className='integration-reconnect'>
+      <summary>Update Registry credentials and endpoint settings</summary>
+      <form onSubmit={async event => {
+        event.preventDefault()
+        const form = event.currentTarget
+        const values = new FormData(form)
+        const headers: Record<string, string> = {}
+        const variables: Record<string, string> = {}
+        for (const field of headerFields) {
+          const value = String(values.get('header:' + field.name) || '')
+          if (value) headers[field.name] = value
+        }
+        for (const field of variableFields) {
+          const value = String(values.get('variable:' + field.name) || '')
+          if (value) variables[field.name] = value
+        }
+        setBusy(true)
+        setMessage('')
+        setError('')
+        try {
+          const refreshed = await api.updateMcpRegistryConfiguration(integration.id, { headers, variables })
+          setMessage(
+            refreshed.connection_status === 'connected'
+              ? 'Credentials updated; ' + refreshed.operation_ids.length + ' tools are connected.'
+              : refreshed.last_health_error || 'Registry connection status: ' + refreshed.connection_status.replace('_', ' ') + '.'
+          )
+          form.reset()
+          await onRefresh()
+        } catch (issue) {
+          setError(issue instanceof Error ? issue.message : 'Could not update Registry configuration.')
+        } finally {
+          setBusy(false)
+        }
+      }}>
+        {headerFields.map(field => (
+          <label key={'header-' + field.name}>
+            {field.name}{field.required ? ' · required' : ' · optional'}
+            {field.description && <small>{field.description}</small>}
+            <input
+              name={'header:' + field.name}
+              type={field.secret ? 'password' : 'text'}
+              autoComplete='off'
+              required={field.required}
+              placeholder='Enter a new value'
+            />
+          </label>
+        ))}
+        {variableFields.map(field => (
+          <label key={'variable-' + field.name}>
+            {field.name}{field.required ? ' · required' : ' · optional'}
+            {field.description && <small>{field.description}</small>}
+            <input
+              name={'variable:' + field.name}
+              type='text'
+              autoComplete='off'
+              required={field.required}
+              placeholder='Enter endpoint variable'
+            />
+          </label>
+        ))}
+        {unsupportedSecretVariable && <small className='inline-error'>Secret endpoint variables are not accepted because they would become part of the URL.</small>}
+        <button className='button button-secondary button-small' type='submit' disabled={busy || unsupportedSecretVariable}>
+          {busy ? 'Refreshing connection…' : 'Save configuration and reconnect'}
+        </button>
+        {message && <small className='workflow-library-warning'>{message}</small>}
+        {error && <small className='inline-error'>{error}</small>}
+      </form>
+    </details>
+  )
+}
+
+
 function IntegrationsPage ({
   integrations,
   providers,
@@ -4273,6 +4541,7 @@ function IntegrationsPage ({
       />
 
       <section className='integration-section tool-connections-section'>
+        <MCPRegistryDiscovery onConnected={onRefresh} />
         <div className='panel-heading'>
           <div>
             <div className='eyebrow'>SHARED CONNECTIONS</div>
@@ -4396,9 +4665,14 @@ function IntegrationsPage ({
                   </span>
                 </div>
                 {integration.connector_type === 'mcp' && integration.registry_name && (
-                  <MCPRegistryRefreshControl integration={integration} onRefresh={onRefresh} />
+                  <>
+                    <MCPRegistryRefreshControl integration={integration} onRefresh={onRefresh} />
+                    <MCPRegistryConfigurationForm integration={integration} onRefresh={onRefresh} />
+                  </>
                 )}
-                {!oauthService && <IntegrationReconnectForm integration={integration} onRefresh={onRefresh} />}
+                {!oauthService && integration.connector_type !== 'mcp' && (
+                  <IntegrationReconnectForm integration={integration} onRefresh={onRefresh} />
+                )}
               </article>
             )
           })}
