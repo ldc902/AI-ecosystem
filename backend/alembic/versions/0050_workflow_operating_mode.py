@@ -23,6 +23,12 @@ def upgrade() -> None:
             server_default="unsupervised",
         ),
     )
+    # Before this column existed, the primary interactive UI always ran in
+    # supervised mode. Preserve that behavior for already-saved diagrams;
+    # new API/scheduled workflows still receive the unsupervised default.
+    op.execute(
+        "UPDATE workflow_diagrams SET operating_mode = 'supervised'"
+    )
 
 
 def downgrade() -> None:

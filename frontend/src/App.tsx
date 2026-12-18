@@ -1623,7 +1623,7 @@ function WorkflowPage ({
   const [researchInstructions, setResearchInstructions] = useState('')
   const [creating, setCreating] = useState(false)
   const [running, setRunning] = useState(false)
-  const [workflowMode, setWorkflowMode] = useState<'supervised' | 'unsupervised'>('unsupervised')
+  const [workflowMode, setWorkflowMode] = useState<'supervised' | 'unsupervised'>('supervised')
   const [autoSpawnEnabled, setAutoSpawnEnabled] = useState(true)
   const [error, setError] = useState('')
   const [canvasError, setCanvasError] = useState('')
@@ -1664,7 +1664,7 @@ function WorkflowPage ({
     scales: {},
     connections: [],
     auto_spawn_enabled: true,
-    operating_mode: 'unsupervised'
+    operating_mode: 'supervised'
   })
   const [nodeScales, setNodeScales] = useState<Record<string, number>>(() => {
     try {
@@ -1975,7 +1975,7 @@ function WorkflowPage ({
                 retainedSet.has(edge.target_id)
             ),
             auto_spawn_enabled: true,
-            operating_mode: 'unsupervised'
+            operating_mode: workflowMode
           }
           if (
             legacyDiagram.node_ids.length ||
@@ -1993,7 +1993,7 @@ function WorkflowPage ({
               scales: {},
               connections: [],
               auto_spawn_enabled: true,
-              operating_mode: 'unsupervised'
+              operating_mode: workflowMode
             })
           }
         }
