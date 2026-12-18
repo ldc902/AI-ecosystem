@@ -38,6 +38,7 @@ from app.schemas import (
     WorkflowConnection,
     WorkflowHandoffContext,
     WorkflowHandoffEnvelope,
+    WorkflowExecutionSnapshot,
 )
 from app.agent_planning import (
     TASK_PLAN_REQUIRED_SECTIONS,
@@ -2339,6 +2340,24 @@ class AgentOrchestrator:
             ):
                 return run
             execution_state = dict(run.execution_state or {})
+            raw_snapshot = execution_state.get("workflow_snapshot") or run.workflow_snapshot
+            if raw_snapshot is not None:
+                workflow_snapshot = WorkflowExecutionSnapshot.model_validate(raw_snapshot)
+                workflow_snapshot.assert_compatible_request(
+                    request,
+                    expected_run_id=run.id,
+                )
+                if request.connections is None:
+                    request = request.model_copy(update={"connections": workflow_snapshot.connections})
+            else:
+                workflow_snapshot = WorkflowExecutionSnapshot.from_request(run.id, request)
+                request = request.model_copy(update={"connections": workflow_snapshot.connections})
+                execution_state["workflow_snapshot"] = workflow_snapshot.model_dump(mode="json")
+                execution_state["request"] = request.model_dump(mode="json")
+                run.workflow_snapshot = workflow_snapshot.model_dump(mode="json")
+                run.execution_state = execution_state
+            if run.workflow_snapshot is None:
+                run.workflow_snapshot = workflow_snapshot.model_dump(mode="json")
             if not isinstance(execution_state.get("request"), dict):
                 raise ValueError(
                     "The paused workflow is missing its saved execution checkpoint."
@@ -2346,9 +2365,13 @@ class AgentOrchestrator:
                     else "The queued workflow is missing its saved execution request."
                 )
         else:
+            run_id = preallocated_run_id or str(uuid4())
+            workflow_snapshot = WorkflowExecutionSnapshot.from_request(run_id, request)
+            request = request.model_copy(update={"connections": workflow_snapshot.connections})
             execution_state = {
                 "version": 1,
                 "request": request.model_dump(mode="json"),
+                "workflow_snapshot": workflow_snapshot.model_dump(mode="json"),
                 "completed_agent_ids": [],
                 "outputs": {},
                 "handoffs": {},
@@ -2357,8 +2380,9 @@ class AgentOrchestrator:
                 "current_agent_state": None,
             }
             run = RunRecord(
-                id=preallocated_run_id or str(uuid4()),
+                id=run_id,
                 prompt=prompt,
+                workflow_snapshot=workflow_snapshot.model_dump(mode="json"),
                 strategy="workflow",
                 status="running",
                 execution_state=execution_state,
@@ -9845,6 +9869,7 @@ class AgentOrchestrator:
                     run.execution_state = {
                         "version": 1,
                         "request": request.model_dump(mode="json"),
+                        "workflow_snapshot": workflow_snapshot.model_dump(mode="json"),
                         "completed_agent_ids": sorted(completed_agent_ids),
                         "outputs": outputs,
                         "handoffs": handoffs,
@@ -9887,6 +9912,7 @@ class AgentOrchestrator:
                     run.execution_state = {
                         "version": 1,
                         "request": request.model_dump(mode="json"),
+                        "workflow_snapshot": workflow_snapshot.model_dump(mode="json"),
                         "completed_agent_ids": sorted(completed_agent_ids),
                         "outputs": outputs,
                         "handoffs": handoffs,
@@ -9932,6 +9958,7 @@ class AgentOrchestrator:
                 run.execution_state = {
                     "version": 1,
                     "request": request.model_dump(mode="json"),
+                    "workflow_snapshot": workflow_snapshot.model_dump(mode="json"),
                     "completed_agent_ids": sorted(completed_agent_ids),
                     "outputs": outputs,
                     "handoffs": handoffs,
@@ -10231,6 +10258,7 @@ class AgentOrchestrator:
                     checkpoint.update({
                         "version": 1,
                         "request": request.model_dump(mode="json"),
+                        "workflow_snapshot": workflow_snapshot.model_dump(mode="json"),
                         "completed_agent_ids": sorted(completed_agent_ids),
                         "outputs": outputs,
                         "handoffs": handoffs,

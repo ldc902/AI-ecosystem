@@ -45,7 +45,7 @@ from app.orchestrator import (
     RunExecutionLeaseLost,
     AGENT_BUDGET_TOOL_DESCRIPTION,
 )
-from app.schemas import RunCreate, WorkflowConnection
+from app.schemas import RunCreate, WorkflowConnection, WorkflowExecutionSnapshot
 from app.products import BINARY_PRODUCT_FILE_PREFIX
 from app.web_research import WebResearchResult, WebSource
 

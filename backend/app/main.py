@@ -75,6 +75,7 @@ from app.schemas import (
     RunCreate,
     RunDecision,
     RunOut,
+    WorkflowExecutionSnapshot,
     WorkflowHandoffEnvelope,
     WorkflowDiagramOut,
     WorkflowDiagramUpdate,
@@ -2260,15 +2261,19 @@ async def _queue_workflow_run(
     """Persist one queued workflow run; callers dispatch it only after commit."""
     prompt = await _validate_workflow_request(session, payload)
     run_id = str(uuid4())
+    workflow_snapshot = WorkflowExecutionSnapshot.from_request(run_id, payload)
+    saved_payload = payload.model_copy(update={"connections": workflow_snapshot.connections})
     run = RunRecord(
         id=run_id,
         prompt=prompt,
         strategy="workflow",
         status="queued",
+        workflow_snapshot=workflow_snapshot.model_dump(mode="json"),
         workflow_handoffs={},
         execution_state={
             "version": 1,
-            "request": payload.model_dump(mode="json"),
+            "request": saved_payload.model_dump(mode="json"),
+            "workflow_snapshot": workflow_snapshot.model_dump(mode="json"),
             "completed_agent_ids": [],
             "outputs": {},
             "handoffs": {},
@@ -2281,7 +2286,7 @@ async def _queue_workflow_run(
     if commit:
         await session.commit()
         await session.refresh(run, attribute_names=["steps"])
-        schedule_queued_run(run.id, payload)
+        schedule_queued_run(run.id, saved_payload)
     return run
 
 
@@ -2322,6 +2327,14 @@ def _validate_interrupted_workflow_checkpoint(
             raise ValueError(
                 f"Workflow checkpoint {label} must contain text for completed agents only."
             )
+
+    raw_snapshot = checkpoint.get("workflow_snapshot")
+    if raw_snapshot is not None:
+        snapshot = WorkflowExecutionSnapshot.model_validate(raw_snapshot)
+        snapshot.assert_compatible_request(
+            saved_request,
+            expected_run_id=expected_run_id,
+        )
 
     raw_envelopes = checkpoint.get("handoff_envelopes")
     if raw_envelopes is not None:

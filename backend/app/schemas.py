@@ -1,5 +1,7 @@
+import hashlib
+import json
 import re
-from datetime import datetime
+from datetime import datetime, timezone
 from decimal import Decimal
 from typing import Any, Literal
 from urllib.parse import urlsplit
@@ -563,6 +565,151 @@ class RunCreate(BaseModel):
             seen.add(pair)
         _require_acyclic_workflow_connections(self.agent_ids, self.connections)
         return self
+
+
+class WorkflowExecutionSnapshot(BaseModel):
+    """Integrity-checked immutable base graph captured when a workflow run is queued."""
+
+    version: Literal[1] = 1
+    run_id: str = Field(min_length=1, max_length=36)
+    agent_ids: list[str] = Field(min_length=1, max_length=MAX_WORKFLOW_AGENTS)
+    connections: list[WorkflowConnection] = Field(default_factory=list, max_length=MAX_WORKFLOW_CONNECTIONS)
+    operating_mode: Literal["supervised", "unsupervised"]
+    allow_auto_spawn: bool
+    created_at: datetime
+    digest: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+    @staticmethod
+    def _digest_payload(
+        *,
+        version: int,
+        run_id: str,
+        agent_ids: list[str],
+        connections: list[WorkflowConnection],
+        operating_mode: str,
+        allow_auto_spawn: bool,
+        created_at: datetime,
+    ) -> str:
+        canonical = {
+            "version": version,
+            "run_id": run_id,
+            "agent_ids": list(agent_ids),
+            "connections": [item.model_dump(mode="json") for item in connections],
+            "operating_mode": operating_mode,
+            "allow_auto_spawn": allow_auto_spawn,
+            "created_at": created_at.isoformat(timespec="microseconds"),
+        }
+        encoded = json.dumps(
+            canonical,
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+        ).encode("utf-8")
+        return hashlib.sha256(encoded).hexdigest()
+
+    @classmethod
+    def from_request(
+        cls,
+        run_id: str,
+        request: RunCreate,
+        *,
+        created_at: datetime | None = None,
+    ) -> "WorkflowExecutionSnapshot":
+        edges = (
+            list(request.connections)
+            if request.connections is not None
+            else [
+                WorkflowConnection(
+                    source_id=request.agent_ids[index],
+                    target_id=request.agent_ids[index + 1],
+                )
+                for index in range(len(request.agent_ids) - 1)
+            ]
+        )
+        timestamp = created_at or datetime.now(timezone.utc)
+        digest = cls._digest_payload(
+            version=1,
+            run_id=run_id,
+            agent_ids=request.agent_ids,
+            connections=edges,
+            operating_mode=request.operating_mode,
+            allow_auto_spawn=request.allow_auto_spawn,
+            created_at=timestamp,
+        )
+        return cls(
+            version=1,
+            run_id=run_id,
+            agent_ids=list(request.agent_ids),
+            connections=edges,
+            operating_mode=request.operating_mode,
+            allow_auto_spawn=request.allow_auto_spawn,
+            created_at=timestamp,
+            digest=digest,
+        )
+
+    @model_validator(mode="after")
+    def validate_snapshot_integrity(self):
+        if len(self.agent_ids) != len(set(self.agent_ids)):
+            raise ValueError("Workflow snapshot agent IDs must be unique.")
+        if any(not item.strip() or len(item) > 36 for item in self.agent_ids):
+            raise ValueError("Workflow snapshot agent IDs must be valid agent IDs.")
+        allowed = set(self.agent_ids)
+        seen: set[tuple[str, str]] = set()
+        for edge in self.connections:
+            if edge.source_id not in allowed or edge.target_id not in allowed:
+                raise ValueError("Workflow snapshot edges must reference snapshot agents only.")
+            if edge.source_id == edge.target_id:
+                raise ValueError("Workflow snapshot cannot contain self-edges.")
+            pair = (edge.source_id, edge.target_id)
+            if pair in seen:
+                raise ValueError("Workflow snapshot cannot contain duplicate edges.")
+            seen.add(pair)
+        _require_acyclic_workflow_connections(self.agent_ids, self.connections)
+        expected = self._digest_payload(
+            version=self.version,
+            run_id=self.run_id,
+            agent_ids=self.agent_ids,
+            connections=self.connections,
+            operating_mode=self.operating_mode,
+            allow_auto_spawn=self.allow_auto_spawn,
+            created_at=self.created_at,
+        )
+        if self.digest != expected:
+            raise ValueError("Workflow execution snapshot integrity check failed.")
+        return self
+
+    def assert_compatible_request(
+        self,
+        request: RunCreate,
+        *,
+        expected_run_id: str | None = None,
+    ) -> None:
+        if expected_run_id is not None and self.run_id != expected_run_id:
+            raise ValueError("Workflow execution snapshot belongs to a different run.")
+        if (
+            self.operating_mode != request.operating_mode
+            or self.allow_auto_spawn != request.allow_auto_spawn
+        ):
+            raise ValueError("Workflow mode or delegation policy changed after the run was queued.")
+        request_edges = (
+            list(request.connections)
+            if request.connections is not None
+            else [
+                WorkflowConnection(
+                    source_id=request.agent_ids[index],
+                    target_id=request.agent_ids[index + 1],
+                )
+                for index in range(len(request.agent_ids) - 1)
+            ]
+        )
+        if not set(self.agent_ids).issubset(set(request.agent_ids)):
+            raise ValueError("The queued workflow removed an agent from its immutable base graph.")
+        edge_key = lambda item: (
+            item.source_id, item.source_port, item.target_id, item.target_port
+        )
+        current_edges = {edge_key(item) for item in request_edges}
+        if any(edge_key(item) not in current_edges for item in self.connections):
+            raise ValueError("The queued workflow changed an edge in its immutable base graph.")
 
 
 class RunDecision(BaseModel):

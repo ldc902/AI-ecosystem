@@ -3,6 +3,8 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import sqlalchemy as sa
+from alembic.migration import MigrationContext
+from alembic.operations import Operations
 from sqlalchemy import JSON, Column, MetaData, String, Table, create_engine, inspect, insert, select
 
 import app.migration_support as migration_support
@@ -189,7 +191,7 @@ def test_workflow_handoff_archive_migration_adds_and_removes_json_column(monkeyp
             monkeypatch.setattr(
                 migration,
                 "op",
-                SimpleNamespace(get_bind=lambda: connection),
+                Operations(MigrationContext.configure(connection)),
             )
             migration.upgrade()
             assert "workflow_handoffs" in {
@@ -202,6 +204,48 @@ def test_workflow_handoff_archive_migration_adds_and_removes_json_column(monkeyp
 
             migration.downgrade()
             assert "workflow_handoffs" not in {
+                item["name"] for item in inspect(connection).get_columns("runs")
+            }
+    finally:
+        engine.dispose()
+
+
+
+def test_workflow_execution_snapshot_migration_adds_nullable_json_column(monkeypatch):
+    migration_path = (
+        Path(__file__).resolve().parents[1]
+        / "alembic"
+        / "versions"
+        / "0053_workflow_execution_snapshot.py"
+    )
+    spec = importlib.util.spec_from_file_location(
+        "migration_0053_workflow_execution_snapshot",
+        migration_path,
+    )
+    assert spec is not None and spec.loader is not None
+    migration = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(migration)
+
+    engine = create_engine("sqlite:///:memory:")
+    metadata = MetaData()
+    runs = Table("runs", metadata, Column("id", String(36), primary_key=True))
+    try:
+        metadata.create_all(engine)
+        with engine.begin() as connection:
+            connection.execute(insert(runs).values(id="run-snapshot"))
+            monkeypatch.setattr(
+                migration,
+                "op",
+                Operations(MigrationContext.configure(connection)),
+            )
+            migration.upgrade()
+            columns = {
+                item["name"]: item
+                for item in inspect(connection).get_columns("runs")
+            }
+            assert columns["workflow_snapshot"]["nullable"] is True
+            migration.downgrade()
+            assert "workflow_snapshot" not in {
                 item["name"] for item in inspect(connection).get_columns("runs")
             }
     finally:

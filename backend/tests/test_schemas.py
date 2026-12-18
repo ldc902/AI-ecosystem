@@ -13,6 +13,7 @@ from app.schemas import (
     RunCreate,
     WorkflowConnection,
     WorkflowHandoffEnvelope,
+    WorkflowExecutionSnapshot,
     WorkflowDiagramOut,
     WorkflowDiagramUpdate,
     WorkspaceProductGitAutomationUpdate,
@@ -639,3 +640,49 @@ def test_shared_workflow_context_is_not_misrepresented_as_an_upstream_agent():
             source_agent_name="Agent A",
             content="This must be graph-attributed upstream context instead.",
         )
+
+
+
+def test_workflow_execution_snapshot_is_immutable_and_allows_only_delegation_extensions():
+    request = RunCreate(
+        agent_ids=["root-a", "root-b"],
+        connections=[WorkflowConnection(source_id="root-a", target_id="root-b")],
+        operating_mode="supervised",
+        allow_auto_spawn=True,
+    )
+    snapshot = WorkflowExecutionSnapshot.from_request("run-snapshot-1", request)
+    serialized = snapshot.model_dump(mode="json")
+
+    assert snapshot.digest == WorkflowExecutionSnapshot.model_validate(serialized).digest
+    assert snapshot.agent_ids == ["root-a", "root-b"]
+    assert snapshot.connections[0].source_port == "output"
+    assert snapshot.connections[0].target_port == "input"
+
+    delegated_request = RunCreate(
+        agent_ids=["root-a", "root-b", "child-a"],
+        connections=[
+            WorkflowConnection(source_id="root-a", target_id="root-b"),
+            WorkflowConnection(source_id="root-a", target_id="child-a"),
+        ],
+        operating_mode="supervised",
+        allow_auto_spawn=True,
+    )
+    snapshot.assert_compatible_request(delegated_request, expected_run_id="run-snapshot-1")
+
+    changed_edge = dict(serialized)
+    changed_edge["connections"] = [{
+        "source_id": "root-b",
+        "source_port": "output",
+        "target_id": "root-a",
+        "target_port": "input",
+    }]
+    with pytest.raises(ValidationError):
+        WorkflowExecutionSnapshot.model_validate(changed_edge)
+
+    changed_mode = delegated_request.model_copy(update={"operating_mode": "unsupervised"})
+    with pytest.raises(ValueError):
+        snapshot.assert_compatible_request(changed_mode)
+
+    removed_root = RunCreate(agent_ids=["root-a"], connections=[])
+    with pytest.raises(ValueError):
+        snapshot.assert_compatible_request(removed_root)
