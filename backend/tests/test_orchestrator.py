@@ -10100,7 +10100,6 @@ def test_independent_dag_branches_execute_concurrently_before_fan_in(tmp_path, m
                 ]
             ]
             llm = ConcurrentLLM()
-            monkeypatch.setattr("app.orchestrator.settings.github_remote_enabled", False)
 
             async with sessions() as session:
                 session.add_all(agents)

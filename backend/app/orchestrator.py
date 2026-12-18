@@ -2385,13 +2385,13 @@ class AgentOrchestrator:
             if run.status != expected_status:
                 # A duplicate resume/queue dispatch is a harmless no-op. In
                 # particular, never reset a checkpoint owned by another worker.
-                return run.fallback
+                return run
             if (
                 resume_run_id
                 and queued_run_lease_token
                 and run.execution_lease_token != queued_run_lease_token
             ):
-                return run.fallback
+                return run
             execution_state = dict(run.execution_state or {})
             raw_snapshot = execution_state.get("workflow_snapshot") or run.workflow_snapshot
             if raw_snapshot is not None:
@@ -9962,7 +9962,8 @@ class AgentOrchestrator:
                 and not request.allow_auto_spawn
                 and not has_enabled_tool_writes
                 and not has_google_oauth
-                and not settings.github_remote_enabled
+                and not github_remote_write_enabled
+                and github_oauth_integration is None
                 and not in_memory_sqlite
             )
 
