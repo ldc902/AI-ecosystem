@@ -4433,7 +4433,16 @@ def _mcp_registry_field_requirements(
     server: dict,
     field_name: str,
 ) -> list[dict]:
-    definitions = server.get(field_name) if isinstance(server.get(field_name), list) else []
+    raw_definitions = server.get(field_name)
+    if isinstance(raw_definitions, dict):
+        definitions = [
+            {"name": name, **(definition if isinstance(definition, dict) else {})}
+            for name, definition in raw_definitions.items()
+        ]
+    elif isinstance(raw_definitions, list):
+        definitions = raw_definitions
+    else:
+        definitions = []
     result = []
     for item in definitions:
         if not isinstance(item, dict):

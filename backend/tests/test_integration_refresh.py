@@ -2,6 +2,8 @@ import asyncio
 from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, Mock
 
+import pytest
+
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
@@ -487,8 +489,12 @@ def test_mcp_registry_onboarding_installs_live_tools_and_seeds_read_only_agent_a
                 assert observed["endpoint"] == "https://tenant-42.mcp.example.com/server"
                 assert observed["headers"]["X-API-Key"] == "sensitive-test-credential"
                 assert observed["headers"]["X-Workspace"] == "workspace-42"
-                assert connected.registry_headers[0].name == "X-API-Key"
+                assert {item.name for item in connected.registry_headers} == {
+                    "X-API-Key",
+                    "X-Workspace",
+                }
                 assert connected.registry_headers[0].secret is True
+                assert [item.name for item in connected.registry_variables] == ["tenant"]
 
                 saved = await session.get(IntegrationConnection, connected.id)
                 assert saved.credential_encrypted
@@ -539,3 +545,50 @@ def test_mcp_registry_onboarding_rejects_incomplete_required_configuration(monke
             await engine.dispose()
 
     asyncio.run(scenario())
+
+
+
+def test_mcp_registry_search_exposes_configuration_requirements_without_secrets(monkeypatch):
+    async def fake_search(query, limit):
+        assert query == "email"
+        assert limit == 8
+        return [{
+            "name": "example/email",
+            "title": "Example Email",
+            "description": "Send and receive email.",
+            "version": "1.4.0",
+            "repository_url": "https://github.com/example/email",
+            "website_url": "https://example.com",
+            "headers": [
+                {
+                    "name": "X-API-Key",
+                    "description": "Secret API credential",
+                    "isSecret": True,
+                    "isRequired": True,
+                    "default": "must-never-be-returned",
+                },
+                {
+                    "name": "X-Workspace",
+                    "description": "Workspace slug",
+                    "isSecret": False,
+                    "isRequired": True,
+                    "default": None,
+                },
+            ],
+            "variables": {
+                "tenant": {
+                    "description": "Workspace tenant",
+                    "isRequired": True,
+                    "isSecret": False,
+                }
+            },
+        }]
+
+    monkeypatch.setattr(main, "search_mcp_registry", fake_search)
+    results = asyncio.run(main.search_mcp_registry_servers("email", 8))
+
+    assert len(results) == 1
+    assert {item.name for item in results[0].headers} == {"X-API-Key", "X-Workspace"}
+    assert results[0].variables[0].name == "tenant"
+    assert results[0].headers[0].has_default is False
+    assert "must-never-be-returned" not in results[0].model_dump_json()
