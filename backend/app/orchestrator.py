@@ -39,6 +39,7 @@ from app.agent_planning import (
     build_fallback_task_plan,
     enforce_verification_coverage,
 )
+from app.universal_agent import build_universal_agent_contract
 from app.agent_core import (
     allocate_agent_budget, create_specialist_agent, ecosystem_budget_snapshot,
     load_agent_memory, load_workflow_memory, search_workflow_memory,
@@ -2622,6 +2623,13 @@ class AgentOrchestrator:
                 "dependencies and verification criteria, and specify a safe fallback for any "
                 "capability that may be unavailable. The execution phase will expose the exact "
                 "tools and permissions that this agent can actually use."
+            ))
+            model_context.append((
+                "Universal general-purpose execution contract",
+                build_universal_agent_contract(
+                    actual_prompt,
+                    allow_auto_spawn=request.allow_auto_spawn,
+                ),
             ))
             task_plan = str((resume_state or {}).get("task_plan") or "").strip()
             planner = getattr(self.llm, "plan_task", None)
