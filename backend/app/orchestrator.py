@@ -9526,6 +9526,24 @@ class AgentOrchestrator:
                         + "\n\n## Kernel verification\n"
                         + verification_report
                     )
+                elif verification_provider is not None:
+                    # A usable model provider without the mandatory verification
+                    # adapter is an incomplete execution, not an implicit pass.
+                    verification_failed = True
+                    verification_report = (
+                        "Status: INCOMPLETE / NOT VERIFIED\n"
+                        "Assessment: The configured model adapter does not implement "
+                        "the mandatory verify_task_result capability."
+                    )
+                    research_notes.append(
+                        "Post-execution verification was blocked because the configured model adapter "
+                        "does not implement the mandatory verifier capability."
+                    )
+                    output = (
+                        str(output or "").rstrip()
+                        + "\n\n## Kernel verification\n"
+                        + verification_report
+                    )
                 await persist_usage_events()
                 step = AgentExecution(
                     run_id=run.id,
