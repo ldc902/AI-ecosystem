@@ -223,6 +223,31 @@ def test_orchestrator_does_not_call_github_merge_when_latest_ci_fails(monkeypatc
                     "assistant_message": {"role": "assistant", "content": answer},
                 }
 
+        async def verify_task_result(self, **kwargs):
+            from app.agent_planning import extract_acceptance_criteria
+
+            criteria = extract_acceptance_criteria(kwargs.get("task_plan"))
+            candidate = str(kwargs.get("candidate_output") or "").strip()
+            if not criteria or not candidate:
+                return {
+                    "verified": False,
+                    "decision": "INCOMPLETE",
+                    "summary": "The test adapter did not receive a verifiable candidate or acceptance criteria.",
+                    "checks": [],
+                    "blockers": ["The test verification fixture lacks required candidate evidence."],
+                }
+            evidence = "Test verifier inspected the candidate output and recorded execution trace."
+            return {
+                "verified": True,
+                "decision": "VERIFIED",
+                "summary": "The test verifier checked every extracted acceptance criterion.",
+                "checks": [
+                    {"criterion": criterion, "status": "VERIFIED", "evidence": evidence}
+                    for criterion in criteria
+                ],
+                "blockers": [],
+            }
+
         monkeypatch.setattr("app.orchestrator.decrypt_secret", lambda _: "test-token")
         inspections = []
         check_requests = []
