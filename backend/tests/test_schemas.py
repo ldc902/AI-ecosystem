@@ -483,3 +483,54 @@ def test_workflow_auto_spawn_mode_defaults_on_and_can_be_disabled():
     assert disabled_diagram.auto_spawn_enabled is False
     assert legacy_run.allow_auto_spawn is True
     assert disabled_run.allow_auto_spawn is False
+
+
+
+def test_workflow_connections_enforce_explicit_output_to_input_ports():
+    edge = WorkflowConnection(source_id="agent-a", target_id="agent-b")
+    assert edge.source_port == "output"
+    assert edge.target_port == "input"
+    assert edge.model_dump() == {
+        "source_id": "agent-a",
+        "source_port": "output",
+        "target_id": "agent-b",
+        "target_port": "input",
+    }
+
+    with pytest.raises(ValidationError):
+        WorkflowConnection(
+            source_id="agent-a",
+            source_port="input",
+            target_id="agent-b",
+            target_port="input",
+        )
+    with pytest.raises(ValidationError):
+        WorkflowConnection(
+            source_id="agent-a",
+            source_port="output",
+            target_id="agent-b",
+            target_port="output",
+        )
+
+
+def test_saved_workflow_mode_is_persistable_and_defaults_to_unsupervised():
+    default_diagram = WorkflowDiagramUpdate()
+    supervised_diagram = WorkflowDiagramUpdate(operating_mode="supervised")
+
+    assert default_diagram.operating_mode == "unsupervised"
+    assert supervised_diagram.operating_mode == "supervised"
+    assert RunCreate(agent_ids=["agent-a"]).operating_mode == "unsupervised"
+
+    response = WorkflowDiagramOut(
+        node_ids=["agent-a", "agent-b"],
+        positions={},
+        scales={},
+        connections=[WorkflowConnection(source_id="agent-a", target_id="agent-b")],
+        operating_mode="supervised",
+    )
+    assert response.operating_mode == "supervised"
+    assert response.connections[0].source_port == "output"
+    assert response.connections[0].target_port == "input"
+
+    with pytest.raises(ValidationError):
+        WorkflowDiagramUpdate(operating_mode="automatic")

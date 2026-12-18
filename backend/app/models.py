@@ -118,6 +118,9 @@ class WorkflowDiagram(Base):
     scales: Mapped[dict[str, float]] = mapped_column(JSON, default=dict, nullable=False)
     connections: Mapped[list[dict[str, str]]] = mapped_column(JSON, default=list, nullable=False)
     auto_spawn_enabled: Mapped[bool] = mapped_column(Boolean, default=True, server_default=true(), nullable=False)
+    operating_mode: Mapped[str] = mapped_column(
+        String(20), default="unsupervised", server_default="unsupervised", nullable=False
+    )
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
 
 

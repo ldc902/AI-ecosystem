@@ -221,7 +221,9 @@ export type AgentExecution = {
 
 export type WorkflowConnection = {
   source_id: string;
+  source_port: 'output';
   target_id: string;
+  target_port: 'input';
 };
 
 export type WorkflowDiagram = {
@@ -230,6 +232,7 @@ export type WorkflowDiagram = {
   scales: Record<string, number>;
   connections: WorkflowConnection[];
   auto_spawn_enabled: boolean;
+  operating_mode: 'supervised' | 'unsupervised';
   updated_at: string | null;
 };
 

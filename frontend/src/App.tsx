@@ -1623,7 +1623,7 @@ function WorkflowPage ({
   const [researchInstructions, setResearchInstructions] = useState('')
   const [creating, setCreating] = useState(false)
   const [running, setRunning] = useState(false)
-  const [workflowMode, setWorkflowMode] = useState<'supervised' | 'unsupervised'>('supervised')
+  const [workflowMode, setWorkflowMode] = useState<'supervised' | 'unsupervised'>('unsupervised')
   const [autoSpawnEnabled, setAutoSpawnEnabled] = useState(true)
   const [error, setError] = useState('')
   const [canvasError, setCanvasError] = useState('')
@@ -1663,7 +1663,8 @@ function WorkflowPage ({
     positions: {},
     scales: {},
     connections: [],
-    auto_spawn_enabled: true
+    auto_spawn_enabled: true,
+    operating_mode: 'unsupervised'
   })
   const [nodeScales, setNodeScales] = useState<Record<string, number>>(() => {
     try {
@@ -1718,12 +1719,19 @@ function WorkflowPage ({
       if (saved !== null) {
         const parsed = JSON.parse(saved)
         if (Array.isArray(parsed))
-          return parsed.filter(
-            (item): item is WorkflowConnection =>
-              !!item &&
-              typeof item.source_id === 'string' &&
-              typeof item.target_id === 'string'
-          )
+          return parsed
+            .filter(
+              item =>
+                !!item &&
+                typeof item.source_id === 'string' &&
+                typeof item.target_id === 'string'
+            )
+            .map(item => ({
+              source_id: item.source_id,
+              source_port: 'output' as const,
+              target_id: item.target_id,
+              target_port: 'input' as const
+            }))
       }
       const legacyIds = JSON.parse(
         window.localStorage.getItem('ai-ecosystem-workflow') ?? '[]'
@@ -1789,7 +1797,8 @@ function WorkflowPage ({
     positions: nodePositions,
     scales: nodeScales,
     connections: workflowConnections,
-    auto_spawn_enabled: autoSpawnEnabled
+    auto_spawn_enabled: autoSpawnEnabled,
+    operating_mode: workflowMode
   }
   const positionFor = (agentId: string, index: number): DiagramPosition =>
     nodePositions[agentId] ?? {
@@ -1906,12 +1915,14 @@ function WorkflowPage ({
       scales: Record<string, number>
       connections: WorkflowConnection[]
       auto_spawn_enabled: boolean
+      operating_mode: 'supervised' | 'unsupervised'
     }) => {
       setWorkflowIds(diagram.node_ids)
       setNodePositions(diagram.positions)
       setNodeScales(diagram.scales)
       setWorkflowConnections(diagram.connections)
       setAutoSpawnEnabled(diagram.auto_spawn_enabled)
+      setWorkflowMode(diagram.operating_mode ?? 'unsupervised')
     }
 
     const loadSavedDiagram = async () => {
@@ -1938,7 +1949,8 @@ function WorkflowPage ({
                 retainedSet.has(edge.source_id) &&
                 retainedSet.has(edge.target_id)
             ),
-            auto_spawn_enabled: saved.auto_spawn_enabled ?? true
+            auto_spawn_enabled: saved.auto_spawn_enabled ?? true,
+            operating_mode: saved.operating_mode ?? 'unsupervised'
           })
         } else {
           const retainedIds = workflowIds
@@ -1959,7 +1971,8 @@ function WorkflowPage ({
                 retainedSet.has(edge.source_id) &&
                 retainedSet.has(edge.target_id)
             ),
-            auto_spawn_enabled: true
+            auto_spawn_enabled: true,
+            operating_mode: 'unsupervised'
           }
           if (
             legacyDiagram.node_ids.length ||
@@ -1976,7 +1989,8 @@ function WorkflowPage ({
               positions: {},
               scales: {},
               connections: [],
-              auto_spawn_enabled: true
+              auto_spawn_enabled: true,
+              operating_mode: 'unsupervised'
             })
           }
         }
@@ -2037,7 +2051,8 @@ function WorkflowPage ({
       positions: nodePositions,
       scales: nodeScales,
       connections: workflowConnections,
-      auto_spawn_enabled: autoSpawnEnabled
+      auto_spawn_enabled: autoSpawnEnabled,
+      operating_mode: workflowMode
     }
     const saveVersion = ++diagramSaveVersion.current
     setDiagramSyncState('saving')
@@ -2071,7 +2086,8 @@ function WorkflowPage ({
     nodePositions,
     nodeScales,
     workflowConnections,
-    autoSpawnEnabled
+    autoSpawnEnabled,
+    workflowMode
   ])
 
   const startNodeResize = (
@@ -2256,7 +2272,12 @@ function WorkflowPage ({
     setCanvasError('')
     setWorkflowConnections(current => [
       ...current,
-      { source_id: sourceId, target_id: targetId }
+      {
+        source_id: sourceId,
+        source_port: 'output',
+        target_id: targetId,
+        target_port: 'input'
+      }
     ])
   }
 

@@ -309,8 +309,12 @@ MAX_WORKFLOW_CONNECTIONS = MAX_WORKFLOW_AGENTS * (MAX_WORKFLOW_AGENTS - 1) // 2
 
 
 class WorkflowConnection(BaseModel):
+    """A directed link from one agent's right output port to another's left input port."""
+
     source_id: str = Field(min_length=1, max_length=36)
+    source_port: Literal["output"] = "output"
     target_id: str = Field(min_length=1, max_length=36)
+    target_port: Literal["input"] = "input"
 
     @field_validator("source_id", "target_id")
     @classmethod
@@ -361,6 +365,7 @@ class WorkflowDiagramUpdate(BaseModel):
     scales: dict[str, float] = Field(default_factory=dict, max_length=MAX_WORKFLOW_AGENTS)
     connections: list[WorkflowConnection] = Field(default_factory=list, max_length=MAX_WORKFLOW_CONNECTIONS)
     auto_spawn_enabled: bool = True
+    operating_mode: Literal["supervised", "unsupervised"] = "unsupervised"
 
     @field_validator("node_ids")
     @classmethod
@@ -407,6 +412,7 @@ class WorkflowDiagramOut(BaseModel):
     scales: dict[str, float]
     connections: list[WorkflowConnection]
     auto_spawn_enabled: bool = True
+    operating_mode: Literal["supervised", "unsupervised"] = "unsupervised"
     updated_at: datetime | None = None
     model_config = ConfigDict(from_attributes=True)
 
