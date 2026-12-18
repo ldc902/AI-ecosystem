@@ -5,7 +5,7 @@ import re
 import unicodedata
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
-from uuid import uuid4
+from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from sqlalchemy import delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -15,7 +15,8 @@ from app.agent_repository import get_or_create_agent_private_repository
 from app.currency import normalize_currency_code
 from app.models import (
     Agent, AgentBudgetAllocation, AgentMemoryEntry, AgentUsageRecord, BudgetTransaction,
-    EcosystemBudget, WorkflowDiagram, WorkflowMemoryEntry,
+    EcosystemBudget, WorkflowDiagram, WorkflowMemoryEntry, WorkspaceRepository,
+    WorkspaceRepositoryFile,
 )
 from app.schemas import MAX_WORKFLOW_AGENTS, MAX_WORKFLOW_CONNECTIONS
 
@@ -1110,6 +1111,116 @@ async def _specialist_name_exists(session: AsyncSession, name: str) -> bool:
         await names.close()
 
 
+async def _ensure_specialist_group_repository(
+    session: AsyncSession,
+    *,
+    parent: Agent,
+    member_agents: list[Agent],
+) -> WorkspaceRepository:
+    """Provision one stable shared repository for a parent's direct specialist team.
+
+    A deterministic ID makes team provisioning idempotent across repeated and
+    nested specialist creation. The group repository is distinct from each
+    member's private repository and contains only enabled direct team members.
+    """
+    repository_id = str(uuid5(
+        NAMESPACE_URL,
+        f"ai-ecosystem:specialist-team-repository:{parent.id}",
+    ))
+    members = [parent, *member_agents]
+    member_ids = list(dict.fromkeys(
+        member.id for member in members if member.enabled and member.id
+    ))
+    if parent.id not in member_ids:
+        member_ids.insert(0, parent.id)
+
+    now = datetime.now(timezone.utc)
+    repository = await session.get(WorkspaceRepository, repository_id)
+    if repository is None:
+        repository = WorkspaceRepository(
+            id=repository_id,
+            name=f"{parent.name[:160]} team",
+            description=(
+                f"Automatically provisioned shared workspace for {parent.name} "
+                "and its direct specialist agents."
+            ),
+            scope="group",
+            owner_agent_id=None,
+            agent_ids=member_ids,
+            created_at=now,
+            updated_at=now,
+        )
+        session.add(repository)
+        await session.flush()
+    else:
+        if repository.scope != "group" or repository.owner_agent_id is not None:
+            raise ValueError(
+                "The specialist team repository ID is occupied by a non-group repository."
+            )
+        # The deterministic team repository is parent-managed. Recompute its
+        # membership from the currently enabled direct-child set so removed or
+        # disabled specialists do not retain stale group membership.
+        repository.agent_ids = member_ids
+        repository.updated_at = now
+        await session.flush()
+
+    roster_path = "TEAM.md"
+    roster = await session.scalar(
+        select(WorkspaceRepositoryFile)
+        .where(
+            WorkspaceRepositoryFile.repository_id == repository.id,
+            WorkspaceRepositoryFile.path == roster_path,
+        )
+        .with_for_update()
+    )
+    roster_lines = [
+        f"# {parent.name} team",
+        "",
+        "This shared repository was provisioned automatically when the parent agent created its specialist team.",
+        "",
+        "## Members",
+    ]
+    for member in members:
+        if member.enabled:
+            description = " ".join(str(member.description or "").split())[:300]
+            roster_lines.append(
+                f"- **{member.name[:120]}**"
+                + (f": {description}" if description else "")
+            )
+    roster_lines.extend([
+        "",
+        "Use this workspace for artifacts the listed team members need to share. "
+        "Agent-private repositories and private working memory remain separate.",
+        "",
+    ])
+    data = "\n".join(roster_lines).encode("utf-8")
+    if roster is None:
+        session.add(WorkspaceRepositoryFile(
+            id=str(uuid4()),
+            repository_id=repository.id,
+            path=roster_path,
+            mime_type="text/markdown",
+            data=data,
+            size_bytes=len(data),
+            source_type="system",
+            uploader_name="Agent team provisioning",
+            agent_id=parent.id,
+            agent_name=parent.name,
+            created_at=now,
+            updated_at=now,
+        ))
+        await session.flush()
+    elif roster.source_type == "system" and roster.agent_id == parent.id:
+        # Refresh only the system-owned roster. Once an agent/user turns this
+        # file into project content, future team changes must not overwrite it.
+        roster.data = data
+        roster.size_bytes = len(data)
+        roster.mime_type = "text/markdown"
+        roster.updated_at = now
+        await session.flush()
+    return repository
+
+
 async def create_specialist_agent(
     session: AsyncSession, *, parent: Agent, name: str, query: str,
     system_prompt: str, description: str = "",
@@ -1228,6 +1339,13 @@ async def create_specialist_agent(
     diagram.updated_at = datetime.now(timezone.utc)
     await session.flush()
     await get_or_create_agent_private_repository(session, agent_id=child.id)
+    await _ensure_specialist_group_repository(
+        session,
+        parent=parent,
+        member_agents=[
+            item for item in existing_children if item.enabled
+        ] + [child],
+    )
     return child, linked
 
 
