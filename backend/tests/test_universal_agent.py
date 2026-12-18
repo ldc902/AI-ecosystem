@@ -35,16 +35,16 @@ def test_business_goal_contract_covers_full_monetization_lifecycle():
         allow_auto_spawn=True,
     )
     for phrase in (
-        "discover demand",
-        "validate the market",
-        "unit economics",
-        "launch through authorized channels",
-        "actual cash outcomes",
-        "forecasts as realized revenue or profit",
+        "all lawful ways to earn",
+        "not only starting a business",
+        "risk-adjusted net income",
+        "actual cash received",
+        "not authorization",
         "delegation",
     ):
         assert phrase in contract
     assert "decide whether delegation materially improves this task" in contract
+    assert "Autonomous income discovery and evaluation" in contract
 
 
 def test_empty_task_does_not_invent_a_capability_domain():
