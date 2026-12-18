@@ -10767,7 +10767,7 @@ class AgentOrchestrator:
                 run.execution_lease_token = None
                 run.execution_lease_expires_at = None
                 await session.commit()
-                return run.fallback
+                return run
 
             request = RunCreate.model_validate(request_payload)
             lease_token = worker_lease_token or str(uuid4())
