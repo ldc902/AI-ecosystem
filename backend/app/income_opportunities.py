@@ -127,6 +127,20 @@ def evaluate_income_opportunity(opportunity: Mapping[str, Any]) -> dict[str, Any
     }
 
 
+def is_income_related_task(task: str) -> bool:
+    """Recognize income goals in English and Vietnamese without requiring business wording."""
+    text = re.sub(r"\\s+", " ", str(task or "")).casefold()
+    explicit_intent = (
+        "earn money", "make money", "generate income", "income", "get paid",
+        "paid work", "monetiz", "revenue", "profit", "kiếm tiền", "kiem tien",
+        "thu nhập", "thu nhap", "tạo thu nhập", "tao thu nhap", "có tiền",
+        "co tien", "việc làm trả lương", "cong viec tra luong",
+    )
+    return bool(classify_income_activity_categories(text)) or any(
+        phrase in text for phrase in explicit_intent
+    )
+
+
 def build_income_discovery_contract(task: str) -> str:
     """Build a compact, task-anchored prompt for broad income discovery."""
     categories = classify_income_activity_categories(task)
