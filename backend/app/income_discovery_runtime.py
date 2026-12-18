@@ -128,8 +128,7 @@ def normalize_income_opportunity(
         "eligibility": _clean_text(raw.get("eligibility"), 500),
         "location": _clean_text(raw.get("location"), 200),
         "required_capabilities": [
-            _clean_text(item, 100) for item in (raw.get("required_capabilities") or [])
-            if _clean_text(item, 100)
+            _clean_text(item, 100) for item in capabilities if _clean_text(item, 100)
         ][:20],
         "collaboration_recommended": bool(raw.get("collaboration_recommended", False)),
         "status": "discovered",
@@ -289,7 +288,7 @@ def normalize_income_lead(
         number = float(value)
         if number != number or number in (float("inf"), float("-inf")):
             return None
-        if number <= 0 if positive else number < 0:
+        if (positive and number <= 0) or (not positive and number < 0):
             return None
         return number
 
@@ -298,6 +297,9 @@ def normalize_income_lead(
     currency = _clean_text(raw.get("payout_currency"), 8).upper()
     if not currency.isalpha() or len(currency) < 3:
         currency = None
+    capabilities = raw.get("required_capabilities")
+    if not isinstance(capabilities, (list, tuple)):
+        capabilities = []
     return {
         "name": _clean_text(raw.get("name") or raw.get("title") or "Unassessed income lead", 240),
         "category": _clean_text(raw.get("category") or "unspecified", 80),
@@ -324,6 +326,51 @@ def normalize_income_lead(
         "actual_income_verified": False,
         "lead_is_not_an_offer": True,
     }
+
+
+def normalize_income_leads_from_evidence(
+    sources: Sequence[Any],
+    *,
+    source_name: str = "public_web_research",
+    discovered_at: datetime | None = None,
+) -> list[dict[str, Any]]:
+    """Convert retrieved public research pages into structured, unscored income leads.
+
+    Page text is preserved only as bounded evidence. Compensation, eligibility,
+    effort, and payment terms remain unknown unless separately extracted from
+    explicit source fields by a trusted parser.
+    """
+    leads: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for source in sources[:50]:
+        if isinstance(source, Mapping):
+            title = source.get("title")
+            url = source.get("url")
+            content = source.get("content") or source.get("raw_content")
+            published = source.get("published_date")
+            source_id = source.get("source_id")
+        else:
+            title = getattr(source, "title", None)
+            url = getattr(source, "url", None)
+            content = getattr(source, "content", None)
+            published = getattr(source, "published_date", None)
+            source_id = getattr(source, "source_id", None)
+        try:
+            lead = normalize_income_lead({
+                "title": title,
+                "url": url,
+                "description": content,
+                "published_at": published,
+            }, source_name=source_name, discovered_at=discovered_at)
+        except (TypeError, ValueError):
+            continue
+        key = lead["source_url"].rstrip("/").casefold()
+        if key in seen:
+            continue
+        seen.add(key)
+        lead["evidence_id"] = _clean_text(source_id, 120) or None
+        leads.append(lead)
+    return leads
 
 
 async def discover_income_leads(
