@@ -19,7 +19,7 @@ CAPABILITY_DOMAINS = (
     ("business", ("business", "monetiz", "revenue", "profit", "product", "service", "startup")),
     ("marketing", ("marketing", "advert", "campaign", "seo", "traffic", "audience", "brand")),
     ("sales", ("sales", "sell", "customer", "lead", "crm", "conversion", "order")),
-    ("finance", ("finance", "budget", "cost", "revenue", "payment", "cash", "invoice")),
+    ("finance", ("finance", "financial", "budget", "cost", "revenue", "payment", "cash", "invoice", "profit")),
     ("operations", ("operat", "workflow", "autom", "monitor", "support", "inventory", "fulfil")),
     ("coordination", ("agent", "delegate", "team", "coordinate", "ecosystem", "specialist")),
 )
