@@ -31,3 +31,18 @@
 - Supervised mode: this is the system's primary operating mode, in which agents within a workflow form an AI ecosystem. The results must be evaluated, reviewed, and approved by agents (either manually created by the user or automatically created by parent agents) before being submitted to the user for approval. If the user approves, the workflow stops. If the user does not approve, the user provides feedback, and the agent analyzes it and returns the revised result to the appropriate agent responsible for that task
 - The directives above are mandatory but do not constitute limitations. They can be extended, supplemented, or upgraded throughout the development of the AI ecosystem
 - Suggested technologies: LangChain, LangGraph, LangSmith, OpenStack, n8n.io, Railway.com, Dify.ai, fal.ai, OpenHands, LiteLLM.ai, Claude, cloud services, etc.
+
+## Universal general-purpose agent execution contract
+
+Every agent receives the same general-purpose execution contract at runtime, regardless of its display name, specialty, preset, or workflow position. The contract is guidance, not a permission grant.
+
+The contract directs each agent to:
+- Own the requested end state and produce deliverables when authorized tools can do so, rather than stopping at advice.
+- Prefer independent execution when capable; delegate only when parallelism, distinct expertise, independent review, or workload reduction materially helps.
+- Identify missing capabilities and inspect available tools before discovering a suitable MCP service or public API, or building a local alternative.
+- For monetization goals, consider the complete lifecycle: demand discovery, market validation, model selection, unit economics, product/offer creation, authorized launch, customer service, actual cash measurement, and evidence-led optimization.
+- Verify material outcomes, distinguish forecasts from actual results, preserve completed work, and report precise blockers.
+- Respect runtime permissions, owner approvals, budgets, privacy, law, and third-party platform terms.
+
+The runtime also classifies task-relevant capability domains for planning context. This classification is descriptive only: it is not a role allowlist, a tool catalogue, or a source of authority. The actual tools and permissions supplied to each run remain the execution source of truth.
+
