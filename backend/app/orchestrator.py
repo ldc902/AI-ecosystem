@@ -41,7 +41,10 @@ from app.agent_planning import (
 )
 from app.universal_agent import build_universal_agent_contract
 from app.income_opportunities import is_income_related_task
-from app.income_discovery_runtime import build_income_evidence_context
+from app.income_discovery_runtime import (
+    build_income_evidence_context,
+    normalize_income_leads_from_evidence,
+)
 from app.agent_core import (
     allocate_agent_budget, create_specialist_agent, ecosystem_budget_snapshot,
     load_agent_memory, load_workflow_memory, search_workflow_memory,
@@ -2844,14 +2847,25 @@ class AgentOrchestrator:
                             actual_prompt,
                             web_evidence,
                         )
+                        income_leads = normalize_income_leads_from_evidence(web_evidence)
                         if income_evidence_context:
                             model_context.append((
                                 "Evidence-backed income opportunity discovery",
                                 income_evidence_context,
                             ))
+                        if income_leads:
+                            model_context.append((
+                                "Structured income leads from retrieved pages",
+                                "These are unscored research leads, not confirmed offers. "
+                                "Unknown economics and eligibility must remain unknown. "
+                                "Use the source URL and evidence ID when discussing each lead.\n"
+                                + json.dumps(income_leads, ensure_ascii=False, default=str)[:18000],
+                            ))
+                        if income_evidence_context or income_leads:
                             research_notes.append(
-                                "Attached live public-page evidence to the income analysis phase; "
-                                "unknown payout and eligibility fields must remain unknown."
+                                f"Attached {len(income_leads)} structured, unscored income lead(s) "
+                                "from live public-page research; unknown payout and eligibility fields "
+                                "remain null and no application or external action was authorized."
                             )
     
             else:
