@@ -161,8 +161,8 @@ def build_income_discovery_contract(task: str) -> str:
         "home-country domestic opportunities or local-market datasets unless explicitly requested. "
         "For each candidate, capture: source and evidence; source/market country; applicant-country "
         "eligibility; cross-border work restrictions; payout country and supported payment rails; "
-        "activity and deliverable; eligibility; 
-        "payer and payment terms; gross payout; probability of success; direct costs and fees; "
+        "activity and deliverable; eligibility; payer and payment terms; gross payout; "
+        "probability of success; direct costs and fees; "
         "time required; payment reliability; downside and compliance risks; required capabilities; "
         "whether the agent can do it alone or should delegate; and the next authorized step.",
         "Rank candidates using transparent expected net, risk-adjusted net, hourly estimate, "
