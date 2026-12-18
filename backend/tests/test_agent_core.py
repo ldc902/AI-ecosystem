@@ -1018,7 +1018,12 @@ def test_specialist_agent_inherits_runtime_and_is_linked_to_parent():
             assert linked is True
             diagram = await session.get(WorkflowDiagram, "workspace")
             assert child.id in diagram.node_ids
-            assert {"source_id": "parent", "target_id": child.id} in diagram.connections
+            assert {
+                "source_id": "parent",
+                "source_port": "output",
+                "target_id": child.id,
+                "target_port": "input",
+            } in diagram.connections
             assert diagram.positions[child.id]["x"] == 380.0
             private_repository = await session.scalar(
                 select(WorkspaceRepository).where(
@@ -1332,7 +1337,10 @@ def test_parent_can_connect_and_disconnect_only_its_direct_specialist_child():
             assert result["changed"] is True and result["connected"] is False
             await session.commit()
             diagram = await session.get(WorkflowDiagram, "workspace")
-            assert {"source_id": parent.id, "target_id": child.id} not in diagram.connections
+            assert not any(
+                edge["source_id"] == parent.id and edge["target_id"] == child.id
+                for edge in diagram.connections
+            )
 
             repeated = await set_specialist_connection(
                 session, parent_agent_id=parent.id, child_agent_id=child.id, connected=False
@@ -1346,7 +1354,12 @@ def test_parent_can_connect_and_disconnect_only_its_direct_specialist_child():
             assert result["changed"] is True and result["connected"] is True
             await session.commit()
             diagram = await session.get(WorkflowDiagram, "workspace")
-            assert {"source_id": parent.id, "target_id": child.id} in diagram.connections
+            assert {
+                "source_id": parent.id,
+                "source_port": "output",
+                "target_id": child.id,
+                "target_port": "input",
+            } in diagram.connections
 
             try:
                 await set_specialist_connection(

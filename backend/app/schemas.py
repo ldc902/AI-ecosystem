@@ -422,6 +422,7 @@ class WorkflowHandoffContext(BaseModel):
 
     kind: Literal[
         "upstream",
+        "workflow_context",
         "research_queries",
         "research_evidence",
         "execution_plan",

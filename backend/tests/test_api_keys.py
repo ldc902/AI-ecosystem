@@ -102,7 +102,12 @@ def test_save_workflow_diagram_persists_nodes_positions_sizes_and_arrows():
     assert result.positions["specialist-1"]["x"] == 520
     assert result.scales["question-1"] == 1.1
     assert result.connections == [
-        {"source_id": "question-1", "target_id": "specialist-1"}
+        {
+            "source_id": "question-1",
+            "source_port": "output",
+            "target_id": "specialist-1",
+            "target_port": "input",
+        }
     ]
     session.add.assert_called_once()
     session.commit.assert_awaited_once()
@@ -132,7 +137,12 @@ def test_save_workflow_diagram_allows_any_panel_to_receive_an_incoming_arrow():
     result = asyncio.run(main.save_workflow_diagram(payload, session))
 
     assert result.connections == [
-        {"source_id": "agent-2", "target_id": "agent-1"}
+        {
+            "source_id": "agent-2",
+            "source_port": "output",
+            "target_id": "agent-1",
+            "target_port": "input",
+        }
     ]
     session.commit.assert_awaited_once()
 

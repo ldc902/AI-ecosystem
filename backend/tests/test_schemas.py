@@ -613,3 +613,29 @@ def test_workflow_handoff_envelope_is_versioned_bounded_and_privacy_labelled():
             rendered="Rendered prompt context.",
             created_at="2026-12-18T00:00:00Z",
         )
+
+
+
+def test_shared_workflow_context_is_not_misrepresented_as_an_upstream_agent():
+    from app.schemas import WorkflowHandoffContext
+
+    context = WorkflowHandoffContext(
+        kind="workflow_context",
+        content="Workspace-wide execution policy and capability summary.",
+    )
+    assert context.source_agent_id is None
+    assert context.source_agent_name is None
+
+    with pytest.raises(ValidationError):
+        WorkflowHandoffContext(
+            kind="upstream",
+            source_agent_name="Unidentified source",
+            content="Unattributed contribution.",
+        )
+    with pytest.raises(ValidationError):
+        WorkflowHandoffContext(
+            kind="workflow_context",
+            source_agent_id="agent-a",
+            source_agent_name="Agent A",
+            content="This must be graph-attributed upstream context instead.",
+        )
