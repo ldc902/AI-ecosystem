@@ -67,3 +67,8 @@ The opportunity lifecycle is explicit: discovered -> assessed -> eligible -> pre
 The orchestrator now attaches the live public-page evidence gathered during its normal bounded research loop to income-focused analysis. This keeps source discovery inside the existing research and tool-permission architecture rather than creating a parallel crawler. Retrieved pages are explicitly marked untrusted; the agent must cite source URLs and leave payout, currency, eligibility, deadlines, fees, and payment terms unknown when the page does not establish them. The evidence-context builder is bounded by source count and total prompt size.
 
 Payment receipt is a stronger state than an opportunity listing or a provider's approval notice. The lifecycle transition requires an explicit trusted payment-verifier signal before setting `actual_income_verified`; a free-text claim alone is insufficient. Reconciliation can only follow an already verified receipt.
+
+
+### Income leads with incomplete compensation details
+
+General web research often finds legitimate-looking work listings before a page discloses pay, currency, time commitment, or eligibility. The read-only `discover_income_leads` path preserves these as evidence-backed leads instead of silently discarding them. Missing economics remain `null`; partial records are not scored as offers, do not become proof of eligibility, and never count as earned or received income. Once reliable source evidence supplies payout, currency, and effort estimates, a lead can be assessed through the stricter opportunity-normalization and scoring path. Lead discovery remains read-only and is not authorization to apply, contact a payer, purchase access, or accept work.
