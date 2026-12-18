@@ -29,7 +29,7 @@ INCOME_ACTIVITY_CATEGORIES = (
 
 INCOME_DISCOVERY_PRINCIPLES = (
     "Default to the international market: discover opportunities from foreign employers, "
-    "clients, platforms, buyers, research providers, and customers. Do not prioritize Vietnam-" 
+    "clients, platforms, buyers, research providers, and customers. Do not prioritize home-country " 
     "domestic listings or local-market datasets unless the user explicitly asks for them. "
     "Remote or international does not automatically mean accessible: verify applicant-country "
     "eligibility, residency and work restrictions, supported payout countries and rails, currency, "
