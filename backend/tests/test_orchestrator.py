@@ -2916,30 +2916,13 @@ def test_agent_generates_mp4_video_with_saved_fal_key_and_persists_shared_asset(
             async def complete_with_tools(self, **kwargs):
                 self.tools = kwargs["tools"]
                 self.messages = kwargs.get("messages", [])
-                if self.turn == 0:
-                    self.turn += 1
-                    call = {
-                        "id": "video-call-1",
-                        "name": "generate_workspace_video",
-                        "arguments": json.dumps({
-                            "prompt": "A cinematic MP4 of a futuristic electric bus driving through a clean green city.",
-                        }),
-                    }
-                    return {
-                        "tool_calls": [call],
-                        "assistant_message": {
-                            "role": "assistant",
-                            "content": None,
-                            "tool_calls": [{
-                                "id": call["id"],
-                                "type": "function",
-                                "function": {
-                                    "name": call["name"],
-                                    "arguments": call["arguments"],
-                                },
-                            }],
-                        },
-                    }
+                history = kwargs.get("tool_history", [])
+                assert any(
+                    item.get("role") == "tool"
+                    and "saved" in str(item.get("content") or "").lower()
+                    for item in history
+                ), "The native video tool must execute before the model is asked to summarize."
+                self.turn += 1
                 return {
                     "tool_calls": [],
                     "content": "The MP4 video was generated and saved in the shared Assets collection.",
@@ -9685,3 +9668,68 @@ def test_recurring_schedule_tool_is_hidden_for_one_off_video_requests():
         "generate_workspace_video",
     ]
     assert _explicit_recurring_workflow_requested(recurring_request)
+
+def test_explicit_video_generation_router_defaults_preferences_and_preserves_subject():
+    from app.orchestrator import _explicit_video_generation_call
+
+    tool = {
+        "type": "function",
+        "function": {"name": "generate_workspace_video"},
+    }
+    call = _explicit_video_generation_call(
+        "Please create a short 5-second video of a futuristic electric bus driving through a clean city.",
+        [tool],
+    )
+    assert call is not None
+    assert call["name"] == "generate_workspace_video"
+    arguments = json.loads(call["arguments"])
+    assert arguments["duration"] == 5
+    assert arguments["resolution"] == "1080p"
+    assert arguments["aspect_ratio"] == "16:9"
+    assert "futuristic electric bus" in arguments["prompt"]
+    assert "5-second MP4 video" in arguments["prompt"]
+
+
+def test_explicit_video_generation_router_uses_creative_defaults_when_subject_is_omitted():
+    from app.orchestrator import _explicit_video_generation_call
+
+    tool = {
+        "type": "function",
+        "function": {"name": "generate_workspace_video"},
+    }
+    call = _explicit_video_generation_call("Please create a short video.", [tool])
+    assert call is not None
+    arguments = json.loads(call["arguments"])
+    assert arguments["duration"] == 5
+    assert "mountain coastline" in arguments["prompt"]
+
+
+def test_explicit_video_generation_router_rejects_missing_capability_and_unsupported_requests():
+    from app.orchestrator import _explicit_video_generation_call
+
+    tool = {
+        "type": "function",
+        "function": {"name": "generate_workspace_video"},
+    }
+    assert _explicit_video_generation_call(
+        "Please create a short 5-second video.", []
+    ) is None
+    assert _explicit_video_generation_call(
+        "Do not create a 5-second video.", [tool]
+    ) is None
+    assert _explicit_video_generation_call(
+        "How do I create a 5-second video?", [tool]
+    ) is None
+    assert _explicit_video_generation_call(
+        "Please create a 2-second video.", [tool]
+    ) is None
+    assert _explicit_video_generation_call(
+        "Please create a 5-second 4K video.", [tool]
+    ) is None
+    assert _explicit_video_generation_call(
+        "Please create a 5-second video from this uploaded photo.", [tool]
+    ) is None
+    assert _explicit_video_generation_call(
+        "Generate a new product video every day.", [tool]
+    ) is None
+
