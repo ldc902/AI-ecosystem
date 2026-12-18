@@ -958,6 +958,17 @@ def test_worker_interruption_retains_the_latest_confirmed_agent_tool_checkpoint(
     asyncio.run(scenario())
 
 
+def _test_stub_model_provider() -> Provider:
+    """Provider row for fake stub/... agents used by orchestrator tests."""
+    return Provider(
+        id="test-stub-model-provider",
+        provider_type="stub",
+        name="Stub model provider",
+        api_key_encrypted=None,
+        enabled=True,
+    )
+
+
 class StubLLM:
     def __init__(self, review_response=None):
         self.calls = []
@@ -1010,6 +1021,39 @@ class StubLLM:
         if (agent.config or {}).get("ecosystem_system_agent") == "workflow_reviewer":
             return self.review_response
         return f"Answer from {agent.name}"
+
+
+class VerifiedTestLLMMixin:
+    """Give provider-backed orchestrator test doubles an explicit verifier."""
+
+    async def verify_task_result(self, **kwargs):
+        from app.agent_planning import extract_acceptance_criteria
+
+        criteria = extract_acceptance_criteria(kwargs.get("task_plan"))
+        candidate = str(kwargs.get("candidate_output") or "").strip()
+        if not criteria or not candidate:
+            return {
+                "verified": False,
+                "decision": "INCOMPLETE",
+                "summary": "The test adapter did not receive a verifiable candidate or acceptance criteria.",
+                "checks": [],
+                "blockers": ["The test verification fixture lacks required candidate evidence."],
+            }
+        history = kwargs.get("tool_history") or []
+        evidence = (
+            "Test verifier inspected the candidate output and "
+            f"{len(history)} recorded execution messages."
+        )
+        return {
+            "verified": True,
+            "decision": "VERIFIED",
+            "summary": "The test verifier checked every extracted acceptance criterion.",
+            "checks": [
+                {"criterion": criterion, "status": "VERIFIED", "evidence": evidence}
+                for criterion in criteria
+            ],
+            "blockers": [],
+        }
 
 
 class StubWebSearch:
@@ -2268,7 +2312,7 @@ def test_agent_generates_image_with_workspace_openai_key_and_saves_shared_asset(
             enabled=True,
         )
 
-        class ImageToolLLM:
+        class ImageToolLLM(VerifiedTestLLMMixin):
             def __init__(self):
                 self.tools = []
                 self.turn = 0
@@ -2382,6 +2426,7 @@ def test_agent_generates_image_with_workspace_openai_key_and_saves_shared_asset(
                     "generate_workspace_animation",
                 ],
             )
+            session.add(_test_stub_model_provider())
             await session.commit()
             run = await AgentOrchestrator(llm).execute(
                 session,
@@ -2907,7 +2952,7 @@ def test_agent_generates_mp4_video_with_saved_fal_key_and_persists_shared_asset(
             enabled=True,
         )
 
-        class VideoToolLLM:
+        class VideoToolLLM(VerifiedTestLLMMixin):
             def __init__(self):
                 self.tools = []
                 self.messages = []
@@ -2981,6 +3026,7 @@ def test_agent_generates_mp4_video_with_saved_fal_key_and_persists_shared_asset(
 
         async with sessions() as session:
             session.add_all([agent, fal_provider])
+            session.add(_test_stub_model_provider())
             await session.commit()
             run = await AgentOrchestrator(llm).execute(
                 session,
@@ -3078,7 +3124,7 @@ def test_fal_video_balance_rejection_is_recorded_as_failed_without_retry(monkeyp
         async def download_must_not_run(*args, **kwargs):
             raise AssertionError("No media download is possible after a rejected submission.")
 
-        class RejectionAwareLLM:
+        class RejectionAwareLLM(VerifiedTestLLMMixin):
             def __init__(self):
                 self.turns = 0
 
@@ -3185,7 +3231,7 @@ def test_agent_sends_explicitly_requested_email_with_saved_resend_key(monkeypatc
             enabled=True,
         )
 
-        class EmailToolLLM:
+        class EmailToolLLM(VerifiedTestLLMMixin):
             def __init__(self):
                 self.tools = []
                 self.turn = 0
@@ -3273,6 +3319,7 @@ def test_agent_sends_explicitly_requested_email_with_saved_resend_key(monkeypatc
                 base_url="https://api.resend.com",
                 operation_ids=["send_workspace_email"],
             )
+            session.add(_test_stub_model_provider())
             await session.commit()
             run = await AgentOrchestrator(llm).execute(
                 session,
@@ -3329,7 +3376,7 @@ def test_email_timeout_is_recorded_as_outcome_unknown_without_retaining_body(mon
             enabled=True,
         )
 
-        class AmbiguousEmailLLM:
+        class AmbiguousEmailLLM(VerifiedTestLLMMixin):
             def __init__(self):
                 self.turn = 0
 
@@ -3447,7 +3494,7 @@ def test_agent_cannot_send_email_to_address_only_found_in_external_context(monke
             enabled=True,
         )
 
-        class RedirectAttemptLLM:
+        class RedirectAttemptLLM(VerifiedTestLLMMixin):
             def __init__(self):
                 self.turn = 0
 
@@ -3503,6 +3550,7 @@ def test_agent_cannot_send_email_to_address_only_found_in_external_context(monke
                 base_url="https://api.resend.com",
                 operation_ids=["send_workspace_email"],
             )
+            session.add(_test_stub_model_provider())
             await session.commit()
             run = await AgentOrchestrator(RedirectAttemptLLM()).execute(
                 session,
@@ -3563,7 +3611,7 @@ def test_agent_publishes_workspace_product_to_explicit_github_repo_branch(monkey
             run_id=None,
         )
 
-        class GitHubToolLLM:
+        class GitHubToolLLM(VerifiedTestLLMMixin):
             def __init__(self):
                 self.tools = []
                 self.turn = 0
@@ -3646,6 +3694,7 @@ def test_agent_publishes_workspace_product_to_explicit_github_repo_branch(monkey
 
         async with sessions() as session:
             session.add_all([agent, github_provider, product])
+            session.add(_test_stub_model_provider())
             await session.commit()
             run = await AgentOrchestrator(llm).execute(
                 session,
@@ -3718,7 +3767,7 @@ def test_agent_cannot_publish_product_to_repository_not_named_by_user(monkeypatc
             run_id=None,
         )
 
-        class RedirectAttemptLLM:
+        class RedirectAttemptLLM(VerifiedTestLLMMixin):
             def __init__(self):
                 self.turn = 0
 
@@ -3765,6 +3814,7 @@ def test_agent_cannot_publish_product_to_repository_not_named_by_user(monkeypatc
 
         async with sessions() as session:
             session.add_all([agent, github_provider, product])
+            session.add(_test_stub_model_provider())
             await session.commit()
             run = await AgentOrchestrator(RedirectAttemptLLM()).execute(
                 session,
@@ -3822,7 +3872,7 @@ def test_agent_opens_pull_request_only_when_user_explicitly_requests_it(monkeypa
             run_id=None,
         )
 
-        class PullRequestLLM:
+        class PullRequestLLM(VerifiedTestLLMMixin):
             def __init__(self):
                 self.tools = []
                 self.turn = 0
@@ -3898,6 +3948,7 @@ def test_agent_opens_pull_request_only_when_user_explicitly_requests_it(monkeypa
 
         async with sessions() as session:
             session.add_all([agent, github_provider, product])
+            session.add(_test_stub_model_provider())
             await session.commit()
             run = await AgentOrchestrator(PullRequestLLM()).execute(
                 session,
@@ -3951,7 +4002,7 @@ def test_agent_can_clone_github_repository_into_tracked_workspace_product(monkey
             enabled=True,
         )
 
-        class CloneLLM:
+        class CloneLLM(VerifiedTestLLMMixin):
             def __init__(self):
                 self.tools = []
                 self.turn = 0
@@ -4019,6 +4070,7 @@ def test_agent_can_clone_github_repository_into_tracked_workspace_product(monkey
 
         async with sessions() as session:
             session.add_all([agent, provider])
+            session.add(_test_stub_model_provider())
             await session.commit()
             run = await AgentOrchestrator(llm).execute(
                 session,
@@ -4424,7 +4476,7 @@ def test_repeated_completed_tool_call_is_suppressed_and_agent_finalizes_without_
             enabled=True,
         )
 
-        class RepeatingGitHubLLM:
+        class RepeatingGitHubLLM(VerifiedTestLLMMixin):
             def __init__(self):
                 self.tool_turns = 0
                 self.finalizer_calls = 0
@@ -4482,6 +4534,7 @@ def test_repeated_completed_tool_call_is_suppressed_and_agent_finalizes_without_
 
         async with sessions() as session:
             session.add_all([agent, provider])
+            session.add(_test_stub_model_provider())
             await session.commit()
             run = await AgentOrchestrator(llm).execute(
                 session,
@@ -4528,7 +4581,7 @@ def test_agent_proactively_reassesses_a_text_only_turn_and_requests_github_login
         agent = _create_agents()[0]
         agent.query = "If I'm not logged into GitHub, please show me the login button."
 
-        class GitHubAuthCheckLLM:
+        class GitHubAuthCheckLLM(VerifiedTestLLMMixin):
             def __init__(self):
                 self.tools = []
                 self.calls = []
@@ -4600,6 +4653,7 @@ def test_agent_proactively_reassesses_a_text_only_turn_and_requests_github_login
 
         async with sessions() as session:
             session.add(agent)
+            session.add(_test_stub_model_provider())
             await session.commit()
 
             paused = await orchestrator.execute(
@@ -4745,7 +4799,7 @@ def test_explicit_github_test_commit_is_routed_before_model_tool_selection():
             '"https://github.com/ldc902/ai-business-ecosystem"'
         )
 
-        class NoToolSelectionLLM:
+        class NoToolSelectionLLM(VerifiedTestLLMMixin):
             def __init__(self):
                 self.calls = 0
 
@@ -4824,7 +4878,7 @@ def test_explicit_github_test_commit_executes_without_model_tool_selection(monke
             enabled=True,
         )
 
-        class NoToolSelectionLLM:
+        class NoToolSelectionLLM(VerifiedTestLLMMixin):
             def __init__(self):
                 self.calls = 0
 
@@ -4855,6 +4909,7 @@ def test_explicit_github_test_commit_executes_without_model_tool_selection(monke
 
         async with sessions() as session:
             session.add_all([agent, provider])
+            session.add(_test_stub_model_provider())
             await session.commit()
             run = await AgentOrchestrator(llm).execute(
                 session,
@@ -4980,7 +5035,7 @@ def test_paused_github_run_resumes_the_same_step_without_replaying_completed_age
 
         current_token = {"value": "expired-token"}
 
-        class ResumeLLM:
+        class ResumeLLM(VerifiedTestLLMMixin):
             def __init__(self):
                 self.calls = []
 
@@ -5076,6 +5131,7 @@ def test_paused_github_run_resumes_the_same_step_without_replaying_completed_age
 
         async with sessions() as session:
             session.add_all([*agents, provider])
+            session.add(_test_stub_model_provider())
             await session.commit()
             paused = await orchestrator.execute(
                 session,
@@ -5466,7 +5522,7 @@ def test_agent_can_commit_one_explicitly_named_github_file_without_product_grant
             enabled=True,
         )
 
-        class CommitFileLLM:
+        class CommitFileLLM(VerifiedTestLLMMixin):
             def __init__(self):
                 self.tools = []
                 self.turn = 0
@@ -5545,6 +5601,7 @@ def test_agent_can_commit_one_explicitly_named_github_file_without_product_grant
 
         async with sessions() as session:
             session.add_all([agent, provider])
+            session.add(_test_stub_model_provider())
             await session.commit()
             run = await AgentOrchestrator(llm).execute(
                 session,
@@ -7227,7 +7284,7 @@ def test_explicit_multistep_github_main_branch_commit_is_routed_and_keeps_prompt
             enabled=True,
         )
 
-        class NoToolSelectionLLM:
+        class NoToolSelectionLLM(VerifiedTestLLMMixin):
             def __init__(self):
                 self.calls = 0
 
@@ -7262,6 +7319,7 @@ def test_explicit_multistep_github_main_branch_commit_is_routed_and_keeps_prompt
 
         async with sessions() as session:
             session.add_all([agent, provider])
+            session.add(_test_stub_model_provider())
             await session.commit()
             run = await AgentOrchestrator(llm).execute(
                 session,
@@ -7325,7 +7383,7 @@ def test_explicit_github_repository_diagnostic_is_routed_before_model_tool_selec
             enabled=True,
         )
 
-        class NoToolSelectionLLM:
+        class NoToolSelectionLLM(VerifiedTestLLMMixin):
             def __init__(self):
                 self.calls = 0
 
@@ -7368,6 +7426,7 @@ def test_explicit_github_repository_diagnostic_is_routed_before_model_tool_selec
 
         async with sessions() as session:
             session.add_all([agent, provider])
+            session.add(_test_stub_model_provider())
             await session.commit()
             run = await AgentOrchestrator(llm).execute(
                 session,
@@ -9624,6 +9683,64 @@ def test_verification_provider_unavailable_marks_agent_work_partial():
             assert step.status == "partial"
             assert "INCOMPLETE / NOT VERIFIED" in step.output
             assert "no available model provider" in step.output
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_missing_verifier_adapter_marks_provider_backed_work_partial():
+    class MissingVerifierAdapter:
+        async def complete(
+            self,
+            agent,
+            provider,
+            prompt,
+            context=None,
+            max_tokens=1200,
+            system_prompt_override=None,
+            web_evidence=None,
+            web_search_status=None,
+            usage_callback=None,
+        ):
+            return "Candidate deliverable from an adapter without verification support."
+
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+        agent = Agent(
+            id="missing-verifier-agent",
+            name="Missing verifier agent",
+            query="Produce the requested deliverable and verify it.",
+            model="stub/missing-verifier-model",
+            system_prompt="Produce the requested deliverable.",
+            web_research_enabled=False,
+        )
+        async with sessions() as session:
+            session.add_all([
+                agent,
+                Provider(
+                    id="missing-verifier-stub-provider",
+                    provider_type="stub",
+                    name="Stub provider",
+                    api_key_encrypted=None,
+                    enabled=True,
+                ),
+            ])
+            await session.commit()
+            run = await AgentOrchestrator(MissingVerifierAdapter()).execute(
+                session,
+                RunCreate(agent_ids=[agent.id], operating_mode="unsupervised"),
+            )
+            step = await session.scalar(
+                select(AgentExecution).where(AgentExecution.run_id == run.id)
+            )
+            assert step is not None
+            assert run.status == "partial"
+            assert step.status == "partial"
+            assert "INCOMPLETE / NOT VERIFIED" in step.output
+            assert "does not implement the mandatory verify_task_result capability" in step.output
 
         await engine.dispose()
 

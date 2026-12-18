@@ -6,6 +6,7 @@ or authorization to perform an external action.
 
 from __future__ import annotations
 
+import math
 import re
 from collections.abc import Mapping
 from typing import Any
@@ -83,7 +84,12 @@ def evaluate_income_opportunity(opportunity: Mapping[str, Any]) -> dict[str, Any
         raw = opportunity.get(name, default)
         if isinstance(raw, bool) or not isinstance(raw, (int, float)):
             raise ValueError(f"{name} must be a number")
-        value = float(raw)
+        try:
+            value = float(raw)
+        except (OverflowError, TypeError, ValueError) as exc:
+            raise ValueError(f"{name} must be a finite, representable number") from exc
+        if not math.isfinite(value):
+            raise ValueError(f"{name} must be a finite, representable number")
         if value < 0:
             raise ValueError(f"{name} must be non-negative")
         return value
@@ -109,6 +115,15 @@ def evaluate_income_opportunity(opportunity: Mapping[str, Any]) -> dict[str, Any
     expected_net = expected_gross - direct_cost - platform_fees
     risk_adjusted_net = expected_net * payment_reliability * (1.0 - downside_risk)
     risk_adjusted_hourly = risk_adjusted_net / hours
+    if not all(math.isfinite(value) for value in (
+        expected_gross,
+        expected_net,
+        risk_adjusted_net,
+        risk_adjusted_hourly,
+    )):
+        raise ValueError(
+            "Opportunity inputs produce an estimate outside the supported finite numeric range."
+        )
     compliant = (
         opportunity.get("lawful", True) is True
         and opportunity.get("platform_compliant", True) is True
