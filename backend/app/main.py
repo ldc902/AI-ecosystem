@@ -75,6 +75,7 @@ from app.schemas import (
     RunCreate,
     RunDecision,
     RunOut,
+    WorkflowHandoffEnvelope,
     WorkflowDiagramOut,
     WorkflowDiagramUpdate,
     WorkspaceAgentConfigurationOut,
@@ -2270,6 +2271,7 @@ async def _queue_workflow_run(
             "completed_agent_ids": [],
             "outputs": {},
             "handoffs": {},
+            "handoff_envelopes": {},
             "current_agent_id": None,
             "current_agent_state": None,
         },
@@ -2285,6 +2287,8 @@ async def _queue_workflow_run(
 def _validate_interrupted_workflow_checkpoint(
     checkpoint: dict,
     saved_request: RunCreate,
+    *,
+    expected_run_id: str | None = None,
 ) -> None:
     """Reject incompatible or internally inconsistent resume state before returning it to workers."""
     version = checkpoint.get("version")
@@ -2317,6 +2321,64 @@ def _validate_interrupted_workflow_checkpoint(
             raise ValueError(
                 f"Workflow checkpoint {label} must contain text for completed agents only."
             )
+
+    raw_envelopes = checkpoint.get("handoff_envelopes")
+    if raw_envelopes is not None:
+        if not isinstance(raw_envelopes, dict):
+            raise ValueError("Workflow checkpoint handoff_envelopes must be an object.")
+        expected_recipients = {agent_id: [] for agent_id in saved_request.agent_ids}
+        expected_predecessors = {agent_id: [] for agent_id in saved_request.agent_ids}
+        edge_pairs = (
+            [
+                (saved_request.agent_ids[index], saved_request.agent_ids[index + 1])
+                for index in range(len(saved_request.agent_ids) - 1)
+            ]
+            if saved_request.connections is None
+            else [
+                (connection.source_id, connection.target_id)
+                for connection in saved_request.connections
+            ]
+        )
+        for source_id, target_id in edge_pairs:
+            if source_id in expected_recipients and target_id in expected_predecessors:
+                expected_recipients[source_id].append(target_id)
+                expected_predecessors[target_id].append(source_id)
+        required_exclusions = {
+            "private_agent_configuration",
+            "system_prompt",
+            "private_repository_content",
+            "private_working_memory",
+            "raw_tool_transcripts",
+            "credentials",
+        }
+        for agent_id, raw_envelope in raw_envelopes.items():
+            if (
+                not isinstance(agent_id, str)
+                or agent_id not in completed
+                or agent_id not in outputs
+                or agent_id not in handoffs
+            ):
+                raise ValueError("A handoff envelope must belong to a completed producer with a saved output.")
+            envelope = WorkflowHandoffEnvelope.model_validate(raw_envelope)
+            if (
+                envelope.source_agent_id != agent_id
+                or envelope.handoff_id != f"{envelope.run_id}:{agent_id}:v1"
+                or (expected_run_id is not None and envelope.run_id != expected_run_id)
+                or envelope.response != outputs[agent_id]
+                or envelope.rendered != handoffs[agent_id]
+                or envelope.recipient_agent_ids != expected_recipients.get(agent_id, [])
+                or not set(envelope.recipient_agent_ids).issubset(agent_ids)
+            ):
+                raise ValueError("A saved workflow handoff envelope failed provenance or recipient validation.")
+            allowed_context_sources = set(expected_predecessors.get(agent_id, []))
+            if any(
+                item.source_agent_id is not None
+                and item.source_agent_id not in allowed_context_sources
+                for item in envelope.context
+            ):
+                raise ValueError("A saved workflow handoff context references a non-upstream agent.")
+            if not required_exclusions.issubset(set(envelope.privacy.excluded_private_data)):
+                raise ValueError("A saved workflow handoff is missing required privacy exclusions.")
 
     current_agent_id = checkpoint.get("current_agent_id")
     current_state = checkpoint.get("current_agent_state")
@@ -2430,7 +2492,11 @@ async def resume_interrupted_run(
 
     try:
         saved_request = RunCreate.model_validate(request_payload)
-        _validate_interrupted_workflow_checkpoint(checkpoint, saved_request)
+        _validate_interrupted_workflow_checkpoint(
+            checkpoint,
+            saved_request,
+            expected_run_id=run.id,
+        )
         await _validate_workflow_request(session, saved_request)
     except (ValueError, TypeError) as exc:
         raise HTTPException(
@@ -2596,15 +2662,18 @@ async def decide_run(
     completed_agent_ids.difference_update(recompute_scope)
     outputs = dict(checkpoint.get("outputs") or {})
     handoffs = dict(checkpoint.get("handoffs") or {})
+    handoff_envelopes = dict(checkpoint.get("handoff_envelopes") or {})
     for target_agent_id in recompute_scope:
         outputs.pop(target_agent_id, None)
         handoffs.pop(target_agent_id, None)
+        handoff_envelopes.pop(target_agent_id, None)
     checkpoint.update({
         "version": 1,
         "request": revised_request.model_dump(mode="json"),
         "completed_agent_ids": sorted(completed_agent_ids),
         "outputs": outputs,
         "handoffs": handoffs,
+        "handoff_envelopes": handoff_envelopes,
         "revision_target_agent_ids": direct_targets,
         "revision_scope_agent_ids": recompute_scope,
         "current_agent_id": None,
@@ -4765,7 +4834,11 @@ async def _queue_tool_action_run_after_decision(
         )
     try:
         saved_request = RunCreate.model_validate(request_payload)
-        _validate_interrupted_workflow_checkpoint(checkpoint, saved_request)
+        _validate_interrupted_workflow_checkpoint(
+            checkpoint,
+            saved_request,
+            expected_run_id=run.id,
+        )
         await _validate_workflow_request(session, saved_request)
     except HTTPException as exc:
         raise HTTPException(

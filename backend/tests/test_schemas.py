@@ -12,6 +12,7 @@ from app.schemas import (
     ProviderUpdate,
     RunCreate,
     WorkflowConnection,
+    WorkflowHandoffEnvelope,
     WorkflowDiagramOut,
     WorkflowDiagramUpdate,
     WorkspaceProductGitAutomationUpdate,
@@ -534,3 +535,54 @@ def test_saved_workflow_mode_is_persistable_and_defaults_to_unsupervised():
 
     with pytest.raises(ValidationError):
         WorkflowDiagramUpdate(operating_mode="automatic")
+
+
+
+def test_workflow_handoff_envelope_is_versioned_bounded_and_privacy_labelled():
+    envelope = WorkflowHandoffEnvelope(
+        handoff_id="run-1:agent-a:v1",
+        run_id="run-1",
+        source_agent_id="agent-a",
+        source_agent_name="Researcher",
+        recipient_agent_ids=["agent-b"],
+        query="Research the market.",
+        context=[{
+            "kind": "upstream",
+            "source_agent_id": "agent-c",
+            "source_agent_name": "Analyst",
+            "content": "Earlier evidence summary.",
+        }],
+        response="Market research result.",
+        memory="Sanitized workflow memory.",
+        rendered="Rendered prompt context.",
+        created_at="2026-12-18T00:00:00Z",
+    )
+    assert envelope.version == 1
+    assert envelope.recipient_agent_ids == ["agent-b"]
+    assert envelope.privacy.classification == "workflow_shared"
+    assert "credentials" in envelope.privacy.excluded_private_data
+
+    with pytest.raises(ValidationError):
+        WorkflowHandoffEnvelope(
+            handoff_id="run-1:agent-a:v1",
+            run_id="run-1",
+            source_agent_id="agent-a",
+            source_agent_name="Researcher",
+            recipient_agent_ids=["agent-b", "agent-b"],
+            query="Research the market.",
+            response="Market research result.",
+            rendered="Rendered prompt context.",
+            created_at="2026-12-18T00:00:00Z",
+        )
+    with pytest.raises(ValidationError):
+        WorkflowHandoffEnvelope(
+            handoff_id="run-1:agent-a:v1",
+            run_id="run-1",
+            source_agent_id="agent-a",
+            source_agent_name="Researcher",
+            recipient_agent_ids=["agent-a"],
+            query="Research the market.",
+            response="Market research result.",
+            rendered="Rendered prompt context.",
+            created_at="2026-12-18T00:00:00Z",
+        )

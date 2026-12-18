@@ -417,6 +417,75 @@ class WorkflowDiagramOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
+class WorkflowHandoffContext(BaseModel):
+    """One attributable item of workflow-shared context."""
+
+    kind: Literal[
+        "upstream",
+        "research_queries",
+        "research_evidence",
+        "execution_plan",
+        "execution_status",
+    ]
+    source_agent_id: str | None = Field(default=None, min_length=1, max_length=36)
+    source_agent_name: str | None = Field(default=None, min_length=1, max_length=120)
+    content: str = Field(min_length=1, max_length=16000)
+
+
+class WorkflowHandoffPrivacy(BaseModel):
+    classification: Literal["workflow_shared"] = "workflow_shared"
+    excluded_private_data: list[
+        Literal[
+            "private_agent_configuration",
+            "system_prompt",
+            "private_repository_content",
+            "private_working_memory",
+            "raw_tool_transcripts",
+            "credentials",
+        ]
+    ] = Field(default_factory=lambda: [
+        "private_agent_configuration",
+        "system_prompt",
+        "private_repository_content",
+        "private_working_memory",
+        "raw_tool_transcripts",
+        "credentials",
+    ])
+
+
+class WorkflowHandoffEnvelope(BaseModel):
+    """Versioned durable handoff delivered only to the producer's direct successors."""
+
+    version: Literal[1] = 1
+    handoff_id: str = Field(min_length=1, max_length=128)
+    run_id: str = Field(min_length=1, max_length=36)
+    source_agent_id: str = Field(min_length=1, max_length=36)
+    source_agent_name: str = Field(min_length=1, max_length=120)
+    recipient_agent_ids: list[str] = Field(default_factory=list, max_length=MAX_WORKFLOW_AGENTS)
+    query: str = Field(min_length=1, max_length=12000)
+    context: list[WorkflowHandoffContext] = Field(default_factory=list, max_length=128)
+    response: str = Field(max_length=40000)
+    memory: str = Field(default="", max_length=15000)
+    privacy: WorkflowHandoffPrivacy = Field(default_factory=WorkflowHandoffPrivacy)
+    rendered: str = Field(min_length=1, max_length=100000)
+    created_at: datetime
+
+    @field_validator("recipient_agent_ids")
+    @classmethod
+    def recipient_ids_are_unique_and_bounded(cls, value: list[str]) -> list[str]:
+        if any(not item.strip() or len(item) > 36 for item in value):
+            raise ValueError("Handoff recipient IDs must be nonblank agent IDs.")
+        if len(value) != len(set(value)):
+            raise ValueError("Handoff recipient IDs must be unique.")
+        return value
+
+    @model_validator(mode="after")
+    def source_cannot_be_a_recipient(self):
+        if self.source_agent_id in self.recipient_agent_ids:
+            raise ValueError("A handoff cannot be sent back to its source agent.")
+        return self
+
+
 class RunCreate(BaseModel):
     agent_ids: list[str] = Field(min_length=1, max_length=MAX_WORKFLOW_AGENTS)
     # None preserves compatibility with older clients that sent an ordered chain.

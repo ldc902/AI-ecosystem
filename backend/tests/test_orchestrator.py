@@ -1667,6 +1667,27 @@ def test_handoff_shares_task_and_result_without_exposing_agent_private_configura
             assert "Answer from Market brief" in handoff
             assert "Prepare an initial battery recycling assessment." in handoff
             assert "Also compare the regulatory risks and state your assumptions." in handoff
+            envelopes = run.execution_state["handoff_envelopes"]
+            source_envelope = envelopes["question-1"]
+            downstream_envelope = envelopes["agent-1"]
+            assert source_envelope["version"] == 1
+            assert source_envelope["run_id"] == run.id
+            assert source_envelope["source_agent_id"] == "question-1"
+            assert source_envelope["recipient_agent_ids"] == ["agent-1"]
+            assert "Prepare an initial battery recycling assessment." in source_envelope["query"]
+            assert source_envelope["response"] == "Answer from Market brief"
+            assert isinstance(source_envelope["memory"], str)
+            assert source_envelope["privacy"]["classification"] == "workflow_shared"
+            assert set(source_envelope["privacy"]["excluded_private_data"]) >= {
+                "private_agent_configuration",
+                "system_prompt",
+                "private_repository_content",
+                "private_working_memory",
+                "raw_tool_transcripts",
+                "credentials",
+            }
+            assert downstream_envelope["context"][0]["kind"] == "upstream"
+            assert downstream_envelope["context"][0]["source_agent_id"] == "question-1"
             for private_value in (
                 "Research lead with compliance responsibility",
                 "Authored instructions: distinguish facts from estimates.",
