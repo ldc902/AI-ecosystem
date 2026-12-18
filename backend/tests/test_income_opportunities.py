@@ -21,6 +21,9 @@ def test_income_discovery_includes_work_not_only_business_ownership():
     assert "licensing_and_intellectual_property" in contract
     assert "not an allowlist" in contract
     assert "actual income verified" in contract.lower()
+    assert "international market" in contract.lower()
+    assert "Vietnam-domestic" in contract
+    assert "payout countries" in contract.lower()
 
 
 def test_income_categories_are_broad_and_deterministic():
