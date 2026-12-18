@@ -3515,6 +3515,57 @@ function IntegrationReconnectForm ({
 }
 
 
+
+
+
+function MCPRegistryRefreshControl ({
+  integration,
+  onRefresh
+}: {
+  integration: IntegrationConnection
+  onRefresh: () => Promise<void>
+}) {
+  const [busy, setBusy] = useState(false)
+  const [message, setMessage] = useState('')
+  const [error, setError] = useState('')
+
+  return (
+    <div className='integration-reconnect'>
+      <button
+        className='button button-secondary button-small'
+        type='button'
+        disabled={busy}
+        onClick={async () => {
+          setBusy(true)
+          setMessage('')
+          setError('')
+          try {
+            const refreshed = await api.refreshMcpIntegration(integration.id)
+            setMessage(
+              refreshed.connection_status === 'connected'
+                ? `Inventory refreshed: ${refreshed.operation_ids.length} tools · v${refreshed.registry_version || 'unversioned'}.`
+                : refreshed.last_health_error || `Connection status: ${refreshed.connection_status.replace('_', ' ')}.`
+            )
+            await onRefresh()
+          } catch (issue) {
+            setError(issue instanceof Error ? issue.message : 'Could not refresh the MCP connection.')
+          } finally {
+            setBusy(false)
+          }
+        }}
+      >
+        {busy ? 'Refreshing live inventory…' : 'Refresh MCP inventory'}
+      </button>
+      {integration.last_health_check_at && (
+        <small>Last health check {new Date(integration.last_health_check_at).toLocaleString()}</small>
+      )}
+      {message && <small className='workflow-library-warning'>{message}</small>}
+      {error && <small className='inline-error'>{error}</small>}
+    </div>
+  )
+}
+
+
 function IntegrationCreateForm ({
   onCreated
 }: {
@@ -4344,6 +4395,9 @@ function IntegrationsPage ({
                             : integration.connector_type === 'mcp' ? 'Remote MCP' : 'HTTP API'}
                   </span>
                 </div>
+                {integration.connector_type === 'mcp' && integration.registry_name && (
+                  <MCPRegistryRefreshControl integration={integration} onRefresh={onRefresh} />
+                )}
                 {!oauthService && <IntegrationReconnectForm integration={integration} onRefresh={onRefresh} />}
               </article>
             )

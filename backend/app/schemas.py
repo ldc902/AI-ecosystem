@@ -931,6 +931,8 @@ class IntegrationOut(BaseModel):
     accesses: list[dict[str, Any]] = Field(default_factory=list)
     created_at: datetime
     last_connected_at: datetime | None = None
+    last_health_check_at: datetime | None = None
+    last_health_error: str | None = None
 
 
 class AgentIntegrationAccessUpsert(BaseModel):

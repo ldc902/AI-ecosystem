@@ -53,6 +53,8 @@ export type IntegrationConnection = {
   accesses: IntegrationAccess[];
   created_at: string;
   last_connected_at: string | null;
+  last_health_check_at: string | null;
+  last_health_error: string | null;
 };
 
 export type GoogleOAuthStatus = {
@@ -374,6 +376,8 @@ export const api = {
   deleteProvider: (id: string) => request<void>("/providers/" + id, { method: "DELETE" }),
 
   integrations: () => request<IntegrationConnection[]>("/integrations"),
+  refreshMcpIntegration: (id: string) =>
+    request<IntegrationConnection>("/integrations/" + encodeURIComponent(id) + "/refresh", { method: "POST" }),
   googleOAuthStatus: () => request<GoogleOAuthStatus>("/oauth/google/status"),
   disconnectGoogleOAuth: () => request<{ disconnected: boolean; provider_revoked: boolean }>("/oauth/google", { method: "DELETE" }),
   disconnectGitHubOAuth: () => request<{ disconnected: boolean }>("/auth/github", { method: "DELETE" }),

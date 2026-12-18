@@ -3112,6 +3112,7 @@ class AgentOrchestrator:
                 enabled_integrations = list((await session.scalars(
                     select(IntegrationConnection).where(
                         IntegrationConnection.enabled.is_(True),
+                        IntegrationConnection.connection_status == "connected",
                     )
                 )).all())
                 for connected_integration in enabled_integrations:

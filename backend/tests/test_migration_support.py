@@ -250,3 +250,53 @@ def test_workflow_execution_snapshot_migration_adds_nullable_json_column(monkeyp
             }
     finally:
         engine.dispose()
+
+
+
+def test_mcp_integration_health_migration_adds_and_removes_health_columns(monkeypatch):
+    migration_path = (
+        Path(__file__).resolve().parents[1]
+        / "alembic"
+        / "versions"
+        / "0054_integration_health_state.py"
+    )
+    spec = importlib.util.spec_from_file_location(
+        "migration_0054_integration_health_state",
+        migration_path,
+    )
+    assert spec is not None and spec.loader is not None
+    migration = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(migration)
+
+    engine = create_engine("sqlite:///:memory:")
+    metadata = MetaData()
+    integrations = Table(
+        "integration_connections",
+        metadata,
+        Column("id", String(36), primary_key=True),
+    )
+    try:
+        metadata.create_all(engine)
+        with engine.begin() as connection:
+            connection.execute(insert(integrations).values(id="mcp-refresh"))
+            monkeypatch.setattr(
+                migration,
+                "op",
+                Operations(MigrationContext.configure(connection)),
+            )
+            migration.upgrade()
+            columns = {
+                item["name"]: item
+                for item in inspect(connection).get_columns("integration_connections")
+            }
+            assert columns["last_health_check_at"]["nullable"] is True
+            assert columns["last_health_error"]["type"].length == 500
+
+            migration.downgrade()
+            remaining = {
+                item["name"] for item in inspect(connection).get_columns("integration_connections")
+            }
+            assert "last_health_check_at" not in remaining
+            assert "last_health_error" not in remaining
+    finally:
+        engine.dispose()
