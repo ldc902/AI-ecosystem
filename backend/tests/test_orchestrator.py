@@ -9732,4 +9732,8 @@ def test_explicit_video_generation_router_rejects_missing_capability_and_unsuppo
     assert _explicit_video_generation_call(
         "Generate a new product video every day.", [tool]
     ) is None
+    assert _explicit_video_generation_call(
+        "Create a product image, create a looping GIF animation, and create a short video as part of a practical product launch plan.",
+        [tool],
+    ) is None
 
