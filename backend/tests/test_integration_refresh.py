@@ -347,13 +347,21 @@ def test_durable_scheduler_refreshes_only_due_healthy_registry_mcp_connections(m
                         select(IntegrationConnection)
                     )).all()
                 }
-                assert rows["unchecked"].last_health_check_at == now
-                assert rows["stale"].last_health_check_at == now
-                assert rows["recent"].last_health_check_at == recent_at
-                assert rows["needs-auth"].last_health_check_at == stale_at
-                assert rows["disabled"].last_health_check_at == stale_at
-                assert rows["not-registry"].last_health_check_at == stale_at
-                assert rows["openapi"].last_health_check_at == stale_at
+
+                def as_utc(value):
+                    return (
+                        value.replace(tzinfo=timezone.utc)
+                        if value.tzinfo is None
+                        else value.astimezone(timezone.utc)
+                    )
+
+                assert as_utc(rows["unchecked"].last_health_check_at) == now
+                assert as_utc(rows["stale"].last_health_check_at) == now
+                assert as_utc(rows["recent"].last_health_check_at) == recent_at
+                assert as_utc(rows["needs-auth"].last_health_check_at) == stale_at
+                assert as_utc(rows["disabled"].last_health_check_at) == stale_at
+                assert as_utc(rows["not-registry"].last_health_check_at) == stale_at
+                assert as_utc(rows["openapi"].last_health_check_at) == stale_at
         finally:
             await engine.dispose()
 
