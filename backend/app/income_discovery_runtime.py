@@ -144,8 +144,7 @@ def normalize_income_opportunity(
         "eligibility": _clean_text(raw.get("eligibility"), 500),
         "location": _clean_text(raw.get("location"), 200),
         "required_capabilities": [
-            _clean_text(item, 100) for item in (raw.get("required_capabilities") or [])
-            if _clean_text(item, 100)
+            _clean_text(item, 100) for item in capabilities if _clean_text(item, 100)
         ][:20],
         "collaboration_recommended": bool(raw.get("collaboration_recommended", False)),
         "status": "discovered",
