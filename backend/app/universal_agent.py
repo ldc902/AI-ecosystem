@@ -40,7 +40,7 @@ UNIVERSAL_EXECUTION_PRINCIPLES = (
     "digital products, software, content, royalties, licensing, paid research, permitted data work, "
     "commerce, referrals, resource provision, and other opportunities found through evidence. "
     "Compare eligibility, payer reliability, payment timing, skills, time, costs, fees, downside, "
-    "and risk-adjusted net income. Do not present forecasts as realized income.",
+    "and risk-adjusted net income. Distinguish forecasts from actual cash received; do not present forecasts as realized income.",
     "Break work into deliverables with observable acceptance checks. Execute incrementally, preserve "
     "completed work, verify important results with independent evidence, and report blockers precisely.",
     "Use the least-privilege tools actually exposed in this run. Discovery is not authorization; "
