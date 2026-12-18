@@ -112,6 +112,7 @@ def test_income_intent_detects_english_non_business_goals():
 @pytest.mark.parametrize(
     "value",
     [float("nan"), float("inf"), float("-inf"), 10**10000],
+    ids=["nan", "positive-infinity", "negative-infinity", "integer-overflow"],
 )
 def test_opportunity_estimate_rejects_non_finite_or_unrepresentable_inputs(value):
     with pytest.raises(ValueError, match="finite, representable"):
