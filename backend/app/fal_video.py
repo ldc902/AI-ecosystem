@@ -20,6 +20,15 @@ ALLOWED_VIDEO_RESOLUTIONS = {"720p", "1080p"}
 ALLOWED_VIDEO_ASPECT_RATIOS = {"16:9", "9:16", "1:1", "4:3", "3:4", "21:9"}
 
 
+class FalVideoSubmissionRejected(RuntimeError):
+    """The provider explicitly rejected the initial submission before queue acceptance."""
+
+    def __init__(self, status_code: int, message: str):
+        self.status_code = int(status_code)
+        self.provider_message = str(message or "fal.ai rejected the video submission.")
+        super().__init__(self.provider_message)
+
+
 def supports_fal_video_generation(provider: Any | None) -> bool:
     """Only send an existing fal.ai credential to fal's official queue host."""
     if provider is None or not provider.enabled or not provider.api_key:
@@ -87,7 +96,13 @@ async def _request_json(
                     detail = error_payload.get("detail") or error_payload.get("error") or error_payload.get("message")
                 except (UnicodeDecodeError, json.JSONDecodeError, AttributeError):
                     detail = None
-                raise RuntimeError(_safe_error(detail or f"fal.ai returned HTTP {response.status_code}.", api_key))
+                safe_detail = _safe_error(
+                    detail or f"fal.ai returned HTTP {response.status_code}.",
+                    api_key,
+                )
+                if method.upper() == "POST" and 400 <= response.status_code < 500:
+                    raise FalVideoSubmissionRejected(response.status_code, safe_detail)
+                raise RuntimeError(safe_detail)
             content_type = response.headers.get("content-type", "").lower()
             if "json" not in content_type:
                 raise RuntimeError("fal.ai returned an unexpected response type.")
