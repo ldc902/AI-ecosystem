@@ -110,3 +110,19 @@ def test_income_intent_detects_vietnamese_and_non_business_goals():
     assert is_income_related_task("Tìm việc làm trả lương từ xa.")
     assert is_income_related_task("Find paid work without starting a business.")
     assert not is_income_related_task("Explain how photosynthesis works.")
+
+
+@pytest.mark.parametrize(
+    ("task", "expected_category"),
+    [
+        ("Tìm việc làm từ xa", "employment"),
+        ("tim viec ban thoi gian", "employment"),
+        ("Tôi muốn làm thêm buổi tối", "employment"),
+        ("Tôi muốn nhận việc theo hợp đồng", "freelance_and_contracts"),
+        ("Tìm việc tự do cho kỹ năng thiết kế", "freelance_and_contracts"),
+        ("nhan viec dich thuat", "freelance_and_contracts"),
+    ],
+)
+def test_vietnamese_work_phrases_map_to_relevant_discovery_categories(task, expected_category):
+    assert expected_category in classify_income_activity_categories(task)
+
