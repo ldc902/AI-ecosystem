@@ -40,6 +40,8 @@ from app.agent_planning import (
     enforce_verification_coverage,
 )
 from app.universal_agent import build_universal_agent_contract
+from app.income_opportunities import is_income_related_task
+from app.income_discovery_runtime import build_income_evidence_context
 from app.agent_core import (
     allocate_agent_budget, create_specialist_agent, ecosystem_budget_snapshot,
     load_agent_memory, load_workflow_memory, search_workflow_memory,
@@ -2836,6 +2838,21 @@ class AgentOrchestrator:
                         web_search_status = "The agent searched but no usable page content was retrieved."
                     elif not web_search_status:
                         web_search_status = "The agent decided that no web search was needed."
+
+                    if is_income_related_task(actual_prompt) and web_evidence:
+                        income_evidence_context = build_income_evidence_context(
+                            actual_prompt,
+                            web_evidence,
+                        )
+                        if income_evidence_context:
+                            model_context.append((
+                                "Evidence-backed income opportunity discovery",
+                                income_evidence_context,
+                            ))
+                            research_notes.append(
+                                "Attached live public-page evidence to the income analysis phase; "
+                                "unknown payout and eligibility fields must remain unknown."
+                            )
     
             else:
                 actual_prompt = str(resume_state.get("actual_prompt") or actual_prompt)
