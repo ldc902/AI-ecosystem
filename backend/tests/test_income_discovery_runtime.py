@@ -1,3 +1,5 @@
+import asyncio
+
 import pytest
 
 from app.income_discovery_runtime import (
@@ -37,15 +39,14 @@ def listing(url="https://example.com/work/1", **overrides):
     return value
 
 
-@pytest.mark.asyncio
-async def test_discovery_normalizes_deduplicates_and_ranks_source_evidence():
-    result = await discover_income_opportunities(
+def test_discovery_normalizes_deduplicates_and_ranks_source_evidence():
+    result = asyncio.run(discover_income_opportunities(
         "paid research study",
         [
             FakeSource("research-board", [listing(), listing("https://example.com/work/2", gross_payout=40)]),
             FakeSource("mirror", [listing()]),
         ],
-    )
+    ))
     assert result["sources_queried"] == 2
     assert len(result["opportunities"]) == 2
     assert result["opportunities"][0]["source_name"] == "research-board"
@@ -54,12 +55,11 @@ async def test_discovery_normalizes_deduplicates_and_ranks_source_evidence():
     assert result["discovery_is_not_authorization"] is True
 
 
-@pytest.mark.asyncio
-async def test_source_failure_does_not_discard_other_adapter_results():
-    result = await discover_income_opportunities(
+def test_source_failure_does_not_discard_other_adapter_results():
+    result = asyncio.run(discover_income_opportunities(
         "contract",
         [FakeSource("down", error="offline"), FakeSource("healthy", [listing()])],
-    )
+    ))
     assert len(result["opportunities"]) == 1
     assert result["issues"][0]["source"] == "down"
 
