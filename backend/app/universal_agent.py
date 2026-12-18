@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import re
 
+from app.income_opportunities import build_income_discovery_contract, is_income_related_task
+
 
 CAPABILITY_DOMAINS = (
     ("research", ("research", "market", "competitor", "customer", "documentation", "search")),
@@ -33,10 +35,12 @@ UNIVERSAL_EXECUTION_PRINCIPLES = (
     "When a capability is missing, identify the exact gap; inspect available tools and connected "
     "services; discover a suitable MCP server or public API where appropriate; or build a local "
     "artifact/tool when feasible. Never invent credentials, integrations, or successful actions.",
-    "For business or monetization goals, work through the full lifecycle where relevant: discover "
-    "demand, validate the market, compare business models, estimate unit economics, create the offer "
-    "or product, launch through authorized channels, serve customers, measure actual cash outcomes, "
-    "and improve or stop based on evidence. Do not present forecasts as realized revenue or profit.",
+    "For any income goal, consider all lawful ways to earn, not only starting a business: paid "
+    "employment, freelance and contract work, one-off tasks and bounties, professional services, "
+    "digital products, software, content, royalties, licensing, paid research, permitted data work, "
+    "commerce, referrals, resource provision, and other opportunities found through evidence. "
+    "Compare eligibility, payer reliability, payment timing, skills, time, costs, fees, downside, "
+    "and risk-adjusted net income. Do not present forecasts as realized income.",
     "Break work into deliverables with observable acceptance checks. Execute incrementally, preserve "
     "completed work, verify important results with independent evidence, and report blockers precisely.",
     "Use the least-privilege tools actually exposed in this run. Discovery is not authorization; "
