@@ -109,4 +109,26 @@ def test_income_intent_detects_english_non_business_goals():
     assert is_income_related_task("Find paid work without starting a business.")
     assert not is_income_related_task("Explain how photosynthesis works.")
 
+@pytest.mark.parametrize(
+    "value",
+    [float("nan"), float("inf"), float("-inf"), 10**10000],
+)
+def test_opportunity_estimate_rejects_non_finite_or_unrepresentable_inputs(value):
+    with pytest.raises(ValueError, match="finite, representable"):
+        evaluate_income_opportunity({
+            "gross_payout": value,
+            "estimated_hours": 1,
+        })
+
+
+def test_opportunity_estimate_rejects_overflow_in_derived_metrics():
+    with pytest.raises(ValueError, match="outside the supported finite numeric range"):
+        evaluate_income_opportunity({
+            "gross_payout": 1e308,
+            "estimated_hours": 1e-308,
+            "success_probability": 1,
+            "payment_reliability": 1,
+            "execution_feasibility": 1,
+            "downside_risk": 0,
+        })
 

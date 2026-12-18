@@ -236,3 +236,7 @@ Deleting an agent revokes both kinds of pending action and any queued one-time a
 that has not yet dispatched. If that agent owns the paused or queued action, the originating
 run is marked failed with a clear reason rather than remaining indefinitely queued for an
 agent that no longer exists.
+
+## eco34 agent-kernel numeric safety
+
+Income-opportunity estimates accept only finite, representable numeric inputs. The kernel also rejects overflow or non-finite values in derived expected gross, net, risk-adjusted net, and hourly estimates. Invalid numeric payloads fail closed instead of producing NaN or Infinity in model-visible results or downstream JSON.
