@@ -126,6 +126,9 @@ def normalize_income_opportunity(
     if now.tzinfo is None:
         raise ValueError("discovered_at must be timezone-aware.")
     expiry = raw.get("expires_at")
+    capabilities = raw.get("required_capabilities")
+    if not isinstance(capabilities, (list, tuple)):
+        capabilities = []
     return {
         **score,
         "source_name": _clean_text(source_name, 120),
@@ -141,7 +144,8 @@ def normalize_income_opportunity(
         "eligibility": _clean_text(raw.get("eligibility"), 500),
         "location": _clean_text(raw.get("location"), 200),
         "required_capabilities": [
-            _clean_text(item, 100) for item in capabilities if _clean_text(item, 100)
+            _clean_text(item, 100) for item in (raw.get("required_capabilities") or [])
+            if _clean_text(item, 100)
         ][:20],
         "collaboration_recommended": bool(raw.get("collaboration_recommended", False)),
         "status": "discovered",
@@ -331,10 +335,9 @@ def normalize_income_lead(
         "eligibility": _clean_text(raw.get("eligibility"), 500) or None,
         "location": _clean_text(raw.get("location"), 200) or None,
         "required_capabilities": [
-            _clean_text(item, 100) for item in (raw.get("required_capabilities") or [])
-            if _clean_text(item, 100)
+            _clean_text(item, 100) for item in capabilities if _clean_text(item, 100)
         ][:20],
-        "economics_complete": payout is not None and hours is not None and currency is not None,
+        "economics_complete: payout is not None and hours is not None and currency is not None,
         "status": "discovered",
         "actual_income_verified": False,
         "lead_is_not_an_offer": True,
