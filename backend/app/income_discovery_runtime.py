@@ -1,0 +1,215 @@
+"""Evidence-backed runtime primitives for discovering and tracking income opportunities.
+
+Adapters are deliberately source-agnostic. A job board, bounty marketplace, public
+search provider, or connected service can implement the same async interface. This
+module never applies, purchases, invests, messages, or accepts work on the user's behalf.
+"""
+from __future__ import annotations
+
+import asyncio
+import math
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from typing import Any, Protocol
+from urllib.parse import urlsplit
+
+from app.income_opportunities import evaluate_income_opportunity
+
+
+INCOME_STATES = (
+    "discovered",
+    "assessed",
+    "eligible",
+    "prepared",
+    "approval_required",
+    "applied",
+    "accepted",
+    "in_progress",
+    "completed",
+    "approved_for_payment",
+    "received",
+    "reconciled",
+    "rejected",
+    "expired",
+    "withdrawn",
+)
+
+_ALLOWED_TRANSITIONS = {
+    "discovered": {"assessed", "rejected", "expired", "withdrawn"},
+    "assessed": {"eligible", "rejected", "expired", "withdrawn"},
+    "eligible": {"prepared", "rejected", "expired", "withdrawn"},
+    "prepared": {"approval_required", "applied", "accepted", "withdrawn"},
+    "approval_required": {"applied", "accepted", "withdrawn"},
+    "applied": {"accepted", "rejected", "expired", "withdrawn"},
+    "accepted": {"in_progress", "completed", "withdrawn"},
+    "in_progress": {"completed", "withdrawn"},
+    "completed": {"approved_for_payment", "rejected"},
+    "approved_for_payment": {"received"},
+    "received": {"reconciled"},
+    "rejected": set(),
+    "expired": set(),
+    "withdrawn": set(),
+    "reconciled": set(),
+}
+
+
+class IncomeSourceAdapter(Protocol):
+    """Read-only source adapter. Returned records are untrusted external data."""
+
+    name: str
+
+    async def search(self, query: str, *, limit: int) -> Sequence[Mapping[str, Any]]:
+        ...
+
+
+@dataclass(frozen=True)
+class DiscoveryIssue:
+    source: str
+    error: str
+
+
+def _clean_text(value: Any, limit: int = 500) -> str:
+    return " ".join(str(value or "").split())[:limit]
+
+
+def _valid_http_url(value: Any) -> str:
+    url = _clean_text(value, 2000)
+    parsed = urlsplit(url)
+    if parsed.scheme not in {"http", "https"} or not parsed.hostname or parsed.username or parsed.password:
+        raise ValueError("A public HTTP(S) evidence URL is required.")
+    return url
+
+
+def normalize_income_opportunity(
+    raw: Mapping[str, Any],
+    *,
+    source_name: str,
+    discovered_at: datetime | None = None,
+) -> dict[str, Any]:
+    """Validate and normalize one external listing while preserving evidence provenance."""
+    if not isinstance(raw, Mapping):
+        raise TypeError("Opportunity records must be mappings.")
+    source_url = _valid_http_url(raw.get("source_url") or raw.get("url"))
+    payout_currency = _clean_text(raw.get("payout_currency"), 12).upper()
+    if not payout_currency or len(payout_currency) < 3:
+        raise ValueError("A payout currency is required; do not infer one.")
+    gross_payout = raw.get("gross_payout")
+    estimated_hours = raw.get("estimated_hours")
+    score = evaluate_income_opportunity({
+        "name": raw.get("name") or raw.get("title") or "Unnamed opportunity",
+        "category": raw.get("category") or "unspecified",
+        "gross_payout": gross_payout,
+        "estimated_hours": estimated_hours,
+        "success_probability": raw.get("success_probability", 1.0),
+        "direct_cost": raw.get("direct_cost", 0.0),
+        "platform_fees": raw.get("platform_fees", 0.0),
+        "payment_reliability": raw.get("payment_reliability", 0.5),
+        "execution_feasibility": raw.get("execution_feasibility", 0.5),
+        "downside_risk": raw.get("downside_risk", 0.5),
+        "lawful": raw.get("lawful", True),
+        "platform_compliant": raw.get("platform_compliant", True),
+    })
+    now = discovered_at or datetime.now(timezone.utc)
+    if now.tzinfo is None:
+        raise ValueError("discovered_at must be timezone-aware.")
+    expiry = raw.get("expires_at")
+    return {
+        **score,
+        "source_name": _clean_text(source_name, 120),
+        "source_url": source_url,
+        "evidence_title": _clean_text(raw.get("evidence_title") or raw.get("title") or score["name"], 240),
+        "evidence_excerpt": _clean_text(raw.get("evidence_excerpt") or raw.get("description"), 1200),
+        "discovered_at": now.astimezone(timezone.utc).isoformat(),
+        "published_at": _clean_text(raw.get("published_at"), 80) or None,
+        "expires_at": _clean_text(expiry, 80) or None,
+        "payout_currency": payout_currency,
+        "payment_terms": _clean_text(raw.get("payment_terms"), 500),
+        "payment_timing": _clean_text(raw.get("payment_timing"), 200),
+        "eligibility": _clean_text(raw.get("eligibility"), 500),
+        "location": _clean_text(raw.get("location"), 200),
+        "required_capabilities": [
+            _clean_text(item, 100) for item in (raw.get("required_capabilities") or [])
+            if _clean_text(item, 100)
+        ][:20],
+        "collaboration_recommended": bool(raw.get("collaboration_recommended", False)),
+        "status": "discovered",
+        "actual_income_verified": False,
+    }
+
+
+async def discover_income_opportunities(
+    query: str,
+    adapters: Sequence[IncomeSourceAdapter],
+    *,
+    limit_per_source: int = 10,
+    max_results: int = 30,
+) -> dict[str, Any]:
+    """Query read-only adapters concurrently; isolate failures and deduplicate URLs."""
+    if not _clean_text(query, 1000):
+        raise ValueError("A specific discovery query is required.")
+    if not 1 <= limit_per_source <= 50 or not 1 <= max_results <= 100:
+        raise ValueError("Discovery limits are outside the supported bounds.")
+
+    async def fetch(adapter: IncomeSourceAdapter):
+        try:
+            rows = await adapter.search(query, limit=limit_per_source)
+            return adapter, rows, None
+        except Exception as exc:  # source failures must not erase other results
+            return adapter, (), f"{exc.__class__.__name__}: {_clean_text(exc, 240)}"
+
+    responses = await asyncio.gather(*(fetch(adapter) for adapter in adapters))
+    opportunities: list[dict[str, Any]] = []
+    issues: list[DiscoveryIssue] = []
+    seen: set[str] = set()
+    for adapter, rows, error in responses:
+        if error:
+            issues.append(DiscoveryIssue(_clean_text(getattr(adapter, "name", "unknown"), 120), error))
+            continue
+        for raw in rows:
+            try:
+                item = normalize_income_opportunity(raw, source_name=getattr(adapter, "name", "unknown"))
+            except (TypeError, ValueError):
+                continue
+            key = item["source_url"].rstrip("/").casefold()
+            if key in seen:
+                continue
+            seen.add(key)
+            opportunities.append(item)
+    opportunities.sort(
+        key=lambda item: (
+            item["eligible_for_consideration"],
+            item["risk_adjusted_net_estimate"],
+            item["risk_adjusted_hourly_estimate"],
+        ),
+        reverse=True,
+    )
+    return {
+        "query": _clean_text(query, 1000),
+        "sources_queried": len(adapters),
+        "opportunities": opportunities[:max_results],
+        "issues": [issue.__dict__ for issue in issues],
+        "discovery_is_not_authorization": True,
+        "actual_income_verified": False,
+    }
+
+
+def transition_income_opportunity(
+    opportunity: Mapping[str, Any],
+    next_state: str,
+    *,
+    evidence: str | None = None,
+) -> dict[str, Any]:
+    """Apply a legal lifecycle transition; payment states require evidence."""
+    current = str(opportunity.get("status") or "discovered")
+    target = str(next_state or "")
+    if current not in _ALLOWED_TRANSITIONS or target not in _ALLOWED_TRANSITIONS[current]:
+        raise ValueError(f"Invalid income opportunity transition: {current} -> {target}.")
+    proof = _clean_text(evidence, 2000)
+    if target in {"approved_for_payment", "received", "reconciled"} and not proof:
+        raise ValueError(f"Evidence is required before marking an opportunity {target}.")
+    updated = dict(opportunity)
+    updated["status"] = target
+    updated["status_evidence"] = proof or None
+    updated["actual_income_verified"] = target in {"received", "reconciled"} and bool(proof)
+    return updated
