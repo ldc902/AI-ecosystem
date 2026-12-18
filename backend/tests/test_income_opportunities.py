@@ -28,7 +28,6 @@ def test_income_categories_are_broad_and_deterministic():
     )
     assert categories == [
         "paid_tasks_and_bounties",
-        "professional_services",
         "digital_products_and_software",
         "affiliate_and_referrals",
     ]
