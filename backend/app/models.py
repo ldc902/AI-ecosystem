@@ -103,6 +103,7 @@ class AgentExecution(Base):
     phase: Mapped[str] = mapped_column(String(30), default="work")
     status: Mapped[str] = mapped_column(String(30))
     input_summary: Mapped[str] = mapped_column(Text)
+    execution_plan: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     output: Mapped[str | None] = mapped_column(Text, nullable=True)
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
     duration_ms: Mapped[int] = mapped_column(Integer, default=0)

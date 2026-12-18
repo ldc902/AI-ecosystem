@@ -46,6 +46,7 @@ from app.agent_planning import (
     TASK_PLAN_REQUIRED_SECTIONS,
     _task_plan_has_required_sections,
     build_fallback_task_plan,
+    build_task_plan_record,
     enforce_verification_coverage,
 )
 from app.universal_agent import build_universal_agent_contract
@@ -2917,6 +2918,10 @@ class AgentOrchestrator:
                 ),
             ))
             task_plan = str((resume_state or {}).get("task_plan") or "").strip()
+            task_plan_source = str(
+                (resume_state or {}).get("task_plan_source")
+                or ("checkpoint" if task_plan else "model")
+            )
             planner = getattr(self.llm, "plan_task", None)
             if not task_plan:
                 if callable(planner):
@@ -2952,8 +2957,12 @@ class AgentOrchestrator:
                 task_plan = ""
             if not task_plan:
                 task_plan = build_fallback_task_plan(actual_prompt)
+                task_plan_source = "kernel_fallback"
                 research_notes.append("Used the deterministic kernel fallback because no usable model or checkpoint plan was available.")
             task_plan = str(task_plan).strip()[:7000]
+            execution_plan = build_task_plan_record(task_plan, source=task_plan_source)
+            if execution_plan is None:
+                raise ValueError("The kernel could not create a validated pre-action execution plan.")
             # Always pass the plan to the work phase. The deterministic fallback is
             # still the kernel's mandatory analysis when an LLM adapter does not expose
             # plan_task (or when the planning provider is temporarily unavailable).
@@ -5368,6 +5377,7 @@ class AgentOrchestrator:
                         "public_api_discovery_cache": dict(public_api_discovery_cache),
                         "tool_history": list(tool_history),
                         "task_plan": task_plan,
+                        "task_plan_source": task_plan_source,
                         "pending_tool_calls": list(pending_calls),
                         "pending_tool_calls_counted": (
                             int(pending_calls_counted)
@@ -9734,6 +9744,7 @@ class AgentOrchestrator:
                         + "\n\nMandatory pre-action analysis and execution plan:\n"
                         + str(task_plan or "")
                     ),
+                    execution_plan=execution_plan,
                     output=output,
                     duration_ms=int((time.perf_counter() - started) * 1000),
                 )
@@ -9807,6 +9818,10 @@ class AgentOrchestrator:
                         )
                         + "\n\nMandatory pre-action analysis and execution plan:\n"
                         + str(locals().get("task_plan") or "")
+                    ),
+                    execution_plan=build_task_plan_record(
+                        str(locals().get("task_plan") or build_fallback_task_plan(actual_prompt)),
+                        source=str(locals().get("task_plan_source") or "kernel_fallback"),
                     ),
                     error=str(exc)[:500],
                     output=failure_output,
@@ -10584,6 +10599,7 @@ class AgentOrchestrator:
                             + str(review_plan or "")
                             + f"\n\nReviewed {len(steps)} execution trace step(s) against the original task."
                         ),
+                        execution_plan=build_task_plan_record(review_plan, source="reviewer_model"),
                         output=str(review_output or "").strip()[:12000],
                         duration_ms=int((time.perf_counter() - review_started) * 1000),
                     )
@@ -10660,6 +10676,7 @@ class AgentOrchestrator:
                             "Mandatory independent review analysis and plan:\n"
                             + str(locals().get("review_plan") or "")
                         ),
+                        execution_plan=build_task_plan_record(review_plan, source="reviewer_model"),
                         error=str(review_error)[:1000],
                         duration_ms=int((time.perf_counter() - review_started) * 1000),
                     )

@@ -777,6 +777,7 @@ class AgentExecutionOut(BaseModel):
     phase: str
     status: str
     input_summary: str
+    execution_plan: dict | None = None
     output: str | None
     error: str | None
     duration_ms: int

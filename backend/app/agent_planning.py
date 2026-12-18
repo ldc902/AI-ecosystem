@@ -302,6 +302,55 @@ def enforce_verification_coverage(
     }
 
 
+def build_task_plan_record(
+    plan: str | None,
+    *,
+    source: str = "model",
+) -> dict | None:
+    """Create a durable, structured artifact from a validated pre-action plan."""
+    raw = str(plan or "").strip()[:7000]
+    if not _task_plan_has_required_sections(raw):
+        return None
+
+    section_lines = _task_plan_section_lines(raw)
+
+    def section_text(name: str) -> str:
+        return "\n".join(section_lines.get(name, [])).strip()[:3000]
+
+    strategy_body = section_text("Ordered strategy")
+    matches = list(re.finditer(r"(?<!\w)([1-5])[.)]\s+", strategy_body))
+    strategy_steps: list[str] = []
+    for index, match in enumerate(matches):
+        end = matches[index + 1].start() if index + 1 < len(matches) else len(strategy_body)
+        step = " ".join(strategy_body[match.end():end].split()).strip(" -*+")
+        if step:
+            strategy_steps.append(step[:1200])
+
+    allowed_sources = {"model", "kernel_fallback", "checkpoint", "reviewer_model"}
+    normalized_source = str(source or "model").strip().casefold()
+    if normalized_source not in allowed_sources:
+        normalized_source = "model"
+
+    return {
+        "version": 1,
+        "source": normalized_source,
+        "phase": "pre_action",
+        "analysis_completed_before_actions": True,
+        "goal": section_text("Goal"),
+        "acceptance_criteria": extract_acceptance_criteria(raw, max_items=24),
+        "known_constraints_and_context": section_text("Known constraints and context"),
+        "unknowns_and_prerequisites": section_text("Unknowns and prerequisites"),
+        "ordered_strategy": strategy_steps[:5],
+        "risks_permissions_and_approval_gates": section_text(
+            "Risks, permissions and approval gates"
+        ),
+        "verification_and_completion_criteria": section_text(
+            "Verification and completion criteria"
+        ),
+        "raw": raw,
+    }
+
+
 def _task_plan_has_required_sections(plan: str | None) -> bool:
     """Accept a model plan only when every mandatory analysis section has substance."""
     text = str(plan or "").strip()
