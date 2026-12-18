@@ -28,6 +28,13 @@ INCOME_ACTIVITY_CATEGORIES = (
 )
 
 INCOME_DISCOVERY_PRINCIPLES = (
+    "Default to the international market: discover opportunities from foreign employers, "
+    "clients, platforms, buyers, research providers, and customers. Do not prioritize Vietnam-" 
+    "domestic listings or Vietnamese-market datasets unless the user explicitly asks for them. "
+    "Remote or international does not automatically mean accessible: verify applicant-country "
+    "eligibility, residency and work restrictions, supported payout countries and rails, currency, "
+    "fees, tax obligations, and withdrawal availability from primary sources. Distinguish the "
+    "opportunity's market/source country from the user's actual location. "
     "Income generation is broader than business ownership. Consider lawful paid employment, "
     "freelance and contract work, one-off paid tasks and bounties, professional services, "
     "digital products and software, content and royalties, licensing, paid research and "
@@ -154,7 +161,11 @@ def build_income_discovery_contract(task: str) -> str:
         "Autonomous income discovery and evaluation (not limited to business ownership)",
         *[f"- {principle}" for principle in INCOME_DISCOVERY_PRINCIPLES],
         f"Potentially relevant income categories: {relevant}. This is a discovery hint, not an allowlist.",
-        "For each candidate, capture: source and evidence; activity and deliverable; eligibility; "
+        "Default discovery geography: international opportunities and foreign markets, not "
+        "Vietnam-domestic opportunities or Vietnamese-market datasets unless explicitly requested. "
+        "For each candidate, capture: source and evidence; source/market country; applicant-country "
+        "eligibility; cross-border work restrictions; payout country and supported payment rails; "
+        "activity and deliverable; eligibility; 
         "payer and payment terms; gross payout; probability of success; direct costs and fees; "
         "time required; payment reliability; downside and compliance risks; required capabilities; "
         "whether the agent can do it alone or should delegate; and the next authorized step.",
