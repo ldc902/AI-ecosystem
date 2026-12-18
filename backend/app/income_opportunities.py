@@ -12,8 +12,8 @@ from typing import Any
 
 
 INCOME_ACTIVITY_CATEGORIES = (
-    ("employment", ("job", "employment", "salary", "wage", "remote work", "part-time", "full-time")),
-    ("freelance_and_contracts", ("freelance", "contract", "client work", "consulting", "gig", "task work")),
+    ("employment", ("job", "employment", "salary", "wage", "remote work", "part-time", "full-time", "side hustle", "tìm việc", "tim viec", "việc làm", "viec lam", "làm thêm", "lam them", "công việc trả lương", "cong viec tra luong")),
+    ("freelance_and_contracts", ("freelance", "contract", "client work", "consulting", "gig", "task work", "freelancer", "nhận việc", "nhan viec", "việc tự do", "viec tu do")),
     ("paid_tasks_and_bounties", ("paid task", "microtask", "bounty", "bug bounty", "challenge", "commissioned task")),
     ("professional_services", ("service", "tutoring", "teaching", "translation", "design", "development", "writing", "support")),
     ("digital_products_and_software", ("digital product", "software", "saas", "app", "template", "plugin", "api", "ebook")),
@@ -134,7 +134,7 @@ def is_income_related_task(task: str) -> bool:
         "earn money", "make money", "generate income", "income", "get paid",
         "paid work", "monetiz", "revenue", "profit", "kiếm tiền", "kiem tien",
         "thu nhập", "thu nhap", "tạo thu nhập", "tao thu nhap", "có tiền",
-        "co tien", "việc làm trả lương", "cong viec tra luong",
+        "co tien", "việc làm trả lương", "cong viec tra luong", "làm thêm", "lam them",\n        "tìm việc", "tim viec", "kiếm thêm thu nhập", "kiem them thu nhap",\n        "tạo nguồn thu", "tao nguon thu", "có thu nhập", "co thu nhap",\n        "side hustle", "earn extra", "extra income", "paid opportunity",
     )
     return bool(classify_income_activity_categories(text)) or any(
         phrase in text for phrase in explicit_intent
