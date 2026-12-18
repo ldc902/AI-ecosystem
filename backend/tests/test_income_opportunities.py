@@ -22,7 +22,7 @@ def test_income_discovery_includes_work_not_only_business_ownership():
     assert "not an allowlist" in contract
     assert "actual income verified" in contract.lower()
     assert "international market" in contract.lower()
-    assert "Vietnam-domestic" in contract
+    assert "home-country domestic" in contract
     assert "payout countries" in contract.lower()
 
 
