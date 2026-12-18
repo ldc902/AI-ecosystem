@@ -68,7 +68,6 @@ import {
   type IntegrationConnection,
   type IntegrationAccess,
   type MCPRegistryServer,
-  type MCPRegistryFieldRequirement,
   type ToolAction,
   type WorkspaceProductSummary,
   type WorkspaceProductDetail,
