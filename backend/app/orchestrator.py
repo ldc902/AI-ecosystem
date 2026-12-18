@@ -82,7 +82,8 @@ from app.openai_media import (
     supports_openai_image_generation,
 )
 from app.fal_video import (
-    FAL_VIDEO_MODEL_PATH, generate_fal_video, supports_fal_video_generation,
+    FAL_VIDEO_MODEL_PATH, FalVideoSubmissionRejected,
+    generate_fal_video, supports_fal_video_generation,
 )
 from app.resend_email import (
     is_recipient_explicitly_authorized, send_resend_email, supports_resend_email,
@@ -8058,11 +8059,35 @@ class AgentOrchestrator:
                                                     )
                                                 except RunExecutionLeaseLost:
                                                     raise
+                                                except FalVideoSubmissionRejected as video_error:
+                                                    error_message = str(video_error)[:1000]
+                                                    tool_result = {
+                                                        "status": "failed",
+                                                        "error": error_message,
+                                                        "provider_http_status": video_error.status_code,
+                                                        "message": (
+                                                            "fal.ai rejected the initial video submission before accepting a queue job. "
+                                                            "No video job was accepted and no MP4 was saved by this attempt. "
+                                                            "Resolve the provider account or billing issue, or connect another authorized video provider, before retrying."
+                                                        ),
+                                                    }
+                                                    video_action.status = "failed"
+                                                    video_action.error = error_message
+                                                    video_action.result = json.dumps(
+                                                        tool_result, ensure_ascii=False
+                                                    )[:48_000]
+                                                    video_action.completed_at = datetime.now(timezone.utc)
+                                                    await persist_external_action_result()
+                                                    research_notes.append(
+                                                        "fal.ai rejected the initial video submission with HTTP "
+                                                        f"{video_error.status_code}; no queue job was accepted. "
+                                                        "The action was recorded as failed, not outcome_unknown."
+                                                    )
                                                 except Exception as video_error:
                                                     error_message = str(video_error)[:1000]
                                                     tool_result = {
                                                         "error": error_message,
-                                                        "message": "MP4 generation or asset import failed. Try another suitable video provider from MCP or public API discovery; do not claim the video was saved.",
+                                                        "message": "MP4 generation or asset import failed. Do not claim the video was saved.",
                                                     }
                                                     video_action.status = "outcome_unknown"
                                                     video_action.error = (
@@ -8077,8 +8102,8 @@ class AgentOrchestrator:
                                                     await persist_external_action_result()
                                                     tool_result["status"] = "outcome_unknown"
                                                     tool_result["message"] = (
-                                                        "The fal.ai request may have been accepted. Inspect provider job history before retrying; "
-                                                        "the runtime did not automatically repeat it."
+                                                        "The fal.ai request may have been accepted or the job may still exist. "
+                                                        "Inspect provider job history before retrying; the runtime did not automatically repeat it."
                                                     )
                                         elif tool_name in {"generate_workspace_image", "generate_workspace_animation"}:
                                             is_animation_tool = tool_name == "generate_workspace_animation"
