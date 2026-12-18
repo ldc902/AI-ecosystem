@@ -7,7 +7,6 @@ module never applies, purchases, invests, messages, or accepts work on the user'
 from __future__ import annotations
 
 import asyncio
-import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
