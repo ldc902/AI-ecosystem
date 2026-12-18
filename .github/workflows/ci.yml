@@ -15,10 +15,52 @@ concurrency:
 
 permissions:
   contents: read
+  pull-requests: read
 
 jobs:
+  changes:
+    name: Detect affected components
+    runs-on: ubuntu-latest
+    outputs:
+      backend: ${{ steps.filter.outputs.backend }}
+      frontend: ${{ steps.filter.outputs.frontend }}
+      browser: ${{ steps.filter.outputs.browser }}
+      sandbox: ${{ steps.filter.outputs.sandbox }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Detect changed component paths
+        uses: dorny/paths-filter@v3
+        id: filter
+        with:
+          filters: |
+            backend:
+              - 'backend/**'
+              - 'pytest.ini'
+              - '.github/workflows/ci.yml'
+            frontend:
+              - 'frontend/**'
+              - 'backend/app/main.py'
+              - 'backend/app/schemas.py'
+              - 'backend/app/config.py'
+              - '.github/workflows/ci.yml'
+            browser:
+              - 'browser/**'
+              - 'browser-proxy/**'
+              - 'backend/app/browser.py'
+              - 'backend/tests/test_browser*.py'
+              - '.github/workflows/ci.yml'
+            sandbox:
+              - 'sandbox/**'
+              - 'backend/tests/test_sandbox*.py'
+              - '.github/workflows/ci.yml'
+
   backend:
     name: Backend tests
+    needs: changes
+    if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.backend == 'true'
     runs-on: ubuntu-latest
     services:
       postgres:
@@ -283,6 +325,8 @@ jobs:
 
   frontend:
     name: Next.js typecheck, production build and runtime smoke test
+    needs: changes
+    if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.frontend == 'true'
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -417,6 +461,8 @@ jobs:
           NODE
   sandbox:
     name: Isolated sandbox container smoke test
+    needs: changes
+    if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.sandbox == 'true'
     runs-on: ubuntu-latest
     steps:
       - name: Check out repository
@@ -690,6 +736,8 @@ jobs:
 
   browser:
     name: Isolated public browser smoke test
+    needs: changes
+    if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.browser == 'true'
     runs-on: ubuntu-latest
     steps:
       - name: Check out repository
