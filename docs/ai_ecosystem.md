@@ -46,3 +46,13 @@ The contract directs each agent to:
 
 The runtime also classifies task-relevant capability domains for planning context. This classification is descriptive only: it is not a role allowlist, a tool catalogue, or a source of authority. The actual tools and permissions supplied to each run remain the execution source of truth.
 
+## Autonomous income discovery and opportunity evaluation
+
+The ecosystem's income objective is broader than business ownership. Agents should discover and evaluate lawful paid employment, freelance and contract work, one-off paid tasks and bounties, professional services, digital products and software, content and royalties, licensing and intellectual property, paid research and permitted data work, commerce and resale, affiliate and referral work, resource provision, prizes and rewards, and other legitimate opportunities found through current evidence. This catalogue is a discovery aid, not an exhaustive allowlist.
+
+Income-focused tasks receive an additional runtime discovery contract. The contract asks agents to identify the source, eligibility, deliverable, payer, payment terms and timing, required skills, estimated time, direct costs, platform fees, payment reliability, downside risks, compliance constraints, and whether independent execution or agent collaboration is preferable. English and Vietnamese income-intent phrases are recognized so ordinary requests to kiếm tiền or tạo thu nhập activate this broader planning guidance.
+
+The shared `evaluate_income_opportunity` primitive computes expected gross compensation, estimated net before tax, risk-adjusted net, and risk-adjusted hourly estimates from explicit inputs. It validates non-negative amounts and bounded probabilities, marks unlawful or platform-noncompliant opportunities ineligible, and always distinguishes estimates from verified received income. Its score is decision support only: it does not verify an offer, prove payment, provide investment advice, or authorize purchases, subscriptions, investments, transfers, messages, publication, or other external actions.
+
+Agents must never optimize for gross payout alone. They should weigh evidence quality, eligibility, probability of success, payment reliability, time-to-payment, costs, fees, feasibility, downside, and required approvals. Fraud, deception, fabricated credentials or work evidence, unlawful activity, and violations of platform terms are out of scope.
+
