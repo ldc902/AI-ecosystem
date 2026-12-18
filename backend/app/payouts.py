@@ -93,6 +93,8 @@ def normalize_signed_payout_webhook(
     destination_reference = str(payload.get("destination_reference") or "").strip()
     if len(destination_reference) > 200:
         raise ValueError("destination_reference is too long.")
+    destination_status = str(payload.get("destination_status") or "").strip().casefold()
+    cash_received = destination_status in {"credited", "settled"} and bool(destination_reference)
 
     return {
         "provider": provider,
@@ -103,8 +105,12 @@ def normalize_signed_payout_webhook(
         "currency": currency,
         "occurred_at": occurred_at.isoformat(),
         "destination_reference": destination_reference or None,
+        "destination_status": destination_status or "unknown",
         "signature_verified": True,
-        "cash_received": True,
+        "provider_reported_paid": True,
+        "cash_received": cash_received,
+        "actual_income_verified": cash_received,
+        "requires_destination_reconciliation": not cash_received,
         "idempotency_key": f"{provider.casefold()}:{event_id}",
         "external_transfer_authorized": False,
     }
