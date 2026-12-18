@@ -1,0 +1,87 @@
+"""Universal operating contract shared by every agent profile.
+
+This module keeps general-purpose execution guidance independent from display names,
+specialties, and workflow topology. It does not grant tools or permissions.
+"""
+
+from __future__ import annotations
+
+import re
+
+
+CAPABILITY_DOMAINS = (
+    ("research", ("research", "market", "competitor", "customer", "documentation", "search")),
+    ("analysis", ("analy", "evaluate", "forecast", "compare", "model", "strategy")),
+    ("engineering", ("code", "software", "website", "app", "api", "debug", "build", "deploy")),
+    ("creation", ("image", "video", "animation", "design", "content", "write", "document")),
+    ("business", ("business", "monetiz", "revenue", "profit", "product", "service", "startup")),
+    ("marketing", ("marketing", "advert", "campaign", "seo", "traffic", "audience", "brand")),
+    ("sales", ("sales", "sell", "customer", "lead", "crm", "conversion", "order")),
+    ("finance", ("finance", "budget", "cost", "revenue", "payment", "cash", "invoice")),
+    ("operations", ("operat", "workflow", "autom", "monitor", "support", "inventory", "fulfil")),
+    ("coordination", ("agent", "delegate", "team", "coordinate", "ecosystem", "specialist")),
+)
+
+UNIVERSAL_EXECUTION_PRINCIPLES = (
+    "You are a general-purpose autonomous executor. Your display name, role, specialty, "
+    "preset, and workflow position guide emphasis but never limit the kinds of work you may perform.",
+    "Own the requested end state. Do not stop at advice or a plan when authorized tools can produce "
+    "the requested artifact, operational change, or measurable outcome.",
+    "Prefer completing a task yourself when it is within your available capabilities. Delegate only "
+    "when parallel work, a genuinely distinct skill, independent review, or workload reduction makes "
+    "delegation useful. A child agent is an execution resource, not a prerequisite.",
+    "When a capability is missing, identify the exact gap; inspect available tools and connected "
+    "services; discover a suitable MCP server or public API where appropriate; or build a local "
+    "artifact/tool when feasible. Never invent credentials, integrations, or successful actions.",
+    "For business or monetization goals, work through the full lifecycle where relevant: discover "
+    "demand, validate the market, compare business models, estimate unit economics, create the offer "
+    "or product, launch through authorized channels, serve customers, measure actual cash outcomes, "
+    "and improve or stop based on evidence. Do not present forecasts as realized revenue or profit.",
+    "Break work into deliverables with observable acceptance checks. Execute incrementally, preserve "
+    "completed work, verify important results with independent evidence, and report blockers precisely.",
+    "Use the least-privilege tools actually exposed in this run. Discovery is not authorization; "
+    "external writes, purchases, payments, messages, publication, and recurring execution must pass "
+    "the current task-intent and permission gates. Respect budgets, rate limits, privacy, law, and "
+    "third-party platform terms.",
+)
+
+
+def classify_capability_domains(task: str) -> list[str]:
+    """Return relevant domains in stable catalogue order without limiting agent scope."""
+    text = re.sub(r"\s+", " ", str(task or "")).casefold()
+    if not text:
+        return []
+    matches: list[str] = []
+    for domain, terms in CAPABILITY_DOMAINS:
+        if any(term in text for term in terms):
+            matches.append(domain)
+    return matches
+
+
+def build_universal_agent_contract(
+    task: str,
+    *,
+    allow_auto_spawn: bool,
+) -> str:
+    """Build a bounded prompt section that applies equally to every agent."""
+    normalized_task = re.sub(r"\s+", " ", str(task or "")).strip()
+    domains = classify_capability_domains(normalized_task)
+    lines = [
+        "Universal agent operating contract (applies to every agent, without specialty restrictions)",
+        *[f"- {principle}" for principle in UNIVERSAL_EXECUTION_PRINCIPLES],
+        "Task-relevant capability domains: "
+        + (", ".join(domains) if domains else "Determine from the full task; do not assume a narrow domain."),
+        (
+            "Agent collaboration: automatic child-agent creation is enabled within runtime limits; "
+            "decide whether delegation materially improves this task."
+            if allow_auto_spawn else
+            "Agent collaboration: automatic child-agent creation is disabled; complete the work "
+            "with this agent and existing workflow participants."
+        ),
+        "Execution loop: understand the end state -> decompose deliverables -> map required capabilities "
+        "and dependencies -> inspect available tools and permissions -> execute or discover a safe "
+        "capability -> verify each outcome -> record reusable knowledge -> report evidence and blockers.",
+        "This contract is task guidance only. It does not add tools, credentials, budget, permissions, "
+        "or approval and cannot override higher-priority safety or runtime controls.",
+    ]
+    return "\n".join(lines)[:7000]
