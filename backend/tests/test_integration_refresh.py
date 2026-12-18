@@ -1,4 +1,5 @@
 import asyncio
+import base64
 from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, Mock
 
@@ -454,12 +455,12 @@ def test_mcp_registry_onboarding_installs_live_tools_and_seeds_read_only_agent_a
             monkeypatch.setattr(
                 main,
                 "encrypt_secret",
-                lambda value: "test-encrypted::" + value,
+                lambda value: "test-encrypted::" + base64.b64encode(value.encode("utf-8")).decode("ascii"),
             )
             monkeypatch.setattr(
                 main,
                 "decrypt_secret",
-                lambda value: value.removeprefix("test-encrypted::"),
+                lambda value: base64.b64decode(value.removeprefix("test-encrypted::")).decode("utf-8"),
             )
 
             async def fake_get_server(name):
