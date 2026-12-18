@@ -3035,6 +3035,130 @@ def test_agent_generates_mp4_video_with_saved_fal_key_and_persists_shared_asset(
 
     asyncio.run(scenario())
 
+def test_fal_video_balance_rejection_is_recorded_as_failed_without_retry(monkeypatch):
+    from app.fal_video import FalVideoSubmissionRejected
+
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        agent = Agent(
+            id="video-balance-agent",
+            name="Video producer",
+            role="Video producer",
+            query="Please create a short 5-second video of a futuristic electric bus driving through a clean city.",
+            model="stub/test-model",
+            system_prompt="You are a video producer.",
+            web_research_enabled=False,
+            max_research_searches=1,
+            research_instructions="",
+        )
+        fal_provider = Provider(
+            id="video-balance-fal-provider",
+            provider_type="fal",
+            name="fal.ai",
+            api_base="https://queue.fal.run",
+            api_key_encrypted="encrypted-fal-key",
+            enabled=True,
+        )
+        generation_calls = []
+
+        async def rejected_submission(api_key, prompt, **kwargs):
+            generation_calls.append({
+                "api_key": api_key,
+                "prompt": prompt,
+                **kwargs,
+            })
+            raise FalVideoSubmissionRejected(
+                403,
+                "User is locked. Reason: Exhausted balance.",
+            )
+
+        async def download_must_not_run(*args, **kwargs):
+            raise AssertionError("No media download is possible after a rejected submission.")
+
+        class RejectionAwareLLM:
+            def __init__(self):
+                self.turns = 0
+
+            async def complete_with_tools(self, **kwargs):
+                self.turns += 1
+                tool_messages = [
+                    item for item in kwargs.get("tool_history", [])
+                    if item.get("role") == "tool"
+                ]
+                assert tool_messages, "The provider rejection must be returned to the agent."
+                payload = json.loads(tool_messages[-1]["content"])
+                assert payload["status"] == "failed"
+                assert payload["provider_http_status"] == 403
+                assert "exhausted balance" in payload["error"].lower()
+                assert "no video job was accepted" in payload["message"].lower()
+                return {
+                    "tool_calls": [],
+                    "content": (
+                        "fal.ai rejected the video request because the account balance is exhausted. "
+                        "No video job was accepted and no MP4 was saved."
+                    ),
+                    "assistant_message": {
+                        "role": "assistant",
+                        "content": (
+                            "fal.ai rejected the video request because the account balance is exhausted. "
+                            "No video job was accepted and no MP4 was saved."
+                        ),
+                    },
+                }
+
+        monkeypatch.setattr(
+            "app.orchestrator.decrypt_secret",
+            lambda value: "decrypted-fal-key",
+        )
+        monkeypatch.setattr(
+            "app.orchestrator.generate_fal_video",
+            rejected_submission,
+        )
+        monkeypatch.setattr(
+            "app.orchestrator.download_mcp_media_assets",
+            download_must_not_run,
+        )
+
+        async with sessions() as session:
+            session.add_all([agent, fal_provider])
+            await session.commit()
+            llm = RejectionAwareLLM()
+            run = await AgentOrchestrator(llm).execute(
+                session,
+                RunCreate(agent_ids=[agent.id]),
+            )
+
+            assert run.status == "partial"
+            assert "no mp4 was saved" in run.result.lower()
+            assert len(generation_calls) == 1
+            assert generation_calls[0]["api_key"] == "decrypted-fal-key"
+
+            action = await session.scalar(
+                select(AgentToolAction).where(
+                    AgentToolAction.run_id == run.id,
+                    AgentToolAction.integration_id == "fal-video-generator",
+                    AgentToolAction.operation_id == "generate_workspace_video",
+                )
+            )
+            assert action is not None
+            assert action.status == "failed"
+            assert action.completed_at is not None
+            assert "exhausted balance" in action.error.lower()
+            action_result = json.loads(action.result)
+            assert action_result["status"] == "failed"
+            assert action_result["provider_http_status"] == 403
+
+            saved_asset = await session.scalar(select(WorkspaceAsset))
+            assert saved_asset is None
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
 def test_agent_sends_explicitly_requested_email_with_saved_resend_key(monkeypatch):
     async def scenario():
         engine, sessions = _database()
