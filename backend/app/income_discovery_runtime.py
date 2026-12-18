@@ -7,6 +7,7 @@ module never applies, purchases, invests, messages, or accepts work on the user'
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -75,8 +76,20 @@ def _clean_text(value: Any, limit: int = 500) -> str:
 def _valid_http_url(value: Any) -> str:
     url = _clean_text(value, 2000)
     parsed = urlsplit(url)
-    if parsed.scheme not in {"http", "https"} or not parsed.hostname or parsed.username or parsed.password:
+    hostname = (parsed.hostname or "").rstrip(".").casefold()
+    if parsed.scheme not in {"http", "https"} or not hostname or parsed.username or parsed.password:
         raise ValueError("A public HTTP(S) evidence URL is required.")
+    if hostname == "localhost" or hostname.endswith((".localhost", ".local", ".internal")):
+        raise ValueError("Private or local evidence URLs are not accepted.")
+    try:
+        address = ipaddress.ip_address(hostname)
+    except ValueError:
+        address = None
+    if address is not None and (
+        address.is_private or address.is_loopback or address.is_link_local
+        or address.is_multicast or address.is_reserved or address.is_unspecified
+    ):
+        raise ValueError("Private or non-public evidence IP addresses are not accepted.")
     return url
 
 
