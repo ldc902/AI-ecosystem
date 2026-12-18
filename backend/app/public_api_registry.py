@@ -29,6 +29,31 @@ QUERY_STOP_WORDS = {
     "integration", "connect", "tool", "tools", "for", "the", "and", "with",
 }
 
+MAX_API_SEARCH_TERMS = 6
+API_SEARCH_SYNONYMS = {
+    "affiliate": ("commission", "commerce"),
+    "affiliates": ("commission", "commerce"),
+    "marketing": ("advertising", "campaign", "social"),
+    "advertising": ("ads", "campaign", "marketing"),
+    "ecommerce": ("e-commerce", "storefront", "commerce"),
+    "e-commerce": ("ecommerce", "storefront", "commerce"),
+    "storefront": ("ecommerce", "shop", "commerce"),
+    "commerce": ("ecommerce", "storefront", "checkout"),
+    "sales": ("crm", "checkout", "commerce"),
+    "crm": ("sales", "customer", "commerce"),
+    "image": ("media", "design", "image-generation"),
+    "video": ("media", "animation", "film"),
+    "animation": ("video", "media", "design"),
+    "finance": ("financial", "market-data", "investing"),
+    "financial": ("finance", "market-data", "economic-data"),
+    "investment": ("finance", "market-data", "stocks"),
+    "git": ("github", "gitlab", "source-control"),
+    "code": ("coding", "development", "repository"),
+    "repository": ("git", "github", "gitlab"),
+    "browser": ("web", "search", "scraping"),
+    "email": ("mail", "messaging", "newsletter"),
+}
+
 
 def _query_terms(query: str) -> list[str]:
     cleaned = " ".join(str(query or "").lower().split())
@@ -92,6 +117,19 @@ async def search_public_apis(query: str, limit: int = 6) -> list[dict[str, Any]]
     terms = _query_terms(query)
     if not terms:
         raise ValueError("Provide a specific API capability or service name to search for.")
+    search_terms = terms[:4]
+    synonym_lists = [API_SEARCH_SYNONYMS.get(term, ()) for term in terms[:4]]
+    for synonym_index in range(max((len(items) for items in synonym_lists), default=0)):
+        for synonyms in synonym_lists:
+            if synonym_index >= len(synonyms):
+                continue
+            synonym = synonyms[synonym_index]
+            if synonym not in search_terms:
+                search_terms.append(synonym)
+            if len(search_terms) >= MAX_API_SEARCH_TERMS:
+                break
+        if len(search_terms) >= MAX_API_SEARCH_TERMS:
+            break
     safe_limit = max(1, min(int(limit), MAX_DIRECTORY_CANDIDATES))
     directory = await _load_api_directory()
 
@@ -114,15 +152,15 @@ async def search_public_apis(query: str, limit: int = 6) -> list[dict[str, Any]]
             title = str(info.get("title") or entry.get("apiName") or service)
             description = str(info.get("description") or "")
             text = " ".join((provider, service, title, description)).lower()
-            matched = [term for term in terms if term in text]
+            matched = [term for term in search_terms if term in text]
             if not matched:
                 continue
             score = len(matched) * 3
-            if " ".join(terms) in text:
+            if " ".join(search_terms[: len(terms[:4])]) in text:
                 score += 12
-            if provider.lower() in terms:
+            if provider.lower() in search_terms:
                 score += 5
-            if service.lower() in terms:
+            if service.lower() in search_terms:
                 score += 5
             spec_url = str(version_entry.get("swaggerUrl") or "")
             if not spec_url:

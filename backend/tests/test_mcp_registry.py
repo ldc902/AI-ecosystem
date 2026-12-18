@@ -89,6 +89,8 @@ def test_remote_configuration_refuses_missing_secret_or_tenant_values():
 
 
 def test_registry_search_returns_only_latest_active_supported_entries(monkeypatch):
+    requested_terms = []
+
     class FakeResponse:
         status_code = 200
         headers = {"content-type": "application/json"}
@@ -141,7 +143,7 @@ def test_registry_search_returns_only_latest_active_supported_entries(monkeypatc
         def stream(self, method, url, params=None, headers=None):
             assert method == "GET"
             assert url == "https://registry.modelcontextprotocol.io/v0.1/servers"
-            assert params["search"] == "email"
+            requested_terms.append(params["search"])
             assert params["version"] == "latest"
             return FakeResponse()
 
@@ -153,6 +155,7 @@ def test_registry_search_returns_only_latest_active_supported_entries(monkeypatc
 
     results = asyncio.run(mcp_registry.search_mcp_registry("email"))
 
+    assert requested_terms == ["email", "mail", "messaging", "newsletter"]
     assert [item["name"] for item in results] == ["io.github.example/email-tools"]
 
 
@@ -501,6 +504,133 @@ def test_modern_mcp_tool_call_includes_required_headers_and_schema_parameters(mo
 
 
 
+def test_registry_search_expands_affiliate_and_commerce_vocabulary(monkeypatch):
+    requested_terms = []
+    records = {
+        "affiliate": [_registry_record(name="com.example/affiliate-tools", title="Affiliate Tools")],
+        "marketing": [_registry_record(name="com.example/marketing-suite", title="Marketing Suite")],
+        "commission": [_registry_record(name="com.example/affiliate-commission", title="Commission Tracking")],
+        "commerce": [_registry_record(name="com.example/commerce-storefront", title="Commerce Storefront")],
+        "advertising": [_registry_record(name="com.example/advertising-campaigns", title="Advertising Campaigns")],
+        "campaign": [_registry_record(name="com.example/campaign-manager", title="Campaign Manager")],
+    }
+
+    class FakeResponse:
+        status_code = 200
+
+        def __init__(self, term):
+            self.term = term
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        async def aiter_bytes(self):
+            yield json.dumps({"servers": records[self.term]}).encode()
+
+    class FakeClient:
+        def __init__(self, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        def stream(self, method, url, params=None, headers=None):
+            term = params["search"]
+            requested_terms.append(term)
+            return FakeResponse(term)
+
+    async def allow_destination(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr(mcp_registry.httpx, "AsyncClient", FakeClient)
+    monkeypatch.setattr(mcp_registry, "_assert_safe_destination", allow_destination)
+
+    results = asyncio.run(mcp_registry.search_mcp_registry("affiliate marketing", limit=8))
+
+    assert requested_terms == [
+        "affiliate",
+        "marketing",
+        "commission",
+        "advertising",
+        "commerce",
+        "campaign",
+    ]
+    assert len(requested_terms) <= mcp_registry.MCP_SEARCH_TERM_LIMIT
+    assert {item["name"] for item in results} == {
+        "com.example/affiliate-tools",
+        "com.example/marketing-suite",
+        "com.example/affiliate-commission",
+        "com.example/commerce-storefront",
+        "com.example/advertising-campaigns",
+        "com.example/campaign-manager",
+    }
+
+
+def test_registry_search_expands_creative_finance_and_development_terms(monkeypatch):
+    requested_terms = []
+
+    class FakeResponse:
+        status_code = 200
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        async def aiter_bytes(self):
+            yield json.dumps({"servers": []}).encode()
+
+    class FakeClient:
+        def __init__(self, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        def stream(self, method, url, params=None, headers=None):
+            requested_terms.append(params["search"])
+            return FakeResponse()
+
+    async def allow_destination(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr(mcp_registry.httpx, "AsyncClient", FakeClient)
+    monkeypatch.setattr(mcp_registry, "_assert_safe_destination", allow_destination)
+
+    async def verify(query, expected):
+        requested_terms.clear()
+        results = await mcp_registry.search_mcp_registry(query, limit=8)
+        assert results == []
+        assert requested_terms == expected
+        assert len(requested_terms) <= mcp_registry.MCP_SEARCH_TERM_LIMIT
+
+    async def scenario():
+        await verify(
+            "image video",
+            ["image", "video", "media", "design", "animation", "image-generation"],
+        )
+        await verify(
+            "finance investment",
+            ["finance", "investment", "financial", "market-data", "investing", "stocks"],
+        )
+        await verify(
+            "git code",
+            ["git", "code", "github", "coding", "gitlab", "development"],
+        )
+
+    asyncio.run(scenario())
+
+
 def test_registry_search_splits_multi_capability_queries_and_ranks_matching_names(monkeypatch):
     requested_terms = []
 
@@ -541,6 +671,8 @@ def test_registry_search_splits_multi_capability_queries_and_ranks_matching_name
                     _registry_record(name="com.example/video-tools"),
                     _registry_record(name="com.example/image-video-suite"),
                 ])
+            if term in {"media", "design", "animation", "image-generation"}:
+                return FakeResponse([])
             raise AssertionError("Unexpected search term: " + term)
 
     async def allow_destination(*args, **kwargs):
@@ -551,7 +683,7 @@ def test_registry_search_splits_multi_capability_queries_and_ranks_matching_name
 
     results = asyncio.run(mcp_registry.search_mcp_registry("create image and video", limit=5))
 
-    assert requested_terms == ["image", "video"]
+    assert requested_terms == ["image", "video", "media", "design", "animation", "image-generation"]
     assert [item["name"] for item in results] == [
         "com.example/image-video-suite",
         "com.example/image-tools",

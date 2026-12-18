@@ -7,6 +7,7 @@ import pytest
 
 from app.fal_video import (
     FAL_VIDEO_MODEL_PATH,
+    FalVideoSubmissionRejected,
     generate_fal_video,
     supports_fal_video_generation,
 )
@@ -152,3 +153,48 @@ def test_fal_video_error_redacts_authorization_headers():
     assert "another-service-secret" not in error
     assert "[REDACTED]" in error
 
+def test_fal_video_initial_submission_rejection_is_definitive_and_redacted(monkeypatch):
+    import app.fal_video as module
+
+    class FakeResponse:
+        status_code = 403
+        headers = {"content-type": "application/json"}
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        async def aiter_bytes(self):
+            yield json.dumps({
+                "detail": "User is locked. Reason: Exhausted balance. Top up your balance."
+            }).encode("utf-8")
+
+    class FakeClient:
+        def __init__(self, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        def stream(self, method, url, **kwargs):
+            assert method == "POST"
+            assert url == "https://queue.fal.run/kling/v4/text-to-video"
+            return FakeResponse()
+
+    monkeypatch.setattr("app.fal_video.httpx.AsyncClient", FakeClient)
+
+    with pytest.raises(FalVideoSubmissionRejected) as raised:
+        asyncio.run(module.generate_fal_video(
+            "fal-secret",
+            "A cinematic mountain sunrise.",
+            duration=5,
+        ))
+
+    assert raised.value.status_code == 403
+    assert "exhausted balance" in raised.value.provider_message.lower()
+    assert "fal-secret" not in str(raised.value)

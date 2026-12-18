@@ -808,6 +808,100 @@ async def search_workflow_memory(
     }
 
 
+_MEMORY_HISTORY_HEADER = "## Earlier invocations in this workflow session\n"
+_MEMORY_CURRENT_CONTEXT_HEADER = "\n\n## Current invocation context\n"
+_MEMORY_HISTORY_SEPARATOR = "\n\n---\n\n"
+_MEMORY_HISTORY_ATTEMPT_LIMIT = 4
+
+
+def _memory_context_parts(
+    value: str | None,
+    *,
+    shared: bool,
+) -> tuple[list[str], str]:
+    """Split retained invocation history from the current context section."""
+    text = str(value or "")
+    if text.startswith(_MEMORY_HISTORY_HEADER):
+        remainder = text[len(_MEMORY_HISTORY_HEADER):]
+        if _MEMORY_CURRENT_CONTEXT_HEADER in remainder:
+            history_text, current_context = remainder.split(
+                _MEMORY_CURRENT_CONTEXT_HEADER, 1
+            )
+            history = [
+                item for item in history_text.split(_MEMORY_HISTORY_SEPARATOR)
+                if item.strip()
+            ]
+        else:
+            history = []
+            current_context = text
+    else:
+        history = []
+        current_context = text
+    if shared:
+        current_context = _shared_workflow_context(current_context)
+    return history, current_context
+
+
+def _remember_previous_invocation(
+    existing_context: str | None,
+    *,
+    previous_task: str,
+    previous_response: str,
+    previous_status: str,
+    new_task: str,
+    new_response: str,
+    new_status: str,
+    new_context: str,
+    max_chars: int,
+    shared: bool,
+) -> str:
+    """Keep superseded same-run attempts without duplicating identical retries."""
+    history, previous_context = _memory_context_parts(
+        existing_context,
+        shared=shared,
+    )
+    safe_new_context = (
+        _shared_workflow_context(new_context) if shared else str(new_context or "")
+    )
+    if (
+        str(previous_task or "") == str(new_task or "")
+        and str(previous_response or "") == str(new_response or "")
+        and str(previous_status or "") == str(new_status or "")
+        and previous_context == safe_new_context
+    ):
+        # The same completed invocation was replayed; keep the upsert idempotent.
+        return str(existing_context or "")[:max_chars]
+
+    snapshot = (
+        "### Earlier invocation (superseded; status: "
+        + str(previous_status or "unknown")[:24]
+        + ")\nTask: "
+        + str(previous_task or "")[:700]
+        + "\nContext:\n"
+        + previous_context[:700]
+        + "\nOutcome:\n"
+        + str(previous_response or "")[:1100]
+    )
+    history.append(snapshot)
+    history = history[-_MEMORY_HISTORY_ATTEMPT_LIMIT:]
+
+    # Preserve the newest context first. Under a tight legacy prompt budget,
+    # discard the oldest snapshots rather than the active invocation.
+    while history:
+        candidate = (
+            _MEMORY_HISTORY_HEADER
+            + _MEMORY_HISTORY_SEPARATOR.join(history)
+            + _MEMORY_CURRENT_CONTEXT_HEADER
+            + safe_new_context
+        )
+        if len(candidate) <= max_chars:
+            return candidate
+        history.pop(0)
+
+    prefix = _MEMORY_HISTORY_HEADER + _MEMORY_CURRENT_CONTEXT_HEADER
+    return prefix + safe_new_context[:max(0, max_chars - len(prefix))]
+
+
 async def remember_workflow_turn(
     session: AsyncSession,
     *,
@@ -827,26 +921,45 @@ async def remember_workflow_turn(
     )
     entry = await session.scalar(statement)
     now = datetime.now(timezone.utc)
+    task_text = str(task or "")[:8000]
+    context_text = _shared_workflow_context(str(context_summary or ""))[:6000]
+    response_text = str(response or "")[:12000]
+    status_text = str(status or "completed")[:24]
+    is_new_entry = entry is None
     if entry is None:
         candidate = WorkflowMemoryEntry(
             id=str(uuid4()),
             workflow_id=workflow_id,
             agent_id=agent_id,
             run_id=run_id,
-            task=str(task or "")[:8000],
-            context_summary=str(context_summary or "")[:6000],
-            response=str(response or "")[:12000],
-            status=str(status or "completed")[:24],
+            task=task_text,
+            context_summary=context_text,
+            response=response_text,
+            status=status_text,
             created_at=now,
             updated_at=now,
         )
         entry = await _insert_memory_entry_or_get_existing(
             session, candidate=candidate, statement=statement
         )
-    entry.task = str(task or "")[:8000]
-    entry.context_summary = str(context_summary or "")[:6000]
-    entry.response = str(response or "")[:12000]
-    entry.status = str(status or "completed")[:24]
+        is_new_entry = entry.id == candidate.id
+    if not is_new_entry:
+        context_text = _remember_previous_invocation(
+            entry.context_summary,
+            previous_task=entry.task,
+            previous_response=entry.response,
+            previous_status=entry.status,
+            new_task=task_text,
+            new_response=response_text,
+            new_status=status_text,
+            new_context=context_text,
+            max_chars=6000,
+            shared=True,
+        )
+    entry.task = task_text
+    entry.context_summary = context_text
+    entry.response = response_text
+    entry.status = status_text
     entry.updated_at = now
     await session.flush()
     stale_ids = list((await session.scalars(
@@ -869,6 +982,7 @@ async def remember_agent_turn(
     session: AsyncSession, *, agent_id: str, run_id: str, task: str,
     context: list[tuple[str, str]] | None, response: str, status: str,
     tool_history: list[dict] | None = None,
+    private_context_sections: list[tuple[str, str]] | None = None,
 ) -> AgentMemoryEntry:
     """Persist an idempotent, bounded memory record for one agent and workflow run."""
     context_parts = []
@@ -902,9 +1016,18 @@ async def remember_agent_turn(
                 " | requested: " + "; ".join(call_summary) if call_summary else ""
             )
         )
+    # Capture the shareable workflow context before adding private-only
+    # revision feedback or tool transcripts. Neither is exposed to collaborators.
+    shared_context_text = "\n\n".join(context_parts)[:6000]
+    private_context_parts = [
+        f"{str(name)[:100]}: {str(value)[:4000]}"
+        for name, value in (private_context_sections or [])
+    ]
+    # Private feedback is first in the bounded owner-only context so a large
+    # upstream handoff cannot truncate the instruction that drives a revision.
+    context_parts = private_context_parts + context_parts
     # Keep tool arguments/results in the agent's private memory only. Workflow
     # memory receives the upstream handoff context, never this private transcript.
-    shared_context_text = "\n\n".join(context_parts)[:6000]
     if history_parts:
         context_parts.append("Prior tool conversation:\n" + "\n".join(history_parts))
     context_text = "\n\n".join(context_parts)[:6000]
@@ -913,20 +1036,38 @@ async def remember_agent_turn(
     )
     entry = await session.scalar(statement)
     now = datetime.now(timezone.utc)
+    task_text = str(task or "")[:8000]
+    response_text = str(response or "")[:12000]
+    status_text = str(status or "completed")[:24]
+    is_new_entry = entry is None
     if entry is None:
         candidate = AgentMemoryEntry(
             id=str(uuid4()), agent_id=agent_id, run_id=run_id,
-            task=str(task or "")[:8000], context_summary=context_text,
-            response=str(response or "")[:12000], status=str(status or "completed")[:24],
+            task=task_text, context_summary=context_text,
+            response=response_text, status=status_text,
             created_at=now, updated_at=now,
         )
         entry = await _insert_memory_entry_or_get_existing(
             session, candidate=candidate, statement=statement
         )
-    entry.task = str(task or "")[:8000]
+        is_new_entry = entry.id == candidate.id
+    if not is_new_entry:
+        context_text = _remember_previous_invocation(
+            entry.context_summary,
+            previous_task=entry.task,
+            previous_response=entry.response,
+            previous_status=entry.status,
+            new_task=task_text,
+            new_response=response_text,
+            new_status=status_text,
+            new_context=context_text,
+            max_chars=6000,
+            shared=False,
+        )
+    entry.task = task_text
     entry.context_summary = context_text
-    entry.response = str(response or "")[:12000]
-    entry.status = str(status or "completed")[:24]
+    entry.response = response_text
+    entry.status = status_text
     entry.updated_at = now
     await session.flush()
     stale_ids = list((await session.scalars(
@@ -986,6 +1127,10 @@ async def create_specialist_agent(
         raise ValueError("Specialist instructions must contain 8-12,000 characters.")
     if len(description) > 500:
         raise ValueError("Agent description cannot exceed 500 characters.")
+    # All graph/Agent mutations share the workflow -> Agent lock order used by
+    # repository authorization. Reversing it can deadlock a concurrent access
+    # check against a specialist mutation on row-locking databases.
+    diagram = await _get_or_create_locked_workflow_diagram(session)
     # Lock the parent before counting children. Without this lock, two workflow
     # invocations can both observe seven children and create a ninth child.
     locked_parent = await session.scalar(_specialist_parent_lock_statement(parent.id))
@@ -1022,12 +1167,8 @@ async def create_specialist_agent(
         ancestor = await session.get(Agent, ancestor_id)
         if ancestor is None:
             raise ValueError("The specialist parent hierarchy contains a missing ancestor.")
-    diagram = await _get_or_create_locked_workflow_diagram(session)
-    # The workspace graph lock serializes specialist creation across parents.
-    # Recheck after acquiring it so two concurrent requests cannot both pass
-    # the earlier preflight query and create the same normalized global name.
-    if await _specialist_name_exists(session, name):
-        raise ValueError("An agent with this name already exists.")
+    # The graph lock above serializes specialist creation across parents,
+    # including the normalized global-name check performed under that lock.
     node_ids = list(dict.fromkeys(diagram.node_ids or []))
     if parent.id not in node_ids:
         node_ids.append(parent.id)
@@ -1109,7 +1250,8 @@ async def set_specialist_connection(
     if not isinstance(connected, bool):
         raise ValueError("The specialist connection state must be true or false.")
 
-    # Match specialist creation's lock order: parent first, shared graph second.
+    # Match repository authorization: lock the shared graph before Agent rows.
+    diagram = await _get_or_create_locked_workflow_diagram(session)
     parent = await session.scalar(_specialist_parent_lock_statement(parent_agent_id))
     if parent is None or not parent.enabled:
         raise ValueError("The parent agent does not exist or is disabled.")
@@ -1120,7 +1262,6 @@ async def set_specialist_connection(
     if child is None or not child.enabled or child.parent_agent_id != parent_agent_id:
         raise ValueError("Agents may manage connections only to their own enabled direct child specialists.")
 
-    diagram = await _get_or_create_locked_workflow_diagram(session)
     node_ids = list(dict.fromkeys(
         [str(item) for item in (diagram.node_ids or []) if str(item)]
         + [parent_agent_id, child_agent_id]
@@ -1182,8 +1323,8 @@ async def set_specialist_dependency(
     if not isinstance(connected, bool):
         raise ValueError("The specialist dependency state must be true or false.")
 
-    # Use the same lock order as child creation and parent/child edge changes:
-    # parent -> child rows (stable ID order) -> shared diagram.
+    # Match repository authorization: lock the shared graph before Agent rows.
+    diagram = await _get_or_create_locked_workflow_diagram(session)
     parent = await session.scalar(_specialist_parent_lock_statement(parent_agent_id))
     if parent is None or not parent.enabled:
         raise ValueError("The dependency manager does not exist or is disabled.")
@@ -1211,7 +1352,6 @@ async def set_specialist_dependency(
             "Agents may manage dependencies only between their own enabled direct child specialists."
         )
 
-    diagram = await _get_or_create_locked_workflow_diagram(session)
     node_ids = list(dict.fromkeys(
         [str(item) for item in (diagram.node_ids or []) if str(item)]
         + [parent_agent_id, source_child_agent_id, target_child_agent_id]

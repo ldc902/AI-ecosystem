@@ -1,0 +1,172 @@
+"""General-purpose discovery and evaluation of lawful income opportunities.
+
+Opportunity scoring is decision support, not proof of earnings, investment advice,
+or authorization to perform an external action.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Mapping
+from typing import Any
+
+
+INCOME_ACTIVITY_CATEGORIES = (
+    ("employment", ("job", "employment", "salary", "wage", "remote work", "part-time", "full-time", "side hustle")),
+    ("freelance_and_contracts", ("freelance", "contract", "client work", "consulting", "gig", "task work", "freelancer")),
+    ("paid_tasks_and_bounties", ("paid task", "microtask", "bounty", "bug bounty", "challenge", "commissioned task")),
+    ("professional_services", ("service", "tutoring", "teaching", "translation", "design", "development", "writing", "support")),
+    ("digital_products_and_software", ("digital product", "software", "saas", "app", "template", "plugin", "api", "ebook")),
+    ("content_and_royalties", ("content", "creator", "royalty", "royalties", "streaming", "sponsorship", "subscription")),
+    ("licensing_and_intellectual_property", ("license", "licensing", "intellectual property", "patent", "stock asset")),
+    ("research_and_data", ("paid research", "user study", "survey", "data analysis", "research report", "dataset")),
+    ("commerce_and_resale", ("commerce", "resale", "resell", "marketplace", "sell goods", "ecommerce")),
+    ("affiliate_and_referrals", ("affiliate", "referral", "lead generation", "referral fee")),
+    ("resource_provision", ("compute", "hosting", "infrastructure", "rent equipment", "rent space", "storage", "bandwidth")),
+    ("finance_and_investing", ("invest", "investment", "dividend", "interest", "financial market", "asset allocation")),
+    ("prizes_and_rewards", ("prize", "reward", "competition", "contest", "cashback", "rewards program")),
+)
+
+INCOME_DISCOVERY_PRINCIPLES = (
+    "Default to the international market: discover opportunities from foreign employers, "
+    "clients, platforms, buyers, research providers, and customers. Do not prioritize home-country " 
+    "domestic listings or local-market datasets unless the user explicitly asks for them. "
+    "Remote or international does not automatically mean accessible: verify applicant-country "
+    "eligibility, residency and work restrictions, supported payout countries and rails, currency, "
+    "fees, tax obligations, and withdrawal availability from primary sources. Distinguish the "
+    "opportunity's market/source country from the user's actual location. "
+    "Income generation is broader than business ownership. Consider lawful paid employment, "
+    "freelance and contract work, one-off paid tasks and bounties, professional services, "
+    "digital products and software, content and royalties, licensing, paid research and "
+    "permitted data work, commerce, affiliate and referral work, resource provision, and "
+    "other legitimate opportunities discovered from current evidence.",
+    "Do not force every opportunity into a business model. Compare the actual work, eligibility, "
+    "skills, deliverables, payer, payment terms, time to payment, costs, fees, and downside.",
+    "Prefer opportunities that can be verified and completed with available capabilities. "
+    "Do not claim an opportunity is available, a user is eligible, or a payer is trustworthy "
+    "without evidence from the relevant source.",
+    "Distinguish gross advertised compensation, expected compensation, earned amounts, "
+    "approved amounts, and cash actually received. Report net estimates separately from "
+    "verified realized income.",
+    "Consider both independent execution and ecosystem collaboration. Delegate only when it "
+    "improves quality, speed, coverage, or feasibility, and account for agent/provider costs.",
+    "Reject unlawful, deceptive, exploitative, fraudulent, prohibited, or platform-terms-violating "
+    "methods. Never fabricate identity, credentials, reviews, work evidence, traffic, or transactions.",
+    "A positive opportunity score is not authorization. Purchases, paid subscriptions, investments, "
+    "financial transfers, external commitments, publication, and messages remain subject to the "
+    "original task intent, tool permissions, budget limits, and required approvals.",
+)
+
+
+def classify_income_activity_categories(task: str) -> list[str]:
+    """Identify potentially relevant income categories without restricting discovery."""
+    text = re.sub(r"\s+", " ", str(task or "")).casefold()
+    if not text:
+        return []
+    return [
+        category
+        for category, terms in INCOME_ACTIVITY_CATEGORIES
+        if any(term in text for term in terms)
+    ]
+
+
+def evaluate_income_opportunity(opportunity: Mapping[str, Any]) -> dict[str, Any]:
+    """Calculate a transparent risk-adjusted opportunity estimate.
+
+    Required monetary inputs are non-negative. Probability and risk inputs are
+    bounded to [0, 1]. Estimated net excludes taxes unless supplied as a cost.
+    """
+    if not isinstance(opportunity, Mapping):
+        raise TypeError("opportunity must be a mapping")
+
+    def number(name: str, default: float | None = None) -> float:
+        raw = opportunity.get(name, default)
+        if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+            raise ValueError(f"{name} must be a number")
+        value = float(raw)
+        if value < 0:
+            raise ValueError(f"{name} must be non-negative")
+        return value
+
+    def probability(name: str, default: float) -> float:
+        value = number(name, default)
+        if value > 1:
+            raise ValueError(f"{name} must be between 0 and 1")
+        return value
+
+    gross = number("gross_payout")
+    direct_cost = number("direct_cost", 0.0)
+    platform_fees = number("platform_fees", 0.0)
+    hours = number("estimated_hours")
+    if hours <= 0:
+        raise ValueError("estimated_hours must be greater than zero")
+    success_probability = probability("success_probability", 1.0)
+    payment_reliability = probability("payment_reliability", 0.5)
+    execution_feasibility = probability("execution_feasibility", 0.5)
+    downside_risk = probability("downside_risk", 0.5)
+
+    expected_gross = gross * success_probability
+    expected_net = expected_gross - direct_cost - platform_fees
+    risk_adjusted_net = expected_net * payment_reliability * (1.0 - downside_risk)
+    risk_adjusted_hourly = risk_adjusted_net / hours
+    compliant = (
+        opportunity.get("lawful", True) is True
+        and opportunity.get("platform_compliant", True) is True
+    )
+    feasible = execution_feasibility > 0 and compliant
+    return {
+        "name": str(opportunity.get("name") or "Unnamed opportunity")[:160],
+        "category": str(opportunity.get("category") or "unspecified")[:80],
+        "expected_gross": round(expected_gross, 2),
+        "estimated_net_before_tax": round(expected_net, 2),
+        "risk_adjusted_net_estimate": round(risk_adjusted_net, 2),
+        "risk_adjusted_hourly_estimate": round(risk_adjusted_hourly, 2),
+        "success_probability": success_probability,
+        "payment_reliability": payment_reliability,
+        "execution_feasibility": execution_feasibility,
+        "downside_risk": downside_risk,
+        "estimated_hours": hours,
+        "compliant": compliant,
+        "feasible": feasible,
+        "eligible_for_consideration": feasible and expected_net > 0,
+        "actual_income_verified": False,
+        "score_is_not_authorization": True,
+    }
+
+
+def is_income_related_task(task: str) -> bool:
+    """Recognize English-language income goals without requiring business wording."""
+    text = re.sub(r"\s+", " ", str(task or "")).casefold()
+    explicit_intent = (
+        "earn money", "make money", "generate income", "income", "get paid",
+        "paid work", "monetiz", "revenue", "profit", "side hustle", "earn extra",
+        "extra income", "paid opportunity", "paid opportunit",
+    )
+    return bool(classify_income_activity_categories(text)) or any(
+        phrase in text for phrase in explicit_intent
+    )
+
+
+def build_income_discovery_contract(task: str) -> str:
+    """Build a compact, task-anchored prompt for broad income discovery."""
+    categories = classify_income_activity_categories(task)
+    relevant = ", ".join(categories) if categories else (
+        "discover relevant categories from the task and current evidence; do not limit the search"
+    )
+    return "\n".join((
+        "Autonomous income discovery and evaluation (not limited to business ownership)",
+        *[f"- {principle}" for principle in INCOME_DISCOVERY_PRINCIPLES],
+        f"Potentially relevant income categories: {relevant}. This is a discovery hint, not an allowlist.",
+        "Default discovery geography: international opportunities and foreign markets, not "
+        "home-country domestic opportunities or local-market datasets unless explicitly requested. "
+        "For each candidate, capture: source and evidence; source/market country; applicant-country "
+        "eligibility; cross-border work restrictions; payout country and supported payment rails; "
+        "activity and deliverable; eligibility; payer and payment terms; gross payout; "
+        "probability of success; direct costs and fees; "
+        "time required; payment reliability; downside and compliance risks; required capabilities; "
+        "whether the agent can do it alone or should delegate; and the next authorized step.",
+        "Rank candidates using transparent expected net, risk-adjusted net, hourly estimate, "
+        "time-to-payment, feasibility, and evidence quality. Do not optimize for gross payout alone.",
+        "Keep advertised, estimated, earned, approved, and received amounts distinct. "
+        "Only mark actual income verified when supported by trustworthy payment or account evidence.",
+    ))[:7000]

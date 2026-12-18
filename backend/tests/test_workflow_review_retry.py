@@ -38,9 +38,11 @@ class FailOnceReviewerLLM:
                 raise RuntimeError("Temporary reviewer provider outage.")
             return (
                 "Review decision: APPROVE\n"
-                "Strengths: Completed work was independently reviewed.\n"
+                "Strengths: Completed work was independently reviewed and found consistent.\n"
+                "Acceptance criteria assessment: All explicit requirements are satisfied by the returned result.\n"
+                "Evidence reviewed: The work output and recorded workflow verification checks.\n"
                 "Findings and evidence gaps: None material.\n"
-                "Required changes: None.\n"
+                "Required changes: None required; all criteria are satisfied.\n"
                 "User-facing caveats: The owner retains final approval."
             )
         self.work_calls += 1

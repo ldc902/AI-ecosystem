@@ -3,7 +3,7 @@ from datetime import datetime, timedelta
 from decimal import Decimal
 
 import pytest
-from sqlalchemy import select, update
+from sqlalchemy import event, select, update
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.agent_core import (
@@ -22,6 +22,7 @@ from app.agent_core import (
     remember_agent_turn,
     search_workflow_memory,
     set_specialist_connection,
+    set_specialist_dependency,
     update_ecosystem_budget,
 )
 from app.models import (
@@ -155,6 +156,149 @@ def test_resumed_memory_uses_last_updated_time_for_recall_without_pruning_durabl
             )
             assert search["matches"][0]["task"] == "Task 0 shared memory topic"
             assert search["matches"][0]["updated_at"].startswith("2099-01-01")
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_same_run_revisions_preserve_private_and_sanitized_shared_attempt_history():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        async with sessions() as session:
+            session.add(_agent("revision-agent", "Revision Agent"))
+            session.add(_run("revision-run"))
+            await session.commit()
+
+            await remember_agent_turn(
+                session,
+                agent_id="revision-agent",
+                run_id="revision-run",
+                task="Prepare the first project architecture.",
+                context=[("Upstream brief", "Initial project requirements.")],
+                response="First draft: a single-region deployment.",
+                status="completed",
+                tool_history=[{
+                    "role": "tool",
+                    "content": "PRIVATE_FIRST_ATTEMPT_TOOL_RESULT",
+                }],
+            )
+            await remember_agent_turn(
+                session,
+                agent_id="revision-agent",
+                run_id="revision-run",
+                task="Revise the project architecture for regional resilience.",
+                context=[("Upstream brief", "Updated regional-resilience requirements.")],
+                response="Revised draft: paired regions with tested failover.",
+                status="completed",
+                tool_history=[{
+                    "role": "tool",
+                    "content": "PRIVATE_SECOND_ATTEMPT_TOOL_RESULT",
+                }],
+                private_context_sections=[(
+                    "User feedback for this revision",
+                    "Keep regional failure testing in scope.",
+                )],
+            )
+
+            private_memory = await load_agent_memory(
+                session,
+                agent_id="revision-agent",
+                query="regional resilience",
+            )
+            assert "First draft: a single-region deployment." in private_memory
+            assert "Revised draft: paired regions with tested failover." in private_memory
+            assert "Earlier invocation (superseded; status: completed)" in private_memory
+            assert "PRIVATE_FIRST_ATTEMPT_TOOL_RESULT" in private_memory
+            assert "PRIVATE_SECOND_ATTEMPT_TOOL_RESULT" in private_memory
+            assert "Keep regional failure testing in scope." in private_memory
+
+            shared_memory = await load_workflow_memory(
+                session,
+                workflow_id="workspace",
+                agent_ids=["revision-agent"],
+                query="regional resilience",
+            )
+            assert "First draft: a single-region deployment." in shared_memory
+            assert "Revised draft: paired regions with tested failover." in shared_memory
+            assert "PRIVATE_FIRST_ATTEMPT_TOOL_RESULT" not in shared_memory
+            assert "PRIVATE_SECOND_ATTEMPT_TOOL_RESULT" not in shared_memory
+            assert "Keep regional failure testing in scope." not in shared_memory
+
+            # Replaying the exact latest invocation is idempotent: it does not
+            # add another superseded attempt or duplicate the memory row.
+            await remember_agent_turn(
+                session,
+                agent_id="revision-agent",
+                run_id="revision-run",
+                task="Revise the project architecture for regional resilience.",
+                context=[("Upstream brief", "Updated regional-resilience requirements.")],
+                response="Revised draft: paired regions with tested failover.",
+                status="completed",
+                tool_history=[{
+                    "role": "tool",
+                    "content": "PRIVATE_SECOND_ATTEMPT_TOOL_RESULT",
+                }],
+                private_context_sections=[(
+                    "User feedback for this revision",
+                    "Keep regional failure testing in scope.",
+                )],
+            )
+            rows = list((await session.scalars(
+                select(AgentMemoryEntry).where(
+                    AgentMemoryEntry.agent_id == "revision-agent",
+                    AgentMemoryEntry.run_id == "revision-run",
+                )
+            )).all())
+            assert len(rows) == 1
+            assert rows[0].context_summary.count("Earlier invocation (superseded") == 1
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_private_revision_feedback_survives_large_upstream_context_without_sharing():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        async with sessions() as session:
+            session.add(_agent("feedback-memory-agent", "Feedback Memory Agent"))
+            session.add(_run("feedback-memory-run"))
+            await session.commit()
+
+            feedback = "Preserve the public API and add tested cross-region failover."
+            await remember_agent_turn(
+                session,
+                agent_id="feedback-memory-agent",
+                run_id="feedback-memory-run",
+                task="Revise the architecture according to owner feedback.",
+                context=[("Large inherited handoff", "X" * 9000)],
+                private_context_sections=[("User feedback for this revision", feedback)],
+                response="The revised architecture preserves compatibility.",
+                status="completed",
+            )
+
+            private = await load_agent_memory(
+                session,
+                agent_id="feedback-memory-agent",
+                query="cross-region failover",
+            )
+            shared = await load_workflow_memory(
+                session,
+                workflow_id="workspace",
+                agent_ids=["feedback-memory-agent"],
+                query="cross-region failover",
+            )
+            assert feedback in private
+            assert feedback not in shared
+            assert len(private) <= 9500
+            assert len(shared) <= 12500
+
         await engine.dispose()
 
     asyncio.run(scenario())
@@ -1465,3 +1609,86 @@ def test_memory_upsert_recovers_duplicate_key_races_inside_savepoints():
     asyncio.run(scenario())
 
 
+
+
+
+@pytest.mark.parametrize("mutation", ["spawn", "connection", "dependency"])
+def test_specialist_graph_mutations_lock_workflow_before_agent_rows(mutation):
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        parent = _agent(f"lock-order-parent-{mutation}", "Lock Order Parent")
+        child_a = _agent(f"lock-order-child-a-{mutation}", "Lock Order Child A")
+        child_b = _agent(f"lock-order-child-b-{mutation}", "Lock Order Child B")
+        child_a.parent_agent_id = parent.id
+        child_b.parent_agent_id = parent.id
+        node_ids = [parent.id, child_a.id, child_b.id]
+        statements = []
+
+        def capture_statement(connection, cursor, statement, parameters, context, executemany):
+            normalized = statement.lstrip().lower()
+            if normalized.startswith("select") and (
+                "workflow_diagrams" in normalized or "from agents" in normalized
+            ):
+                statements.append(normalized)
+
+        async with sessions() as session:
+            session.add_all([
+                parent,
+                child_a,
+                child_b,
+                WorkflowDiagram(
+                    id="workspace",
+                    node_ids=node_ids,
+                    positions={},
+                    scales={},
+                    connections=[],
+                ),
+            ])
+            await session.commit()
+
+            event.listen(engine.sync_engine, "before_cursor_execute", capture_statement)
+            try:
+                if mutation == "spawn":
+                    await create_specialist_agent(
+                        session,
+                        parent=parent,
+                        name="New specialist",
+                        query="Build a reliable kernel test.",
+                        system_prompt="You are a careful implementation specialist.",
+                    )
+                elif mutation == "connection":
+                    await set_specialist_connection(
+                        session,
+                        parent_agent_id=parent.id,
+                        child_agent_id=child_a.id,
+                        connected=True,
+                    )
+                else:
+                    await set_specialist_dependency(
+                        session,
+                        parent_agent_id=parent.id,
+                        source_child_agent_id=child_a.id,
+                        target_child_agent_id=child_b.id,
+                        connected=True,
+                    )
+                await session.commit()
+            finally:
+                event.remove(engine.sync_engine, "before_cursor_execute", capture_statement)
+
+        graph_index = next(
+            index for index, statement in enumerate(statements)
+            if "from workflow_diagrams" in statement
+        )
+        agent_index = next(
+            index for index, statement in enumerate(statements)
+            if "from agents" in statement
+        )
+        assert graph_index < agent_index, (
+            f"{mutation} acquired an Agent row before the workflow graph: {statements}"
+        )
+        await engine.dispose()
+
+    asyncio.run(scenario())

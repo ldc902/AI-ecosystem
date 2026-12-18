@@ -375,7 +375,7 @@ def test_google_workspace_oauth_access_is_provisioned_with_read_only_defaults():
 def test_provider_backed_builtin_services_expose_their_supported_actions():
     services = {
         "resend-email-sender": [("send_workspace_email", "write")],
-        "fal-video-generator": [("generate_workspace_video", "write")],
+        "fal-video-generator": [("generate_workspace_video", "generate")],
         "openai-image-generator": [
             ("generate_workspace_image", "write"),
             ("generate_workspace_animation", "write"),
@@ -398,7 +398,9 @@ def test_provider_backed_builtin_services_expose_their_supported_actions():
             operation_id for operation_id, _permission in expected
         ]
         assert set(integration_write_operation_ids(integration)) == {
-            operation_id for operation_id, _permission in expected
+            operation_id
+            for operation_id, permission in expected
+            if permission in {"write", "update", "delete"}
         }
 
 

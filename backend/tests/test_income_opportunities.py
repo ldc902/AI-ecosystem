@@ -1,0 +1,112 @@
+import pytest
+
+from app.income_opportunities import (
+    INCOME_ACTIVITY_CATEGORIES,
+    INCOME_DISCOVERY_PRINCIPLES,
+    build_income_discovery_contract,
+    classify_income_activity_categories,
+    is_income_related_task,
+    evaluate_income_opportunity,
+)
+
+
+def test_income_discovery_includes_work_not_only_business_ownership():
+    contract = build_income_discovery_contract(
+        "Find remote jobs, freelance contracts, paid research studies and licensing royalties."
+    )
+    assert "not limited to business ownership" in contract
+    assert "employment" in contract
+    assert "freelance_and_contracts" in contract
+    assert "research_and_data" in contract
+    assert "licensing_and_intellectual_property" in contract
+    assert "not an allowlist" in contract
+    assert "actual income verified" in contract.lower()
+    assert "international market" in contract.lower()
+    assert "home-country domestic" in contract
+    assert "payout countries" in contract.lower()
+
+
+def test_income_categories_are_broad_and_deterministic():
+    categories = classify_income_activity_categories(
+        "Find a bug bounty, build software, sell a digital product and earn affiliate revenue."
+    )
+    assert categories == [
+        "paid_tasks_and_bounties",
+        "digital_products_and_software",
+        "affiliate_and_referrals",
+    ]
+    assert len(INCOME_ACTIVITY_CATEGORIES) >= 12
+
+
+def test_opportunity_estimate_accounts_for_probability_cost_fees_and_risk():
+    result = evaluate_income_opportunity({
+        "name": "Freelance contract",
+        "category": "freelance",
+        "gross_payout": 1000,
+        "success_probability": 0.8,
+        "direct_cost": 100,
+        "platform_fees": 50,
+        "estimated_hours": 10,
+        "payment_reliability": 0.9,
+        "execution_feasibility": 0.8,
+        "downside_risk": 0.2,
+    })
+    assert result["expected_gross"] == 800
+    assert result["estimated_net_before_tax"] == 650
+    assert result["risk_adjusted_net_estimate"] == 468
+    assert result["risk_adjusted_hourly_estimate"] == 46.8
+    assert result["eligible_for_consideration"] is True
+    assert result["actual_income_verified"] is False
+    assert result["score_is_not_authorization"] is True
+
+
+def test_unlawful_or_platform_noncompliant_opportunities_are_ineligible():
+    result = evaluate_income_opportunity({
+        "gross_payout": 500,
+        "estimated_hours": 5,
+        "lawful": False,
+    })
+    assert result["compliant"] is False
+    assert result["feasible"] is False
+    assert result["eligible_for_consideration"] is False
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"gross_payout": -1, "estimated_hours": 1},
+        {"gross_payout": 10, "estimated_hours": 0},
+        {"gross_payout": 10, "estimated_hours": 1, "success_probability": 1.1},
+        {"gross_payout": True, "estimated_hours": 1},
+        {"gross_payout": 10, "estimated_hours": 1, "direct_cost": -1},
+    ],
+)
+def test_invalid_opportunity_inputs_fail_closed(payload):
+    with pytest.raises(ValueError):
+        evaluate_income_opportunity(payload)
+
+
+def test_contract_does_not_claim_score_proves_realized_income():
+    contract = build_income_discovery_contract("Earn money in any lawful way.")
+    assert "cash actually received" in contract
+    assert "not authorization" in contract
+    assert len(INCOME_DISCOVERY_PRINCIPLES) >= 7
+
+
+
+@pytest.mark.parametrize(
+    "task",
+    [
+        "Find a side hustle or extra income opportunity.",
+        "Find paid opportunities I can complete remotely.",
+    ],
+)
+def test_income_intent_detects_more_everyday_work_and_side_income_phrases(task):
+    assert is_income_related_task(task)
+
+
+def test_income_intent_detects_english_non_business_goals():
+    assert is_income_related_task("Find paid work without starting a business.")
+    assert not is_income_related_task("Explain how photosynthesis works.")
+
+

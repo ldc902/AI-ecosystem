@@ -2,6 +2,8 @@ import asyncio
 import base64
 import json
 
+import pytest
+
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
@@ -684,6 +686,176 @@ def test_stale_group_membership_cannot_read_or_write_after_agent_leaves_saved_wo
         await engine.dispose()
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("revocation_mode", ["removed", "disabled"])
+def test_group_repository_access_rechecks_membership_after_saved_workflow_changes_mid_run(revocation_mode, tmp_path):
+    async def scenario():
+        database_path = tmp_path / f"repository-revocation-{revocation_mode}.db"
+        engine = create_async_engine(f"sqlite+aiosqlite:///{database_path}")
+        sessions = async_sessionmaker(engine, expire_on_commit=False)
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        agents = _workflow_agents(3)
+        member = agents[0]
+        repository_id = "membership-revoked-during-run"
+
+        class RevokingGroupRepositoryToolLLM(GroupRepositoryToolLLM):
+            async def complete_with_tools(self, **kwargs):
+                agent_id = kwargs["agent"].id
+                if agent_id == member.id and agent_id not in self.dispatched_agents:
+                    self.calls.append({
+                        "agent_id": agent_id,
+                        "context": list(kwargs.get("context") or []),
+                        "tool_history": json.loads(json.dumps(kwargs.get("tool_history") or [])),
+                    })
+                    self.dispatched_agents.add(agent_id)
+                    return {
+                        "tool_calls": [{
+                            "id": "group-list-before-revoke",
+                            "name": "workspace_group_repository_operation",
+                            "arguments": json.dumps({"operation": "list"}),
+                        }],
+                        "assistant_message": {
+                            "role": "assistant",
+                            "content": None,
+                            "tool_calls": [{
+                                "id": "group-list-before-revoke",
+                                "type": "function",
+                                "function": {
+                                    "name": "workspace_group_repository_operation",
+                                    "arguments": json.dumps({"operation": "list"}),
+                                },
+                            }],
+                        },
+                    }
+                if agent_id == member.id and len([
+                    call for call in self.calls if call["agent_id"] == agent_id
+                ]) == 1:
+                    # Simulate an owner revoking membership after the agent's
+                    # first repository operation populated its SQLAlchemy identity map.
+                    async with sessions() as admin_session:
+                        diagram = await admin_session.get(WorkflowDiagram, "workspace")
+                        if revocation_mode == "removed":
+                            diagram.node_ids = [agents[1].id, agents[2].id]
+                        else:
+                            revoked_agent = await admin_session.get(Agent, member.id)
+                            revoked_agent.enabled = False
+                        await admin_session.commit()
+                    calls = [
+                        {
+                            "id": "group-read-after-revoke",
+                            "operation": "read_file",
+                            "repository_id": repository_id,
+                            "path": "private.txt",
+                        },
+                        {
+                            "id": "group-write-after-revoke",
+                            "operation": "write_file",
+                            "repository_id": repository_id,
+                            "path": "injected.txt",
+                            "content": "must not be written",
+                        },
+                    ]
+                    self.calls.append({
+                        "agent_id": agent_id,
+                        "context": list(kwargs.get("context") or []),
+                        "tool_history": json.loads(json.dumps(kwargs.get("tool_history") or [])),
+                    })
+                    return {
+                        "tool_calls": [{
+                            "id": f"group-revoked-{index}",
+                            "name": "workspace_group_repository_operation",
+                            "arguments": json.dumps({
+                                key: value for key, value in call.items() if key != "id"
+                            }),
+                        } for index, call in enumerate(calls, start=1)],
+                        "assistant_message": {
+                            "role": "assistant",
+                            "content": None,
+                            "tool_calls": [{
+                                "id": f"group-revoked-{index}",
+                                "type": "function",
+                                "function": {
+                                    "name": "workspace_group_repository_operation",
+                                    "arguments": json.dumps({
+                                        key: value for key, value in call.items() if key != "id"
+                                    }),
+                                },
+                            } for index, call in enumerate(calls, start=1)],
+                        },
+                    }
+                self.calls.append({
+                    "agent_id": agent_id,
+                    "context": list(kwargs.get("context") or []),
+                    "tool_history": json.loads(json.dumps(kwargs.get("tool_history") or [])),
+                })
+                return {
+                    "tool_calls": [],
+                    "content": "Repository membership was revalidated.",
+                    "assistant_message": {
+                        "role": "assistant",
+                        "content": "Repository membership was revalidated.",
+                    },
+                }
+
+        llm = RevokingGroupRepositoryToolLLM({})
+        original_bytes = b"only current saved members may read this"
+        async with sessions() as session:
+            session.add_all([
+                *agents,
+                _saved_workflow(agents),
+                WorkspaceRepository(
+                    id=repository_id,
+                    name="Revocable group repository",
+                    description="Membership must be checked at each operation.",
+                    scope="group",
+                    agent_ids=[agent.id for agent in agents],
+                ),
+                WorkspaceRepositoryFile(
+                    id="revocable-group-file",
+                    repository_id=repository_id,
+                    path="private.txt",
+                    mime_type="text/plain",
+                    data=original_bytes,
+                    size_bytes=len(original_bytes),
+                    source_type="agent-generated",
+                    agent_id=agents[1].id,
+                    agent_name=agents[1].name,
+                    uploader_name=agents[1].name,
+                ),
+            ])
+            await session.commit()
+
+            run = await AgentOrchestrator(llm).execute(
+                session,
+                RunCreate(agent_ids=[agent.id for agent in agents], connections=[]),
+            )
+            assert run.status in {"completed", "partial"}
+            tool_messages = [
+                message
+                for call in llm.calls if call["agent_id"] == member.id
+                for message in call["tool_history"]
+                if message.get("role") == "tool"
+            ]
+            errors = [json.loads(message["content"]).get("error", "") for message in tool_messages]
+            assert sum("not a member" in error.lower() for error in errors) >= 2
+
+            rows = list((await session.scalars(
+                select(WorkspaceRepositoryFile).where(
+                    WorkspaceRepositoryFile.repository_id == repository_id
+                )
+            )).all())
+            assert len(rows) == 1
+            assert rows[0].path == "private.txt"
+            assert rows[0].data == original_bytes
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
 
 def test_group_repository_direct_operations_require_saved_workflow_membership():
     async def scenario():

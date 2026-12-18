@@ -543,6 +543,7 @@ class AgentRunHistoryDeleteOut(BaseModel):
     preserved_shared_runs: int
     preserved_active_runs: int = 0
     preserved_pending_tool_actions: int = 0
+    preserved_uncertain_tool_actions: int = 0
 
 
 class AgentRunHistoryDeleteAllOut(BaseModel):
@@ -552,6 +553,7 @@ class AgentRunHistoryDeleteAllOut(BaseModel):
     deleted_runs: int
     preserved_active_runs: int
     preserved_pending_tool_actions: int
+    preserved_uncertain_tool_actions: int = 0
 
 
 class RunOut(BaseModel):
@@ -743,6 +745,16 @@ class ToolActionDecision(BaseModel):
     note: str = Field(default="", max_length=1000)
     persist_operation_permission: bool = False
     grant_all_write_operations: bool = False
+
+
+class ToolActionResolution(BaseModel):
+    resolution: Literal["executed", "not_dispatched"]
+    note: str = Field(min_length=12, max_length=1000)
+
+    @field_validator("note")
+    @classmethod
+    def resolution_note_not_blank(cls, value: str) -> str:
+        return _clean_text(value, "Resolution note", 12)
 
 
 class ServiceNotificationOut(BaseModel):

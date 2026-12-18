@@ -117,3 +117,209 @@ def test_plan_rejects_duplicate_strategy_steps_even_when_numbered_sequentially()
     assert duplicated != plan
     assert not _task_plan_has_required_sections(duplicated)
 
+
+
+def test_acceptance_criteria_extraction_preserves_discrete_markdown_bullets():
+    from app.agent_planning import extract_acceptance_criteria
+
+    plan = """Goal: Complete the requested implementation.
+Acceptance criteria:
+- Create the requested artifact in the specified format.
+- Verify each material outcome using recorded evidence.
+- Report all remaining blockers.
+Known constraints and context: Do not invent external results.
+Unknowns and prerequisites: Confirm available tools and permissions.
+Ordered strategy:
+1. Inspect the task and required outcome.
+2. Implement the requested deliverable.
+3. Verify the deliverable against the explicit criteria.
+Risks, permissions and approval gates: External writes require authorization.
+Verification and completion criteria: Confirm every required criterion is addressed.
+"""
+    assert extract_acceptance_criteria(plan) == [
+        "Create the requested artifact in the specified format.",
+        "Verify each material outcome using recorded evidence.",
+        "Report all remaining blockers.",
+    ]
+
+
+def test_acceptance_criteria_extraction_supports_legacy_inline_fallback_plans():
+    from app.agent_planning import extract_acceptance_criteria, build_fallback_task_plan
+
+    criteria = extract_acceptance_criteria(
+        build_fallback_task_plan("Build a tested agent feature and document it.")
+    )
+    assert len(criteria) == 2
+    assert "requested format" in criteria[0]
+    assert "evidence gaps" in criteria[1]
+
+
+def test_acceptance_criteria_extraction_preserves_long_criteria_without_truncation():
+    from app.agent_planning import extract_acceptance_criteria
+
+    long_criterion = "Verify every required item and supporting evidence. " + ("Preserve detail. " * 40)
+    plan = "Acceptance criteria:\n- " + long_criterion + "\n"
+    assert extract_acceptance_criteria(plan) == [long_criterion.strip()]
+
+
+
+def test_kernel_verification_requires_exact_evidence_backed_coverage():
+    from app.agent_planning import (
+        build_fallback_task_plan,
+        enforce_verification_coverage,
+        extract_acceptance_criteria,
+    )
+
+    plan = build_fallback_task_plan("Create a tested deliverable and report blockers.")
+    criteria = extract_acceptance_criteria(plan)
+    valid = enforce_verification_coverage(plan, {
+        "verified": True,
+        "decision": "VERIFIED",
+        "summary": "All criteria passed.",
+        "checks": [
+            {
+                "criterion": criterion,
+                "status": "VERIFIED",
+                "evidence": "A recorded test or inspected deliverable supports this check.",
+            }
+            for criterion in criteria
+        ],
+        "blockers": [],
+    })
+    assert valid["verified"] is True
+    assert [item["criterion"] for item in valid["checks"][:len(criteria)]] == criteria
+
+    permissive = enforce_verification_coverage(plan, {
+        "verified": True,
+        "decision": "VERIFIED",
+        "summary": "Everything looks complete.",
+        "checks": [{
+            "criterion": "The deliverable is complete.",
+            "status": "VERIFIED",
+            "evidence": "The candidate answer claims success.",
+        }],
+        "blockers": [],
+    })
+    assert permissive["verified"] is False
+    assert permissive["decision"] == "INCOMPLETE"
+    assert all(
+        any(
+            check["criterion"] == criterion
+            and check["status"] == "NOT_VERIFIED"
+            for check in permissive["checks"]
+        )
+        for criterion in criteria
+    )
+    assert any("omitted required acceptance criterion" in item for item in permissive["blockers"])
+
+    evidence_free = enforce_verification_coverage(plan, {
+        "verified": True,
+        "decision": "VERIFIED",
+        "summary": "Checks passed.",
+        "checks": [
+            {"criterion": criterion, "status": "VERIFIED", "evidence": ""}
+            for criterion in criteria
+        ],
+        "blockers": [],
+    })
+    assert evidence_free["verified"] is False
+
+
+def test_kernel_verification_collapses_conflicting_duplicate_criterion_checks():
+    from app.agent_planning import enforce_verification_coverage, extract_acceptance_criteria
+
+    plan = """Goal: Create a video and report its status.
+Acceptance criteria:
+- Produce the requested MP4 video.
+- Report unsupported items and evidence gaps truthfully.
+Known constraints and context: Do not claim an asset exists without evidence.
+Unknowns and prerequisites: Use the configured provider only when available.
+Ordered strategy:
+1. Confirm the user asked for a video.
+2. Generate the MP4 through the configured provider.
+3. Inspect the saved asset and report the result.
+Risks, permissions and approval gates: Do not bypass provider permissions.
+Verification and completion criteria: Inspect the MP4 asset and report blockers.
+"""
+    criteria = extract_acceptance_criteria(plan)
+    assert len(criteria) == 2
+
+    result = enforce_verification_coverage(plan, {
+        "verified": False,
+        "decision": "INCOMPLETE",
+        "summary": "The verifier returned contradictory duplicate rows.",
+        "checks": [
+            {
+                "criterion": criteria[0],
+                "status": "NOT_VERIFIED",
+                "evidence": "No MP4 asset was found.",
+            },
+            {
+                "criterion": criteria[1],
+                "status": "NOT_VERIFIED",
+                "evidence": "The evidence-gap statement was not confirmed.",
+            },
+            {
+                "criterion": criteria[0],
+                "status": "VERIFIED",
+                "evidence": "A saved MP4 asset was reported.",
+            },
+        ],
+        "blockers": [
+            "Verifier omitted required acceptance criterion: " + criteria[0],
+            "Verifier omitted required acceptance criterion: " + criteria[1],
+        ],
+    })
+
+    assert result["verified"] is False
+    assert [item["criterion"] for item in result["checks"]] == criteria
+    assert result["checks"][0]["status"] == "NOT_VERIFIED"
+    assert "Conflicting verification statuses" in result["checks"][0]["evidence"]
+    assert result["checks"][1]["status"] == "NOT_VERIFIED"
+    assert not any(
+        blocker.startswith("Verifier omitted required acceptance criterion:")
+        for blocker in result["blockers"]
+    )
+
+
+def test_kernel_verification_matches_numbered_variants_without_duplicate_rows():
+    from app.agent_planning import enforce_verification_coverage
+
+    plan = """Goal: Create and validate the requested deliverable.
+Acceptance criteria:
+- Produce every explicit deliverable in the requested format and satisfy every stated constraint.
+- Report unsupported items and evidence gaps truthfully.
+Known constraints and context: Do not claim artifacts exist without evidence.
+Unknowns and prerequisites: Use only configured capabilities and valid permissions.
+Ordered strategy:
+1. Inspect the task and available services.
+2. Execute the requested operation through an authorized capability.
+3. Verify the resulting artifact and report the evidence.
+Risks, permissions and approval gates: Billable actions require task authorization.
+Verification and completion criteria: Confirm every acceptance criterion independently.
+"""
+    result = enforce_verification_coverage(plan, {
+        "verified": True,
+        "decision": "VERIFIED",
+        "summary": "Both requested checks are supported by the execution record.",
+        "checks": [
+            {
+                "criterion": "1. Produce every explicit deliverable in the requested format and satisfy every stated constraint.",
+                "status": "VERIFIED",
+                "evidence": "The generated MP4 asset is recorded with its media type and storage reference.",
+            },
+            {
+                "criterion": "2. Report unsupported items and evidence gaps truthfully.",
+                "status": "VERIFIED",
+                "evidence": "The execution report identifies the provider and authorization boundaries.",
+            },
+        ],
+        "blockers": [
+            "Verifier omitted required acceptance criterion: Produce every explicit deliverable in the requested format and satisfy every stated constraint."
+        ],
+    })
+
+    assert result["verified"] is True
+    assert len(result["checks"]) == 2
+    assert [item["status"] for item in result["checks"]] == ["VERIFIED", "VERIFIED"]
+    assert result["blockers"] == []

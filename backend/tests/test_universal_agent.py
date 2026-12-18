@@ -1,0 +1,54 @@
+from app.universal_agent import (
+    CAPABILITY_DOMAINS,
+    UNIVERSAL_EXECUTION_PRINCIPLES,
+    build_universal_agent_contract,
+    classify_capability_domains,
+)
+
+
+def test_every_agent_gets_the_same_general_purpose_capability_contract():
+    contract = build_universal_agent_contract(
+        "Build a SaaS product, research competitors, launch marketing and track revenue.",
+        allow_auto_spawn=False,
+    )
+    assert "applies to every agent" in contract
+    assert "never limit the kinds of work" in contract
+    assert "research" in contract
+    assert "engineering" in contract
+    assert "marketing" in contract
+    assert "finance" in contract
+    assert "automatic child-agent creation is disabled" in contract
+    assert "does not add tools, credentials, budget, permissions" in contract
+
+
+def test_capability_classification_is_stable_and_not_a_role_allowlist():
+    domains = classify_capability_domains(
+        "Research customer demand, build an API, sell the service and measure profit."
+    )
+    assert domains == ["research", "engineering", "business", "sales", "finance"]
+    assert [name for name, _ in CAPABILITY_DOMAINS] != domains
+
+
+def test_business_goal_contract_covers_full_monetization_lifecycle():
+    contract = build_universal_agent_contract(
+        "Find a profitable business opportunity and generate revenue.",
+        allow_auto_spawn=True,
+    )
+    for phrase in (
+        "all lawful ways to earn",
+        "not only starting a business",
+        "risk-adjusted net income",
+        "actual cash received",
+        "not authorization",
+        "delegation",
+    ):
+        assert phrase in contract
+    assert "decide whether delegation materially improves this task" in contract
+    assert "Autonomous income discovery and evaluation" in contract
+
+
+def test_empty_task_does_not_invent_a_capability_domain():
+    assert classify_capability_domains("") == []
+    contract = build_universal_agent_contract("", allow_auto_spawn=False)
+    assert "Determine from the full task" in contract
+    assert len(UNIVERSAL_EXECUTION_PRINCIPLES) >= 7

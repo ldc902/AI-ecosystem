@@ -78,6 +78,76 @@ def _database():
     return engine, async_sessionmaker(engine, expire_on_commit=False)
 
 
+def test_invalid_supervisor_revision_targets_recompute_all_workflow_participants(monkeypatch):
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        scheduled = []
+        monkeypatch.setattr(
+            main,
+            "schedule_queued_run",
+            lambda run_id, request: scheduled.append((run_id, request)),
+        )
+        request = {
+            "agent_ids": ["agent-a", "agent-b"],
+            "connections": [],
+            "operating_mode": "supervised",
+            "user_feedback_target_agent_ids": [],
+        }
+        execution_state = {
+            "request": request,
+            "completed_agent_ids": ["agent-a", "agent-b"],
+            "outputs": {"agent-a": "A output", "agent-b": "B output"},
+            "handoffs": {"agent-a": "A handoff", "agent-b": "B handoff"},
+            "supervisor_review": {
+                "review_decision": "REVISE",
+                "review_output": "Review decision: REVISE\nFindings: Please correct the result.",
+                "target_agent_ids": [],
+                "target_resolution_status": "invalid",
+            },
+        }
+
+        async with sessions() as session:
+            session.add_all([
+                _agent("agent-a", "Producer A"),
+                _agent("agent-b", "Producer B"),
+                _run(
+                    "invalid-routing-run",
+                    status="awaiting_agent_revision",
+                    execution_state=execution_state,
+                ),
+            ])
+            await session.commit()
+
+            run = await main.decide_run(
+                "invalid-routing-run",
+                main.RunDecision(
+                    approved=False,
+                    feedback="Please complete the necessary corrections.",
+                ),
+                session,
+            )
+
+            assert run.status == "queued"
+            checkpoint = run.execution_state
+            assert checkpoint["revision_target_agent_ids"] == ["agent-a", "agent-b"]
+            assert checkpoint["revision_scope_agent_ids"] == ["agent-a", "agent-b"]
+            assert checkpoint["completed_agent_ids"] == []
+            assert checkpoint["outputs"] == {}
+            assert checkpoint["handoffs"] == {}
+            assert checkpoint["request"]["user_feedback_target_agent_ids"] == [
+                "agent-a",
+                "agent-b",
+            ]
+            assert "sent to all workflow participants" in checkpoint["request"]["user_feedback"]
+            assert scheduled and scheduled[0][0] == "invalid-routing-run"
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
 def test_clear_agent_history_preserves_other_agents_in_shared_runs_and_workspace_products():
     async def scenario():
         engine, sessions = _database()
@@ -159,6 +229,15 @@ def test_clear_agent_history_clears_old_runs_but_preserves_active_workflow():
                         "current_agent_id": "agent-a",
                     },
                 ),
+                _run(
+                    "owner-approval-run",
+                    status="waiting_for_tool_approval",
+                    execution_state={
+                        "request": {"agent_ids": ["agent-a"]},
+                        "current_agent_id": "agent-a",
+                        "pending_tool_approval_action_id": "waiting-action",
+                    },
+                ),
             ])
             await session.flush()
             session.add_all([
@@ -172,9 +251,10 @@ def test_clear_agent_history_clears_old_runs_but_preserves_active_workflow():
             assert result.deleted_executions == 1
             assert result.deleted_tool_actions == 0
             assert result.deleted_runs == 1
-            assert result.preserved_active_runs == 1
+            assert result.preserved_active_runs == 2
             assert await session.get(RunRecord, "old-run") is None
             assert await session.get(RunRecord, "active-run") is not None
+            assert await session.get(RunRecord, "owner-approval-run") is not None
             remaining_steps = list((await session.scalars(select(AgentExecution))).all())
             assert len(remaining_steps) == 1
             assert remaining_steps[0].run_id == "active-run"
@@ -197,7 +277,14 @@ def test_clear_agent_history_preserves_pending_approval_and_its_run_context():
             session.add(_execution("approval-run", "agent-a", "Research agent"))
             action = _tool_action("pending-action", "approval-run", "agent-a", "Research agent")
             action.status = "pending_approval"
-            session.add(action)
+            permission_action = _tool_action(
+                "pending-permission-action",
+                "approval-run",
+                "agent-a",
+                "Research agent",
+            )
+            permission_action.status = "pending_permission"
+            session.add_all([action, permission_action])
             await session.commit()
 
             result = await main.delete_agent_run_history("agent-a", session)
@@ -205,8 +292,9 @@ def test_clear_agent_history_preserves_pending_approval_and_its_run_context():
             assert result.deleted_executions == 0
             assert result.deleted_tool_actions == 0
             assert result.deleted_runs == 0
-            assert result.preserved_pending_tool_actions == 1
+            assert result.preserved_pending_tool_actions == 2
             assert await session.get(AgentToolAction, "pending-action") is not None
+            assert await session.get(AgentToolAction, "pending-permission-action") is not None
             assert await session.get(RunRecord, "approval-run") is not None
             assert len(list((await session.scalars(select(AgentExecution))).all())) == 1
 
@@ -274,7 +362,14 @@ def test_clear_all_agent_run_history_clears_completed_runs_and_preserves_active_
                 "Research agent",
             )
             pending_action.status = "pending_approval"
-            session.add(pending_action)
+            pending_permission_action = _tool_action(
+                "pending-all-permission-action",
+                "pending-approval-run",
+                "agent-a",
+                "Research agent",
+            )
+            pending_permission_action.status = "pending_permission"
+            session.add_all([pending_action, pending_permission_action])
             session.add(WorkspaceProduct(
                 id="all-history-product",
                 name="Persistent agent output",
@@ -293,7 +388,7 @@ def test_clear_all_agent_run_history_clears_completed_runs_and_preserves_active_
             assert result.deleted_tool_actions == 1
             assert result.deleted_runs == 2
             assert result.preserved_active_runs == 1
-            assert result.preserved_pending_tool_actions == 1
+            assert result.preserved_pending_tool_actions == 2
             assert set((await session.scalars(select(RunRecord.id))).all()) == {
                 "active-run",
                 "pending-approval-run",
@@ -307,8 +402,134 @@ def test_clear_all_agent_run_history_clears_completed_runs_and_preserves_active_
             assert {action.id for action in remaining_actions} == {
                 "active-action",
                 "pending-all-action",
+                "pending-all-permission-action",
             }
             assert await session.get(WorkspaceProduct, "all-history-product") is not None
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+
+def test_clear_agent_history_preserves_queued_run_with_authorized_connector_action():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        async with sessions() as session:
+            session.add(_agent("agent-a", "Research agent"))
+            session.add(_run(
+                "authorized-run",
+                status="queued",
+                execution_state={"request": {"agent_ids": ["agent-a"]}},
+            ))
+            await session.flush()
+            action = _tool_action(
+                "authorized-action",
+                "authorized-run",
+                "agent-a",
+                "Research agent",
+            )
+            action.status = "authorized"
+            session.add(action)
+            await session.commit()
+
+            result = await main.delete_agent_run_history("agent-a", session)
+
+            assert result.deleted_executions == 0
+            assert result.deleted_tool_actions == 0
+            assert result.deleted_runs == 0
+            assert result.preserved_active_runs == 1
+            assert result.preserved_pending_tool_actions == 1
+            assert await session.get(RunRecord, "authorized-run") is not None
+            assert await session.get(AgentToolAction, "authorized-action") is not None
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+
+@pytest.mark.parametrize("action_status", ["started", "outcome_unknown"])
+def test_clear_agent_history_preserves_uncertain_action_and_failed_run(action_status):
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        async with sessions() as session:
+            session.add(_agent("agent-a", "Research agent"))
+            run = _run(
+                "uncertain-agent-run",
+                status="failed",
+                execution_state={"request": {"agent_ids": ["agent-a"]}},
+            )
+            action = _tool_action(
+                "uncertain-agent-action",
+                "uncertain-agent-run",
+                "agent-a",
+                "Research agent",
+            )
+            action.status = action_status
+            action.result = None
+            action.error = "The remote side effect may have completed."
+            session.add_all([run, action])
+            await session.commit()
+
+            result = await main.delete_agent_run_history("agent-a", session)
+
+            assert result.deleted_tool_actions == 0
+            assert result.deleted_runs == 0
+            assert result.preserved_active_runs == 0
+            assert result.preserved_pending_tool_actions == 0
+            assert result.preserved_uncertain_tool_actions == 1
+            assert await session.get(RunRecord, "uncertain-agent-run") is not None
+            persisted = await session.get(AgentToolAction, "uncertain-agent-action")
+            assert persisted is not None and persisted.status == action_status
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("action_status", ["started", "outcome_unknown"])
+def test_clear_all_history_preserves_uncertain_action_and_failed_run(action_status):
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        async with sessions() as session:
+            session.add(_agent("agent-a", "Research agent"))
+            run = _run(
+                "uncertain-workspace-run",
+                status="failed",
+                execution_state={"request": {"agent_ids": ["agent-a"]}},
+            )
+            action = _tool_action(
+                "uncertain-workspace-action",
+                "uncertain-workspace-run",
+                "agent-a",
+                "Research agent",
+            )
+            action.status = action_status
+            action.result = None
+            action.error = "The remote side effect may have completed."
+            session.add_all([run, action])
+            await session.commit()
+
+            result = await main.delete_all_agent_run_history(session)
+
+            assert result.deleted_tool_actions == 0
+            assert result.deleted_runs == 0
+            assert result.preserved_active_runs == 0
+            assert result.preserved_pending_tool_actions == 0
+            assert result.preserved_uncertain_tool_actions == 1
+            assert await session.get(RunRecord, "uncertain-workspace-run") is not None
+            persisted = await session.get(AgentToolAction, "uncertain-workspace-action")
+            assert persisted is not None and persisted.status == action_status
 
         await engine.dispose()
 

@@ -115,6 +115,7 @@ function Status ({ good, children }: { good: boolean; children: ReactNode }) {
 function formatRunStatus (status: string) {
   if (status === 'waiting_for_connection' || status === 'waiting_for_auth')
     return 'Waiting for service connection'
+  if (status === 'waiting_for_tool_approval') return 'Waiting for tool permission'
   if (status === 'awaiting_user_approval') return 'Awaiting your approval'
   if (status === 'awaiting_agent_revision') return 'Reviewer requested revisions'
   if (status === 'review_failed') return 'Review failed'
@@ -583,7 +584,7 @@ function App () {
   }, [])
 
   const hasActiveRuns = runs.some(run =>
-    ['queued', 'running', 'waiting_for_connection', 'waiting_for_auth'].includes(run.status)
+    ['queued', 'running', 'waiting_for_connection', 'waiting_for_auth', 'waiting_for_tool_approval'].includes(run.status)
   )
 
   useEffect(() => {
@@ -781,8 +782,9 @@ function App () {
       result.deleted_executions + ' agent execution entries, and ' +
       result.deleted_tool_actions + ' tool actions across ' +
       result.agents_included + ' agents. Preserved ' +
-      result.preserved_active_runs + ' active/paused runs and ' +
-      result.preserved_pending_tool_actions + ' pending approvals.'
+      result.preserved_active_runs + ' active/paused runs, ' +
+      result.preserved_pending_tool_actions + ' pending approvals, and ' +
+      result.preserved_uncertain_tool_actions + ' uncertain external actions.'
     )
     if (loadError) setError('History was cleared, but the workspace could not fully refresh: ' + loadError)
   }
@@ -794,7 +796,8 @@ function App () {
       result.deleted_tool_actions + ' tool actions. ' +
       result.preserved_shared_runs + ' shared runs were preserved. ' +
       result.preserved_active_runs + ' active/paused workflows and ' +
-      result.preserved_pending_tool_actions + ' pending approvals were kept intact.'
+      result.preserved_pending_tool_actions + ' pending approvals and ' +
+      result.preserved_uncertain_tool_actions + ' uncertain external actions were kept intact.'
     )
     if (loadError) setError('History was cleared, but the workspace could not fully refresh: ' + loadError)
     return result
@@ -1169,6 +1172,15 @@ function App () {
                   agents={agents}
                   onDeleteAgentHistory={clearAgentHistory}
                   onDeleteAllHistory={clearAllAgentHistory}
+                  onResolveToolAction={async (actionId, resolution, note) => {
+                    const resolved = await api.resolveToolAction(actionId, resolution, note)
+                    await load(true)
+                    await refreshLiveState()
+                    flash(resolution === 'executed'
+                      ? 'External action marked as confirmed executed; it will not be replayed.'
+                      : 'External action marked as not dispatched; a safe retry may request fresh authorization.')
+                    return resolved
+                  }}
                   onDecideRun={async (runId, decision) => {
                     const updated = await api.decideRun(runId, decision)
                     await load(true)
@@ -3883,6 +3895,7 @@ function IntegrationPermissionEditor ({
   const writeOperations = integration.operations.filter(operation => writeSet.has(operation.operation_id))
   const permissionGroups = [
     { permission: 'read', label: 'Read permissions' },
+    { permission: 'generate', label: 'Task-scoped generation' },
     { permission: 'write', label: 'Write permissions' },
     { permission: 'update', label: 'Update permissions' },
     { permission: 'delete', label: 'Delete permissions' },
@@ -3956,6 +3969,7 @@ function IntegrationPermissionEditor ({
         <p className='integration-permission-intro'>
           Choose the individual actions this agent can use on {integration.name}.
           Read access is enabled by default; write, update, and delete actions require an explicit grant.
+          Task-scoped generation is available only when the original user task explicitly requests that output.
         </p>
         <div className='integration-permission-groups'>
           {permissionGroups.map(group => {
@@ -3969,6 +3983,11 @@ function IntegrationPermissionEditor ({
                 key={group.permission}
               >
                 <strong>{group.label}</strong>
+                {group.permission === 'generate' && (
+                  <small>
+                    No standing write grant is created. The user request must explicitly ask for the generated media.
+                  </small>
+                )}
                 {groupOperations.map(operation => (
                   <label className='integration-permission-toggle' key={operation.operation_id}>
                     <input
@@ -6939,6 +6958,7 @@ function RunsPage ({
   agents,
   onDeleteAgentHistory,
   onDeleteAllHistory,
+  onResolveToolAction,
   onDecideRun,
   onRetryReview,
   onResumeRun
@@ -6947,6 +6967,11 @@ function RunsPage ({
   agents: Agent[]
   onDeleteAgentHistory: (agentId: string) => Promise<AgentRunHistoryDeleteResult>
   onDeleteAllHistory: () => Promise<void>
+  onResolveToolAction: (
+    actionId: string,
+    resolution: 'executed' | 'not_dispatched',
+    note: string
+  ) => Promise<ToolAction>
   onDecideRun: (runId: string, decision: { approved: boolean; feedback?: string }) => Promise<void>
   onRetryReview: (runId: string) => Promise<void>
   onResumeRun: (runId: string) => Promise<void>
@@ -6955,6 +6980,8 @@ function RunsPage ({
   const [selectedAgentId, setSelectedAgentId] = useState('all')
   const [toolActions, setToolActions] = useState<ToolAction[]>([])
   const [toolActionError, setToolActionError] = useState('')
+  const [resolutionNotes, setResolutionNotes] = useState<Record<string, string>>({})
+  const [resolvingActionId, setResolvingActionId] = useState<string | null>(null)
   const [deleteError, setDeleteError] = useState('')
   const [deletingHistory, setDeletingHistory] = useState(false)
   const [decisionFeedback, setDecisionFeedback] = useState('')
@@ -7078,6 +7105,37 @@ function RunsPage ({
       )
     } finally {
       setDecisionBusy(false)
+    }
+  }
+
+  const resolveToolAction = async (
+    action: ToolAction,
+    resolution: 'executed' | 'not_dispatched'
+  ) => {
+    if (resolvingActionId) return
+    const note = (resolutionNotes[action.id] || '').trim()
+    if (note.length < 12) {
+      setToolActionError('Add an inspection note of at least 12 characters before resolving this action.')
+      return
+    }
+    if (!current || !['failed', 'cancelled'].includes(current.status)) {
+      setToolActionError('Resolve the action only after its originating workflow has stopped.')
+      return
+    }
+    setResolvingActionId(action.id)
+    setToolActionError('')
+    try {
+      const resolved = await onResolveToolAction(action.id, resolution, note)
+      setToolActions(currentActions => currentActions.map(item =>
+        item.id === resolved.id ? resolved : item
+      ))
+      setResolutionNotes(currentNotes => ({ ...currentNotes, [action.id]: '' }))
+    } catch (issue) {
+      setToolActionError(
+        issue instanceof Error ? issue.message : 'Could not resolve the uncertain external action.'
+      )
+    } finally {
+      setResolvingActionId(null)
     }
   }
 
@@ -7373,6 +7431,49 @@ function RunsPage ({
                           <pre>{JSON.stringify(action.arguments, null, 2)}</pre>
                           {action.result && <><small>Result</small><pre>{action.result}</pre></>}
                           {action.error && <p className='trace-error'>{action.error}</p>}
+                          {['started', 'outcome_unknown'].includes(action.status) &&
+                            current && ['failed', 'cancelled'].includes(current.status) && (
+                            <div className='tool-action-resolution'>
+                              <strong>Remote outcome needs owner inspection</strong>
+                              <p>
+                                Inspect the connected service before choosing. These controls only record
+                                your attestation; they never send or retry the external action.
+                              </p>
+                              <label>
+                                Inspection note
+                                <textarea
+                                  rows={2}
+                                  maxLength={1000}
+                                  value={resolutionNotes[action.id] || ''}
+                                  onChange={event => setResolutionNotes(currentNotes => ({
+                                    ...currentNotes,
+                                    [action.id]: event.target.value
+                                  }))}
+                                  placeholder='Describe what you checked in the connected service…'
+                                />
+                              </label>
+                              <div className='tool-action-resolution-buttons'>
+                                <button
+                                  className='button button-small'
+                                  disabled={resolvingActionId !== null || (resolutionNotes[action.id] || '').trim().length < 12}
+                                  onClick={() => void resolveToolAction(action, 'executed')}
+                                >
+                                  {resolvingActionId === action.id
+                                    ? <LoaderCircle className='spin' size={13} />
+                                    : <CheckCircle2 size={13} />}
+                                  Confirm side effect occurred
+                                </button>
+                                <button
+                                  className='button button-primary button-small'
+                                  disabled={resolvingActionId !== null || (resolutionNotes[action.id] || '').trim().length < 12}
+                                  onClick={() => void resolveToolAction(action, 'not_dispatched')}
+                                >
+                                  <ShieldCheck size={13} />
+                                  Confirm no side effect
+                                </button>
+                              </div>
+                            </div>
+                          )}
                         </div>
                       </details>
                     ))}

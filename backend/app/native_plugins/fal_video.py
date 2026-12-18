@@ -16,7 +16,7 @@ register_native_service(NativeServiceDefinition(
             "method": "POST",
             "path": "/kling/v4/text-to-video",
             "summary": "Generate an MP4 video using fal.ai Kling",
-            "permission": "write",
+            "permission": "generate",
         },
     ),
     tool_operations={"generate_workspace_video": "generate_workspace_video"},

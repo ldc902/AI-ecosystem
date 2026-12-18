@@ -49,6 +49,7 @@ from app.integration_permissions import (
     integration_operation_ids,
     integration_write_operation_ids,
     is_google_workspace_oauth_integration,
+    is_github_oauth_integration,
 )
 from app.schemas import (
     AgentAutonomyScheduleCreate,
@@ -65,6 +66,7 @@ from app.schemas import (
     IntegrationCredentialUpdate,
     IntegrationOut,
     ToolActionDecision,
+    ToolActionResolution,
     ToolActionOut,
     ServiceNotificationOut,
     ProviderCreate,
@@ -97,7 +99,12 @@ from app.schemas import (
     BudgetTransactionOut,
     EcosystemUsageOut,
 )
-from app.agent_core import ecosystem_budget_snapshot, ecosystem_usage_snapshot, update_ecosystem_budget
+from app.agent_core import (
+    _get_or_create_locked_workflow_diagram,
+    ecosystem_budget_snapshot,
+    ecosystem_usage_snapshot,
+    update_ecosystem_budget,
+)
 from app.security import constant_time_equal, decrypt_secret, encrypt_secret
 from app.google_workspace import (
     GOOGLE_OAUTH_SCOPES, GOOGLE_DATA_SCOPES, GOOGLE_DRIVE_READ_SCOPE, GOOGLE_PROVIDER,
@@ -603,6 +610,27 @@ async def process_due_autonomy_schedules(
                     schedule.last_error = (previous_run.result or previous_run.status)[:4000]
                 schedule.last_evaluated_run_id = previous_run.id
 
+                uncertain_actions = list((await session.scalars(
+                    select(AgentToolAction)
+                    .where(
+                        AgentToolAction.run_id == previous_run.id,
+                        AgentToolAction.status.in_(["started", "outcome_unknown"]),
+                    )
+                    .order_by(AgentToolAction.created_at.asc(), AgentToolAction.id.asc())
+                )).all())
+                if uncertain_actions:
+                    action_ids = ", ".join(str(item.id) for item in uncertain_actions[:5])
+                    more = "…" if len(uncertain_actions) > 5 else ""
+                    schedule.enabled = False
+                    schedule.last_error = (
+                        "Recurring execution paused because the previous run contains "
+                        "external action(s) with unconfirmed outcomes: "
+                        f"{action_ids}{more}. Inspect the remote service and resolve each "
+                        "action through POST /api/v1/tool-actions/{action_id}/resolve before "
+                        "re-enabling this schedule."
+                    )[:4000]
+                    continue
+
             if (
                 schedule.last_run_id
                 and previous_run
@@ -916,12 +944,23 @@ async def github_oauth_callback(request: Request, code: str | None = None, state
         resume_run_ids = {
             notification.run_id for notification in active_notifications if notification.run_id
         }
+        # Reauthorization replaces the workspace's single GitHub token. Revoke
+        # approvals bound to the old token and require fresh per-agent grants.
+        resumed_github_runs = await _invalidate_github_oauth_integration(
+            session,
+            connected=True,
+            reason="GitHub OAuth credentials changed while this action was awaiting owner approval.",
+        )
         resolved_at = datetime.now(timezone.utc)
         for notification in active_notifications:
             notification.status = "resolved"
             notification.resolved_at = resolved_at
         await session.commit()
-        for run_id in resume_run_ids:
+        queued_run_ids = set()
+        for run_id, saved_request in resumed_github_runs:
+            queued_run_ids.add(run_id)
+            schedule_queued_run(run_id, saved_request)
+        for run_id in resume_run_ids - queued_run_ids:
             schedule_paused_run_resume(run_id)
         return _github_oauth_return("connected")
     except (httpx.HTTPError, ValueError, RuntimeError, TypeError, AttributeError):
@@ -935,14 +974,20 @@ async def disconnect_github_oauth(session: AsyncSession = Depends(get_session)):
     provider = await session.scalar(
         select(Provider).where(Provider.provider_type == "github")
     )
-    if provider is None:
-        return {"disconnected": True}
-    provider.api_key_encrypted = None
-    provider.enabled = False
-    provider.name = "GitHub account"
-    provider.api_base = GITHUB_API_URL
-    provider.updated_at = datetime.now(timezone.utc)
+    if provider is not None:
+        provider.api_key_encrypted = None
+        provider.enabled = False
+        provider.name = "GitHub account"
+        provider.api_base = GITHUB_API_URL
+        provider.updated_at = datetime.now(timezone.utc)
+    resumed_runs = await _invalidate_github_oauth_integration(
+        session,
+        connected=False,
+        reason="GitHub was disconnected while this action was awaiting owner approval.",
+    )
     await session.commit()
+    for run_id, saved_request in resumed_runs:
+        schedule_queued_run(run_id, saved_request)
     return {"disconnected": True}
 
 
@@ -1444,20 +1489,6 @@ async def save_workflow_diagram(
     payload: WorkflowDiagramUpdate,
     session: AsyncSession = Depends(get_session),
 ):
-    selected_agents = list(
-        (
-            await session.scalars(
-                select(Agent).where(Agent.id.in_(payload.node_ids))
-            )
-        ).all()
-    ) if payload.node_ids else []
-    agent_by_id = {agent.id: agent for agent in selected_agents}
-    if set(agent_by_id) != set(payload.node_ids):
-        raise HTTPException(
-            status_code=400,
-            detail="The saved diagram contains an agent that no longer exists.",
-        )
-
     outgoing: dict[str, list[str]] = {agent_id: [] for agent_id in payload.node_ids}
     indegree: dict[str, int] = {agent_id: 0 for agent_id in payload.node_ids}
     for connection in payload.connections:
@@ -1479,10 +1510,27 @@ async def save_workflow_diagram(
             detail="Diagram arrows cannot contain a cycle.",
         )
 
-    diagram = await session.get(WorkflowDiagram, "workspace")
-    if diagram is None:
-        diagram = WorkflowDiagram(id="workspace")
-        session.add(diagram)
+    # Acquire the same workflow -> Agent locks used by repository
+    # authorization. Stable Agent ordering prevents competing graph mutations
+    # from acquiring overlapping membership rows in opposite orders.
+    diagram = await _get_or_create_locked_workflow_diagram(session)
+    selected_agents = list(
+        (
+            await session.scalars(
+                select(Agent)
+                .where(Agent.id.in_(payload.node_ids))
+                .order_by(Agent.id.asc())
+                .with_for_update()
+                .execution_options(populate_existing=True)
+            )
+        ).all()
+    ) if payload.node_ids else []
+    agent_by_id = {agent.id: agent for agent in selected_agents}
+    if set(agent_by_id) != set(payload.node_ids):
+        raise HTTPException(
+            status_code=400,
+            detail="The saved diagram contains an agent that no longer exists.",
+        )
 
     diagram.node_ids = list(payload.node_ids)
     diagram.positions = {
@@ -1597,13 +1645,191 @@ async def update_agent(
     return agent
 
 
+async def _revoke_pending_tool_actions(
+    session: AsyncSession,
+    actions: list[AgentToolAction],
+    reason: str,
+    *,
+    agent_deleted: bool = False,
+) -> list[tuple[str, RunCreate]]:
+    """Revoke pending or authorized-but-undispatched actions and release affected runs.
+
+    Acquire every affected run row before any action row to preserve the
+    run-before-action lock order used by execution leases and connector writes.
+    """
+    pending_ids = {
+        str(action.id)
+        for action in actions
+        if action.status in {"pending_permission", "pending_approval", "authorized"}
+    }
+    if not pending_ids:
+        return []
+
+    run_ids = sorted({
+        str(action.run_id)
+        for action in actions
+        if action.id in pending_ids and action.run_id
+    })
+    runs: dict[str, RunRecord] = {}
+    for run_id in run_ids:
+        run = await session.scalar(
+            select(RunRecord)
+            .where(RunRecord.id == run_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+        if run is not None:
+            runs[run_id] = run
+
+    locked_actions: list[AgentToolAction] = []
+    for action_id in sorted(pending_ids):
+        action = await session.scalar(
+            select(AgentToolAction)
+            .where(AgentToolAction.id == action_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+        if action is not None and action.status in {"pending_permission", "pending_approval", "authorized"}:
+            locked_actions.append(action)
+
+    resumed: list[tuple[str, RunCreate]] = []
+    completed_at = datetime.now(timezone.utc)
+    for action in locked_actions:
+        previous_status = action.status
+        action.status = "revoked"
+        # These statuses are all pre-dispatch. Release the unique fingerprint
+        # so a later attempt can request fresh authorization against the
+        # repaired integration, while the revoked audit row remains intact.
+        action.invocation_fingerprint = None
+        action.error = reason[:1000]
+        action.result = reason[:12_000]
+        action.completed_at = completed_at
+
+        run = runs.get(str(action.run_id or ""))
+        if run is None:
+            continue
+        exact_approval_pause = (
+            run.status == "waiting_for_tool_approval"
+            and (run.execution_state or {}).get("pending_tool_approval_action_id") == action.id
+        )
+        queued_authorization = previous_status == "authorized" and run.status == "queued"
+        if agent_deleted and (exact_approval_pause or queued_authorization):
+            run.status = "failed"
+            run.result = (
+                "The workflow was stopped because its agent was deleted while a connector "
+                "write was awaiting authorization. No pending connector write was executed."
+            )
+            run.completed_at = completed_at
+            run.execution_lease_token = None
+            run.execution_lease_expires_at = None
+            continue
+        if not exact_approval_pause:
+            # An authorized run-bound action is queued but not yet dispatched.
+            # Revoking its ledger row is sufficient: the replay guard will
+            # return this recorded decision instead of sending the write.
+            continue
+
+        try:
+            saved_request = await _queue_tool_action_run_after_decision(
+                session, run, action
+            )
+        except (HTTPException, TypeError, ValueError) as exc:
+            detail = getattr(exc, "detail", None) or str(exc)
+            run.status = "failed"
+            run.result = (
+                "The workflow could not safely resume after its pending connector action "
+                "was revoked: " + str(detail)[:900]
+            )
+            run.completed_at = completed_at
+            run.execution_lease_token = None
+            run.execution_lease_expires_at = None
+            continue
+
+        if saved_request is not None:
+            resumed.append((run.id, saved_request))
+
+    return resumed
+
+
+async def _revoke_pending_integration_actions(
+    session: AsyncSession,
+    integration_id: str,
+    reason: str,
+) -> list[tuple[str, RunCreate]]:
+    """Revoke outstanding approvals after an integration's execution context changes."""
+    pending_actions = list((await session.scalars(
+        select(AgentToolAction).where(
+            AgentToolAction.integration_id == integration_id,
+            AgentToolAction.status.in_(["pending_approval", "pending_permission", "authorized"]),
+        )
+    )).all())
+    return await _revoke_pending_tool_actions(session, pending_actions, reason)
+
+
+async def _reset_integration_write_grants(
+    session: AsyncSession,
+    integration_id: str,
+) -> None:
+    """Require fresh owner grants after an API contract or service identity changes."""
+    accesses = list((await session.scalars(
+        select(AgentIntegrationAccess)
+        .where(AgentIntegrationAccess.integration_id == integration_id)
+        .order_by(AgentIntegrationAccess.agent_id.asc())
+        .with_for_update()
+    )).all())
+    now = datetime.now(timezone.utc)
+    for access in accesses:
+        access.allowed_write_operations = []
+        access.allow_write = False
+        access.permissions_initialized = True
+        access.updated_at = now
+
+
+async def _invalidate_github_oauth_integration(
+    session: AsyncSession,
+    *,
+    connected: bool,
+    reason: str,
+) -> list[tuple[str, RunCreate]]:
+    """Invalidate GitHub write authority when its workspace OAuth identity changes."""
+    integrations = list((await session.scalars(
+        select(IntegrationConnection)
+    )).all())
+    integration = next(
+        (item for item in integrations if is_github_oauth_integration(item)),
+        None,
+    )
+    if integration is None:
+        return []
+
+    integration.enabled = connected
+    integration.connection_status = "connected" if connected else "disconnected"
+    integration.updated_at = datetime.now(timezone.utc)
+    resumed_runs = await _revoke_pending_integration_actions(
+        session,
+        integration.id,
+        reason,
+    )
+    # A reconnect replaces the workspace's single OAuth token and may change
+    # its account or granted scopes. Never inherit saved write grants.
+    await _reset_integration_write_grants(session, integration.id)
+    return resumed_runs
+
+
 @app.delete("/api/v1/agents/{agent_id}", status_code=204)
 async def delete_agent(agent_id: str, session: AsyncSession = Depends(get_session)):
-    agent = await session.get(Agent, agent_id)
+    # Use the global workflow -> Agent lock order. Repository authorization
+    # locks these rows in the same order when checking active membership.
+    diagram = await _get_or_create_locked_workflow_diagram(session)
+    agent = await session.scalar(
+        select(Agent)
+        .where(Agent.id == agent_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
     if not agent:
         raise HTTPException(status_code=404, detail="Agent not found.")
-    diagram = await session.get(WorkflowDiagram, "workspace")
-    if diagram is not None and agent_id in diagram.node_ids:
+    if agent_id in (diagram.node_ids or []):
         diagram.node_ids = [item for item in diagram.node_ids if item != agent_id]
         diagram.positions = {
             key: value for key, value in diagram.positions.items() if key != agent_id
@@ -1626,13 +1852,15 @@ async def delete_agent(agent_id: str, session: AsyncSession = Depends(get_sessio
     pending_actions = list((await session.scalars(
         select(AgentToolAction).where(
             AgentToolAction.agent_id == agent_id,
-            AgentToolAction.status == "pending_approval",
+            AgentToolAction.status.in_(["pending_approval", "pending_permission", "authorized"]),
         )
     )).all())
-    for action in pending_actions:
-        action.status = "revoked"
-        action.error = "Agent was deleted before this action was approved."
-        action.completed_at = datetime.now(timezone.utc)
+    await _revoke_pending_tool_actions(
+        session,
+        pending_actions,
+        "Agent was deleted before this action was approved.",
+        agent_deleted=True,
+    )
     await session.delete(agent)
     await session.commit()
     return Response(status_code=204)
@@ -1693,6 +1921,7 @@ async def delete_agent_run_history(
         "running",
         "waiting_for_connection",
         "waiting_for_auth",
+        "waiting_for_tool_approval",
         "awaiting_user_approval",
         "awaiting_agent_revision",
     )
@@ -1726,7 +1955,17 @@ async def delete_agent_run_history(
             await session.scalars(
                 select(AgentToolAction).where(
                     action_scope,
-                    AgentToolAction.status == "pending_approval",
+                    AgentToolAction.status.in_(["pending_approval", "pending_permission", "authorized"]),
+                )
+            )
+        ).all()
+    )
+    uncertain_actions = list(
+        (
+            await session.scalars(
+                select(AgentToolAction).where(
+                    action_scope,
+                    AgentToolAction.status.in_(["started", "outcome_unknown"]),
                 )
             )
         ).all()
@@ -1734,11 +1973,15 @@ async def delete_agent_run_history(
     pending_action_run_ids = {
         action.run_id for action in pending_actions if action.run_id is not None
     }
+    uncertain_action_run_ids = {
+        action.run_id for action in uncertain_actions if action.run_id is not None
+    }
 
-    # Preserve every record belonging to active/paused workflows or a run with
-    # outstanding approval. Historical records outside that protected set can
-    # be cleared without invalidating resumable execution checkpoints.
-    protected_run_ids = active_run_ids | pending_action_run_ids
+    # Preserve unresolved external actions and their failed run checkpoints so
+    # owners can inspect and resolve the remote outcome before recurrence/retry.
+    protected_run_ids = (
+        active_run_ids | pending_action_run_ids | uncertain_action_run_ids
+    )
     deletable_run_ids = matched_run_ids - protected_run_ids
 
     execution_delete = delete(AgentExecution).where(execution_scope)
@@ -1750,7 +1993,10 @@ async def delete_agent_run_history(
 
     action_delete = delete(AgentToolAction).where(
         action_scope,
-        AgentToolAction.status != "pending_approval",
+        AgentToolAction.status.not_in([
+            "pending_approval", "pending_permission", "authorized",
+            "started", "outcome_unknown",
+        ]),
     )
     if protected_run_ids:
         action_delete = action_delete.where(
@@ -1802,6 +2048,7 @@ async def delete_agent_run_history(
         preserved_shared_runs=len(deletable_run_ids - orphaned_run_ids),
         preserved_active_runs=len(active_run_ids),
         preserved_pending_tool_actions=len(pending_actions),
+        preserved_uncertain_tool_actions=len(uncertain_actions),
     )
 
 
@@ -1821,6 +2068,7 @@ async def delete_all_agent_run_history(
         "running",
         "waiting_for_connection",
         "waiting_for_auth",
+        "waiting_for_tool_approval",
         "awaiting_user_approval",
         "awaiting_agent_revision",
     )
@@ -1835,7 +2083,16 @@ async def delete_all_agent_run_history(
         (
             await session.scalars(
                 select(AgentToolAction).where(
-                    AgentToolAction.status == "pending_approval"
+                    AgentToolAction.status.in_(["pending_approval", "pending_permission", "authorized"])
+                )
+            )
+        ).all()
+    )
+    uncertain_actions = list(
+        (
+            await session.scalars(
+                select(AgentToolAction).where(
+                    AgentToolAction.status.in_(["started", "outcome_unknown"])
                 )
             )
         ).all()
@@ -1843,11 +2100,17 @@ async def delete_all_agent_run_history(
     pending_run_ids = {
         action.run_id for action in pending_actions if action.run_id is not None
     }
-    protected_run_ids = active_run_ids | pending_run_ids
+    uncertain_run_ids = {
+        action.run_id for action in uncertain_actions if action.run_id is not None
+    }
+    protected_run_ids = active_run_ids | pending_run_ids | uncertain_run_ids
 
     execution_delete = delete(AgentExecution)
     action_delete = delete(AgentToolAction).where(
-        AgentToolAction.status != "pending_approval"
+        AgentToolAction.status.not_in([
+            "pending_approval", "pending_permission", "authorized",
+            "started", "outcome_unknown",
+        ])
     )
     if protected_run_ids:
         execution_delete = execution_delete.where(
@@ -1875,6 +2138,7 @@ async def delete_all_agent_run_history(
         deleted_runs=int(deleted_runs.rowcount or 0),
         preserved_active_runs=len(active_run_ids),
         preserved_pending_tool_actions=len(pending_actions),
+        preserved_uncertain_tool_actions=len(uncertain_actions),
     )
 
 
@@ -2290,16 +2554,39 @@ async def decide_run(
         + str(payload.feedback or "").strip()[:4000]
     )[:12000]
     request_data = dict(saved_request)
-    request_data["user_feedback"] = revision_context
+    workflow_agent_ids = list(request_data.get("agent_ids") or [])
     requested_targets = (
         supervisor_review.get("target_agent_ids", [])
         if isinstance(supervisor_review, dict) else []
     )
+    target_resolution_status = (
+        str(supervisor_review.get("target_resolution_status") or "legacy")
+        if isinstance(supervisor_review, dict) else "legacy"
+    )
+    if waiting_for_agent_revision and target_resolution_status == "invalid":
+        # Never interpret an invalid reviewer declaration as "no target".
+        # Re-run the complete workflow rather than guessing a terminal producer.
+        requested_targets = workflow_agent_ids
+    elif waiting_for_agent_revision and target_resolution_status == "resolved":
+        allowed_targets = set(workflow_agent_ids)
+        if (
+            not isinstance(requested_targets, list)
+            or not requested_targets
+            or any(not isinstance(item, str) or item not in allowed_targets for item in requested_targets)
+            or len(set(requested_targets)) != len(requested_targets)
+        ):
+            requested_targets = workflow_agent_ids
     direct_targets, recompute_scope = _workflow_revision_scope(
-        list(request_data.get("agent_ids") or []),
+        workflow_agent_ids,
         request_data.get("connections"),
         requested_targets if isinstance(requested_targets, list) else [],
     )
+    if waiting_for_agent_revision and target_resolution_status == "invalid":
+        revision_context += (
+            "\n\nRouting safety: the reviewer target declaration was invalid or ambiguous. "
+            "This revision is intentionally sent to all workflow participants so no responsible producer is skipped."
+        )
+    request_data["user_feedback"] = revision_context
     request_data["user_feedback_target_agent_ids"] = direct_targets
     revised_request = RunCreate.model_validate(request_data)
 
@@ -4102,7 +4389,26 @@ async def create_integration(
             func.lower(IntegrationConnection.base_url) == payload.base_url.lower(),
         )
     )
+    resumed_runs: list[tuple[str, RunCreate]] = []
     if integration is not None:
+        spec_changed = integration.openapi_spec != openapi_spec
+        auth_context_changed = (
+            integration.auth_type != payload.auth_type
+            or integration.credential_header != payload.credential_header
+            or integration.credential_prefix != payload.credential_prefix
+            or payload.credential is not None
+            or (
+                payload.auth_type == "none"
+                and bool(integration.credential_encrypted)
+            )
+        )
+        approval_context_changed = (
+            not payload.enabled
+            or integration.enabled != payload.enabled
+            or spec_changed
+            or auth_context_changed
+            or integration.allow_private_network != payload.allow_private_network
+        )
         integration.name = payload.name
         integration.openapi_spec = openapi_spec
         integration.auth_type = payload.auth_type
@@ -4117,6 +4423,19 @@ async def create_integration(
         integration.connection_status = "connected"
         integration.last_connected_at = datetime.now(timezone.utc)
         integration.updated_at = datetime.now(timezone.utc)
+
+        if approval_context_changed:
+            resumed_runs = await _revoke_pending_integration_actions(
+                session,
+                integration.id,
+                "Integration configuration changed while this action was awaiting owner approval.",
+            )
+        if spec_changed or auth_context_changed:
+            # An operation ID can survive a changed schema or a new service
+            # account while referring to materially different write authority.
+            # Preserve read/operation visibility, but require the owner to
+            # explicitly re-grant all writes against the new execution context.
+            await _reset_integration_write_grants(session, integration.id)
     else:
         integration = IntegrationConnection(
             id=str(uuid4()),
@@ -4135,6 +4454,8 @@ async def create_integration(
     await ensure_workspace_agent_accesses(session, integration)
     await session.commit()
     await session.refresh(integration)
+    for run_id, saved_request in resumed_runs:
+        schedule_queued_run(run_id, saved_request)
     return integration_output(integration)
 
 
@@ -4169,13 +4490,26 @@ async def reconnect_integration_credential(
     resume_run_ids = {
         notification.run_id for notification in notifications if notification.run_id
     }
+    # A credential reconnect changes the service identity under which a
+    # previously approved write would execute. Revoke outstanding approvals
+    # and clear saved write grants before resuming any affected workflow.
+    resumed_runs = await _revoke_pending_integration_actions(
+        session,
+        integration.id,
+        "Integration credentials changed while this action was awaiting owner approval.",
+    )
+    await _reset_integration_write_grants(session, integration.id)
     resolved_at = datetime.now(timezone.utc)
     for notification in notifications:
         notification.status = "resolved"
         notification.resolved_at = resolved_at
     await session.commit()
     await session.refresh(integration)
-    for run_id in resume_run_ids:
+    queued_run_ids = set()
+    for run_id, saved_request in resumed_runs:
+        queued_run_ids.add(run_id)
+        schedule_queued_run(run_id, saved_request)
+    for run_id in resume_run_ids - queued_run_ids:
         schedule_paused_run_resume(run_id)
     return integration_output(integration)
 
@@ -4198,15 +4532,18 @@ async def delete_integration(
     pending_actions = list((await session.scalars(
         select(AgentToolAction).where(
             AgentToolAction.integration_id == integration_id,
-            AgentToolAction.status == "pending_approval",
+            AgentToolAction.status.in_(["pending_approval", "pending_permission", "authorized"]),
         )
     )).all())
-    for action in pending_actions:
-        action.status = "revoked"
-        action.error = "Integration was deleted before this action was approved."
-        action.completed_at = datetime.now(timezone.utc)
+    resumed_runs = await _revoke_pending_tool_actions(
+        session,
+        pending_actions,
+        "Integration was deleted before this action was approved.",
+    )
     await session.delete(integration)
     await session.commit()
+    for run_id, saved_request in resumed_runs:
+        schedule_queued_run(run_id, saved_request)
     return Response(status_code=204)
 
 
@@ -4274,26 +4611,32 @@ async def set_agent_integration_access(
         select(AgentToolAction).where(
             AgentToolAction.integration_id == integration_id,
             AgentToolAction.agent_id == agent_id,
-            AgentToolAction.status.in_(["pending_approval", "pending_permission"]),
+            AgentToolAction.status.in_(["pending_approval", "pending_permission", "authorized"]),
         )
     )).all())
+    revoked_actions = []
     for action in pending_actions:
         operation_allowed = (
             "*" in allowed_operations or action.operation_id in allowed_operations
         )
         write_allowed = (
-            action.status == "pending_permission"
+            action.status in {"pending_permission", "authorized"}
             or payload.allow_write
             or "*" in allowed_write_operations
             or action.operation_id in allowed_write_operations
         )
         if not (operation_allowed and write_allowed):
-            action.status = "revoked"
-            action.error = "Agent integration permissions changed before approval."
-            action.completed_at = datetime.now(timezone.utc)
+            revoked_actions.append(action)
 
+    resumed_runs = await _revoke_pending_tool_actions(
+        session,
+        revoked_actions,
+        "Agent integration permissions changed before approval.",
+    )
     await session.commit()
     await session.refresh(access)
+    for run_id, saved_request in resumed_runs:
+        schedule_queued_run(run_id, saved_request)
     return access
 
 
@@ -4323,34 +4666,193 @@ async def list_run_tool_actions(
     return actions
 
 
+@app.post("/api/v1/tool-actions/{action_id}/resolve", response_model=ToolActionOut)
+async def resolve_uncertain_tool_action(
+    action_id: str,
+    payload: ToolActionResolution,
+    session: AsyncSession = Depends(get_session),
+):
+    """Record an owner's inspected outcome without ever replaying the external action."""
+    candidate_run_id = await session.scalar(
+        select(AgentToolAction.run_id).where(AgentToolAction.id == action_id)
+    )
+    run = None
+    if candidate_run_id:
+        run = await session.scalar(
+            select(RunRecord)
+            .where(RunRecord.id == candidate_run_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+    action = await session.scalar(
+        select(AgentToolAction)
+        .where(AgentToolAction.id == action_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    if action is None:
+        raise HTTPException(status_code=404, detail="Tool action not found.")
+    if action.run_id and (run is None or run.id != action.run_id):
+        raise HTTPException(status_code=409, detail="The originating workflow is no longer available.")
+    if action.status not in {"started", "outcome_unknown"}:
+        raise HTTPException(
+            status_code=409,
+            detail="Only a started or outcome-unknown action can be resolved.",
+        )
+    if run is not None and run.status not in {"failed", "cancelled"}:
+        raise HTTPException(
+            status_code=409,
+            detail="The originating workflow must be failed or cancelled before an ambiguous action can be resolved.",
+        )
+
+    resolved_at = datetime.now(timezone.utc)
+    owner_note = payload.note.strip()[:1000]
+    if payload.resolution == "executed":
+        action.status = "executed"
+        action.error = None
+        action.result = (
+            "Workspace owner resolution: the external side effect was confirmed on the "
+            "remote service. This result is an owner attestation, not a new dispatch.\n"
+            "Inspection note: " + owner_note
+        )[:12_000]
+        # Keep the fingerprint so the original run can consume this attested result
+        # instead of repeating the remote operation.
+    else:
+        action.status = "not_dispatched"
+        action.error = (
+            "Workspace owner confirmed that no external side effect was applied. "
+            "Inspection note: " + owner_note
+        )[:1000]
+        action.result = (
+            "Workspace owner resolution: no external side effect was applied. "
+            "The workflow may request fresh authorization before a retry.\n"
+            "Inspection note: " + owner_note
+        )[:12_000]
+        # A confirmed non-effect is retryable; release the unique invocation identity.
+        action.invocation_fingerprint = None
+
+    action.approval_note = owner_note
+    action.completed_at = resolved_at
+    await session.commit()
+    await session.refresh(action)
+    return action
+
+
+async def _queue_tool_action_run_after_decision(
+    session: AsyncSession,
+    run: RunRecord | None,
+    action: AgentToolAction,
+) -> RunCreate | None:
+    """Queue the paused run only when this exact action owns its approval checkpoint."""
+    if run is None:
+        return None
+    checkpoint = dict(run.execution_state or {})
+    if (
+        run.status != "waiting_for_tool_approval"
+        or checkpoint.get("pending_tool_approval_action_id") != action.id
+    ):
+        raise HTTPException(
+            status_code=409,
+            detail="The originating workflow is not waiting for approval of this exact tool action.",
+        )
+    request_payload = checkpoint.get("request")
+    if not isinstance(request_payload, dict):
+        raise HTTPException(
+            status_code=409,
+            detail="The paused workflow has no valid saved request and cannot be resumed.",
+        )
+    try:
+        saved_request = RunCreate.model_validate(request_payload)
+        _validate_interrupted_workflow_checkpoint(checkpoint, saved_request)
+        await _validate_workflow_request(session, saved_request)
+    except HTTPException as exc:
+        raise HTTPException(
+            status_code=409,
+            detail="The paused workflow is no longer valid and must be repaired before continuation.",
+        ) from exc
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(
+            status_code=409,
+            detail="The paused workflow checkpoint is invalid and cannot be resumed.",
+        ) from exc
+
+    checkpoint.pop("pending_tool_approval_action_id", None)
+    run.execution_state = checkpoint
+    run.status = "queued"
+    run.result = None
+    run.completed_at = None
+    run.execution_lease_token = None
+    run.execution_lease_expires_at = None
+    return saved_request
+
+
 @app.post("/api/v1/tool-actions/{action_id}/decision", response_model=ToolActionOut)
 async def decide_tool_action(
     action_id: str,
     payload: ToolActionDecision,
     session: AsyncSession = Depends(get_session),
 ):
-    action = await session.get(AgentToolAction, action_id)
+    # Use the same run-before-action lock order as worker checkpoints and
+    # external action commits. The remote side effect is dispatched only by
+    # the resumed worker after its durable replay reservation is committed.
+    candidate_run_id = await session.scalar(
+        select(AgentToolAction.run_id).where(AgentToolAction.id == action_id)
+    )
+    run = None
+    if candidate_run_id:
+        run = await session.scalar(
+            select(RunRecord)
+            .where(RunRecord.id == candidate_run_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+    action = await session.scalar(
+        select(AgentToolAction)
+        .where(AgentToolAction.id == action_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
     if action is None:
         raise HTTPException(status_code=404, detail="Tool action not found.")
+    if action.run_id and (run is None or run.id != action.run_id):
+        raise HTTPException(status_code=409, detail="The originating workflow is no longer available.")
+    if action.run_id and (
+        run.status != "waiting_for_tool_approval"
+        or (run.execution_state or {}).get("pending_tool_approval_action_id") != action.id
+    ):
+        raise HTTPException(
+            status_code=409,
+            detail="The originating workflow is not waiting for approval of this exact tool action.",
+        )
     if action.status not in {"pending_permission", "pending_approval"}:
         raise HTTPException(status_code=409, detail="This tool action is no longer awaiting authorization.")
 
     permission_request = action.status == "pending_permission"
     action.approval_note = payload.note.strip() or None
+
+    async def queue_resumed_run():
+        return await _queue_tool_action_run_after_decision(session, run, action)
+
     if not payload.approved:
         action.status = "denied"
         action.completed_at = datetime.now(timezone.utc)
         action.result = "The workspace owner denied this action."
+        resume_request = await queue_resumed_run()
         await session.commit()
         await session.refresh(action)
+        if resume_request is not None:
+            schedule_queued_run(run.id, resume_request)
         return action
 
     async def revoke_pending_action(reason: str):
         action.status = "revoked"
         action.error = reason[:1000]
         action.completed_at = datetime.now(timezone.utc)
+        resume_request = await queue_resumed_run()
         await session.commit()
         await session.refresh(action)
+        if resume_request is not None:
+            schedule_queued_run(run.id, resume_request)
         return action
 
     integration = await session.get(IntegrationConnection, action.integration_id)
@@ -4407,6 +4909,40 @@ async def decide_tool_action(
             access.allow_write = False
         access.updated_at = datetime.now(timezone.utc)
 
+    if run is not None:
+        if is_write and not action.invocation_fingerprint and not (
+            payload.persist_operation_permission or payload.grant_all_write_operations
+        ):
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    "This legacy action has no durable invocation identity for a one-time grant. "
+                    "Persist this operation's permission or start a fresh workflow."
+                ),
+            )
+        action.status = "authorized"
+        action.result = (
+            "The workspace owner authorized this exact invocation. "
+            "The paused workflow has been queued to execute it through the durable action ledger."
+        )
+        action.error = None
+        action.completed_at = datetime.now(timezone.utc)
+        resume_request = await queue_resumed_run()
+        await session.commit()
+        await session.refresh(action)
+        if resume_request is not None:
+            schedule_queued_run(run.id, resume_request)
+        return action
+
+    # Standalone legacy action rows have no originating workflow to resume.
+    # Commit the started state before dispatch so a process crash cannot leave
+    # the action looking pending and make the same remote write approvable again.
+    action.status = "started"
+    action.result = None
+    action.error = None
+    action.completed_at = None
+    await session.commit()
+
     try:
         if integration.connector_type == "mcp":
             credential_headers = {
@@ -4448,8 +4984,11 @@ async def decide_tool_action(
             if action.status == "failed":
                 action.error = f"External API returned HTTP {status_code}."
     except Exception as exc:
-        action.error = str(exc)[:1000]
-        action.status = "failed"
+        action.error = (
+            "The remote outcome could not be confirmed after dispatch. Inspect the service "
+            "before any retry. " + str(exc)[:700]
+        )
+        action.status = "outcome_unknown"
     action.completed_at = datetime.now(timezone.utc)
     await session.commit()
     await session.refresh(action)

@@ -59,6 +59,53 @@ def test_search_public_apis_ranks_matching_openapi_catalogue_entries(monkeypatch
     assert results[0]["spec_url"] == "https://specs.example/weather.json"
 
 
+def test_search_public_apis_expands_affiliate_marketing_and_media_terms(monkeypatch):
+    directory = {
+        "affiliate.example": {
+            "affiliate-api": {
+                "apiName": "Affiliate API",
+                "preferred": "1.0.0",
+                "versions": {"1.0.0": {
+                    "swaggerUrl": "https://specs.example/affiliate.json",
+                    "info": {"title": "Affiliate Reporting API", "description": "Commission statements and affiliate reporting."},
+                }},
+            }
+        },
+        "ads.example": {
+            "campaign-api": {
+                "apiName": "Campaign",
+                "preferred": "1.0.0",
+                "versions": {"1.0.0": {
+                    "swaggerUrl": "https://specs.example/campaign.json",
+                    "info": {"title": "Advertising Campaign API", "description": "Marketing campaign analytics."},
+                }},
+            }
+        },
+        "media.example": {
+            "video-api": {
+                "apiName": "Video",
+                "preferred": "1.0.0",
+                "versions": {"1.0.0": {
+                    "swaggerUrl": "https://specs.example/video.json",
+                    "info": {"title": "Media Video API", "description": "Animation and video metadata."},
+                }},
+            }
+        },
+    }
+
+    async def fake_directory():
+        return directory
+
+    monkeypatch.setattr(registry, "_load_api_directory", fake_directory)
+    results = asyncio.run(registry.search_public_apis("affiliate marketing video", limit=8))
+
+    assert [item["id"] for item in results] == [
+        "ads.example/campaign-api/1.0.0",
+        "affiliate.example/affiliate-api/1.0.0",
+        "media.example/video-api/1.0.0",
+    ]
+
+
 def _weather_spec():
     return {
         "openapi": "3.0.3",

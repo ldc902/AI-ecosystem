@@ -23,7 +23,7 @@ export type IntegrationOperation = {
   method: string;
   path: string;
   summary: string;
-  permission: "read" | "write" | "update" | "delete";
+  permission: "read" | "generate" | "write" | "update" | "delete";
 };
 
 export type IntegrationConnection = {
@@ -105,6 +105,8 @@ export type ToolAction = {
   created_at: string;
   completed_at: string | null;
 };
+
+export type ToolActionResolution = 'executed' | 'not_dispatched';
 
 export type WorkspaceAssetSummary = {
   id: string;
@@ -241,6 +243,7 @@ export type AgentRunHistoryDeleteResult = {
   preserved_shared_runs: number;
   preserved_active_runs: number;
   preserved_pending_tool_actions: number;
+  preserved_uncertain_tool_actions: number;
 };
 
 export type AgentRunHistoryDeleteAllResult = {
@@ -250,6 +253,7 @@ export type AgentRunHistoryDeleteAllResult = {
   deleted_runs: number;
   preserved_active_runs: number;
   preserved_pending_tool_actions: number;
+  preserved_uncertain_tool_actions: number;
 };
 
 export type AgentAutonomySchedule = {
@@ -408,6 +412,14 @@ export const api = {
   ) => request<ToolAction>("/tool-actions/" + id + "/decision", {
     method: "POST",
     body: JSON.stringify({ approved, note, ...permissions })
+  }),
+  resolveToolAction: (
+    id: string,
+    resolution: ToolActionResolution,
+    note: string
+  ) => request<ToolAction>("/tool-actions/" + encodeURIComponent(id) + "/resolve", {
+    method: "POST",
+    body: JSON.stringify({ resolution, note })
   }),
   agents: () => request<Agent[]>("/agents"),
   workflowDiagram: () => request<WorkflowDiagram>("/workflow/diagram"),

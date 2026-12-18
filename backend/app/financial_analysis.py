@@ -361,3 +361,513 @@ def compare_investment_scenarios(arguments: dict[str, Any]) -> dict[str, Any]:
             "This tool does not recommend securities, place trades, transfer funds, make purchases, or authorize payments.",
         ],
     }
+
+
+
+def analyze_business_unit_economics(arguments: dict[str, Any]) -> dict[str, Any]:
+    """Model supplied per-unit, operating-cost, break-even and customer economics.
+
+    This is a transparent arithmetic model, not a revenue forecast, business
+    recommendation, promise of earnings, investment instruction, or payment.
+    """
+    if not isinstance(arguments, dict):
+        raise ValueError("Arguments must be an object.")
+
+    price = _finite_number(arguments.get("price_per_unit"), "price_per_unit")
+    variable_cost = _finite_number(arguments.get("variable_cost_per_unit"), "variable_cost_per_unit")
+    fixed_cost = _finite_number(arguments.get("fixed_cost_per_period"), "fixed_cost_per_period")
+    units_sold = _finite_number(arguments.get("units_sold_per_period"), "units_sold_per_period")
+    units_per_customer = _finite_number(
+        arguments.get("units_per_customer_per_period", 1),
+        "units_per_customer_per_period",
+    )
+
+    if price <= 0:
+        raise ValueError("price_per_unit must be greater than zero.")
+    if variable_cost < 0:
+        raise ValueError("variable_cost_per_unit must not be negative.")
+    if fixed_cost < 0:
+        raise ValueError("fixed_cost_per_period must not be negative.")
+    if units_sold < 0:
+        raise ValueError("units_sold_per_period must not be negative.")
+    if units_per_customer < 0:
+        raise ValueError("units_per_customer_per_period must not be negative.")
+
+    acquisition_raw = arguments.get("customer_acquisition_cost")
+    acquisition_cost = (
+        _finite_number(acquisition_raw, "customer_acquisition_cost")
+        if acquisition_raw is not None
+        else None
+    )
+    if acquisition_cost is not None and acquisition_cost < 0:
+        raise ValueError("customer_acquisition_cost must not be negative.")
+
+    lifetime_raw = arguments.get("customer_lifetime_periods")
+    lifetime_periods = (
+        _finite_number(lifetime_raw, "customer_lifetime_periods")
+        if lifetime_raw is not None
+        else None
+    )
+    if lifetime_periods is not None and not 0 < lifetime_periods <= 1200:
+        raise ValueError("customer_lifetime_periods must be greater than zero and at most 1200.")
+
+    raw_currency = arguments.get("currency")
+    if raw_currency is not None and not isinstance(raw_currency, str):
+        raise ValueError("currency must be a short alphanumeric label.")
+    currency = (raw_currency or "").strip().upper()
+    if len(currency) > 12 or (currency and not currency.replace("-", "").isalnum()):
+        raise ValueError("currency must be a short alphanumeric label.")
+
+    def bounded_amount(value: float, field: str) -> float:
+        if not math.isfinite(value) or abs(value) > _MAX_ABSOLUTE_AMOUNT:
+            raise ValueError(f"Derived {field} exceeds the supported finite amount.")
+        return value
+
+    contribution_per_unit = price - variable_cost
+    revenue = bounded_amount(price * units_sold, "revenue")
+    variable_cost_total = bounded_amount(variable_cost * units_sold, "variable costs")
+    gross_profit = bounded_amount(revenue - variable_cost_total, "gross profit")
+    operating_profit = bounded_amount(gross_profit - fixed_cost, "operating profit")
+    contribution_margin_percent = contribution_per_unit / price * 100.0
+    if not math.isfinite(contribution_margin_percent):
+        raise ValueError("Derived contribution margin percentage exceeds the supported finite range.")
+    operating_margin_percent = operating_profit / revenue * 100.0 if revenue > 0 else None
+    if operating_margin_percent is not None and not math.isfinite(operating_margin_percent):
+        raise ValueError("Derived operating profit margin percentage exceeds the supported finite range.")
+
+    if fixed_cost == 0:
+        break_even_units = 0
+    elif contribution_per_unit > 0:
+        break_even_ratio = fixed_cost / contribution_per_unit
+        if not math.isfinite(break_even_ratio) or break_even_ratio > _MAX_ABSOLUTE_AMOUNT:
+            raise ValueError("Derived break-even units exceed the supported finite range.")
+        break_even_units = math.ceil(break_even_ratio)
+    else:
+        break_even_units = None
+    break_even_revenue = (
+        bounded_amount(break_even_units * price, "break-even revenue")
+        if break_even_units is not None
+        else None
+    )
+
+    contribution_per_customer = bounded_amount(
+        contribution_per_unit * units_per_customer,
+        "per-customer contribution",
+    )
+    lifetime_gross_profit = (
+        bounded_amount(
+            contribution_per_customer * lifetime_periods,
+            "estimated lifetime gross profit",
+        )
+        if lifetime_periods is not None
+        else None
+    )
+    acquisition_payback_periods = None
+    if acquisition_cost is not None:
+        if acquisition_cost == 0:
+            acquisition_payback_periods = 0.0
+        elif contribution_per_customer > 0:
+            acquisition_payback_periods = acquisition_cost / contribution_per_customer
+            if not math.isfinite(acquisition_payback_periods):
+                raise ValueError("Derived customer acquisition payback exceeds the supported finite range.")
+
+    ltv_to_cac = (
+        lifetime_gross_profit / acquisition_cost
+        if lifetime_gross_profit is not None and acquisition_cost is not None and acquisition_cost > 0
+        else None
+    )
+    if ltv_to_cac is not None and not math.isfinite(ltv_to_cac):
+        raise ValueError("Derived LTV-to-CAC ratio exceeds the supported finite range.")
+
+    return {
+        "status": "modeled",
+        "currency": currency or None,
+        "unit_economics": {
+            "price_per_unit": price,
+            "variable_cost_per_unit": variable_cost,
+            "contribution_margin_per_unit": round(contribution_per_unit, 8),
+            "contribution_margin_percent": round(contribution_margin_percent, 8),
+            "gross_margin_percent": round(contribution_margin_percent, 8),
+        },
+        "period_economics": {
+            "units_sold": units_sold,
+            "revenue": round(revenue, 8),
+            "variable_costs": round(variable_cost_total, 8),
+            "gross_profit": round(gross_profit, 8),
+            "fixed_costs": fixed_cost,
+            "operating_profit": round(operating_profit, 8),
+            "operating_profit_margin_percent": (
+                round(operating_margin_percent, 8)
+                if operating_margin_percent is not None
+                else None
+            ),
+            "break_even_units": break_even_units,
+            "break_even_revenue": round(break_even_revenue, 8) if break_even_revenue is not None else None,
+            "break_even_reached": operating_profit >= 0,
+        },
+        "customer_economics": {
+            "units_per_customer_per_period": units_per_customer,
+            "contribution_per_customer_per_period": round(contribution_per_customer, 8),
+            "customer_acquisition_cost": acquisition_cost,
+            "acquisition_payback_periods": (
+                round(acquisition_payback_periods, 8)
+                if acquisition_payback_periods is not None
+                else None
+            ),
+            "customer_lifetime_periods": lifetime_periods,
+            "estimated_lifetime_gross_profit": (
+                round(lifetime_gross_profit, 8)
+                if lifetime_gross_profit is not None
+                else None
+            ),
+            "ltv_to_cac_ratio": round(ltv_to_cac, 8) if ltv_to_cac is not None else None,
+        },
+        "assumptions": {
+            "all_costs_and_revenue_use_the_same_currency": True,
+            "fixed_costs_and_sales_share_one_period": True,
+            "customer_units_and_lifetime_use_the_same_period": True,
+            "customer_lifetime_value_uses_undiscounted_contribution": True,
+            "break_even_units_are_rounded_up_to_whole_units": True,
+            "currency_is_a_label_not_a_conversion": True,
+        },
+        "interpretation": (
+            "These results are arithmetic outputs from the supplied unit price, variable cost, "
+            "fixed cost, sales volume, and optional customer assumptions. A positive modelled "
+            "operating profit is not evidence that future sales will occur or that the business "
+            "will be profitable in practice."
+        ),
+        "limitations": [
+            "No sales, demand, conversion, churn, retention, market-size, or customer-growth forecast is inferred.",
+            "Taxes, financing, owner compensation, refunds, discounts, payment fees, inventory timing, working capital, and one-off costs are excluded unless reflected in supplied costs.",
+            "LTV uses undiscounted contribution and the supplied customer lifetime; it is not a guaranteed customer value.",
+            "LTV-to-CAC is omitted unless both customer lifetime and a positive acquisition cost are supplied.",
+            "This calculation does not invest funds, buy advertising, invoice or charge customers, execute payments, or guarantee earnings.",
+        ],
+    }
+
+
+
+def analyze_affiliate_marketing_economics(arguments: dict[str, Any]) -> dict[str, Any]:
+    """Model a supplied affiliate funnel, commission economics and break-even.
+
+    All traffic and conversion inputs are assumptions supplied by the caller.
+    Fractional funnel counts represent expected values, not literal people or
+    guaranteed orders. This function does not publish links, buy traffic, or
+    execute affiliate transactions.
+    """
+    if not isinstance(arguments, dict):
+        raise ValueError("Arguments must be an object.")
+
+    sessions = _finite_number(arguments.get("sessions_per_period"), "sessions_per_period")
+    click_through_rate = _finite_number(arguments.get("click_through_rate"), "click_through_rate")
+    conversion_rate = _finite_number(arguments.get("conversion_rate"), "conversion_rate")
+    average_order_value = _finite_number(arguments.get("average_order_value"), "average_order_value")
+    commission_rate = _finite_number(arguments.get("commission_rate"), "commission_rate")
+    approval_rate = _finite_number(arguments.get("commission_approval_rate", 1), "commission_approval_rate")
+    traffic_cost_per_session = _finite_number(
+        arguments.get("traffic_cost_per_session", 0),
+        "traffic_cost_per_session",
+    )
+    fixed_cost = _finite_number(arguments.get("fixed_cost_per_period", 0), "fixed_cost_per_period")
+
+    if sessions < 0:
+        raise ValueError("sessions_per_period must not be negative.")
+    for field, rate in (
+        ("click_through_rate", click_through_rate),
+        ("conversion_rate", conversion_rate),
+        ("commission_rate", commission_rate),
+        ("commission_approval_rate", approval_rate),
+    ):
+        if not 0 <= rate <= 1:
+            raise ValueError(f"{field} must be between zero and one.")
+    if average_order_value <= 0:
+        raise ValueError("average_order_value must be greater than zero.")
+    if traffic_cost_per_session < 0:
+        raise ValueError("traffic_cost_per_session must not be negative.")
+    if fixed_cost < 0:
+        raise ValueError("fixed_cost_per_period must not be negative.")
+
+    raw_currency = arguments.get("currency")
+    if raw_currency is not None and not isinstance(raw_currency, str):
+        raise ValueError("currency must be a short alphanumeric label.")
+    currency = (raw_currency or "").strip().upper()
+    if len(currency) > 12 or (currency and not currency.replace("-", "").isalnum()):
+        raise ValueError("currency must be a short alphanumeric label.")
+
+    def bounded_amount(value: float, field: str) -> float:
+        if not math.isfinite(value) or abs(value) > _MAX_ABSOLUTE_AMOUNT:
+            raise ValueError(f"Derived {field} exceeds the supported finite amount.")
+        return value
+
+    clicks = bounded_amount(sessions * click_through_rate, "expected clicks")
+    conversions = bounded_amount(clicks * conversion_rate, "expected conversions")
+    order_sales = bounded_amount(conversions * average_order_value, "estimated order sales")
+    gross_commissions = bounded_amount(order_sales * commission_rate, "gross commissions")
+    approved_commissions = bounded_amount(
+        gross_commissions * approval_rate,
+        "approved commissions",
+    )
+    traffic_costs = bounded_amount(
+        sessions * traffic_cost_per_session,
+        "traffic costs",
+    )
+    total_costs = bounded_amount(traffic_costs + fixed_cost, "total costs")
+    operating_profit = bounded_amount(
+        approved_commissions - total_costs,
+        "operating profit",
+    )
+    contribution_per_session = bounded_amount(
+        click_through_rate
+        * conversion_rate
+        * average_order_value
+        * commission_rate
+        * approval_rate
+        - traffic_cost_per_session,
+        "per-session contribution",
+    )
+
+    if fixed_cost == 0:
+        break_even_sessions = 0
+    elif contribution_per_session > 0:
+        break_even_ratio = fixed_cost / contribution_per_session
+        if not math.isfinite(break_even_ratio) or break_even_ratio > _MAX_ABSOLUTE_AMOUNT:
+            raise ValueError("Derived break-even sessions exceed the supported finite range.")
+        break_even_sessions = math.ceil(break_even_ratio)
+    else:
+        break_even_sessions = None
+
+    earnings_per_click = approved_commissions / clicks if clicks > 0 else None
+    commission_per_conversion = average_order_value * commission_rate * approval_rate
+    operating_margin_percent = (
+        operating_profit / approved_commissions * 100
+        if approved_commissions > 0
+        else None
+    )
+    roi_percent = operating_profit / total_costs * 100 if total_costs > 0 else None
+    for value, field in (
+        (earnings_per_click, "earnings per click"),
+        (commission_per_conversion, "commission per conversion"),
+        (operating_margin_percent, "operating profit margin percentage"),
+        (roi_percent, "return on marketing and fixed costs percentage"),
+    ):
+        if value is not None and not math.isfinite(value):
+            raise ValueError(f"Derived {field} exceeds the supported finite range.")
+
+    return {
+        "status": "modeled",
+        "currency": currency or None,
+        "funnel": {
+            "sessions": sessions,
+            "click_through_rate_percent": round(click_through_rate * 100, 8),
+            "expected_clicks": round(clicks, 8),
+            "click_to_conversion_rate_percent": round(conversion_rate * 100, 8),
+            "expected_conversions": round(conversions, 8),
+        },
+        "commission_economics": {
+            "average_order_value": average_order_value,
+            "commission_rate_percent": round(commission_rate * 100, 8),
+            "commission_approval_rate_percent": round(approval_rate * 100, 8),
+            "earnings_per_click": round(earnings_per_click, 8) if earnings_per_click is not None else None,
+            "approved_commission_per_conversion": round(commission_per_conversion, 8),
+        },
+        "period_economics": {
+            "estimated_order_sales": round(order_sales, 8),
+            "gross_commissions": round(gross_commissions, 8),
+            "approved_commissions": round(approved_commissions, 8),
+            "traffic_costs": round(traffic_costs, 8),
+            "fixed_costs": fixed_cost,
+            "total_costs": round(total_costs, 8),
+            "operating_profit": round(operating_profit, 8),
+            "operating_profit_margin_percent": (
+                round(operating_margin_percent, 8)
+                if operating_margin_percent is not None
+                else None
+            ),
+            "return_on_costs_percent": round(roi_percent, 8) if roi_percent is not None else None,
+            "contribution_per_session": round(contribution_per_session, 8),
+            "break_even_sessions": break_even_sessions,
+            "break_even_reached": operating_profit >= 0,
+        },
+        "assumptions": {
+            "traffic_and_conversion_metrics_are_user_supplied": True,
+            "fractional_funnel_counts_are_expected_values": True,
+            "commission_is_applied_to_estimated_order_sales": True,
+            "approval_rate_adjusts_gross_commissions_for_reversals_or_disapprovals": True,
+            "traffic_cost_is_per_session_and_fixed_costs_apply_once_per_period": True,
+            "break_even_sessions_are_rounded_up_to_whole_sessions": True,
+            "currency_is_a_label_not_a_conversion": True,
+        },
+        "interpretation": (
+            "These are deterministic outputs from the supplied affiliate traffic, conversion, "
+            "order-value, commission, approval, and cost assumptions. They are not actual affiliate "
+            "network earnings. This is not a forecast or evidence that a program will approve or pay commissions."
+        ),
+        "limitations": [
+            "No traffic volume, click-through, conversion, product price, attribution, or customer demand is forecast.",
+            "Network-specific attribution windows, cookie loss, commission tiers, caps, reversals, refund timing, taxes, and payment thresholds are excluded unless reflected in supplied assumptions.",
+            "Fractional clicks and conversions are expected-value calculations and do not represent literal completed transactions.",
+            "This calculation does not create or publish affiliate links, buy advertising, join a program, invoice, charge, or transfer funds.",
+            "Actual approval and payout status must be verified against the relevant affiliate network records.",
+        ],
+    }
+
+
+
+def analyze_affiliate_campaign_performance(arguments: dict[str, Any]) -> dict[str, Any]:
+    """Reconcile actual affiliate campaign counts, commissions, costs and cash."""
+    if not isinstance(arguments, dict):
+        raise ValueError("Arguments must be an object.")
+
+    def actual_count(field: str) -> int:
+        value = _finite_number(arguments.get(field), field)
+        if value < 0 or not value.is_integer():
+            raise ValueError(f"{field} must be a non-negative whole-number count.")
+        return int(value)
+
+    sessions = actual_count("sessions")
+    clicks = actual_count("clicks")
+    conversions = actual_count("conversions")
+    orders = actual_count("orders")
+    order_sales = _finite_number(arguments.get("attributed_order_sales"), "attributed_order_sales")
+    gross = _finite_number(arguments.get("gross_commissions"), "gross_commissions")
+    approved = _finite_number(arguments.get("approved_commissions"), "approved_commissions")
+    paid_raw = arguments.get("paid_commissions")
+    paid = _finite_number(paid_raw, "paid_commissions") if paid_raw is not None else None
+    traffic_costs = _finite_number(arguments.get("traffic_costs", 0), "traffic_costs")
+    fixed_costs = _finite_number(arguments.get("fixed_costs", 0), "fixed_costs")
+
+    for field, value in (
+        ("attributed_order_sales", order_sales), ("gross_commissions", gross),
+        ("approved_commissions", approved), ("traffic_costs", traffic_costs),
+        ("fixed_costs", fixed_costs),
+    ):
+        if value < 0:
+            raise ValueError(f"{field} must not be negative.")
+    if paid is not None and paid < 0:
+        raise ValueError("paid_commissions must not be negative.")
+    if approved > gross:
+        raise ValueError("approved_commissions must not exceed gross_commissions.")
+    if paid is not None and paid > approved:
+        raise ValueError("paid_commissions must not exceed approved_commissions for the same cohort.")
+    if orders == 0 and order_sales > 0:
+        raise ValueError("attributed_order_sales must be zero when orders is zero.")
+
+    raw_currency = arguments.get("currency")
+    if raw_currency is not None and not isinstance(raw_currency, str):
+        raise ValueError("currency must be a short alphanumeric label.")
+    currency = (raw_currency or "").strip().upper()
+    if len(currency) > 12 or (currency and not currency.replace("-", "").isalnum()):
+        raise ValueError("currency must be a short alphanumeric label.")
+
+    def bounded_amount(value: float, field: str) -> float:
+        if not math.isfinite(value) or abs(value) > _MAX_ABSOLUTE_AMOUNT:
+            raise ValueError(f"Derived {field} exceeds the supported finite amount.")
+        return value
+
+    total_costs = bounded_amount(traffic_costs + fixed_costs, "total costs")
+    operating_profit = bounded_amount(approved - total_costs, "operating profit")
+    cash_result = bounded_amount(paid - total_costs, "cash result") if paid is not None else None
+    unpaid_approved = bounded_amount(approved - paid, "unpaid approved commissions") if paid is not None else None
+
+    ctr = clicks / sessions * 100 if sessions else None
+    conversion_rate = conversions / clicks * 100 if clicks else None
+    average_order_value = order_sales / orders if orders else None
+    commission_rate = gross / order_sales * 100 if order_sales else None
+    approval_rate = approved / gross * 100 if gross else None
+    payout_rate = paid / approved * 100 if paid is not None and approved else None
+    gross_epc = gross / clicks if clicks else None
+    approved_epc = approved / clicks if clicks else None
+    paid_epc = paid / clicks if paid is not None and clicks else None
+    cost_per_click = traffic_costs / clicks if clicks else None
+    cost_per_conversion = traffic_costs / conversions if conversions else None
+    approved_per_thousand_sessions = approved / sessions * 1000 if sessions else None
+    operating_margin = operating_profit / approved * 100 if approved else None
+    roi = operating_profit / total_costs * 100 if total_costs else None
+    cash_roi = cash_result / total_costs * 100 if cash_result is not None and total_costs else None
+    contribution_per_session = (approved - traffic_costs) / sessions if sessions else None
+
+    if fixed_costs == 0:
+        break_even_sessions = 0 if contribution_per_session is not None and contribution_per_session >= 0 else None
+    elif contribution_per_session is not None and contribution_per_session > 0:
+        break_even_ratio = fixed_costs / contribution_per_session
+        if not math.isfinite(break_even_ratio) or break_even_ratio > _MAX_ABSOLUTE_AMOUNT:
+            raise ValueError("Derived break-even sessions exceed the supported finite range.")
+        break_even_sessions = math.ceil(break_even_ratio)
+    else:
+        break_even_sessions = None
+
+    derived = (
+        (ctr, "click-through rate"), (conversion_rate, "click-to-conversion rate"),
+        (average_order_value, "average order value"), (commission_rate, "gross commission rate"),
+        (approval_rate, "commission approval rate"), (payout_rate, "commission payout rate"),
+        (gross_epc, "gross earnings per click"), (approved_epc, "approved earnings per click"),
+        (paid_epc, "paid earnings per click"), (cost_per_click, "cost per click"),
+        (cost_per_conversion, "cost per conversion"),
+        (approved_per_thousand_sessions, "approved revenue per thousand sessions"),
+        (operating_margin, "operating profit margin"), (roi, "return on costs"),
+        (cash_roi, "cash return on costs"), (contribution_per_session, "contribution per session"),
+    )
+    for value, field in derived:
+        if value is not None and not math.isfinite(value):
+            raise ValueError(f"Derived {field} exceeds the supported finite range.")
+
+    return {
+        "status": "observed",
+        "data_basis": "actual_reported_metrics",
+        "currency": currency or None,
+        "activity": {
+            "sessions": sessions, "clicks": clicks, "conversions": conversions,
+            "orders": orders, "attributed_order_sales": round(order_sales, 8),
+        },
+        "funnel_metrics": {
+            "click_through_rate_percent": round(ctr, 8) if ctr is not None else None,
+            "click_to_conversion_rate_percent": round(conversion_rate, 8) if conversion_rate is not None else None,
+            "average_order_value": round(average_order_value, 8) if average_order_value is not None else None,
+            "gross_commission_rate_percent": round(commission_rate, 8) if commission_rate is not None else None,
+            "cost_per_click": round(cost_per_click, 8) if cost_per_click is not None else None,
+            "cost_per_conversion": round(cost_per_conversion, 8) if cost_per_conversion is not None else None,
+        },
+        "commission_reconciliation": {
+            "gross_commissions": round(gross, 8),
+            "approved_commissions": round(approved, 8),
+            "paid_commissions": round(paid, 8) if paid is not None else None,
+            "unpaid_approved_commissions": round(unpaid_approved, 8) if unpaid_approved is not None else None,
+            "approval_rate_percent": round(approval_rate, 8) if approval_rate is not None else None,
+            "payout_rate_percent": round(payout_rate, 8) if payout_rate is not None else None,
+            "gross_earnings_per_click": round(gross_epc, 8) if gross_epc is not None else None,
+            "approved_earnings_per_click": round(approved_epc, 8) if approved_epc is not None else None,
+            "paid_earnings_per_click": round(paid_epc, 8) if paid_epc is not None else None,
+        },
+        "period_economics": {
+            "traffic_costs": round(traffic_costs, 8), "fixed_costs": round(fixed_costs, 8),
+            "total_costs": round(total_costs, 8),
+            "operating_profit_on_approved_commissions": round(operating_profit, 8),
+            "cash_result_on_paid_commissions": round(cash_result, 8) if cash_result is not None else None,
+            "operating_profit_margin_percent": round(operating_margin, 8) if operating_margin is not None else None,
+            "return_on_costs_percent": round(roi, 8) if roi is not None else None,
+            "cash_return_on_costs_percent": round(cash_roi, 8) if cash_roi is not None else None,
+            "approved_commission_per_thousand_sessions": round(approved_per_thousand_sessions, 8) if approved_per_thousand_sessions is not None else None,
+            "historical_contribution_per_session": round(contribution_per_session, 8) if contribution_per_session is not None else None,
+            "break_even_sessions_at_observed_unit_economics": break_even_sessions,
+            "break_even_reached_on_approved_commissions": operating_profit >= 0,
+            "cash_positive_on_paid_commissions": cash_result >= 0 if cash_result is not None else None,
+        },
+        "assumptions": {
+            "counts_are_actual_non_negative_whole_numbers": True,
+            "all_activity_commissions_and_costs_share_one_attribution_cohort": True,
+            "all_currency_amounts_use_one_currency": True,
+            "approved_commissions_are_not_cash_until_paid": True,
+            "break_even_sessions_extrapolate_the_observed_cohort_only": True,
+        },
+        "interpretation": (
+            "This reconciles actual metrics supplied for one affiliate reporting cohort. "
+            "Operating profit uses approved commissions; cash result uses only paid commissions. "
+            "Neither is a forecast, and an unpaid approved balance is not cash received."
+        ),
+        "limitations": [
+            "The tool does not connect to an affiliate network, fetch statements, validate attribution, or confirm that supplied metrics are genuine.",
+            "Refunds, attribution windows, cross-device tracking, clawbacks, taxes, payout holds, minimum payout thresholds, and foreign-exchange effects must be reflected in the supplied cohort or evaluated separately.",
+            "Break-even sessions reuse the supplied cohort's blended economics as a sensitivity measure, not a traffic or earnings forecast.",
+            "This calculation does not create or publish affiliate links, buy traffic, join a program, send invoices, charge customers, or execute a payout.",
+        ],
+    }

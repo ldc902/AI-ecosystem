@@ -6,7 +6,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app import main
-from app.models import Agent, AgentAutonomySchedule, Base, RunRecord
+from app.models import Agent, AgentAutonomySchedule, AgentToolAction, Base, RunRecord
 from app.orchestrator import (
     _explicit_recurring_workflow_requested,
     _requested_recurring_interval_seconds,
@@ -15,6 +15,7 @@ from app.schemas import (
     AgentAutonomyScheduleCreate,
     AgentAutonomyScheduleUpdate,
     RunCreate,
+    ToolActionResolution,
 )
 
 
@@ -494,3 +495,184 @@ def test_schedule_api_accepts_annual_interval_and_rejects_larger_interval():
             workflow_request=_request(),
             interval_seconds=31_536_001,
         )
+
+
+
+def test_recurring_schedule_pauses_when_previous_run_has_uncertain_external_action():
+    async def scenario():
+        engine, sessions = _database()
+        await _create_database(sessions)
+        now = datetime(2026, 12, 12, 10, 0, tzinfo=timezone.utc)
+        async with sessions() as session:
+            session.add(_agent())
+            session.add(_schedule(now=now, max_runs=5, max_failures=3))
+            await session.commit()
+
+        first = await main.process_due_autonomy_schedules(
+            sessions, now=now, dispatch=False
+        )
+        assert len(first) == 1
+        async with sessions() as session:
+            run = await session.get(RunRecord, first[0])
+            run.status = "failed"
+            run.result = "The workflow worker lease expired."
+            session.add(AgentToolAction(
+                id="uncertain-side-effect",
+                run_id=run.id,
+                agent_id="agent-a",
+                agent_name="Autonomy specialist",
+                integration_id="calendar-integration",
+                integration_name="Calendar",
+                tool_name="calendar_create_event",
+                operation_id="create_event",
+                http_method="POST",
+                path="/events",
+                arguments={"summary": "Operating review"},
+                invocation_fingerprint="f" * 64,
+                status="outcome_unknown",
+            ))
+            schedule = await session.get(AgentAutonomySchedule, "schedule-a")
+            schedule.next_run_at = now + timedelta(seconds=900)
+            await session.commit()
+
+        result = await main.process_due_autonomy_schedules(
+            sessions, now=now + timedelta(seconds=30), dispatch=False
+        )
+        assert result == []
+        async with sessions() as session:
+            schedule = await session.get(AgentAutonomySchedule, "schedule-a")
+            actions = list((await session.scalars(select(AgentToolAction))).all())
+            assert schedule.enabled is False
+            assert schedule.runs_started == 1
+            assert schedule.last_evaluated_run_id == first[0]
+            assert "unconfirmed outcomes" in schedule.last_error
+            assert "uncertain-side-effect" in schedule.last_error
+            assert len(actions) == 1
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    ("resolution", "expected_status", "fingerprint_retained"),
+    [
+        ("executed", "executed", True),
+        ("not_dispatched", "not_dispatched", False),
+    ],
+)
+def test_owner_can_resolve_uncertain_action_without_dispatching_it(
+    resolution, expected_status, fingerprint_retained
+):
+    async def scenario():
+        engine, sessions = _database()
+        await _create_database(sessions)
+        async with sessions() as session:
+            session.add(_agent())
+            run = RunRecord(
+                id="uncertain-run",
+                prompt="Complete the recurring operating review.",
+                strategy="workflow",
+                status="failed",
+                result="Worker lease expired.",
+                execution_state={"request": _request().model_dump(mode="json")},
+            )
+            action = AgentToolAction(
+                id="uncertain-action",
+                run_id=run.id,
+                agent_id="agent-a",
+                agent_name="Autonomy specialist",
+                integration_id="calendar-integration",
+                integration_name="Calendar",
+                tool_name="calendar_create_event",
+                operation_id="create_event",
+                http_method="POST",
+                path="/events",
+                arguments={"summary": "Operating review"},
+                invocation_fingerprint="e" * 64,
+                status="outcome_unknown",
+            )
+            session.add_all([run, action])
+            await session.commit()
+
+            resolved = await main.resolve_uncertain_tool_action(
+                action.id,
+                ToolActionResolution(
+                    resolution=resolution,
+                    note="I inspected the calendar event list and confirmed the action outcome.",
+                ),
+                session,
+            )
+            assert resolved.status == expected_status
+            assert (resolved.invocation_fingerprint is not None) is fingerprint_retained
+            assert resolved.completed_at is not None
+            assert "inspected the calendar" in resolved.approval_note
+
+            persisted = await session.get(AgentToolAction, action.id)
+            assert persisted.status == expected_status
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_uncertain_action_resolution_rejects_a_live_run_and_already_resolved_actions():
+    async def scenario():
+        from fastapi import HTTPException
+
+        engine, sessions = _database()
+        await _create_database(sessions)
+        async with sessions() as session:
+            session.add(_agent())
+            run = RunRecord(
+                id="live-run",
+                prompt="Complete the operating review.",
+                strategy="workflow",
+                status="running",
+                execution_state={"request": _request().model_dump(mode="json")},
+            )
+            action = AgentToolAction(
+                id="live-action",
+                run_id=run.id,
+                agent_id="agent-a",
+                agent_name="Autonomy specialist",
+                integration_id="calendar-integration",
+                integration_name="Calendar",
+                tool_name="calendar_create_event",
+                operation_id="create_event",
+                http_method="POST",
+                path="/events",
+                arguments={},
+                status="outcome_unknown",
+            )
+            session.add_all([run, action])
+            await session.commit()
+
+            with pytest.raises(HTTPException) as live_error:
+                await main.resolve_uncertain_tool_action(
+                    action.id,
+                    ToolActionResolution(
+                        resolution="executed",
+                        note="The remote service was checked and the effect is present.",
+                    ),
+                    session,
+                )
+            assert live_error.value.status_code == 409
+
+            run.status = "failed"
+            action.status = "executed"
+            await session.commit()
+            with pytest.raises(HTTPException) as resolved_error:
+                await main.resolve_uncertain_tool_action(
+                    action.id,
+                    ToolActionResolution(
+                        resolution="not_dispatched",
+                        note="The remote service was checked and the effect is absent.",
+                    ),
+                    session,
+                )
+            assert resolved_error.value.status_code == 409
+
+        await engine.dispose()
+
+    asyncio.run(scenario())

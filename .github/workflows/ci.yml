@@ -3,7 +3,7 @@ name: Build and test
 on:
   workflow_dispatch:
   push:
-    branches: [main, eco32, eco10, eco30, eco24, core-1-agent, p_branch, feat/agent-git-knowledge, feat/resumable-connection-pauses, ai_branch, diagnostics/agent-invalid-operation, feature/agent-product-warehouses, fix-git, feature/nextjs-frontend-migration, feature/agent-typed-resources, feature/agent-run-history-controls, typed-resources, feature/unique-agent-names, branch1, agent-default-context-config, r_branch]
+    branches: [main, eco32, eco33, eco10, eco30, eco24, core-1-agent, p_branch, feat/agent-git-knowledge, feat/resumable-connection-pauses, ai_branch, diagnostics/agent-invalid-operation, feature/agent-product-warehouses, fix-git, feature/nextjs-frontend-migration, feature/agent-typed-resources, feature/agent-run-history-controls, typed-resources, feature/unique-agent-names, branch1, agent-default-context-config, r_branch]
   pull_request:
     branches: [main]
 
@@ -15,10 +15,50 @@ concurrency:
 
 permissions:
   contents: read
+  pull-requests: read
 
 jobs:
+  changes:
+    name: Detect affected components
+    runs-on: ubuntu-latest
+    outputs:
+      backend: ${{ steps.filter.outputs.backend }}
+      frontend: ${{ steps.filter.outputs.frontend }}
+      browser: ${{ steps.filter.outputs.browser }}
+      sandbox: ${{ steps.filter.outputs.sandbox }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Detect changed component paths
+        uses: dorny/paths-filter@v3
+        id: filter
+        with:
+          base: ${{ github.event_name == 'push' && github.event.before || github.event.pull_request.base.ref || github.event.repository.default_branch }}
+          filters: |
+            backend:
+              - 'backend/**'
+              - 'pytest.ini'
+              - '.github/workflows/ci.yml'
+            frontend:
+              - 'frontend/**'
+              - 'backend/app/main.py'
+              - 'backend/app/schemas.py'
+              - 'backend/app/config.py'
+            browser:
+              - 'browser/**'
+              - 'browser-proxy/**'
+              - 'backend/app/browser.py'
+              - 'backend/tests/test_browser*.py'
+            sandbox:
+              - 'sandbox/**'
+              - 'backend/tests/test_sandbox*.py'
+
   backend:
     name: Backend tests
+    needs: changes
+    if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.backend == 'true'
     runs-on: ubuntu-latest
     services:
       postgres:
@@ -184,7 +224,7 @@ jobs:
                   revision = await connection.fetchval(
                       "SELECT version_num FROM alembic_version"
                   )
-                  assert revision == "0048_action_replay_guard", revision
+                  assert revision == "0049_income_ledger", revision
               finally:
                   await connection.close()
 
@@ -265,7 +305,7 @@ jobs:
                       "WHERE table_name = 'alembic_version' "
                       "AND column_name = 'version_num'"
                   )
-                  assert revision == "0048_action_replay_guard", revision
+                  assert revision == "0049_income_ledger", revision
                   assert column_length == 128, column_length
                   auto_spawn_type = await connection.fetchval(
                       "SELECT data_type FROM information_schema.columns "
@@ -283,6 +323,8 @@ jobs:
 
   frontend:
     name: Next.js typecheck, production build and runtime smoke test
+    needs: changes
+    if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.frontend == 'true'
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -417,6 +459,8 @@ jobs:
           NODE
   sandbox:
     name: Isolated sandbox container smoke test
+    needs: changes
+    if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.sandbox == 'true'
     runs-on: ubuntu-latest
     steps:
       - name: Check out repository
@@ -690,6 +734,8 @@ jobs:
 
   browser:
     name: Isolated public browser smoke test
+    needs: changes
+    if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.browser == 'true'
     runs-on: ubuntu-latest
     steps:
       - name: Check out repository
