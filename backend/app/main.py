@@ -65,6 +65,10 @@ from app.schemas import (
     IntegrationCreate,
     IntegrationCredentialUpdate,
     IntegrationOut,
+    MCPRegistryConnect,
+    MCPRegistryServerOut,
+    MCPRegistryFieldRequirementOut,
+    MCPRegistryConnectionValues,
     ToolActionDecision,
     ToolActionResolution,
     ToolActionOut,
@@ -124,6 +128,7 @@ from app.tooling import (
 from app.mcp_registry import (
     call_mcp_tool,
     get_mcp_registry_server,
+    search_mcp_registry,
     initialize_mcp_server,
     resolve_remote_configuration,
 )
@@ -4424,6 +4429,35 @@ async def download_shared_group_repository_file(
 
 
 
+def _mcp_registry_field_requirements(
+    server: dict,
+    field_name: str,
+) -> list[dict]:
+    definitions = server.get(field_name) if isinstance(server.get(field_name), list) else []
+    result = []
+    for item in definitions:
+        if not isinstance(item, dict):
+            continue
+        name = str(item.get("name") or "").strip()
+        if not name:
+            continue
+        secret = bool(item.get("isSecret"))
+        result.append({
+            "name": name[:100],
+            "description": str(item.get("description") or "")[:300],
+            "required": bool(item.get("isRequired")),
+            "secret": secret,
+            # Never disclose a secret default to the browser.
+            "has_default": bool(item.get("default") is not None) and not secret,
+        })
+    return result
+
+
+def _mcp_registry_remote_config(integration: IntegrationConnection) -> dict:
+    config = integration.remote_config if isinstance(integration.remote_config, dict) else {}
+    return config
+
+
 def integration_output(
     integration: IntegrationConnection,
     accesses: list[AgentIntegrationAccess] | None = None,
@@ -4448,6 +4482,8 @@ def integration_output(
         remote_url=integration.remote_url,
         registry_name=integration.registry_name,
         registry_version=integration.registry_version,
+        registry_headers=_mcp_registry_remote_config(integration).get("registry_headers") or [],
+        registry_variables=_mcp_registry_remote_config(integration).get("registry_variables") or [],
         connection_status=integration.connection_status,
         auth_type=integration.auth_type,
         credential_header=integration.credential_header,
@@ -4481,6 +4517,37 @@ def integration_output(
         last_health_check_at=integration.last_health_check_at,
         last_health_error=integration.last_health_error,
     )
+
+
+@app.get("/api/v1/mcp-registry/search", response_model=list[MCPRegistryServerOut])
+async def search_mcp_registry_servers(
+    query: str,
+    limit: int = 8,
+):
+    search_text = " ".join(str(query or "").split())[:120]
+    if len(search_text) < 3:
+        raise HTTPException(status_code=422, detail="Enter at least three characters to search the MCP Registry.")
+    try:
+        results = await search_mcp_registry(search_text, limit=max(1, min(limit, 10)))
+    except Exception as exc:
+        logger.warning("MCP Registry discovery failed (%s)", exc.__class__.__name__)
+        raise HTTPException(
+            status_code=502,
+            detail="The MCP Registry could not be searched right now.",
+        ) from exc
+    return [
+        MCPRegistryServerOut(
+            name=item["name"],
+            title=item["title"],
+            description=item["description"],
+            version=item["version"],
+            repository_url=item["repository_url"],
+            website_url=item["website_url"],
+            headers=_mcp_registry_field_requirements(item, "headers"),
+            variables=_mcp_registry_field_requirements(item, "variables"),
+        )
+        for item in results
+    ]
 
 
 @app.get("/api/v1/integrations", response_model=list[IntegrationOut])
@@ -4542,6 +4609,7 @@ async def refresh_mcp_integration(
         "registry_name": integration.registry_name,
         "registry_version": integration.registry_version,
         "remote_url": integration.remote_url,
+        "remote_config": integration.remote_config,
         "credential_encrypted": integration.credential_encrypted,
         "credential_header": integration.credential_header,
         "credential_prefix": integration.credential_prefix,
@@ -4566,19 +4634,47 @@ async def refresh_mcp_integration(
 
     checked_at = datetime.now(timezone.utc)
     credential_headers: dict[str, str] = {}
+    credential_variables: dict[str, str] = {}
     try:
         if integration.credential_encrypted:
             saved_credential = decrypt_secret(integration.credential_encrypted)
-            if saved_credential:
+            if saved_credential and integration.credential_header == "__mcp_registry_bundle__":
+                try:
+                    bundle = json.loads(saved_credential)
+                except json.JSONDecodeError as exc:
+                    raise ValueError("Stored MCP Registry credential bundle is invalid.") from exc
+                if (
+                    not isinstance(bundle, dict)
+                    or bundle.get("kind") != "mcp_registry_credentials_v1"
+                    or not isinstance(bundle.get("headers"), dict)
+                    or not isinstance(bundle.get("variables"), dict)
+                ):
+                    raise ValueError("Stored MCP Registry credential bundle is invalid.")
+                credential_headers = {
+                    str(name): str(value)
+                    for name, value in bundle["headers"].items()
+                }
+                credential_variables = {
+                    str(name): str(value)
+                    for name, value in bundle["variables"].items()
+                }
+            elif saved_credential:
+                # Backward compatibility for MCP connections created with one header credential.
                 credential_headers[integration.credential_header] = (
                     str(integration.credential_prefix or "") + saved_credential
                 )
         registry_record = await get_mcp_registry_server(integration.registry_name)
         if registry_record.get("name") != original_state["registry_name"]:
             raise ValueError("MCP Registry identity did not match the saved connection.")
+        saved_config = integration.remote_config if isinstance(integration.remote_config, dict) else {}
+        provided_variables = {
+            **(saved_config.get("variables") or {}),
+            **credential_variables,
+        }
         endpoint, safe_headers = resolve_remote_configuration(
             registry_record,
-            provided_headers=credential_headers,
+            provided_headers={**(saved_config.get("headers") or {}), **credential_headers},
+            provided_variables=provided_variables,
             allow_missing_secrets=True,
         )
         missing_secret = any(
@@ -4623,13 +4719,29 @@ async def refresh_mcp_integration(
 
     current = await reload_unchanged_connection()
     remote_config = remote_config if isinstance(remote_config, dict) else {}
-    credential_header = current.credential_header.lower() if current.credential_encrypted else None
+    secret_header_names = {
+        str(item.get("name") or "").strip().lower()
+        for item in (registry_record.get("headers") or [])
+        if isinstance(item, dict) and item.get("isSecret")
+    }
+    user_supplied_header_names = {name.lower() for name in credential_headers}
     stored_headers = {
         name: value for name, value in safe_headers.items()
-        if credential_header is None or name.lower() != credential_header
+        if name.lower() not in secret_header_names
+        and name.lower() not in user_supplied_header_names
+    }
+    stored_variables = {
+        str(name): str(value)[:1000]
+        for name, value in (registry_record.get("variables") or {}).items()
+        if not (isinstance(value, dict) and value.get("isSecret"))
+        and str(name) not in credential_variables
+        and (provided_variables.get(str(name)) is not None)
     }
     stored_remote_config = {
         "headers": stored_headers,
+        "variables": stored_variables,
+        "registry_headers": _mcp_registry_field_requirements(registry_record, "headers"),
+        "registry_variables": _mcp_registry_field_requirements(registry_record, "variables"),
         "protocol_version": remote_config.get("protocol_version"),
         "server_instructions": str(remote_config.get("server_instructions") or "")[:2000],
     }
@@ -4686,6 +4798,148 @@ async def refresh_mcp_integration(
     for run_id, saved_request in resumed_runs:
         schedule_queued_run(run_id, saved_request)
     return integration_output(current, accesses, names)
+
+
+@app.post("/api/v1/integrations/mcp", response_model=IntegrationOut, status_code=201)
+async def connect_mcp_registry_server(
+    payload: MCPRegistryConnect,
+    session: AsyncSession = Depends(get_session),
+):
+    existing = await session.scalar(
+        select(IntegrationConnection).where(
+            IntegrationConnection.connector_type == "mcp",
+            IntegrationConnection.registry_name == payload.registry_name,
+        )
+    )
+    if existing is not None:
+        raise HTTPException(
+            status_code=409,
+            detail="This MCP Registry server is already installed. Refresh it or update its registry credentials.",
+        )
+    try:
+        registry_record = await get_mcp_registry_server(payload.registry_name)
+        endpoint, resolved_headers = resolve_remote_configuration(
+            registry_record,
+            provided_headers=payload.headers,
+            provided_variables=payload.variables,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except Exception as exc:
+        logger.warning("MCP Registry server resolution failed (%s)", exc.__class__.__name__)
+        raise HTTPException(status_code=502, detail="The selected MCP Registry entry could not be resolved.") from exc
+
+    secret_header_names = {
+        str(item.get("name") or "").strip().lower()
+        for item in registry_record.get("headers", [])
+        if isinstance(item, dict) and item.get("isSecret")
+    }
+    stored_default_headers = {
+        name: value
+        for name, value in resolved_headers.items()
+        if name.lower() not in secret_header_names and name not in payload.headers
+    }
+    stored_default_variables = {}
+    for name, definition in (registry_record.get("variables") or {}).items():
+        definition = definition if isinstance(definition, dict) else {}
+        if not definition.get("isSecret") and name not in payload.variables and definition.get("default") is not None:
+            stored_default_variables[str(name)] = str(definition["default"])[:1000]
+
+    remote_config = {
+        "headers": stored_default_headers,
+        "variables": stored_default_variables,
+        "registry_headers": _mcp_registry_field_requirements(registry_record, "headers"),
+        "registry_variables": _mcp_registry_field_requirements(registry_record, "variables"),
+    }
+    credential_bundle = {
+        "kind": "mcp_registry_credentials_v1",
+        "headers": payload.headers,
+        "variables": payload.variables,
+    }
+    credential_encrypted = None
+    if payload.headers or payload.variables:
+        try:
+            credential_encrypted = encrypt_secret(json.dumps(
+                credential_bundle,
+                ensure_ascii=False,
+                sort_keys=True,
+                separators=(",", ":"),
+            ))
+        except RuntimeError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+    now = datetime.now(timezone.utc)
+    integration = IntegrationConnection(
+        id=str(uuid4()),
+        name=str(registry_record.get("title") or registry_record["name"])[:120],
+        base_url=endpoint[:1000],
+        connector_type="mcp",
+        remote_url=endpoint[:2000],
+        registry_name=registry_record["name"],
+        registry_version=str(registry_record.get("version") or "")[:80],
+        remote_config=remote_config,
+        mcp_tools=[],
+        connection_status="unavailable",
+        auth_type="api_key" if credential_encrypted else "none",
+        credential_encrypted=credential_encrypted,
+        credential_header="__mcp_registry_bundle__",
+        credential_prefix="",
+        allow_private_network=False,
+        enabled=True,
+        last_health_check_at=now,
+        last_health_error="The service has not completed its initial inventory handshake.",
+        created_at=now,
+        updated_at=now,
+    )
+    session.add(integration)
+    await session.commit()
+    # Reuse the same change-aware refresh path used by the Tools UI and scheduler.
+    return await refresh_mcp_integration(integration.id, session)
+
+
+@app.put(
+    "/api/v1/integrations/{integration_id}/registry-configuration",
+    response_model=IntegrationOut,
+)
+async def update_mcp_registry_configuration(
+    integration_id: str,
+    payload: MCPRegistryConnectionValues,
+    session: AsyncSession = Depends(get_session),
+):
+    integration = await session.get(IntegrationConnection, integration_id)
+    if integration is None:
+        raise HTTPException(status_code=404, detail="Integration not found.")
+    if integration.connector_type != "mcp" or not integration.registry_name:
+        raise HTTPException(status_code=409, detail="Only registry-backed MCP services accept registry credentials.")
+    credential_bundle = {
+        "kind": "mcp_registry_credentials_v1",
+        "headers": payload.headers,
+        "variables": payload.variables,
+    }
+    try:
+        integration.credential_encrypted = (
+            encrypt_secret(json.dumps(
+                credential_bundle,
+                ensure_ascii=False,
+                sort_keys=True,
+                separators=(",", ":"),
+            ))
+            if payload.headers or payload.variables else None
+        )
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    integration.auth_type = "api_key" if integration.credential_encrypted else "none"
+    integration.credential_header = "__mcp_registry_bundle__"
+    integration.credential_prefix = ""
+    integration.updated_at = datetime.now(timezone.utc)
+    await _revoke_pending_integration_actions(
+        session,
+        integration.id,
+        "MCP Registry credentials changed while a tool action was awaiting owner approval.",
+    )
+    await _reset_integration_write_grants(session, integration.id)
+    await session.commit()
+    return await refresh_mcp_integration(integration_id, session)
 
 
 @app.post("/api/v1/integrations", response_model=IntegrationOut, status_code=201)

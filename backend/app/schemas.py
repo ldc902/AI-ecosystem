@@ -819,6 +819,64 @@ class RunOut(BaseModel):
 
 
 
+class MCPRegistryFieldRequirementOut(BaseModel):
+    name: str
+    description: str = ""
+    required: bool = False
+    secret: bool = False
+    has_default: bool = False
+
+
+class MCPRegistryServerOut(BaseModel):
+    name: str
+    title: str
+    description: str = ""
+    version: str = ""
+    repository_url: str = ""
+    website_url: str = ""
+    headers: list[MCPRegistryFieldRequirementOut] = Field(default_factory=list)
+    variables: list[MCPRegistryFieldRequirementOut] = Field(default_factory=list)
+
+
+class MCPRegistryConnectionValues(BaseModel):
+    headers: dict[str, str] = Field(default_factory=dict)
+    variables: dict[str, str] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def validate_configuration_values(self):
+        if len(self.headers) > 20 or len(self.variables) > 20:
+            raise ValueError("An MCP connection can contain at most 20 configured headers and 20 endpoint variables.")
+        normalized_headers: set[str] = set()
+        for name, value in self.headers.items():
+            cleaned_name = name.strip()
+            if not re.fullmatch(r"[A-Za-z0-9-]{1,100}", cleaned_name):
+                raise ValueError("MCP header names must contain only letters, digits, or hyphens.")
+            if cleaned_name.lower() in normalized_headers:
+                raise ValueError("MCP header names must be unique, ignoring case.")
+            normalized_headers.add(cleaned_name.lower())
+            if not isinstance(value, str) or not value.strip() or len(value) > 4096:
+                raise ValueError(f"MCP header '{cleaned_name}' must contain 1 to 4096 characters.")
+        for name, value in self.variables.items():
+            cleaned_name = name.strip()
+            if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,79}", cleaned_name):
+                raise ValueError("MCP endpoint variable names must be valid identifiers.")
+            if not isinstance(value, str) or not value.strip() or len(value) > 1000:
+                raise ValueError(f"MCP endpoint variable '{cleaned_name}' must contain 1 to 1000 characters.")
+        return self
+
+
+class MCPRegistryConnect(MCPRegistryConnectionValues):
+    registry_name: str = Field(min_length=3, max_length=200)
+
+    @field_validator("registry_name")
+    @classmethod
+    def registry_name_is_valid(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not re.fullmatch(r"[A-Za-z0-9._/-]{3,200}", cleaned):
+            raise ValueError("Invalid MCP Registry server name.")
+        return cleaned
+
+
 class IntegrationCredentialUpdate(BaseModel):
     auth_type: Literal["bearer", "api_key"]
     credential: str = Field(min_length=1, max_length=4096)
@@ -917,6 +975,8 @@ class IntegrationOut(BaseModel):
     remote_url: str | None = None
     registry_name: str | None = None
     registry_version: str | None = None
+    registry_headers: list[MCPRegistryFieldRequirementOut] = Field(default_factory=list)
+    registry_variables: list[MCPRegistryFieldRequirementOut] = Field(default_factory=list)
     connection_status: str = "connected"
     auth_type: str
     credential_header: str = "Authorization"

@@ -7,6 +7,11 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app import main
 from app.models import Agent, AgentIntegrationAccess, Base, IntegrationConnection
+from app.schemas import MCPRegistryConnect
+
+
+async def _async_value(value):
+    return value
 
 
 def _integration_database():
@@ -402,6 +407,134 @@ def test_durable_scheduler_caps_registry_refresh_batch(monkeypatch):
             )
             assert len(claimed) == main._MCP_REGISTRY_HEALTH_BATCH_SIZE
             assert len(refreshed) == main._MCP_REGISTRY_HEALTH_BATCH_SIZE
+        finally:
+            await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+
+def test_mcp_registry_onboarding_installs_live_tools_and_seeds_read_only_agent_access(monkeypatch):
+    async def scenario():
+        engine, sessions = _integration_database()
+        try:
+            async with engine.begin() as connection:
+                await connection.run_sync(Base.metadata.create_all)
+            registry_record = _registry_server(version="3.1")
+            registry_record["endpoint"] = "https://{tenant}.mcp.example.com/server"
+            registry_record["headers"] = [
+                {
+                    "name": "X-API-Key",
+                    "description": "Workspace API credential",
+                    "isSecret": True,
+                    "isRequired": True,
+                },
+                {
+                    "name": "X-Workspace",
+                    "description": "Workspace slug",
+                    "isSecret": False,
+                    "isRequired": True,
+                },
+            ]
+            registry_record["variables"] = {
+                "tenant": {
+                    "description": "Workspace tenant",
+                    "isRequired": True,
+                    "isSecret": False,
+                }
+            }
+            observed = {}
+
+            async def fake_get_server(name):
+                assert name == "example/projects"
+                return registry_record
+
+            async def fake_initialize(endpoint, headers):
+                observed["endpoint"] = endpoint
+                observed["headers"] = dict(headers)
+                return _mcp_tools(), {
+                    "protocol_version": "2026-07-28",
+                    "server_instructions": "Project tools.",
+                }
+
+            monkeypatch.setattr(main, "get_mcp_registry_server", fake_get_server)
+            monkeypatch.setattr(main, "initialize_mcp_server", fake_initialize)
+
+            async with sessions() as session:
+                agents = [
+                    Agent(id=f"mcp-agent-{i}", name=f"MCP Agent {i}", model="test/model", system_prompt="Use tools safely.")
+                    for i in range(2)
+                ]
+                session.add_all(agents)
+                await session.commit()
+
+                connected = await main.connect_mcp_registry_server(
+                    MCPRegistryConnect(
+                        registry_name="example/projects",
+                        headers={
+                            "X-API-Key": "sensitive-test-credential",
+                            "X-Workspace": "workspace-42",
+                        },
+                        variables={"tenant": "tenant-42"},
+                    ),
+                    session,
+                )
+                assert connected.connector_type == "mcp"
+                assert connected.registry_name == "example/projects"
+                assert connected.registry_version == "3.1"
+                assert connected.connection_status == "connected"
+                assert connected.operation_ids == ["list_projects", "delete_project"]
+                assert observed["endpoint"] == "https://tenant-42.mcp.example.com/server"
+                assert observed["headers"]["X-API-Key"] == "sensitive-test-credential"
+                assert observed["headers"]["X-Workspace"] == "workspace-42"
+                assert connected.registry_headers[0].name == "X-API-Key"
+                assert connected.registry_headers[0].secret is True
+
+                saved = await session.get(IntegrationConnection, connected.id)
+                assert saved.credential_encrypted
+                assert "sensitive-test-credential" not in saved.credential_encrypted
+                assert "sensitive-test-credential" not in json.dumps(saved.remote_config)
+                assert "workspace-42" not in json.dumps(saved.remote_config)
+                assert "tenant-42" not in json.dumps(saved.remote_config)
+
+                accesses = list((await session.scalars(
+                    select(AgentIntegrationAccess).where(
+                        AgentIntegrationAccess.integration_id == connected.id
+                    )
+                )).all())
+                assert {item.agent_id for item in accesses} == {agent.id for agent in agents}
+                assert all(item.allowed_operations == ["list_projects", "delete_project"] for item in accesses)
+                assert all(item.allowed_write_operations == [] and not item.allow_write for item in accesses)
+                assert all(item.permissions_initialized for item in accesses)
+        finally:
+            await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_mcp_registry_onboarding_rejects_incomplete_required_configuration(monkeypatch):
+    async def scenario():
+        engine, sessions = _integration_database()
+        try:
+            async with engine.begin() as connection:
+                await connection.run_sync(Base.metadata.create_all)
+            registry_record = _registry_server()
+            registry_record["headers"] = [{
+                "name": "X-API-Key",
+                "description": "Required secret",
+                "isSecret": True,
+                "isRequired": True,
+            }]
+            monkeypatch.setattr(main, "get_mcp_registry_server", lambda _name: _async_value(registry_record))
+            async with sessions() as session:
+                with pytest.raises(main.HTTPException) as missing:
+                    await main.connect_mcp_registry_server(
+                        MCPRegistryConnect(registry_name="example/projects"),
+                        session,
+                    )
+                assert missing.value.status_code == 422
+                assert "credential named 'X-API-Key'" in missing.value.detail
+                assert await session.scalar(select(IntegrationConnection)) is None
         finally:
             await engine.dispose()
 

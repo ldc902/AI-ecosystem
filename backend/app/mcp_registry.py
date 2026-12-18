@@ -196,6 +196,7 @@ def resolve_remote_configuration(
     server: dict[str, Any],
     provided_headers: dict[str, str] | None = None,
     allow_missing_secrets: bool = False,
+    provided_variables: dict[str, str] | None = None,
 ) -> tuple[str, dict[str, str]]:
     """Resolve a public endpoint, keeping supplied secrets separate from registry defaults."""
     supplied = {
@@ -205,13 +206,25 @@ def resolve_remote_configuration(
     }
     endpoint = str(server.get("endpoint") or "")
     variables = server.get("variables") or {}
+    supplied_variables = {
+        str(name).strip(): str(value)
+        for name, value in (provided_variables or {}).items()
+        if str(name).strip() and value is not None
+    }
+    declared_variables = {str(name) for name in variables}
+    if set(supplied_variables).difference(declared_variables):
+        raise ValueError("MCP connection contains an undeclared endpoint variable.")
     for name, definition in variables.items():
         definition = definition if isinstance(definition, dict) else {}
-        value = definition.get("default")
-        if value is None:
+        if definition.get("isSecret"):
+            raise ValueError(
+                f"MCP Registry endpoint variable '{name}' is marked secret; secret values are not permitted in endpoint URLs."
+            )
+        value = supplied_variables.get(str(name), definition.get("default"))
+        if value is None or str(value) == "":
             if definition.get("isRequired"):
                 raise ValueError(
-                    f"MCP server requires a tenant or endpoint value for '{name}'. No user configuration is available."
+                    f"MCP server requires a tenant or endpoint value for '{name}'. Provide this value in the connection settings."
                 )
             value = ""
         if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", str(name)):
@@ -224,6 +237,13 @@ def resolve_remote_configuration(
     if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password or parsed.query or parsed.fragment:
         raise ValueError("MCP server endpoint must be a clean public HTTPS URL.")
 
+    declared_headers = {
+        str(item.get("name") or "").strip()
+        for item in (server.get("headers") or [])
+        if isinstance(item, dict)
+    }
+    if set(supplied).difference(declared_headers):
+        raise ValueError("MCP connection contains an undeclared HTTP header.")
     headers: dict[str, str] = {}
     reserved = {
         "accept", "content-type", "content-length", "host",
@@ -235,8 +255,9 @@ def resolve_remote_configuration(
         name = str(item.get("name") or "").strip()
         if not re.fullmatch(r"[A-Za-z0-9-]{1,100}", name) or name.lower() in reserved or name.lower().startswith("mcp-"):
             raise ValueError("MCP server declares an invalid or reserved HTTP header name.")
-        value = item.get("default")
+        default_value = item.get("default")
         secret = bool(item.get("isSecret"))
+        value = supplied.get(name, default_value)
         if secret:
             supplied_value = supplied.get(name)
             if supplied_value is not None:
@@ -249,13 +270,13 @@ def resolve_remote_configuration(
                     f"MCP server requires a secret credential named '{name}'. The agent cannot invent account credentials."
                 )
             continue
-        if value is None:
+        if value is None or str(value) == "":
             if item.get("isRequired"):
                 raise ValueError(
-                    f"MCP server requires a required header named '{name}'. No user configuration is available."
+                    f"MCP server requires a required header named '{name}'. Provide this value in the connection settings."
                 )
             continue
-        headers[name] = str(value)[:1000]
+        headers[name] = str(value)[:4096]
     return endpoint, headers
 
 
