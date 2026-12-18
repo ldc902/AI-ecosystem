@@ -91,6 +91,20 @@ def test_contract_does_not_claim_score_proves_realized_income():
 
 
 
+@pytest.mark.parametrize(
+    "task",
+    [
+        "Tìm việc online phù hợp với kỹ năng của tôi.",
+        "Tôi muốn làm thêm ngoài giờ.",
+        "Tìm cách kiếm thêm thu nhập hợp pháp.",
+        "Find a side hustle or extra income opportunity.",
+        "Find paid opportunities I can complete remotely.",
+    ],
+)
+def test_income_intent_detects_more_everyday_work_and_side_income_phrases(task):
+    assert is_income_related_task(task)
+
+
 def test_income_intent_detects_vietnamese_and_non_business_goals():
     assert is_income_related_task("Tự tìm mọi cách kiếm tiền hợp pháp.")
     assert is_income_related_task("Tìm việc làm trả lương từ xa.")
