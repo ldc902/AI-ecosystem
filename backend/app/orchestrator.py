@@ -188,13 +188,13 @@ def _explicit_video_generation_call(
     # briefs and plans must remain model-directed so merely mentioning a video
     # does not trigger a billable provider request.
     direct_video_request = re.match(
-        r"^(?:please\\s+)?(?:can you\\s+)?(?:create|generate|make|produce|render)\\s+"
-        r"(?:me\\s+)?(?:(?:a|an|the)\\s+)?"
-        r"(?:(?:short|brief|quick|simple)\\s+)?"
-        r"(?:(?:\\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten|"
-        r"eleven|twelve|thirteen|fourteen|fifteen)\\s*[- ]?\\s*"
-        r"(?:seconds?|secs?|s)\\s+)?"
-        r"(?:video|clip|movie)\\b",
+        r"^(?:please\s+)?(?:can you\s+)?(?:create|generate|make|produce|render)\s+"
+        r"(?:me\s+)?(?:(?:a|an|the)\s+)?"
+        r"(?:(?:short|brief|quick|simple)\s+)?"
+        r"(?:(?:\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten|"
+        r"eleven|twelve|thirteen|fourteen|fifteen)\s*[- ]?\s*"
+        r"(?:seconds?|secs?|s)\s+)?"
+        r"(?:video|clip|movie)\b",
         task.casefold(),
     )
     if direct_video_request is None:
