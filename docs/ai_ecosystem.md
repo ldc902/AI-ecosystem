@@ -56,3 +56,10 @@ The shared `evaluate_income_opportunity` primitive computes expected gross compe
 
 Agents must never optimize for gross payout alone. They should weigh evidence quality, eligibility, probability of success, payment reliability, time-to-payment, costs, fees, feasibility, downside, and required approvals. Fraud, deception, fabricated credentials or work evidence, unlawful activity, and violations of platform terms are out of scope.
 
+### Evidence-backed income discovery runtime
+
+The read-only `income_discovery_runtime` module defines a source-adapter contract so independent job boards, freelance marketplaces, bounty sources, research panels, creator/licensing services, and future connected providers can be queried through one normalized interface. It does not claim exhaustive source coverage and does not invent missing payout or eligibility data. Each accepted listing must carry a public HTTP(S) source URL, an explicit payout currency, a positive time estimate, and transparent scoring inputs; source title, excerpt, discovery timestamp, payment terms, eligibility, and capability requirements are retained as provenance.
+
+Discovery runs adapters concurrently, deduplicates by source URL, isolates provider failures, and ranks only as decision support. It is read-only: finding or ranking an opportunity does not apply, accept terms, send a message, buy access, invest, publish, or authorize any other external write. Those actions remain subject to the original user task, connected-tool grants, budget limits, and approval gates.
+
+The opportunity lifecycle is explicit: discovered -> assessed -> eligible -> prepared -> approval_required / applied / accepted -> in_progress -> completed -> approved_for_payment -> received -> reconciled. Rejected, expired, and withdrawn are terminal outcomes. The runtime rejects illegal state jumps and requires evidence before payment approval, receipt, or reconciliation. Approval to pay is not the same as money received; only receipt evidence can mark income as verified, and reconciliation records the independent ledger match.
