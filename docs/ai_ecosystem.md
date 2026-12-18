@@ -68,6 +68,10 @@ The orchestrator now attaches the live public-page evidence gathered during its 
 
 Payment receipt is a stronger state than an opportunity listing or a provider's approval notice. The lifecycle transition requires an explicit trusted payment-verifier signal before setting `actual_income_verified`; a free-text claim alone is insufficient. Reconciliation can only follow an already verified receipt.
 
+### Signed payout event intake
+
+The new `backend/app/payouts.py` module provides a provider-neutral HMAC-SHA256 webhook verification contract and normalizes completed `payment.received`, `payout.paid`, and `transfer.completed` events. It rejects invalid signatures, malformed payloads, pending events, non-positive amounts, invalid currencies, missing event or transaction identifiers, and timestamps without a timezone. Normalized events retain provider event and transaction IDs, amount, currency, timestamp, and an optional opaque destination reference so a future durable ledger can enforce idempotency without storing bank credentials. The module does not initiate transfers, choose a payout destination, or claim that a provider integration is configured. Each real payment provider still needs an adapter that follows that provider's official signature-verification scheme and persists event IDs transactionally before marking an opportunity received. Never treat an unsigned client request or model-generated text as payment evidence.
+
 
 ### Income leads with incomplete compensation details
 
