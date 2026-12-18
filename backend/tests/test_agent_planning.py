@@ -356,7 +356,7 @@ Verification and completion criteria: Confirm the plan is persisted and returned
     ]
     assert len(record["ordered_strategy"]) == 3
     assert record["risks_permissions_and_approval_gates"].startswith("Avoid exposing")
-    assert record["raw"] == plan
+    assert record["raw"] == plan.strip()
 
 
 def test_invalid_plan_is_not_promoted_to_a_durable_execution_artifact():
