@@ -20,27 +20,20 @@
 
 - The system architecture must integrate advanced, modern, and powerful technologies.
 
-- Project objectives:
-
-- To allow the creation of agents or agent processes.
-
-- To allow the creation of a self-sufficient, fully autonomous AI ecosystem with minimal human intervention.
-
+- Project objective: to allow the creation of agents, or agent processes, or to create a self-sufficient, fully autonomous AI ecosystem with minimal human intervention. Both aim to meet all user requirements:
 - Each agent must be able to operate independently and proactively when receiving a query.
-- Each agent must be multitasking, meaning it must be able to perform most tasks, such as: analysis, evaluation, planning, strategy, investment, construction, business, design, creation, linking and connecting source code, software, plugins, documentation research, software creation, websites, games, services, images, films, videos, sending emails, etc.
+- Each agent must be multitasking, meaning it must be able to perform most tasks, such as: analysis, evaluation, planning, strategy, investment, monetization, construction, business, design, creation, linking and connecting source code, software, plugins, documentation research, software creation, websites, games, services, images, films, videos, sending emails, etc.
 - When an agent receives a query, it must first analyze, evaluate, plan, and strategize for the purpose, requirements, and problems of the query, and only then will the agent perform subsequent actions.
 - Each agent remembers the context and query history of its flow and session.
-- In a workflow, the (query, context, response, memory) of an agent will be added to the context of the agent (if any) immediately following it.
+- In a workflow, the (query, context, response, memory) of an agent will be added to the context of the agent (if any) immediately following it. It.
 
-- Two modes of agent operation can coexist within a single workflow:
+- Two forms of agent operation can coexist in a single workflow:
 
 - Agents operate independently.
 
 - Agents are connected to each other (via two nodes on each agent. The left node is input, the right node is output).
 
-- Workflows have a mode (shared among agents in a workflow) that allows an agent to automatically create child agents to support the parent agent's operations (such as searching, analyzing, statistics, evaluation, approval, etc.). The parent agent will automatically assign tasks to its child agents by filling out a query for each child agent. The number of automatically created child agents is limited. The parent agent will create and adjust the constraints between the parent agent and its child agents.
-
-- There are two operating modes in a workflow:
+- Workflows have a mode (shared among agents in a workflow) that allows an agent to automatically create child agents to support the parent agent's operations (such as searching, analyzing, statistics, evaluation, approval, etc.). The parent agent will automatically assign tasks to its child agents by filling out a query for each child agent. The number of automatically created child agents is limited. The parent agent will create and adjust the constraints between the parent agent and its child agents. - There are two operating modes in a workflow:
 
 - Unsupervised mode (default): The workflow will automatically stop as soon as the workflow stream ends and a result is returned.
 
