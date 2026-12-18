@@ -57,6 +57,27 @@ def test_discovery_normalizes_deduplicates_and_ranks_source_evidence():
     assert result["discovery_is_not_authorization"] is True
 
 
+def test_opportunity_capabilities_require_a_list_not_a_string():
+    item = normalize_income_opportunity(
+        listing(required_capabilities="python"),
+        source_name="board",
+    )
+    assert item["required_capabilities"] == []
+
+
+@pytest.mark.parametrize("url", [
+    "http://localhost/private",
+    "http://192.168.1.10/private",
+    "http://[::1]/private",
+    "http://10.0.0.1/private",
+])
+def test_normalizers_reject_local_and_private_evidence_urls(url):
+    from app.income_discovery_runtime import normalize_income_lead
+
+    with pytest.raises(ValueError):
+        normalize_income_lead({"url": url}, source_name="untrusted")
+
+
 def test_source_failure_does_not_discard_other_adapter_results():
     result = asyncio.run(discover_income_opportunities(
         "contract",
