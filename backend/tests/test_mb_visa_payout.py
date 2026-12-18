@@ -2,6 +2,7 @@ import pytest
 
 from app.mb_visa_payout import (
     build_mb_visa_debit_destination,
+    build_mb_visa_debit_destinations,
     evaluate_mb_visa_payout_route,
 )
 
@@ -83,3 +84,11 @@ def test_route_fails_closed_until_issuer_eligibility_is_confirmed():
 def test_rejects_invalid_destination_profiles(kwargs):
     with pytest.raises(ValueError):
         build_mb_visa_debit_destination(**kwargs)
+
+
+
+def test_builds_both_mb_visa_debit_card_destinations():
+    destinations = build_mb_visa_debit_destinations()
+    assert [item["card_form_factor"] for item in destinations] == ["physical", "virtual"]
+    assert all(item["issuer_eligibility"] == "unverified" for item in destinations)
+    assert all(item["payout_enabled"] is False for item in destinations)
