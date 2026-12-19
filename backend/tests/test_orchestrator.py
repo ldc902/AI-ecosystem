@@ -10778,6 +10778,166 @@ def test_auto_spawned_independent_specialists_execute_in_parallel_after_parent_c
 
     asyncio.run(scenario())
 
+
+def test_independent_coordinators_spawn_specialists_concurrently_in_the_same_workflow(tmp_path):
+    class MultiCoordinatorSpawnLLM(StubLLM):
+        def __init__(self):
+            super().__init__()
+            self.spawned_parent_ids = set()
+            self.child_names = {"Commercial specialist", "Engineering specialist"}
+            self.active_parent_spawns = 0
+            self.max_active_parent_spawns = 0
+            self.active_child_calls = 0
+            self.max_active_child_calls = 0
+            self.child_calls = set()
+            self.lock = asyncio.Lock()
+
+        async def complete_with_tools(self, **kwargs):
+            agent = kwargs["agent"]
+            specifications = {
+                "Coordinator A": {
+                    "name": "Commercial specialist",
+                    "query": "Assess the commercial opportunity and customer segments.",
+                    "system_prompt": "You are a commercial strategy specialist.",
+                },
+                "Coordinator B": {
+                    "name": "Engineering specialist",
+                    "query": "Assess engineering feasibility and delivery risks.",
+                    "system_prompt": "You are a software engineering specialist.",
+                },
+            }
+            specification = specifications.get(agent.name)
+            if specification and agent.id not in self.spawned_parent_ids:
+                self.spawned_parent_ids.add(agent.id)
+                async with self.lock:
+                    self.active_parent_spawns += 1
+                    self.max_active_parent_spawns = max(
+                        self.max_active_parent_spawns,
+                        self.active_parent_spawns,
+                    )
+                try:
+                    await asyncio.sleep(0.08)
+                finally:
+                    async with self.lock:
+                        self.active_parent_spawns -= 1
+                call = {
+                    "id": f"spawn-{agent.id}",
+                    "name": "create_specialist_agent",
+                    "arguments": json.dumps(specification),
+                }
+                return {
+                    "tool_calls": [call],
+                    "assistant_message": {
+                        "role": "assistant",
+                        "content": None,
+                        "tool_calls": [{
+                            "id": call["id"],
+                            "type": "function",
+                            "function": {
+                                "name": call["name"],
+                                "arguments": call["arguments"],
+                            },
+                        }],
+                    },
+                }
+
+            if agent.name in self.child_names:
+                self.child_calls.add(agent.name)
+                async with self.lock:
+                    self.active_child_calls += 1
+                    self.max_active_child_calls = max(
+                        self.max_active_child_calls,
+                        self.active_child_calls,
+                    )
+                try:
+                    await asyncio.sleep(0.08)
+                finally:
+                    async with self.lock:
+                        self.active_child_calls -= 1
+
+            answer = f"Completed by {agent.name}"
+            return {
+                "tool_calls": [],
+                "content": answer,
+                "assistant_message": {"role": "assistant", "content": answer},
+            }
+
+    async def scenario():
+        database_path = tmp_path / "multi-coordinator-specialists.db"
+        engine, sessions = _database(f"sqlite+aiosqlite:///{database_path}")
+        try:
+            async with engine.begin() as connection:
+                await connection.run_sync(Base.metadata.create_all)
+
+            coordinators = _create_agents()[:2]
+            coordinators[0].name = "Coordinator A"
+            coordinators[0].query = "Coordinate commercial planning and delegate specialist work."
+            coordinators[0].web_research_enabled = False
+            coordinators[1].name = "Coordinator B"
+            coordinators[1].query = "Coordinate engineering planning and delegate specialist work."
+            coordinators[1].web_research_enabled = False
+            llm = MultiCoordinatorSpawnLLM()
+
+            async with sessions() as session:
+                session.add_all(coordinators)
+                await session.commit()
+                request = RunCreate(
+                    agent_ids=[agent.id for agent in coordinators],
+                    connections=[],
+                    allow_auto_spawn=True,
+                    operating_mode="unsupervised",
+                )
+                run = await AgentOrchestrator(
+                    llm,
+                    max_concurrent_calls=4,
+                ).execute(session, request)
+
+                assert run.status == "completed", (
+                    run.result,
+                    [
+                        (step.agent_name, step.status, step.error, step.output)
+                        for step in run.steps
+                    ],
+                )
+                assert llm.max_active_parent_spawns >= 2
+                assert llm.child_calls == llm.child_names
+                assert llm.max_active_child_calls >= 2
+                assert len(request.agent_ids) == 4
+
+                work_steps = [step for step in run.steps if step.phase == "work"]
+                assert len(work_steps) == 4
+                assert all(step.status == "completed" for step in work_steps)
+                assert {step.agent_name for step in work_steps} == {
+                    "Coordinator A",
+                    "Coordinator B",
+                    "Commercial specialist",
+                    "Engineering specialist",
+                }
+
+                stored_agents = list((await session.scalars(select(Agent))).all())
+                children = [agent for agent in stored_agents if agent.parent_agent_id]
+                assert {child.name for child in children} == llm.child_names
+                assert {
+                    (edge.source_id, edge.target_id)
+                    for edge in request.connections
+                } == {
+                    (coordinators[0].id, next(child.id for child in children if child.name == "Commercial specialist")),
+                    (coordinators[1].id, next(child.id for child in children if child.name == "Engineering specialist")),
+                }
+
+                child_memory = list((await session.scalars(
+                    select(AgentMemoryEntry).where(
+                        AgentMemoryEntry.agent_id.in_([child.id for child in children])
+                    )
+                )).all())
+                assert {entry.agent_id for entry in child_memory} == {
+                    child.id for child in children
+                }
+        finally:
+            await engine.dispose()
+
+    asyncio.run(scenario())
+
 def test_agent_capability_inventory_routes_task_domains_to_only_exposed_tool_groups():
     available_tools = [
         {"type": "function", "function": {
