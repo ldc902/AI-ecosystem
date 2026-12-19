@@ -120,3 +120,74 @@ def test_agent_runtime_snapshot_rejects_non_json_or_invalid_agent_values():
     invalid.max_tokens = True
     with pytest.raises(ValueError, match="integer"):
         build_agent_runtime_snapshot([invalid])
+
+
+
+def test_queued_workflow_persists_agent_and_workspace_context_snapshots():
+    import asyncio
+
+    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+    from app.main import _queue_workflow_run
+    from app.models import Agent, Base, WorkspaceAgentConfiguration
+    from app.schemas import RunCreate
+
+    async def scenario():
+        engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+        sessions = async_sessionmaker(engine, expire_on_commit=False)
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        async with sessions() as session:
+            agent = Agent(
+                id="queued-agent",
+                name="Queued researcher",
+                query="Research the original assigned question.",
+                model="openai/gpt-4o-mini",
+                system_prompt="You are a careful research agent.",
+                max_tokens=1400,
+                research_instructions="Use official sources first.",
+            )
+            session.add(agent)
+            session.add(WorkspaceAgentConfiguration(
+                id="workspace",
+                common_context="Use the organisation's approved terminology.",
+            ))
+            await session.flush()
+
+            run = await _queue_workflow_run(
+                session,
+                RunCreate(agent_ids=[agent.id]),
+                commit=False,
+            )
+            await session.flush()
+
+            snapshot = validate_agent_runtime_snapshot(
+                run.execution_state["agent_runtime_snapshot"],
+                expected_agent_ids=[agent.id],
+            )
+            assert snapshot["workspace_common_context"] == (
+                "Use the organisation's approved terminology."
+            )
+            saved = snapshot["agents"][0]["runtime"]
+            assert saved["query"] == "Research the original assigned question."
+            assert saved["model"] == "openai/gpt-4o-mini"
+            assert saved["max_tokens"] == 1400
+
+            # Later edits must not mutate the independently persisted snapshot.
+            agent.query = "A different task added after queueing."
+            agent.model = "anthropic/another-model"
+            await session.flush()
+            assert run.execution_state["agent_runtime_snapshot"]["payload"]["agents"][0][
+                "runtime"
+            ]["query"] == "Research the original assigned question."
+
+            await session.commit()
+            persisted = await session.get(type(run), run.id)
+            assert persisted.execution_state["agent_runtime_snapshot"] == (
+                run.execution_state["agent_runtime_snapshot"]
+            )
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
