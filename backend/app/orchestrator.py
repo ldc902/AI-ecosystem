@@ -56,7 +56,11 @@ from app.agent_runtime_snapshot import (
     build_agent_runtime_snapshot,
     validate_agent_runtime_snapshot,
 )
-from app.universal_agent import build_universal_agent_contract, classify_capability_domains
+from app.universal_agent import (
+    CAPABILITY_DOMAINS,
+    build_universal_agent_contract,
+    classify_capability_domains,
+)
 from app.income_opportunities import is_income_related_task
 from app.income_discovery_runtime import (
     build_income_evidence_context,
@@ -2438,6 +2442,95 @@ def _active_workflow_agent_ids(active_runs: list[RunRecord]) -> set[str]:
     return occupied
 
 
+def _rank_reusable_specialists(
+    specialists: list[Agent],
+    *,
+    requested_domains: list[str],
+    recent_workload_by_agent_id: dict[str, int] | None = None,
+    last_worked_at_by_agent_id: dict[str, datetime | None] | None = None,
+    now: datetime | None = None,
+) -> list[dict]:
+    """Rank available direct specialists by task fit, then recent workload and recency.
+
+    Only durable public profile metadata and aggregate execution counters participate;
+    private queries, private memory, repositories, and deliverable content are excluded.
+    """
+    clock = now or datetime.now(timezone.utc)
+    if clock.tzinfo is None:
+        clock = clock.replace(tzinfo=timezone.utc)
+    known_domains = [domain for domain, _ in CAPABILITY_DOMAINS]
+    known_domain_set = set(known_domains)
+    requested_set = {
+        str(domain).strip().casefold()
+        for domain in requested_domains
+        if isinstance(domain, str) and str(domain).strip().casefold() in known_domain_set
+    }
+    ordered_requested = [domain for domain in known_domains if domain in requested_set]
+    workloads = recent_workload_by_agent_id or {}
+    last_worked = last_worked_at_by_agent_id or {}
+    ranked: list[dict] = []
+
+    for specialist in specialists:
+        config = specialist.config if isinstance(specialist.config, dict) else {}
+        contract = config.get("delegation_contract")
+        contract_domains = (
+            contract.get("capability_domains", [])
+            if isinstance(contract, dict) else []
+        )
+        declared = {
+            str(domain).strip().casefold()
+            for domain in contract_domains
+            if isinstance(domain, str) and str(domain).strip().casefold() in known_domain_set
+        } if isinstance(contract_domains, list) else set()
+        inferred = set(classify_capability_domains(
+            f"{str(specialist.name or '')} {str(specialist.description or '')}"
+        ))
+        profile_domains = [domain for domain in known_domains if domain in declared | inferred]
+        matched_domains = [domain for domain in ordered_requested if domain in set(profile_domains)]
+        fit_percent = (
+            round(100 * len(matched_domains) / len(ordered_requested))
+            if ordered_requested else 0
+        )
+        recent_workload = max(0, int(workloads.get(specialist.id, 0) or 0))
+        last_work_at = last_worked.get(specialist.id)
+        if isinstance(last_work_at, datetime):
+            if last_work_at.tzinfo is None:
+                last_work_at = last_work_at.replace(tzinfo=timezone.utc)
+            days_since_last_work = max(
+                0,
+                int((clock - last_work_at.astimezone(timezone.utc)).total_seconds() // 86400),
+            )
+            last_work_sort_key = last_work_at.timestamp()
+        else:
+            days_since_last_work = None
+            # No recent recorded work is a fair tie-break preference, not a
+            # claim that the agent has never worked or is currently idle.
+            last_work_sort_key = float("-inf")
+
+        ranked.append({
+            "agent": specialist,
+            "capability_domains": profile_domains,
+            "matched_capability_domains": matched_domains,
+            "capability_fit_percent": fit_percent,
+            "recent_workload_30d": recent_workload,
+            "last_work_days_ago": days_since_last_work,
+            "_last_work_sort_key": last_work_sort_key,
+        })
+
+    ranked.sort(key=lambda item: (
+        -item["capability_fit_percent"],
+        -len(item["matched_capability_domains"]),
+        item["recent_workload_30d"],
+        item["_last_work_sort_key"],
+        str(item["agent"].name or "").casefold(),
+        str(item["agent"].id or ""),
+    ))
+    for index, item in enumerate(ranked, start=1):
+        item["rank"] = index
+        item.pop("_last_work_sort_key", None)
+    return ranked
+
+
 def _filter_child_agent_creation_tool(tool_definitions: list[dict], enabled: bool) -> list[dict]:
     """Remove specialist creation, reuse, and dependency controls when child mode is off."""
     if enabled:
@@ -3473,40 +3566,71 @@ class AgentOrchestrator:
                     )
                     .order_by(Agent.name.asc(), Agent.id.asc())
                 )).all())
-                roster = []
-                for specialist in reusable_specialists:
+                available_specialists = [
+                    specialist for specialist in reusable_specialists
                     if (
-                        specialist.id in by_id
-                        or specialist.id in occupied_specialist_ids
-                        or specialist.id in specialist_assignments
-                        or (specialist.config or {}).get("ecosystem_system_agent") == "workflow_reviewer"
-                    ):
-                        continue
-                    specialist_contract = (specialist.config or {}).get("delegation_contract") or {}
-                    domains = (
-                        specialist_contract.get("capability_domains", [])
-                        if isinstance(specialist_contract, dict) else []
+                        specialist.id not in by_id
+                        and specialist.id not in occupied_specialist_ids
+                        and specialist.id not in specialist_assignments
+                        and (specialist.config or {}).get("ecosystem_system_agent")
+                        != "workflow_reviewer"
                     )
-                    roster.append({
-                        "agent_id": specialist.id,
-                        "name": specialist.name,
-                        "description": str(specialist.description or "")[:500],
-                        "capability_domains": [
-                            str(domain)[:48]
-                            for domain in domains[:10]
-                            if isinstance(domain, str)
-                        ],
-                    })
+                ]
+                recent_workload_by_agent_id: dict[str, int] = {}
+                last_worked_at_by_agent_id: dict[str, datetime | None] = {}
+                available_specialist_ids = [
+                    specialist.id for specialist in available_specialists
+                ]
+                if available_specialist_ids:
+                    workload_cutoff = datetime.now(timezone.utc) - timedelta(days=30)
+                    workload_rows = await session.execute(
+                        select(
+                            AgentExecution.agent_id,
+                            func.count(AgentExecution.id),
+                            func.max(AgentExecution.created_at),
+                        )
+                        .where(
+                            AgentExecution.agent_id.in_(available_specialist_ids),
+                            AgentExecution.phase == "work",
+                            AgentExecution.created_at >= workload_cutoff,
+                        )
+                        .group_by(AgentExecution.agent_id)
+                    )
+                    for specialist_id, work_count, last_work_at in workload_rows:
+                        recent_workload_by_agent_id[str(specialist_id)] = int(work_count or 0)
+                        last_worked_at_by_agent_id[str(specialist_id)] = last_work_at
+
+                ranked_roster = _rank_reusable_specialists(
+                    available_specialists,
+                    requested_domains=classify_capability_domains(actual_prompt),
+                    recent_workload_by_agent_id=recent_workload_by_agent_id,
+                    last_worked_at_by_agent_id=last_worked_at_by_agent_id,
+                )
+                roster = [{
+                    "rank_for_parent_task": item["rank"],
+                    "agent_id": item["agent"].id,
+                    "name": item["agent"].name,
+                    "description": str(item["agent"].description or "")[:500],
+                    "capability_domains": item["capability_domains"],
+                    "parent_task_domain_fit_percent": item["capability_fit_percent"],
+                    "recent_workload_30d": item["recent_workload_30d"],
+                    "last_work_days_ago": item["last_work_days_ago"],
+                } for item in ranked_roster[:8]]
                 if roster:
                     model_context.append((
                         "Reusable direct specialist roster",
                         "These are your enabled direct children not already participating in this "
-                        "workflow or reserved by another queued/running workflow. Prefer reusing a "
-                        "suitable specialist with delegate_to_existing_specialist before creating a "
-                        "duplicate role. Only profile metadata is shown; private memory, private "
-                        "repository files, and prior run contents are not shared. Availability and "
-                        "parent ownership are rechecked when an assignment is submitted.\n"
-                        + json.dumps(roster[:8], ensure_ascii=False)[:9000],
+                        "workflow or reserved by another active or paused workflow. The baseline "
+                        "ordering uses the parent task's capability-domain overlap, followed by lower "
+                        "recorded work-step volume over the last 30 days and older last-work recency. "
+                        "When you submit a concrete specialist task, delegate_to_existing_specialist "
+                        "reranks available candidates against that exact task. Only public profile "
+                        "metadata and aggregate workload counters are shown; private queries, memory, "
+                        "repository files, and prior deliverables are never shared. Workload is a "
+                        "historical balancing signal, not a live capacity guarantee. Parent ownership, "
+                        "availability, and reservations are rechecked under database locks before "
+                        "the specialist is scheduled.\n"
+                        + json.dumps(roster, ensure_ascii=False)[:9000],
                     ))
             research_notes.append(
                 "Workflow automatic child-agent creation mode: "
@@ -4807,16 +4931,18 @@ class AgentOrchestrator:
                         "function": {
                             "name": "delegate_to_existing_specialist",
                             "description": (
-                                "Assign a new task to one of your enabled direct specialist children listed in your "
-                                "Reusable direct specialist roster. Prefer this when an existing specialist already "
-                                "has the required role; it reuses the durable identity rather than creating a duplicate. "
-                                "Provide a new run-specific query and, where useful, acceptance_criteria, "
-                                "deliverable_format, work_unit_id, and capability_domains. The task and acceptance "
-                                "contract apply only to this workflow run. The specialist's saved profile, durable "
-                                "instructions, private memory, private repository, and existing budget allocation are "
-                                "preserved. The specialist is scheduled after you and receives your completed output "
-                                "and workflow context. A specialist participating in another queued/running workflow "
-                                "cannot be reserved a second time. This tool creates no agent and grants no permissions."
+                                "Assign a new task to one of your enabled direct specialist children. Provide a concrete "
+                                "run-specific query and, when useful, acceptance_criteria, deliverable_format, "
+                                "work_unit_id, and capability_domains. Omit child_agent_id to let the kernel select the "
+                                "best available specialist by capability overlap with this exact task, then lower "
+                                "recorded work-step volume over the last 30 days and least-recently-worked tie-break. "
+                                "Set child_agent_id only when you deliberately prefer a specific specialist from your "
+                                "roster. Busy or already-assigned specialists are excluded and availability is "
+                                "revalidated under database locks before scheduling. The task and acceptance contract "
+                                "apply only to this workflow run. The specialist's saved profile, durable instructions, "
+                                "private memory, private repository, and existing budget allocation are preserved. "
+                                "The child runs after you and receives your completed output and workflow context. "
+                                "This tool creates no agent and grants no permissions."
                             ),
                             "parameters": {
                                 "type": "object",
@@ -4825,7 +4951,7 @@ class AgentOrchestrator:
                                         "type": "string",
                                         "minLength": 1,
                                         "maxLength": 36,
-                                        "description": "Exact agent_id shown in your reusable direct specialist roster.",
+                                        "description": "Optional exact agent_id from your roster; omit to let the kernel rank and select the best available direct specialist for this task.",
                                     },
                                     "query": {
                                         "type": "string",
@@ -4860,7 +4986,7 @@ class AgentOrchestrator:
                                         },
                                     },
                                 },
-                                "required": ["child_agent_id", "query"],
+                                "required": ["query"],
                                 "additionalProperties": False,
                             },
                         },
@@ -7022,7 +7148,8 @@ class AgentOrchestrator:
                                         elif tool_name == "delegate_to_existing_specialist":
                                             _require_child_agent_creation_enabled(request)
                                             _require_workflow_agent_capacity(len(agents))
-                                            # Lock the run before the specialist to serialize reservations.
+                                            # Lock the run before selecting/locking a specialist. Reservations
+                                            # become durable before this coordinator continues its own work.
                                             locked_run = await session.scalar(
                                                 select(RunRecord)
                                                 .where(RunRecord.id == run.id)
@@ -7031,51 +7158,7 @@ class AgentOrchestrator:
                                             )
                                             if locked_run is None or locked_run.status != "running":
                                                 raise ValueError("The workflow run is no longer active.")
-                                            child_agent_id = str(
-                                                arguments.get("child_agent_id") or ""
-                                            ).strip()
-                                            child = await session.scalar(
-                                                select(Agent)
-                                                .where(Agent.id == child_agent_id)
-                                                .with_for_update()
-                                                .execution_options(populate_existing=True)
-                                            )
-                                            if (
-                                                child is None
-                                                or not child.enabled
-                                                or child.parent_agent_id != agent.id
-                                                or (child.config or {}).get("ecosystem_system_agent") == "workflow_reviewer"
-                                            ):
-                                                raise ValueError(
-                                                    "Only an enabled direct specialist child of this agent can be reused."
-                                                )
-                                            fresh_state = dict(locked_run.execution_state or {})
-                                            fresh_assignments = dict(
-                                                fresh_state.get("specialist_assignments") or {}
-                                            )
-                                            fresh_assignments.update(specialist_assignments)
-                                            if child.id in by_id or child.id in completed_agent_ids:
-                                                raise ValueError(
-                                                    "This specialist is already participating in the current workflow."
-                                                )
-                                            if child.id in fresh_assignments:
-                                                raise ValueError(
-                                                    "This specialist already has an assignment in the current workflow."
-                                                )
-                                            active_run_records = list((await session.scalars(
-                                                select(RunRecord).where(
-                                                    RunRecord.status.in_(SPECIALIST_RESERVATION_RUN_STATUSES),
-                                                    RunRecord.id != run.id,
-                                                )
-                                            )).all())
-                                            occupied_specialist_ids = _active_workflow_agent_ids(
-                                                active_run_records
-                                            )
-                                            if child.id in occupied_specialist_ids:
-                                                raise ValueError(
-                                                    "This specialist is reserved by another active or paused workflow. "
-                                                    "Choose another direct specialist or create a distinct specialist."
-                                                )
+
                                             assignment_query = str(arguments.get("query") or "").strip()
                                             if len(assignment_query) < 2 or len(assignment_query) > 20000:
                                                 raise ValueError(
@@ -7102,7 +7185,157 @@ class AgentOrchestrator:
                                                     delegated_work_unit.get("capability_domains") or []
                                                     if delegated_work_unit else []
                                                 )
+                                                or classify_capability_domains(assignment_query)
                                             )
+
+                                            fresh_state = dict(locked_run.execution_state or {})
+                                            fresh_assignments = dict(
+                                                fresh_state.get("specialist_assignments") or {}
+                                            )
+                                            fresh_assignments.update(specialist_assignments)
+                                            active_run_records = list((await session.scalars(
+                                                select(RunRecord).where(
+                                                    RunRecord.status.in_(SPECIALIST_RESERVATION_RUN_STATUSES),
+                                                    RunRecord.id != run.id,
+                                                )
+                                            )).all())
+                                            occupied_specialist_ids = _active_workflow_agent_ids(
+                                                active_run_records
+                                            )
+                                            candidate_children = list((await session.scalars(
+                                                select(Agent)
+                                                .where(
+                                                    Agent.parent_agent_id == agent.id,
+                                                    Agent.enabled.is_(True),
+                                                )
+                                                .order_by(Agent.name.asc(), Agent.id.asc())
+                                            )).all())
+                                            candidate_children = [
+                                                candidate for candidate in candidate_children
+                                                if (
+                                                    candidate.id not in by_id
+                                                    and candidate.id not in completed_agent_ids
+                                                    and candidate.id not in fresh_assignments
+                                                    and candidate.id not in occupied_specialist_ids
+                                                    and (candidate.config or {}).get("ecosystem_system_agent")
+                                                    != "workflow_reviewer"
+                                                )
+                                            ]
+                                            if not candidate_children:
+                                                raise ValueError(
+                                                    "No enabled direct specialist is currently available for reuse. "
+                                                    "Create a distinct specialist or retry after an active workflow releases one."
+                                                )
+
+                                            candidate_ids = [
+                                                candidate.id for candidate in candidate_children
+                                            ]
+                                            workload_cutoff = datetime.now(timezone.utc) - timedelta(days=30)
+                                            workload_rows = await session.execute(
+                                                select(
+                                                    AgentExecution.agent_id,
+                                                    func.count(AgentExecution.id),
+                                                    func.max(AgentExecution.created_at),
+                                                )
+                                                .where(
+                                                    AgentExecution.agent_id.in_(candidate_ids),
+                                                    AgentExecution.phase == "work",
+                                                    AgentExecution.created_at >= workload_cutoff,
+                                                )
+                                                .group_by(AgentExecution.agent_id)
+                                            )
+                                            workload_by_agent: dict[str, int] = {}
+                                            last_worked_by_agent: dict[str, datetime | None] = {}
+                                            for specialist_id, work_count, last_work_at in workload_rows:
+                                                workload_by_agent[str(specialist_id)] = int(work_count or 0)
+                                                last_worked_by_agent[str(specialist_id)] = last_work_at
+                                            requested_domains = (
+                                                delegated_capability_domains
+                                                if isinstance(delegated_capability_domains, list)
+                                                else []
+                                            )
+                                            ranked_candidates = _rank_reusable_specialists(
+                                                candidate_children,
+                                                requested_domains=requested_domains,
+                                                recent_workload_by_agent_id=workload_by_agent,
+                                                last_worked_at_by_agent_id=last_worked_by_agent,
+                                            )
+                                            requested_child_id = str(
+                                                arguments.get("child_agent_id") or ""
+                                            ).strip()
+                                            if requested_child_id:
+                                                requested_candidate = next(
+                                                    (
+                                                        item for item in ranked_candidates
+                                                        if item["agent"].id == requested_child_id
+                                                    ),
+                                                    None,
+                                                )
+                                                if requested_candidate is None:
+                                                    raise ValueError(
+                                                        "The selected specialist is not an available enabled direct child "
+                                                        "of this agent. Refresh the roster and choose an available child."
+                                                    )
+                                                selection_candidates = [requested_candidate]
+                                                selection_method = "explicit_parent_choice"
+                                            else:
+                                                selection_candidates = ranked_candidates
+                                                selection_method = (
+                                                    "capability_fit_then_lowest_recent_workload"
+                                                )
+
+                                            child = None
+                                            selection = None
+                                            for ranked_candidate in selection_candidates:
+                                                candidate_id = ranked_candidate["agent"].id
+                                                locked_candidate = await session.scalar(
+                                                    select(Agent)
+                                                    .where(Agent.id == candidate_id)
+                                                    .with_for_update()
+                                                    .execution_options(populate_existing=True)
+                                                )
+                                                if (
+                                                    locked_candidate is None
+                                                    or not locked_candidate.enabled
+                                                    or locked_candidate.parent_agent_id != agent.id
+                                                    or (locked_candidate.config or {}).get("ecosystem_system_agent")
+                                                    == "workflow_reviewer"
+                                                ):
+                                                    continue
+                                                latest_state = dict(locked_run.execution_state or {})
+                                                latest_assignments = dict(
+                                                    latest_state.get("specialist_assignments") or {}
+                                                )
+                                                latest_assignments.update(specialist_assignments)
+                                                if (
+                                                    candidate_id in by_id
+                                                    or candidate_id in completed_agent_ids
+                                                    or candidate_id in latest_assignments
+                                                ):
+                                                    continue
+                                                latest_active_runs = list((await session.scalars(
+                                                    select(RunRecord).where(
+                                                        RunRecord.status.in_(SPECIALIST_RESERVATION_RUN_STATUSES),
+                                                        RunRecord.id != run.id,
+                                                    )
+                                                )).all())
+                                                latest_occupied_ids = _active_workflow_agent_ids(
+                                                    latest_active_runs
+                                                )
+                                                if candidate_id in latest_occupied_ids:
+                                                    continue
+                                                child = locked_candidate
+                                                selection = ranked_candidate
+                                                fresh_state = latest_state
+                                                fresh_assignments = latest_assignments
+                                                break
+
+                                            if child is None or selection is None:
+                                                raise ValueError(
+                                                    "The available specialist roster changed before reservation. "
+                                                    "No candidate could be safely reserved; refresh the roster and retry."
+                                                )
+
                                             run_contract = normalize_delegation_contract(
                                                 arguments.get("acceptance_criteria") or [],
                                                 str(arguments.get("deliverable_format") or ""),
@@ -7114,9 +7347,19 @@ class AgentOrchestrator:
                                                 "parent_agent_id": agent.id,
                                                 "query": assignment_query,
                                                 "delegation_contract": run_contract,
+                                                "selection": {
+                                                    "method": selection_method,
+                                                    "rank": selection["rank"],
+                                                    "capability_fit_percent": selection["capability_fit_percent"],
+                                                    "matched_capability_domains": selection["matched_capability_domains"],
+                                                    "recent_workload_30d": selection["recent_workload_30d"],
+                                                    "last_work_days_ago": selection["last_work_days_ago"],
+                                                },
                                             }
                                             specialist_assignments.clear()
                                             specialist_assignments.update(fresh_assignments)
+                                            execution_state.clear()
+                                            execution_state.update(fresh_state)
                                             execution_state["specialist_assignments"] = dict(fresh_assignments)
 
                                             child.common_agent_configuration = common_agent_configuration
@@ -7146,8 +7389,6 @@ class AgentOrchestrator:
                                             await _assert_run_execution_lease(
                                                 session, run.id, execution_lease_token, lock=True
                                             )
-                                            # A committed reservation is visible to other workers and releases
-                                            # the run-row lock before the coordinator continues its own task.
                                             await session.commit()
                                             tool_result = {
                                                 "status": "reused_and_scheduled",
@@ -7156,13 +7397,27 @@ class AgentOrchestrator:
                                                 "name": child.name,
                                                 "model": child.model,
                                                 "delegation_contract": run_contract,
+                                                "selection": {
+                                                    "method": selection_method,
+                                                    "rank": selection["rank"],
+                                                    "capability_fit_percent": selection["capability_fit_percent"],
+                                                    "matched_capability_domains": selection["matched_capability_domains"],
+                                                    "recent_workload_30d": selection["recent_workload_30d"],
+                                                    "last_work_days_ago": selection["last_work_days_ago"],
+                                                    "explanation": (
+                                                        "Selection ranks task-domain fit first, then lower recorded "
+                                                        "work-step volume over the previous 30 days and least-recent "
+                                                        "work. Current availability was rechecked under locks."
+                                                    ),
+                                                },
                                                 "persistent_profile_changed": False,
                                                 "private_memory_preserved": True,
                                                 "scheduled_in_current_run": True,
                                                 "message": (
-                                                    f"{child.name} was reserved for this run and will execute "
-                                                    "after you with your output and workflow context. Its durable "
-                                                    "profile, private repository, and private memory were not changed."
+                                                    f"{child.name} was selected and reserved for this run. It will "
+                                                    "execute after you with your output and workflow context. Its "
+                                                    "durable profile, private repository, private memory, and "
+                                                    "existing budget allocation were not changed."
                                                 ),
                                             }
                                         elif tool_name == "manage_specialist_connection":
