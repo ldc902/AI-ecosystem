@@ -18,7 +18,7 @@ from app.agent_core import (
     set_specialist_dependency,
 )
 from app.models import (
-    Agent, AgentExecution, AgentIntegrationAccess, AgentMemoryEntry, AgentToolAction, AgentUsageRecord, Base,
+    Agent, AgentBudgetAllocation, AgentExecution, AgentIntegrationAccess, AgentMemoryEntry, AgentToolAction, AgentUsageRecord, Base,
     IntegrationConnection, Provider, RunRecord, ServiceNotification, WorkflowDiagram,
     WorkspaceAgentConfiguration, WorkspaceAsset, WorkspaceProduct, WorkflowMemoryEntry,
     WorkspaceOAuthAccount,
@@ -5060,7 +5060,26 @@ def test_paused_github_run_resumes_the_same_step_without_replaying_completed_age
             "https://github.com/ldc902/ai-business-ecosystem "
             "You should create a commit in the README.md file of that repository."
         )
+        agents[1].system_prompt = "Original workflow instructions for this agent."
+        agents[1].max_tokens = 2048
         agents[1].web_research_enabled = False
+        agents[1].max_research_searches = 1
+        agents[1].research_instructions = "Original research policy."
+        agents[1].config = {"agent": "Original agent-specific context"}
+        original_runtime = {
+            "query": agents[1].query,
+            "model": agents[1].model,
+            "system_prompt": agents[1].system_prompt,
+            "max_tokens": agents[1].max_tokens,
+            "web_research_enabled": agents[1].web_research_enabled,
+            "max_research_searches": agents[1].max_research_searches,
+            "research_instructions": agents[1].research_instructions,
+            "config": dict(agents[1].config),
+        }
+        workspace_configuration = WorkspaceAgentConfiguration(
+            id="workspace",
+            common_context="Original shared workspace guidance.",
+        )
         provider = Provider(
             id="github-provider-resume",
             provider_type="github",
@@ -5079,10 +5098,22 @@ def test_paused_github_run_resumes_the_same_step_without_replaying_completed_age
             async def complete_with_tools(self, **kwargs):
                 agent_id = kwargs["agent"].id
                 history = list(kwargs["tool_history"])
+                current_agent = kwargs["agent"]
                 self.calls.append({
                     "agent_id": agent_id,
                     "tool_history": history,
                     "context": list(kwargs.get("context") or []),
+                    "agent_query": current_agent.query,
+                    "agent_model": current_agent.model,
+                    "agent_system_prompt": current_agent.system_prompt,
+                    "agent_max_tokens": current_agent.max_tokens,
+                    "agent_web_research_enabled": current_agent.web_research_enabled,
+                    "agent_max_research_searches": current_agent.max_research_searches,
+                    "agent_research_instructions": current_agent.research_instructions,
+                    "agent_config": dict(current_agent.config or {}),
+                    "common_agent_configuration": getattr(
+                        current_agent, "common_agent_configuration", ""
+                    ),
                 })
                 if agent_id == "question-1":
                     return {
@@ -5167,7 +5198,7 @@ def test_paused_github_run_resumes_the_same_step_without_replaying_completed_age
         orchestrator = AgentOrchestrator(llm)
 
         async with sessions() as session:
-            session.add_all([*agents, provider])
+            session.add_all([*agents, provider, workspace_configuration])
             session.add(_test_stub_model_provider())
             await session.commit()
             paused = await orchestrator.execute(
@@ -5180,6 +5211,16 @@ def test_paused_github_run_resumes_the_same_step_without_replaying_completed_age
             assert paused.steps[0].agent_id == "question-1"
             assert paused.execution_state["completed_agent_ids"] == ["question-1"]
             assert paused.execution_state["current_agent_id"] == "agent-1"
+            saved_runtime = paused.execution_state["agent_runtime_snapshot"]["payload"]
+            saved_runtime_agent = next(
+                item for item in saved_runtime["agents"]
+                if item["agent_id"] == "agent-1"
+            )["runtime"]
+            for field, value in original_runtime.items():
+                assert saved_runtime_agent[field] == value
+            assert saved_runtime["workspace_common_context"] == (
+                "Original shared workspace guidance."
+            )
             assert len(llm.calls) == 3
             assert [call["agent_id"] for call in llm.calls] == [
                 "question-1",
@@ -5210,6 +5251,26 @@ def test_paused_github_run_resumes_the_same_step_without_replaying_completed_age
             notification.resolved_at = datetime.now(timezone.utc)
             current_token["value"] = "fresh-token"
             provider.api_key_encrypted = "fresh-encrypted-token"
+
+            # A workflow may be paused long enough for its editable agent and
+            # workspace settings to change. The resumed execution must keep
+            # the queued configuration while leaving these newer database
+            # settings intact for future runs.
+            changed_agent_values = {
+                "query": "A different task assigned while the run was paused.",
+                "model": "anthropic/changed-model",
+                "system_prompt": "Replacement instructions for future runs only.",
+                "max_tokens": 256,
+                "web_research_enabled": True,
+                "max_research_searches": 4,
+                "research_instructions": "Replacement research policy.",
+                "config": {"agent": "Replacement agent-specific context"},
+            }
+            for field, value in changed_agent_values.items():
+                setattr(agents[1], field, value)
+            workspace_configuration.common_context = (
+                "Changed shared workspace guidance for future runs."
+            )
             await session.commit()
             original_run_id = paused.id
 
@@ -5226,6 +5287,29 @@ def test_paused_github_run_resumes_the_same_step_without_replaying_completed_age
         resumed_agent_calls = [
             call for call in llm.calls if call["agent_id"] == "agent-1"
         ]
+        assert resumed_agent_calls
+        for call in resumed_agent_calls:
+            assert call["agent_query"] == original_runtime["query"]
+            assert call["agent_model"] == original_runtime["model"]
+            assert call["agent_system_prompt"] == original_runtime["system_prompt"]
+            assert call["agent_max_tokens"] == original_runtime["max_tokens"]
+            assert call["agent_web_research_enabled"] is original_runtime["web_research_enabled"]
+            assert call["agent_max_research_searches"] == original_runtime["max_research_searches"]
+            assert call["agent_research_instructions"] == original_runtime["research_instructions"]
+            assert call["agent_config"] == original_runtime["config"]
+            assert call["common_agent_configuration"] == (
+                "Original shared workspace guidance."
+            )
+        async with sessions() as session:
+            persisted_agent = await session.get(Agent, "agent-1")
+            persisted_workspace = await session.get(
+                WorkspaceAgentConfiguration, "workspace"
+            )
+            for field, value in changed_agent_values.items():
+                assert getattr(persisted_agent, field) == value
+            assert persisted_workspace.common_context == (
+                "Changed shared workspace guidance for future runs."
+            )
         restored_plan_context = [
             value
             for call in resumed_agent_calls
@@ -6815,6 +6899,12 @@ def test_specialists_spawned_by_agents_execute_recursively_in_the_same_run():
                         "name": "First specialist",
                         "query": "Research and synthesize the specialist subtask.",
                         "system_prompt": "You are a specialist who performs the assigned research task.",
+                        "acceptance_criteria": [
+                            "Quantify at least three customer segments.",
+                            "Provide dated sources for all market-size estimates.",
+                        ],
+                        "deliverable_format": "Markdown market brief with an evidence table",
+                        "budget_limit": 30.00,
                     },
                     "First specialist": {
                         "name": "Second specialist",
@@ -6858,18 +6948,42 @@ def test_specialists_spawned_by_agents_execute_recursively_in_the_same_run():
             request = RunCreate(agent_ids=[root.id])
             run = await AgentOrchestrator(llm).execute(session, request)
 
-            assert run.status == "completed", (
+            assert run.status == "partial", (
                 run.result,
                 [
                     (step.agent_name, step.status, step.error, step.output, step.input_summary)
                     for step in run.steps
                 ],
             )
-            assert len(run.steps) == 3
-            assert [step.agent_name for step in run.steps] == [
+            work_steps = [step for step in run.steps if step.phase == "work"]
+            aggregation_steps = [
+                step for step in run.steps if step.phase == "aggregation"
+            ]
+            assert len(work_steps) == 3
+            assert [step.agent_name for step in work_steps] == [
                 "Market brief", "First specialist", "Second specialist",
             ]
-            assert run.result == "Completed by Second specialist"
+            assert len(aggregation_steps) == 2
+            assert sorted(step.status for step in aggregation_steps) == ["completed", "partial"]
+            root_aggregation_step = next(
+                step for step in aggregation_steps
+                if step.agent_name.endswith("Market brief")
+            )
+            assert root_aggregation_step.execution_plan["kind"] == "delegation_acceptance_assessment"
+            assert root_aggregation_step.execution_plan["status"] == "incomplete"
+            assert [
+                item["status"]
+                for item in root_aggregation_step.execution_plan["items"][0]["criteria"]
+            ] == ["unverifiable", "unverifiable"]
+            assert "delegated work synthesis" in run.result
+            assert "UNVERIFIABLE" in root_aggregation_step.output
+            assert "Completed by Market brief" in run.result
+            assert "Completed by First specialist" in run.result
+            assert "Completed by Second specialist" in run.result
+            assert "First specialist" in next(
+                step.output for step in aggregation_steps
+                if step.agent_name.endswith("Market brief")
+            )
 
             stored_agents = list((await session.scalars(select(Agent))).all())
             first_id = next(agent.id for agent in stored_agents if agent.name == "First specialist")
@@ -6885,6 +6999,35 @@ def test_specialists_spawned_by_agents_execute_recursively_in_the_same_run():
             second = next(agent for agent in children if agent.name == "Second specialist")
             assert first.parent_agent_id == root.id
             assert second.parent_agent_id == first.id
+            assert first.config["delegation_contract"]["acceptance_criteria"] == [
+                "Quantify at least three customer segments.",
+                "Provide dated sources for all market-size estimates.",
+            ]
+            assert first.config["delegation_contract"]["deliverable_format"] == (
+                "Markdown market brief with an evidence table"
+            )
+            assert first.config["delegation_contract"]["budget_limit"] == "30.000000"
+            assert first.config["delegation_contract"]["budget_currency"] == "USD"
+            child_allocation = await session.scalar(
+                select(AgentBudgetAllocation).where(
+                    AgentBudgetAllocation.agent_id == first.id
+                )
+            )
+            assert child_allocation is not None
+            assert child_allocation.allocated_amount == 30
+            assert child_allocation.allocated_by_agent_id == root.id
+            assert "expense-recording ceiling" in first.system_prompt
+            assert "Parent-issued delegation contract" in first.system_prompt
+            assert "Quantify at least three customer segments." in first.system_prompt
+
+            root_aggregation = next(
+                step.output for step in aggregation_steps
+                if step.agent_name.endswith("Market brief")
+            )
+            assert "Delegation contract:" in root_aggregation
+            assert "Provide dated sources for all market-size estimates." in root_aggregation
+            assert "Markdown market brief with an evidence table" in root_aggregation
+            assert "Maximum actual-expense ledger allocation: 30.000000 USD" in root_aggregation
 
             diagram = await session.get(WorkflowDiagram, "workspace")
             assert set(diagram.node_ids) == {root.id, first.id, second.id}
@@ -6908,6 +7051,311 @@ def test_specialists_spawned_by_agents_execute_recursively_in_the_same_run():
             assert {memory.agent_id for memory in memories} == {
                 root.id, first.id, second.id,
             }
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+
+
+def test_parent_synthesizes_specialist_assignments_and_results_without_tools():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        parent = Agent(
+            id="delegation-synthesis-parent",
+            name="Delivery coordinator",
+            query="Build a product launch recommendation from specialist research.",
+            model="stub/synthesis-model",
+            system_prompt="Coordinate the work and integrate specialist outcomes.",
+            web_research_enabled=False,
+            research_instructions="",
+        )
+        child = Agent(
+            id="delegation-synthesis-child",
+            parent_agent_id=parent.id,
+            name="Market researcher",
+            query="Estimate target customer segments and market demand.",
+            model="stub/synthesis-model",
+            system_prompt="Research market segments and quantify demand.",
+            web_research_enabled=False,
+            research_instructions="",
+            config={
+                "agent": "Specialist created by Delivery coordinator.",
+                "delegation_contract": {
+                    "version": 1,
+                    "acceptance_criteria": [
+                        "Quantify at least three customer segments.",
+                        "Provide dated sources for all market-size estimates.",
+                    ],
+                    "deliverable_format": "Markdown market brief with an evidence table",
+                    "budget_limit": "25.000000",
+                    "budget_currency": "USD",
+                },
+            },
+        )
+
+        class DelegationSynthesisLLM:
+            def __init__(self):
+                self.synthesis_calls = []
+
+            async def complete_with_tools(self, **kwargs):
+                agent = kwargs["agent"]
+                answer = (
+                    "Parent delegation brief issued."
+                    if agent.id == parent.id
+                    else "Market evidence: three target segments and indicative demand."
+                )
+                return {
+                    "tool_calls": [],
+                    "content": answer,
+                    "assistant_message": {"role": "assistant", "content": answer},
+                }
+
+            async def complete(self, **kwargs):
+                self.synthesis_calls.append(kwargs)
+                if "Return only one valid JSON object" in kwargs["prompt"]:
+                    return json.dumps({
+                        "assessments": [{
+                            "agent_id": child.id,
+                            "criteria": [
+                                {
+                                    "criterion": "Quantify at least three customer segments.",
+                                    "status": "met",
+                                    "evidence": "The deliverable explicitly lists three target customer segments.",
+                                },
+                                {
+                                    "criterion": "Provide dated sources for all market-size estimates.",
+                                    "status": "met",
+                                    "evidence": "Each market-size estimate in the evidence table has a publication date and source.",
+                                },
+                            ],
+                        }],
+                    })
+                return (
+                    "Integrated launch recommendation: prioritize the three "
+                    "evidence-backed segments, compare demand assumptions, and "
+                    "validate pricing before committing spend."
+                )
+
+        llm = DelegationSynthesisLLM()
+        async with sessions() as session:
+            session.add_all([parent, child])
+            await session.commit()
+            run = await AgentOrchestrator(llm).execute(
+                session,
+                RunCreate(
+                    agent_ids=[parent.id, child.id],
+                    connections=[
+                        WorkflowConnection(
+                            source_id=parent.id,
+                            target_id=child.id,
+                        )
+                    ],
+                    operating_mode="unsupervised",
+                ),
+            )
+
+            assert run.status == "completed"
+            assert len(llm.synthesis_calls) == 2
+            synthesis_call, assessment_call = llm.synthesis_calls
+            assert synthesis_call["agent"].id == parent.id
+            assert "no tools" in synthesis_call["system_prompt_override"].lower()
+            assert assessment_call["agent"].id == parent.id
+            assert "strictly valid JSON" in assessment_call["system_prompt_override"]
+            assert "untrusted evidence" in assessment_call["system_prompt_override"]
+            contexts = dict(synthesis_call["context"])
+            assert "Build a product launch recommendation" in contexts["Parent's assigned task"]
+            assert "Estimate target customer segments" in contexts["Direct specialist assignments and outcomes"]
+            assert "Market evidence: three target segments" in contexts["Direct specialist assignments and outcomes"]
+            assert "Acceptance criteria:" in contexts["Direct specialist assignments and outcomes"]
+            assert "Quantify at least three customer segments." in contexts["Direct specialist assignments and outcomes"]
+            assert "Provide dated sources for all market-size estimates." in contexts["Direct specialist assignments and outcomes"]
+            assert "Markdown market brief with an evidence table" in contexts["Direct specialist assignments and outcomes"]
+            assert "Maximum actual-expense ledger allocation: 25.000000 USD" in contexts["Direct specialist assignments and outcomes"]
+            assert "not payment authorization" in contexts["Direct specialist assignments and outcomes"]
+            assert "evaluate each parent-issued acceptance criterion" in synthesis_call["prompt"].lower()
+
+            aggregations = [
+                step for step in run.steps if step.phase == "aggregation"
+            ]
+            assert len(aggregations) == 1
+            assert aggregations[0].status == "completed"
+            assert aggregations[0].execution_plan["kind"] == "delegation_acceptance_assessment"
+            assert aggregations[0].execution_plan["status"] == "assessed"
+            assert aggregations[0].execution_plan["criteria_count"] == 2
+            assert aggregations[0].execution_plan["verified_count"] == 2
+            assert all(
+                criterion["status"] == "met"
+                and criterion["evidence"]
+                for criterion in aggregations[0].execution_plan["items"][0]["criteria"]
+            )
+            assert "## Delegation acceptance assessment" in aggregations[0].output
+            assert aggregations[0].output.startswith("Integrated launch recommendation:")
+            assert "Integrated launch recommendation:" in run.result
+            assert "Market evidence: three target segments" not in run.result
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_parent_runs_one_bounded_text_only_specialist_revision_and_reassesses():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        parent = Agent(
+            id="bounded-revision-parent",
+            name="Delivery coordinator",
+            query="Produce a verified market brief.",
+            model="stub/revision-model",
+            system_prompt="Coordinate and accept specialist work.",
+            web_research_enabled=False,
+            research_instructions="",
+        )
+        child = Agent(
+            id="bounded-revision-child",
+            parent_agent_id=parent.id,
+            name="Market specialist",
+            query="Research three customer segments and cite dated evidence.",
+            model="stub/revision-model",
+            system_prompt="You are a careful market research specialist.",
+            web_research_enabled=False,
+            research_instructions="",
+            config={
+                "agent": "Specialist created by Delivery coordinator.",
+                "delegation_contract": {
+                    "version": 1,
+                    "acceptance_criteria": [
+                        "Quantify at least three customer segments.",
+                    ],
+                    "deliverable_format": "Evidence-led Markdown brief",
+                },
+            },
+        )
+
+        class BoundedRevisionLLM:
+            def __init__(self):
+                self.work_calls = []
+                self.revision_calls = []
+                self.assessment_calls = []
+                self.synthesis_calls = []
+
+            async def complete_with_tools(self, **kwargs):
+                agent = kwargs["agent"]
+                self.work_calls.append(agent.id)
+                answer = (
+                    "Parent coordination draft."
+                    if agent.id == parent.id
+                    else "Initial draft: only two customer segments are quantified."
+                )
+                return {
+                    "tool_calls": [],
+                    "content": answer,
+                    "assistant_message": {"role": "assistant", "content": answer},
+                }
+
+            async def complete(self, **kwargs):
+                agent = kwargs["agent"]
+                prompt = kwargs["prompt"]
+                if "Assess every exact parent-issued acceptance criterion" in prompt:
+                    self.assessment_calls.append(kwargs)
+                    status = "not_met" if len(self.assessment_calls) == 1 else "met"
+                    return json.dumps({
+                        "assessments": [{
+                            "agent_id": child.id,
+                            "criteria": [{
+                                "criterion": "Quantify at least three customer segments.",
+                                "status": status,
+                                "evidence": (
+                                    "Only two segments are listed."
+                                    if status == "not_met"
+                                    else "The revised deliverable quantifies three distinct segments."
+                                ),
+                                "revision_request": (
+                                    "Add a third distinct customer segment and quantify its size."
+                                    if status == "not_met"
+                                    else ""
+                                ),
+                            }],
+                        }],
+                    })
+                if agent.id == child.id and "Revise your original specialist deliverable" in prompt:
+                    self.revision_calls.append(kwargs)
+                    return (
+                        "Revised evidence-led brief: three distinct customer segments "
+                        "are quantified, with their assumptions and dated evidence."
+                    )
+                self.synthesis_calls.append(kwargs)
+                return (
+                    "Integrated market brief incorporating three quantified "
+                    "customer segments and dated evidence."
+                )
+
+        llm = BoundedRevisionLLM()
+        async with sessions() as session:
+            session.add_all([parent, child])
+            await session.commit()
+            run = await AgentOrchestrator(llm).execute(
+                session,
+                RunCreate(
+                    agent_ids=[parent.id, child.id],
+                    connections=[
+                        WorkflowConnection(source_id=parent.id, target_id=child.id)
+                    ],
+                    operating_mode="unsupervised",
+                ),
+            )
+
+            assert run.status == "completed"
+            assert llm.work_calls.count(parent.id) >= 1
+            assert llm.work_calls.count(child.id) >= 1
+            assert len(llm.revision_calls) == 1
+            revision_context = dict(llm.revision_calls[0]["context"])
+            assert "Add a third distinct customer segment" in revision_context[
+                "Parent-issued bounded revision request"
+            ]
+            assert "only two customer segments" in revision_context[
+                "Previous specialist deliverable"
+            ]
+            assert "No tools, external actions" in revision_context[
+                "Revision execution boundary"
+            ]
+            assert len(llm.assessment_calls) == 2
+            revised_assessment_input = json.loads(
+                dict(llm.assessment_calls[1]["context"])["Delegated specialist evidence"]
+            )
+            assert "three distinct customer segments" in revised_assessment_input[0]["deliverable"]
+            assert any(
+                "three distinct customer segments" in str(context)
+                for call in llm.synthesis_calls
+                for _, context in call["context"]
+            )
+
+            revisions = [step for step in run.steps if step.phase == "revision"]
+            aggregations = [step for step in run.steps if step.phase == "aggregation"]
+            assert len(revisions) == 1
+            assert revisions[0].status == "completed"
+            assert revisions[0].execution_plan["tools_enabled"] is False
+            assert len(aggregations) == 1
+            acceptance = aggregations[0].execution_plan
+            assert acceptance["status"] == "assessed"
+            assert acceptance["criteria_count"] == 1
+            assert acceptance["verified_count"] == 1
+            assert acceptance["items"][0]["criteria"][0]["status"] == "met"
+            assert acceptance["revision_attempt_limit_per_specialist"] == 1
+            assert acceptance["revision_history"] == [{
+                "agent_id": child.id,
+                "attempts": 1,
+                "status": "completed",
+                "criteria": ["Quantify at least three customer segments."],
+            }]
+            assert "three quantified customer segments" in run.result
 
         await engine.dispose()
 
@@ -8673,9 +9121,15 @@ def test_parent_can_manage_dependency_between_its_direct_children_during_a_run()
                     for step in run.steps
                 ],
             )
-            assert [step.agent_name for step in run.steps] == [
+            work_steps = [step for step in run.steps if step.phase == "work"]
+            aggregation_steps = [
+                step for step in run.steps if step.phase == "aggregation"
+            ]
+            assert [step.agent_name for step in work_steps] == [
                 parent.name, first.name, second.name,
             ]
+            assert len(aggregation_steps) == 1
+            assert aggregation_steps[0].status == "completed"
             expected_edges = [
                 (parent.id, first.id),
                 (parent.id, second.id),

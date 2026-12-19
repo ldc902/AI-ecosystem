@@ -244,3 +244,225 @@ Income-opportunity estimates accept only finite, representable numeric inputs. T
 ## eco34 mandatory verifier adapter capability
 
 When an agent has an available model provider, its configured model adapter must implement the mandatory independent `verify_task_result` pass. If the provider is available but the adapter lacks that capability, the kernel records `INCOMPLETE / NOT VERIFIED`, marks the work step `partial`, includes the blocker in the agent handoff, and prevents the missing verifier from being interpreted as success. A missing provider remains a separate blocked-verification condition.
+
+
+## eco37 immutable agent runtime snapshots
+
+Each durable workflow checkpoint carries a versioned, SHA-256 checked snapshot of
+the execution configuration for every current participant, including specialists
+that join dynamically. The snapshot covers the task/query, supplemental question,
+name and description, model, system instructions, token limit, research settings,
+agent configuration, and shared workspace context. A resumed worker verifies the
+snapshot and exact participant set, then restores those execution fields before
+constructing prompts or selecting model providers. This prevents a queued, paused,
+or approval-gated run from silently changing its task or instructions after an
+agent is edited.
+
+The snapshot is deliberately not an authorization snapshot. The agent must still
+exist and be enabled, and its parent identity must remain unchanged. Provider
+availability and credentials, connected-service versions, per-agent operation
+grants, write permissions, owner approvals, and pending-action status are read
+from live workspace records. A configuration snapshot can preserve what the run
+was asked to do, but it can never preserve or create permission to do it.
+
+Newly spawned specialists are added to the same checkpoint snapshot before the
+next durable pause or resume boundary. The snapshot is preserved through active
+agent pauses, batch checkpoints, skipped dependencies, completed-agent
+checkpoints, and supervised review. Older checkpoints without this field receive
+a one-time baseline snapshot when first resumed, while retaining the existing
+live-enabled and authorization checks.
+
+Validation evidence for this increment is in
+`backend/tests/test_agent_runtime_snapshot.py` and
+`backend/tests/test_agent_core.py`. These cover queue-time persistence,
+snapshot integrity and isolation, specialist inheritance, and live parent
+revocation. End-to-end restart, owner approval, dynamic delegation, and
+concurrent agent-edit behavior remain part of the broader owner-requirements
+certification and are not marked complete.
+
+
+## eco37 private repository first-use and caller scope
+
+Each agent's private repository is provisioned by a unique `owner_agent_id`
+constraint. First-use creation isolates the insert inside a savepoint and, when
+a competing request wins the unique insert, reloads and returns that winner
+without rolling back the caller's wider workflow transaction. The runtime's
+private-repository tool schema intentionally accepts no agent or repository
+identifier; the orchestrator supplies the currently executing agent ID. Private
+tool transcripts are not propagated through downstream handoffs. Owner uploads
+remain on the separately authorized private-repository endpoint.
+
+Regression coverage in `backend/tests/test_agent_private_repository.py`
+simulates a duplicate-owner insert and verifies recovery, and checks that the
+agent-facing tool schema cannot be used to select another agent's private
+repository. This does not substitute for a live multi-transaction PostgreSQL
+concurrency test; the isolation requirement remains partial until that and
+cross-agent lifecycle scenarios are demonstrated.
+
+
+## eco37 live PostgreSQL private-repository first-use race
+
+The backend CI suite runs `backend/tests/test_agent_private_repository_postgres.py`
+against an isolated temporary PostgreSQL database. Two independent transactions
+exercise simultaneous first use for the same agent: the first insert remains
+uncommitted while the second reaches and waits on the unique-owner constraint.
+After the winner commits, the losing request must roll back only its savepoint,
+reload the same repository, and continue using and committing its surrounding
+transaction. The test observes the PostgreSQL lock wait directly, so it proves
+a real database race rather than only simulating an integrity exception.
+
+This validates the private-repository creation race only. Cross-agent access,
+parent/child restructuring and deletion, and broader shared-repository
+concurrency remain separate acceptance requirements.
+
+
+## eco37 shared-repository membership freshness and revocation fencing
+
+Group and workflow-wide repository access must be checked against current persisted
+state, not a cached ORM object. Before an individual repository operation, the
+kernel locks the saved workflow diagram and enabled Agent rows, then locks and
+refreshes the repository row before checking the caller's membership. The
+diagram-before-Agent-before-repository order matches specialist mutations and
+repository authorization. Read operations use the same refresh as writes because
+stale group membership is also an information-disclosure risk.
+
+Paginated repository discovery refreshes ORM rows before applying exact group
+membership checks. PostgreSQL integration coverage verifies cached membership
+cannot keep a former team member authorized for reads or discovery, and that
+saved-workflow removal waits for an already-authorized repository transaction
+to finish before later operations are denied.
+
+This does not yet certify cross-group concurrent restructuring or every
+parent/child lifecycle and deletion path.
+
+
+Shared repository context hydration now obtains its saved enabled-agent set
+through that same locked refresh helper instead of reading WorkflowDiagram
+through a potentially stale identity-map object. Thus repository names and
+file manifests placed in an agent prompt are filtered against current saved
+workflow membership and live enabled state.
+
+
+## eco37 autonomous parent-agent delegation synthesis
+
+Delegation now ends with a first-class parent synthesis stage. After each agent
+and specialist has executed, the kernel gathers each parent's direct children's
+assigned query, user question, latest execution status, and durable work output.
+It then calls the parent's text-only completion method with the original
+workflow request, the parent's assigned task, its own work before delegation,
+and the specialist report. The call exposes no tools and therefore cannot
+repeat or initiate external side effects.
+
+Nested teams are processed bottom-up. An intermediate specialist that manages
+its own children first receives an integrated result; that result and its
+aggregation status then become the contribution to its parent. The root parent
+therefore receives an integrated team result rather than only the last terminal
+specialist's message.
+
+Every roll-up is persisted as an `AgentExecution` with
+`phase='aggregation'`. The record identifies the parent and direct child IDs,
+captures the synthesis method and output, and marks itself partial if the
+parent or any direct child did not complete. Parent-model token usage is
+recorded under the `delegation_synthesis` operation. If the parent model call
+is unavailable, a deterministic roll-up retains the original parent output and
+each specialist's task, status and result. It does not silently discard failed
+or partial work.
+
+The user-facing result contains top-level parent synthesis plus any independent
+terminal branches. Recursive and model-powered aggregation behavior is covered
+by `backend/tests/test_orchestrator.py`. Concurrent auto-spawn policy,
+delegation cancellation, child budget ceilings, and restart recovery during the
+synthesis stage are still separate certification tasks.
+
+
+## Contract-driven specialist delegation
+
+Parent agents can provide a structured deliverable contract when creating a
+specialist. The contract supports up to eight distinct, bounded acceptance
+criteria and an optional requested output format. The kernel validates and
+normalizes the fields, persists them in the child agent configuration, and
+adds them to the child instructions as acceptance conditions—not as extra
+permission or authority. If the resulting instructions exceed the existing
+12,000-character limit, creation is rejected with a clear request to shorten
+the instructions or contract.
+
+The parent's final no-tools synthesis receives each child's contract alongside
+its task, status, and deliverable. It is instructed to assess every criterion
+as met, not met, or unverifiable using concrete evidence, and to preserve
+incomplete outcomes. The contract is carried by the existing agent runtime
+snapshot and requires no schema migration. This improves task allocation and
+result evaluation; full automated revision loops and enforceable child spend
+ceilings remain separate capabilities to develop.
+
+
+## Parent-assigned specialist expense ceilings
+
+The specialist creation tool accepts an optional `budget_limit` in the
+workspace budget currency. When supplied, the kernel allocates that amount to
+the new direct child through the existing serialized workspace budget ledger,
+records the parent as allocator, and carries the allocation into the child's
+runtime snapshot and delegation contract. The child is told to check its live
+ledger and the parent receives the cap in its final synthesis context.
+
+An explicit per-agent allocation is enforced by `record_budget_expense` even
+when the workspace has no global ceiling. With a configured workspace ceiling,
+the child must also have an allocation and each expense is checked against
+both the child's remaining allocation and the ecosystem's remaining limit.
+Failed child allocation does not leave a partially created specialist.
+
+This is a ceiling on verified actual expenses recorded in the ledger. It is
+not a provider token-price estimate, does not automatically infer an external
+service's charge, and does not authorize a purchase, payment, trade, invoice,
+or other external write. Existing task authorization and owner-approval rules
+remain mandatory; automatic pre-dispatch cost reservation for arbitrary
+connected tools remains future work.
+
+
+## Durable structured acceptance assessment
+
+For every direct specialist with an acceptance contract, the parent receives a
+separate read-only evaluation pass after synthesis. The kernel requires strict
+JSON keyed by the saved child ID and exact criterion text, validates the
+allowed statuses (`met`, `not_met`, `unverifiable`), and requires concrete
+evidence for a `met` result. Missing, duplicate, malformed, or unsupported
+assessment records fail closed to `unverifiable`; a failed/partial child cannot
+be marked as having met a criterion.
+
+The criterion-by-criterion result is stored in the existing
+`AgentExecution.execution_plan` JSON column on the parent's durable
+aggregation record, with evaluator method and verified/required counts. A
+human-readable assessment is also included in the aggregation output. The
+assessment pass is tool-free and separately usage-metered. A parent aggregation
+is marked partial unless every contracted criterion is explicitly assessed as
+met. This makes contract acceptance observable and prevents a successful
+synthesis paragraph from masking unverified delegated deliverables.
+
+The assessment now supports one bounded text-only parent-directed revision
+round followed by re-assessment. Tool-enabled artifact repair, additional
+revision rounds, and full restart recovery remain separate capabilities to
+implement.
+
+
+## Bounded parent-directed specialist revision
+
+When a parent's structured acceptance assessment finds `not_met` or
+`unverifiable` criteria, it can supply a concise correction request. The kernel
+allows at most one revision round per specialist in a workflow run. The
+specialist receives the exact failed criteria, evidence gap, parent correction,
+original assignment, and prior deliverable. The revised result is passed back
+through the parent's acceptance evaluator; the parent synthesis is regenerated
+from the revised deliverable.
+
+The first revision path is deliberately text-only and tool-free. It cannot
+repeat external writes, create more specialists, send communications, or spend
+money. Revision attempts are reserved in the durable run checkpoint before
+calling the model, then the revision step, output, and attempt status are
+persisted. A resumed worker will not repeat an already-reserved revision; an
+interrupted attempt remains incomplete and the acceptance gate stays closed.
+Revision usage is metered separately, and the durable aggregation record stores
+the criteria revised, attempt count, result, and final evidence assessment.
+
+This is the bounded content-correction path, not yet an artifact-writing or
+tool-enabled repair loop. Authorized repository/product changes, external
+actions requiring approval, multiple revision rounds, and recovery of an
+interrupted text-generation call remain separate capabilities.

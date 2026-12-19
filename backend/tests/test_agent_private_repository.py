@@ -429,6 +429,7 @@ class PrivateRepositoryToolLLM:
         self.dispatched = False
         self.calls = []
         self.exposed_tools = []
+        self.exposed_tool_schemas = []
 
     async def complete_with_tools(self, **kwargs):
         self.calls.append({
@@ -436,10 +437,14 @@ class PrivateRepositoryToolLLM:
             "context": list(kwargs.get("context") or []),
             "tool_history": json.loads(json.dumps(kwargs.get("tool_history") or [])),
         })
-        self.exposed_tools = [
-            item.get("function", {}).get("name")
+        self.exposed_tool_schemas = [
+            item
             for item in (kwargs.get("tools") or [])
             if isinstance(item, dict)
+        ]
+        self.exposed_tools = [
+            item.get("function", {}).get("name")
+            for item in self.exposed_tool_schemas
         ]
         if not self.dispatched:
             self.dispatched = True
@@ -497,6 +502,19 @@ def test_orchestrator_exposes_private_repository_tool_scoped_to_running_agent():
             )
             assert run.status == "completed"
             assert "agent_private_repository_operation" in llm.exposed_tools
+            private_tool = next(
+                item["function"]
+                for item in llm.exposed_tool_schemas
+                if item.get("function", {}).get("name") == "agent_private_repository_operation"
+            )
+            private_parameters = private_tool["parameters"]
+            assert private_parameters.get("additionalProperties") is False
+            assert not {
+                "agent_id",
+                "owner_agent_id",
+                "repository_id",
+                "target_agent_id",
+            }.intersection(private_parameters.get("properties") or {})
             own_context = "\\n".join(
                 value for _, value in llm.calls[0]["context"]
             )
@@ -585,3 +603,74 @@ def test_private_repository_tool_results_are_not_forwarded_to_adjacent_agents():
         message.get("content") == "SHARED_SENTINEL: subgroup/README.md"
         for message in history
     )
+
+
+def test_private_repository_first_use_recovers_a_concurrent_unique_owner_insert():
+    from sqlalchemy.exc import IntegrityError
+
+    class InsertRaceSession:
+        def __init__(self, agent, winner):
+            self.agent = agent
+            self.winner = winner
+            self.scalar_calls = 0
+            self.inserted = None
+            self.savepoint_rolled_back = False
+            self.lookup_statements = []
+
+        async def get(self, model, agent_id):
+            assert model is Agent
+            assert agent_id == self.agent.id
+            return self.agent
+
+        async def scalar(self, statement):
+            self.lookup_statements.append(statement)
+            self.scalar_calls += 1
+            # The first lookup sees no repository. A competing transaction
+            # wins the unique owner_agent_id insert before our savepoint flush.
+            return None if self.scalar_calls == 1 else self.winner
+
+        def begin_nested(self):
+            return self
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exception_type, exception, traceback):
+            self.savepoint_rolled_back = exception_type is not None
+            return False
+
+        def add(self, repository):
+            self.inserted = repository
+
+        async def flush(self):
+            raise IntegrityError(
+                "INSERT INTO workspace_repositories",
+                {},
+                RuntimeError("duplicate owner_agent_id from concurrent first use"),
+            )
+
+    async def scenario():
+        agent = _agent("private-first-use-race")
+        winner = WorkspaceRepository(
+            id="winning-private-repository",
+            name="Private Agent private repository",
+            description="Created by the competing first-use request.",
+            scope="agent",
+            owner_agent_id=agent.id,
+            agent_ids=[agent.id],
+        )
+        session = InsertRaceSession(agent, winner)
+
+        recovered = await get_or_create_agent_private_repository(
+            session, agent_id=agent.id
+        )
+
+        assert recovered is winner
+        assert session.inserted is not None
+        assert session.inserted.scope == "agent"
+        assert session.inserted.owner_agent_id == agent.id
+        assert session.savepoint_rolled_back is True
+        assert session.scalar_calls == 2
+        assert len(session.lookup_statements) == 2
+
+    asyncio.run(scenario())
