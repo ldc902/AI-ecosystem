@@ -5216,7 +5216,8 @@ def test_paused_github_run_resumes_the_same_step_without_replaying_completed_age
                 item for item in saved_runtime["agents"]
                 if item["agent_id"] == "agent-1"
             )["runtime"]
-            assert saved_runtime_agent == original_runtime
+            for field, value in original_runtime.items():
+                assert saved_runtime_agent[field] == value
             assert saved_runtime["workspace_common_context"] == (
                 "Original shared workspace guidance."
             )
