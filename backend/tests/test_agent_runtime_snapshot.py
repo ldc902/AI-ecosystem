@@ -183,6 +183,7 @@ def test_queued_workflow_persists_agent_and_workspace_context_snapshots():
             ]["query"] == "Research the original assigned question."
 
             await session.commit()
+            session.expunge(run)
             persisted = await session.get(type(run), run.id)
             assert persisted.execution_state["agent_runtime_snapshot"] == (
                 run.execution_state["agent_runtime_snapshot"]
