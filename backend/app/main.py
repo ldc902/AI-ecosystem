@@ -2359,12 +2359,15 @@ async def _queue_workflow_run(
             status_code=400,
             detail="One or more workflow agents do not exist or are disabled.",
         )
-    workspace_configuration = await session.scalar(
-        select(WorkspaceAgentConfiguration)
-        .where(WorkspaceAgentConfiguration.id == "workspace")
-        .with_for_update()
-        .execution_options(populate_existing=True)
-    )
+    workspace_configuration = None
+    get_workspace_configuration = getattr(session, "get", None)
+    if callable(get_workspace_configuration):
+        workspace_configuration = await get_workspace_configuration(
+            WorkspaceAgentConfiguration,
+            "workspace",
+            with_for_update=True,
+            populate_existing=True,
+        )
     workspace_common_context = str(
         getattr(workspace_configuration, "common_context", "") or ""
     ).strip()
