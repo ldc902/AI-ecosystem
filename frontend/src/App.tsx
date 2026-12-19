@@ -7773,6 +7773,27 @@ function RunsPage ({
                               <li key={strategyIndex}>{strategyStep}</li>
                             ))}
                           </ol>
+                          {step.execution_plan.required_capability_domains?.length ? (
+                            <>
+                              <strong>Capability domains</strong>
+                              <p>{step.execution_plan.required_capability_domains.join(' · ')}</p>
+                            </>
+                          ) : null}
+                          {step.execution_plan.work_units?.length ? (
+                            <>
+                              <strong>Execution work units</strong>
+                              <ol>
+                                {step.execution_plan.work_units.map((unit) => (
+                                  <li key={unit.unit_id}>
+                                    <strong>
+                                      {unit.unit_id} · {(unit.capability_domains ?? []).join(' · ') || 'general capability'}
+                                    </strong>
+                                    <p>{unit.objective}</p>
+                                  </li>
+                                ))}
+                              </ol>
+                            </>
+                          ) : null}
                           <strong>Risks and approval gates</strong>
                           <p>{step.execution_plan.risks_permissions_and_approval_gates}</p>
                           <details>
