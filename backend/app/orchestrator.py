@@ -10481,8 +10481,19 @@ class AgentOrchestrator:
                 agent_record.common_agent_configuration = getattr(
                     agent, "common_agent_configuration", ""
                 )
-                with session.override(agent_session), run.override(run_record):
-                    return await invoke(agent_record, context, resume_state)
+                try:
+                    with session.override(agent_session), run.override(run_record):
+                        result = await invoke(agent_record, context, resume_state)
+                except ServiceAuthPause:
+                    # Preserve partial usage/action records and resumable state for
+                    # a branch that pauses while the rest of its readiness wave runs.
+                    await agent_session.commit()
+                    raise
+                # Parallel work uses an isolated transaction. Commit memory, usage,
+                # and any explicitly enabled in-run graph changes before successors
+                # or newly spawned specialists can be scheduled.
+                await agent_session.commit()
+                return result
 
         steps = list((await session.scalars(
             select(AgentExecution).where(AgentExecution.run_id == run.id).order_by(AgentExecution.created_at.asc())
@@ -10576,8 +10587,7 @@ class AgentOrchestrator:
                 and getattr(database_url, "database", None) in (None, "", ":memory:")
             )
             parallel_execution_enabled = (
-                len(agents) > 1
-                and not request.allow_auto_spawn
+                (len(agents) > 1 or request.allow_auto_spawn)
                 and not has_enabled_tool_writes
                 and not has_google_oauth
                 and not github_remote_write_enabled
@@ -10586,9 +10596,11 @@ class AgentOrchestrator:
             )
 
             if parallel_execution_enabled:
-                # Execute independent DAG branches in readiness waves. Tool-enabled
-                # workflows with write integrations or dynamic child spawning remain
-                # sequential so approval and graph-mutation ordering stays explicit.
+                # Execute independent DAG branches, including dynamically spawned
+                # specialists, in readiness waves. External write-enabled configurations
+                # remain sequential so approval and side-effect ordering stay explicit.
+                # Each isolated agent session commits its work before the next wave is
+                # computed, so newly created specialists are durable before dispatch.
                 parallel_limit = asyncio.Semaphore(min(4, max(2, len(agents))))
                 while True:
                     current_agent_order = [item.id for item in agents]
