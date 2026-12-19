@@ -43,6 +43,7 @@ from app.orchestrator import (
     _checkpoint_agent_execution_state,
     _attach_delegation_trace_to_execution_plan,
     _active_workflow_agent_ids,
+    _rank_reusable_specialists,
     _persist_external_action_start,
     _prior_invocation_blocks_permission_prompt,
     RunExecutionLeaseLost,
@@ -11095,7 +11096,7 @@ def test_active_workflow_agent_ids_includes_saved_participants_and_reservations(
     }
 
 
-def test_parent_reuses_direct_specialist_with_run_scoped_task_without_mutating_profile(tmp_path):
+def test_parent_auto_selects_best_fit_reusable_specialist_without_mutating_profile(tmp_path):
     parent = _create_agents()[0]
     parent.id = "specialist-reuse-parent"
     parent.name = "Research coordinator"
@@ -11122,6 +11123,25 @@ def test_parent_reuses_direct_specialist_with_run_scoped_task_without_mutating_p
                 "capability_domains": ["research", "analysis"],
                 "acceptance_criteria": ["Historical criterion that must not leak into this run."],
                 "deliverable_format": "Historical report",
+            },
+        },
+    )
+    decoy = Agent(
+        id="persistent-engineering-specialist",
+        parent_agent_id=parent.id,
+        name="Engineering specialist",
+        description="Long-lived specialist for software engineering and deployment.",
+        query="Historical engineering task.",
+        model=parent.model,
+        system_prompt="You are a durable software engineering specialist.",
+        web_research_enabled=False,
+        config={
+            "agent": "Persistent engineering role.",
+            "delegation_contract": {
+                "version": 2,
+                "capability_domains": ["engineering"],
+                "acceptance_criteria": [],
+                "deliverable_format": "Engineering report",
             },
         },
     )
@@ -11191,7 +11211,6 @@ def test_parent_reuses_direct_specialist_with_run_scoped_task_without_mutating_p
                         "reuse-persistent-specialist",
                         "delegate_to_existing_specialist",
                         {
-                            "child_agent_id": child.id,
                             "query": assigned_query,
                             "acceptance_criteria": assigned_criteria,
                             "deliverable_format": "Evidence-based market assessment",
@@ -11253,6 +11272,7 @@ def test_parent_reuses_direct_specialist_with_run_scoped_task_without_mutating_p
                 session.add_all([
                     parent,
                     child,
+                    decoy,
                     Provider(
                         id="specialist-reuse-stub-provider",
                         provider_type="stub",
@@ -11300,6 +11320,9 @@ def test_parent_reuses_direct_specialist_with_run_scoped_task_without_mutating_p
                 assert llm.parent_roster
                 assert child.id in llm.parent_roster
                 assert child.name in llm.parent_roster
+                assert decoy.id in llm.parent_roster
+                assert decoy.name in llm.parent_roster
+                assert "recent_workload_30d" in llm.parent_roster
                 assert "Private specialist insight" not in llm.parent_roster
                 assert llm.child_prompt == assigned_query
                 assert "Current parent-issued specialist assignment for this run" in [
@@ -11326,7 +11349,7 @@ def test_parent_reuses_direct_specialist_with_run_scoped_task_without_mutating_p
                 assert stored_child.config == original_profile["config"]
 
                 stored_agents = list((await session.scalars(select(Agent))).all())
-                assert {item.id for item in stored_agents} == {parent.id, child.id}
+                assert {item.id for item in stored_agents} == {parent.id, child.id, decoy.id}
                 child_memory_entries = list((await session.scalars(
                     select(AgentMemoryEntry).where(AgentMemoryEntry.agent_id == child.id)
                 )).all())
@@ -11349,3 +11372,102 @@ def test_parent_reuses_direct_specialist_with_run_scoped_task_without_mutating_p
             await engine.dispose()
 
     asyncio.run(scenario())
+
+
+
+def test_reusable_specialist_ranking_prefers_task_fit_then_lower_workload_and_recency():
+    from types import SimpleNamespace
+
+    now = datetime(2026, 12, 19, 12, 0, tzinfo=timezone.utc)
+    exact_fit_busy = SimpleNamespace(
+        id="exact-fit-busy",
+        name="Research and analysis specialist (busy history)",
+        description="",
+        config={"delegation_contract": {"capability_domains": ["research", "analysis"]}},
+    )
+    exact_fit_light = SimpleNamespace(
+        id="exact-fit-light",
+        name="Research and analysis specialist (light history)",
+        description="",
+        config={"delegation_contract": {"capability_domains": ["research", "analysis"]}},
+    )
+    partial_fit_idle = SimpleNamespace(
+        id="partial-fit-idle",
+        name="Research specialist",
+        description="",
+        config={"delegation_contract": {"capability_domains": ["research"]}},
+    )
+    unrelated_idle = SimpleNamespace(
+        id="unrelated-idle",
+        name="Engineering specialist",
+        description="",
+        config={"delegation_contract": {"capability_domains": ["engineering"]}},
+    )
+
+    ranked = _rank_reusable_specialists(
+        [exact_fit_busy, partial_fit_idle, unrelated_idle, exact_fit_light],
+        requested_domains=["research", "analysis"],
+        recent_workload_by_agent_id={
+            "exact-fit-busy": 9,
+            "exact-fit-light": 1,
+            "partial-fit-idle": 0,
+            "unrelated-idle": 0,
+        },
+        last_worked_at_by_agent_id={
+            "exact-fit-busy": now - timedelta(days=1),
+            "exact-fit-light": now - timedelta(days=15),
+        },
+        now=now,
+    )
+
+    assert [item["agent"].id for item in ranked] == [
+        "exact-fit-light",
+        "exact-fit-busy",
+        "partial-fit-idle",
+        "unrelated-idle",
+    ]
+    assert ranked[0]["rank"] == 1
+    assert ranked[0]["capability_fit_percent"] == 100
+    assert ranked[0]["matched_capability_domains"] == ["research", "analysis"]
+    assert ranked[0]["recent_workload_30d"] == 1
+    assert ranked[0]["last_work_days_ago"] == 15
+    assert ranked[2]["capability_fit_percent"] == 50
+    assert ranked[2]["recent_workload_30d"] == 0
+    assert ranked[3]["capability_fit_percent"] == 0
+
+
+def test_reusable_specialist_ranking_uses_workload_when_task_has_no_known_domain():
+    from types import SimpleNamespace
+
+    now = datetime(2026, 12, 19, 12, 0, tzinfo=timezone.utc)
+    candidates = [
+        SimpleNamespace(
+            id="frequent",
+            name="Frequent specialist",
+            description="",
+            config={"delegation_contract": {"capability_domains": ["research"]}},
+        ),
+        SimpleNamespace(
+            id="light",
+            name="Light-use specialist",
+            description="",
+            config={"delegation_contract": {"capability_domains": ["engineering"]}},
+        ),
+        SimpleNamespace(
+            id="unused",
+            name="No recent work specialist",
+            description="",
+            config={"delegation_contract": {"capability_domains": ["analysis"]}},
+        ),
+    ]
+
+    ranked = _rank_reusable_specialists(
+        candidates,
+        requested_domains=[],
+        recent_workload_by_agent_id={"frequent": 12, "light": 2, "unused": 0},
+        last_worked_at_by_agent_id={"frequent": now - timedelta(days=1)},
+        now=now,
+    )
+
+    assert [item["agent"].id for item in ranked] == ["unused", "light", "frequent"]
+    assert all(item["capability_fit_percent"] == 0 for item in ranked)
