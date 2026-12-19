@@ -10637,6 +10637,147 @@ def test_independent_dag_branches_execute_concurrently_before_fan_in(tmp_path, m
     asyncio.run(scenario())
 
 
+
+def test_auto_spawned_independent_specialists_execute_in_parallel_after_parent_commits(tmp_path):
+    class ParallelSpawnLLM(StubLLM):
+        def __init__(self):
+            super().__init__()
+            self.spawned_parent_ids = set()
+            self.child_names = {"Research specialist A", "Research specialist B"}
+            self.active_child_calls = 0
+            self.max_active_child_calls = 0
+            self.child_calls = set()
+            self.active_lock = asyncio.Lock()
+
+        async def complete_with_tools(self, **kwargs):
+            agent = kwargs["agent"]
+            if agent.name == "Market brief" and agent.id not in self.spawned_parent_ids:
+                self.spawned_parent_ids.add(agent.id)
+                specifications = [
+                    {
+                        "name": "Research specialist A",
+                        "query": "Assess the commercial opportunity independently.",
+                        "system_prompt": "You are a specialist focused on commercial research.",
+                    },
+                    {
+                        "name": "Research specialist B",
+                        "query": "Assess the technical feasibility independently.",
+                        "system_prompt": "You are a specialist focused on technical research.",
+                    },
+                ]
+                calls = [
+                    {
+                        "id": f"spawn-{index}",
+                        "name": "create_specialist_agent",
+                        "arguments": json.dumps(specification),
+                    }
+                    for index, specification in enumerate(specifications, start=1)
+                ]
+                return {
+                    "tool_calls": calls,
+                    "assistant_message": {
+                        "role": "assistant",
+                        "content": None,
+                        "tool_calls": [
+                            {
+                                "id": call["id"],
+                                "type": "function",
+                                "function": {
+                                    "name": call["name"],
+                                    "arguments": call["arguments"],
+                                },
+                            }
+                            for call in calls
+                        ],
+                    },
+                }
+
+            if agent.name in self.child_names:
+                self.child_calls.add(agent.name)
+                async with self.active_lock:
+                    self.active_child_calls += 1
+                    self.max_active_child_calls = max(
+                        self.max_active_child_calls,
+                        self.active_child_calls,
+                    )
+                try:
+                    await asyncio.sleep(0.08)
+                finally:
+                    async with self.active_lock:
+                        self.active_child_calls -= 1
+
+            answer = f"Completed by {agent.name}"
+            return {
+                "tool_calls": [],
+                "content": answer,
+                "assistant_message": {"role": "assistant", "content": answer},
+            }
+
+    async def scenario():
+        database_path = tmp_path / "parallel-specialists.db"
+        engine, sessions = _database(f"sqlite+aiosqlite:///{database_path}")
+        try:
+            async with engine.begin() as connection:
+                await connection.run_sync(Base.metadata.create_all)
+
+            root = _create_agents()[0]
+            root.query = "Coordinate the work and delegate independent specialist subtasks."
+            root.web_research_enabled = False
+            llm = ParallelSpawnLLM()
+
+            async with sessions() as session:
+                session.add(root)
+                await session.commit()
+                request = RunCreate(
+                    agent_ids=[root.id],
+                    allow_auto_spawn=True,
+                    operating_mode="unsupervised",
+                )
+                run = await AgentOrchestrator(
+                    llm,
+                    max_concurrent_calls=4,
+                ).execute(session, request)
+
+                assert run.status == "completed", (
+                    run.result,
+                    [
+                        (step.agent_name, step.status, step.error, step.output)
+                        for step in run.steps
+                    ],
+                )
+                assert llm.child_calls == llm.child_names
+                assert llm.max_active_child_calls >= 2
+                assert len(request.agent_ids) == 3
+
+                work_steps = [step for step in run.steps if step.phase == "work"]
+                assert len(work_steps) == 3
+                assert {step.agent_name for step in work_steps} == {
+                    "Market brief",
+                    "Research specialist A",
+                    "Research specialist B",
+                }
+                assert all(step.status == "completed" for step in work_steps)
+
+                stored_agents = list((await session.scalars(select(Agent))).all())
+                children = [
+                    agent for agent in stored_agents
+                    if agent.parent_agent_id == root.id
+                ]
+                assert {child.name for child in children} == llm.child_names
+
+                child_memory = list((await session.scalars(
+                    select(AgentMemoryEntry).where(
+                        AgentMemoryEntry.agent_id.in_([child.id for child in children])
+                    )
+                )).all())
+                assert {entry.agent_id for entry in child_memory} == {
+                    child.id for child in children
+                }
+        finally:
+            await engine.dispose()
+
+    asyncio.run(scenario())
+
 def test_agent_capability_inventory_routes_task_domains_to_only_exposed_tool_groups():
     available_tools = [
         {"type": "function", "function": {
