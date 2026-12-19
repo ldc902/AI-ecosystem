@@ -9,7 +9,7 @@ Status vocabulary:
 
 ## Requirement ledger
 
-| Owner requirement | Current implementation evidence on eco36 | Assessment / next acceptance work |
+| Owner requirement | Current implementation evidence on eco37 | Assessment / next acceptance work |
 | --- | --- | --- |
 | Private repository per agent | `WorkspaceRepository` with `scope='agent'`, unique `owner_agent_id`; `agent_repository.py` derives repository from the calling agent | Present (partial). Prove isolation across every read/write/list/delete path, concurrent first-use, owner uploads, and child-agent boundaries. |
 | Shared repository for all workflow agents | `WorkspaceRepository` supports workspace scope; `workspace_repository.py` and repository operation tools | Present (partial). Verify membership, workflow scoping, revocation, and concurrent mutation end to end. |
@@ -17,7 +17,7 @@ Status vocabulary:
 | Tool repository for connected tools | `IntegrationConnection` stores registry identity/version and live MCP inventory. Tools UI now searches the official MCP Registry, displays non-secret endpoint/header requirements, and connects public Streamable HTTP servers through `POST /api/v1/integrations/mcp`. Owner-supplied headers and endpoint variables are stored in one encrypted bundle; refresh reuses it and strips supplied values from clear-text remote configuration. Each newly connected service provisions safe per-agent operation grants with all writes disabled. Manual and scheduled refresh re-resolve the latest active version, refresh health and inventory, and revoke stale pending writes/reset write grants when the contract changes. | Present (partial). Discovery and registration are now usable through the main Tools UI, and credential persistence/least-privilege seeding are covered by backend tests. Still verify reconnect/revocation during concurrent runs, registry ownership lifecycle, and credential rotation across multiple owners. |
 | Independent, proactive agent operation | Agent execution/orchestration, autonomy schedules, planning, and task tools | Present (partial). Prove an agent can independently analyze, plan, execute, verify, persist memory, and resume without relying on another agent. |
 | Multitasking across research, engineering, business, finance, design, media, communications | Capability tool groups in `orchestrator.py`; financial, affiliate, media, GitHub, browser, email, and product modules | Present (partial). Audit each capability from user intent through permission, execution, artifact persistence, verification, and user-facing result. |
-| Analyze, evaluate, plan, strategize before actions | `AgentOrchestrator.invoke` validates the complete pre-action plan before research/tools; `AgentExecution.execution_plan` stores a versioned structured plan and acceptance criteria; run history and the UI expose it; the artifact survives terminal completion with the execution record | Present (partial). Planning is a pre-action runtime phase with a bounded kernel fallback; still prove coverage for every tool/action entry point, resumed/delegated execution, and reviewers. |
+| Immutable agent execution configuration across queue, pause, resume and delegation | Each durable run checkpoint now stores a versioned, SHA-256 checked snapshot of every participant's task, model, prompt, token and research configuration plus shared workspace context. Resume restores only those execution fields; enabled state and parent identity are checked live, and provider credentials, connector grants and approvals remain live authorization inputs. | Present (partial). Unit tests cover canonical snapshots, tamper detection, exact participant matching, deep-copy isolation, and parent-identity rejection. Still demonstrate queued execution, approval/credential-pause restart, dynamic child delegation, and concurrent agent edits end to end. |\n| Analyze, evaluate, plan, strategize before actions | `AgentOrchestrator.invoke` validates the complete pre-action plan before research/tools; `AgentExecution.execution_plan` stores a versioned structured plan and acceptance criteria; run history and the UI expose it; the artifact survives terminal completion with the execution record | Present (partial). Planning is a pre-action runtime phase with a bounded kernel fallback; still prove coverage for every tool/action entry point, resumed/delegated execution, and reviewers. |
 | Remember flow/session context and query history | `AgentMemoryEntry`, `WorkflowMemoryEntry`, memory retrieval and persistence | Present (partial). Verify bounded retention, retrieval relevance, session continuity, privacy, and correct treatment of untrusted recalled content. |
 | Pass query, context, response, and memory to the next connected agent | `WorkflowHandoffEnvelope` persists version, producer, direct recipients, query, structured context, response, sanitized workflow memory, rendered compatibility payload, and privacy exclusions in the run checkpoint | Present (partial). Runtime validates producer/run/recipient provenance and sends envelopes only across configured incoming edges; still verify restart/resume, dynamic graph edits, fan-in, and privacy isolation end to end. |
 | Independent and connected agents coexist | `WorkflowDiagram.connections`, stable topological execution, directed typed handoffs, and per-run `WorkflowExecutionSnapshot` with a digest over original agent IDs, edges, mode and delegation policy | Present (partial). A run retains its base graph after terminal completion; delegated child nodes/edges may extend but not rewrite the base graph. Still verify fan-in, concurrent canvas edits during running jobs, and end-to-end restart/resume. |
@@ -27,7 +27,7 @@ Status vocabulary:
 | Supervised mode as primary ecosystem mode | Primary interactive UI defaults to supervised; persisted workflow mode is shared by all agents in a run; orchestrator reviewer and user-approval states exist | Present (partial). Existing diagrams retain supervised mode through migration; still verify every terminal path, reviewer failure, revision routing, and final user approval. |
 | User disagreement routed to the correct responsible agent | `decide_run` validates reviewer-supplied agent IDs, persists user feedback with direct recipient IDs, expands recomputation to downstream dependents, and clears stale outputs/handoffs/envelopes only in that scope; invalid or ambiguous routing falls back to the full workflow | Present (partial). Runtime tests verify feedback reaches only selected agents; decision-endpoint tests verify targeted downstream recomputation, unaffected upstream preservation, and safe full-workflow fallback. Still prove the complete agent-review → user-decision → revision → re-review lifecycle under restart and concurrency. |
 
-## Delivery sequence for eco36
+## Completed prior delivery sequence (eco36)
 
 1. **Make workflow semantics explicit in the kernel.** Introduce a validated workflow execution contract: mode (default `unsupervised`), node identity, input/output ports, directed edges, and immutable run-time graph snapshot. Reject malformed or ambiguous edges before execution.
 2. **Implement typed handoff envelopes.** Persist the upstream query, relevant context, response, and memory references as one versioned envelope. Deliver it to the immediate downstream agent only, with provenance and privacy labels. Make resume idempotent.
@@ -36,6 +36,21 @@ Status vocabulary:
 5. **Operationalize the tool repository.** Provide a coherent connected-tool inventory and lifecycle with per-agent grants, least privilege, health/version metadata, revocation, and auditable use.
 6. **Certify repository and memory boundaries.** Prove private, group, and workflow-wide isolation under concurrent access, handoffs, delegated execution, retries, and deletion.
 7. **Prove end-to-end multitasking.** For each capability family, demonstrate plan → permission → action → artifact/result → independent verification → memory/handoff, including supervised approval where required.
+
+## eco37 execution-consistency increment
+
+1. Capture immutable run-time agent configuration and shared workspace context in
+   each durable workflow checkpoint. Restore the captured task and instructions
+   after queueing or a pause so later edits cannot silently redirect an active run.
+2. Keep authorization live: require enabled participants and unchanged parent
+   identity, and re-read provider availability, credentials, integration versions,
+   per-agent grants, write permissions, and owner approvals on resume and dispatch.
+3. Extend the participant snapshot when a parent creates a specialist, and preserve
+   it through every pause, batch, dependency-skip, completion, and supervised-review
+   checkpoint.
+4. Add unit coverage for serialization, tampering, exact participant matching,
+   mutable-object isolation, and parent identity. Keep full restart/concurrency
+   certification visible as partial until end-to-end evidence exists.
 
 ## Definition of done
 
