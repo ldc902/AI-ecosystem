@@ -65,8 +65,20 @@ def _canonical_digest(payload: dict) -> str:
 
 def _runtime_fields(agent: Any) -> dict:
     fields = {}
+    database_defaults = {
+        "max_tokens": 1200,
+        "node_type": "specialist",
+        "web_research_enabled": True,
+        "max_research_searches": 2,
+        "config": {"agent": ""},
+    }
     for field in _RUNTIME_FIELDS:
         value = getattr(agent, field, None)
+        # SQLAlchemy column defaults are normally materialized on INSERT, not
+        # on a newly constructed ORM object. Apply the same model defaults to
+        # transient/test objects so queue construction remains deterministic.
+        if value is None and field in database_defaults:
+            value = database_defaults[field]
         if field in _TEXT_FIELDS:
             value = str(value or "")
         elif field == "user_question":
