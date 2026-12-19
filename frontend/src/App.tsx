@@ -7789,6 +7789,25 @@ function RunsPage ({
                                       {unit.unit_id} · {(unit.capability_domains ?? []).join(' · ') || 'general capability'}
                                     </strong>
                                     <p>{unit.objective}</p>
+                                    {unit.delegated_children?.length ? (
+                                      <div className='trace-input'>
+                                        <small>Delegated specialists</small>
+                                        <ul>
+                                          {unit.delegated_children.map((child) => (
+                                            <li key={child.agent_id}>
+                                              <strong>{child.agent_name}</strong>
+                                              <span>
+                                                {' · '}execution: {child.execution_status}
+                                                {' · '}review: {child.review_status}
+                                                {child.criteria_count > 0
+                                                  ? ` · ${child.met_criteria_count}/${child.criteria_count} criteria met`
+                                                  : ''}
+                                              </span>
+                                            </li>
+                                          ))}
+                                        </ul>
+                                      </div>
+                                    ) : null}
                                   </li>
                                 ))}
                               </ol>
