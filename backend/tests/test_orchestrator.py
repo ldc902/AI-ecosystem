@@ -41,6 +41,7 @@ from app.orchestrator import (
     _AGENT_CAPABILITY_TOOL_GROUPS,
     _upsert_agent_context_section,
     _checkpoint_agent_execution_state,
+    _attach_delegation_trace_to_execution_plan,
     _persist_external_action_start,
     _prior_invocation_blocks_permission_prompt,
     RunExecutionLeaseLost,
@@ -7023,6 +7024,15 @@ def test_specialists_spawned_by_agents_execute_recursively_in_the_same_run():
             assert first.config["delegation_contract"]["work_unit_id"] == "work-02"
             assert first.config["delegation_contract"]["work_unit_objective"] == planned_unit["objective"]
             assert first.config["delegation_contract"]["capability_domains"] == planned_unit["capability_domains"]
+            delegated_trace = root_work_step.execution_plan["work_units"][1]["delegated_children"]
+            assert len(delegated_trace) == 1
+            assert delegated_trace[0]["agent_id"] == first.id
+            assert delegated_trace[0]["agent_name"] == "First specialist"
+            assert delegated_trace[0]["execution_status"] == "completed"
+            assert delegated_trace[0]["review_status"] == "unverifiable"
+            assert delegated_trace[0]["criteria_count"] == 3
+            assert delegated_trace[0]["met_criteria_count"] == 0
+            assert root_work_step.execution_plan["work_units"][0]["delegated_children"] == []
             assert first.config["delegation_contract"]["acceptance_criteria"] == [
                 "Quantify at least three customer segments.",
                 "Provide dated sources for all market-size estimates.",
@@ -10658,3 +10668,89 @@ def test_agent_capability_inventory_routes_task_domains_to_only_exposed_tool_gro
     assert "capability" in inventory.lower()
     assert "not a restriction on tool use" in inventory
     assert "analyze_investment_case" not in inventory
+
+
+
+def test_delegation_trace_is_attached_only_to_the_exact_parent_plan_work_unit():
+    from types import SimpleNamespace
+
+    execution_plan = {
+        "version": 2,
+        "work_units": [
+            {"unit_id": "work-01", "sequence": 1, "objective": "Research the market."},
+            {"unit_id": "work-02", "sequence": 2, "objective": "Build the prototype."},
+        ],
+    }
+    specialists = [
+        SimpleNamespace(
+            id="child-research",
+            name="Research specialist",
+            config={"delegation_contract": {"work_unit_id": "work-01"}},
+        ),
+        SimpleNamespace(
+            id="child-builder",
+            name="Build specialist",
+            config={"delegation_contract": {"work_unit_id": "work-02"}},
+        ),
+        SimpleNamespace(
+            id="child-unlinked",
+            name="Unlinked specialist",
+            config={"delegation_contract": {"work_unit_id": "work-99"}},
+        ),
+    ]
+    assessment = {
+        "items": [
+            {
+                "agent_id": "child-research",
+                "overall_status": "met",
+                "criteria": [
+                    {"criterion": "Provide market evidence.", "status": "met"},
+                    {"criterion": "Quantify three segments.", "status": "met"},
+                ],
+            },
+            {
+                "agent_id": "child-builder",
+                "overall_status": "unverifiable",
+                "criteria": [
+                    {"criterion": "Build the prototype.", "status": "unverifiable"},
+                    {"criterion": "Add tests.", "status": "met"},
+                ],
+            },
+        ],
+    }
+
+    traced = _attach_delegation_trace_to_execution_plan(
+        execution_plan,
+        specialists=specialists,
+        execution_statuses={
+            "child-research": "completed",
+            "child-builder": "partial",
+            "child-unlinked": "completed",
+        },
+        acceptance_assessment=assessment,
+    )
+
+    assert traced is not None
+    assert traced["work_units"][0]["delegated_children"] == [{
+        "agent_id": "child-research",
+        "agent_name": "Research specialist",
+        "execution_status": "completed",
+        "review_status": "met",
+        "criteria_count": 2,
+        "met_criteria_count": 2,
+    }]
+    assert traced["work_units"][1]["delegated_children"] == [{
+        "agent_id": "child-builder",
+        "agent_name": "Build specialist",
+        "execution_status": "partial",
+        "review_status": "unverifiable",
+        "criteria_count": 2,
+        "met_criteria_count": 1,
+    }]
+    assert execution_plan["work_units"][0].get("delegated_children") is None
+    assert _attach_delegation_trace_to_execution_plan(
+        None,
+        specialists=specialists,
+        execution_statuses={},
+        acceptance_assessment=None,
+    ) is None
