@@ -553,6 +553,7 @@ def _as_utc(value: datetime) -> datetime:
 def _autonomy_schedule_payload(schedule: AgentAutonomySchedule) -> dict:
     return {
         "id": schedule.id,
+        "session_id": schedule.session_id,
         "name": schedule.name,
         "workflow_request": schedule.workflow_request,
         "interval_seconds": schedule.interval_seconds,
@@ -568,6 +569,34 @@ def _autonomy_schedule_payload(schedule: AgentAutonomySchedule) -> dict:
         "created_at": schedule.created_at,
         "updated_at": schedule.updated_at,
     }
+
+
+async def _ensure_autonomy_workflow_session(
+    session: AsyncSession,
+    schedule: AgentAutonomySchedule,
+    *,
+    now: datetime | None = None,
+) -> str:
+    """Bind one recurring objective to a stable, isolated workflow memory session."""
+    session_id = schedule.session_id or f"autonomy-{schedule.id}"
+    schedule.session_id = session_id
+    existing = await session.get(WorkflowSession, session_id)
+    if existing is None:
+        request_data = schedule.workflow_request if isinstance(schedule.workflow_request, dict) else {}
+        agent_ids = request_data.get("agent_ids", [])
+        existing = WorkflowSession(
+            id=session_id,
+            name=schedule.name,
+            agent_ids=list(dict.fromkeys(
+                item for item in agent_ids if isinstance(item, str) and item
+            )),
+            run_count=0,
+            created_at=now or datetime.now(timezone.utc),
+            updated_at=now or datetime.now(timezone.utc),
+        )
+        session.add(existing)
+        await session.flush()
+    return session_id
 
 
 async def process_due_autonomy_schedules(
@@ -672,7 +701,15 @@ async def process_due_autonomy_schedules(
                 continue
 
             try:
-                payload = RunCreate.model_validate(schedule.workflow_request)
+                session_id = await _ensure_autonomy_workflow_session(
+                    session, schedule, now=current
+                )
+                request_data = dict(schedule.workflow_request)
+                # Every recurring objective owns its memory boundary. Caller-supplied
+                # session IDs are deliberately replaced so schedules cannot leak
+                # context into interactive sessions or other recurring objectives.
+                request_data["session_id"] = session_id
+                payload = RunCreate.model_validate(request_data)
                 run = await _queue_workflow_run(session, payload, commit=False)
             except Exception as exc:
                 # Invalid or no-longer-authorized objectives back off and eventually
@@ -3106,8 +3143,11 @@ async def create_autonomy_schedule(
         await session.rollback()
         raise
     now = datetime.now(timezone.utc)
+    schedule_id = str(uuid4())
+    session_id = f"autonomy-{schedule_id}"
     schedule = AgentAutonomySchedule(
-        id=str(uuid4()),
+        id=schedule_id,
+        session_id=session_id,
         name=payload.name,
         workflow_request=payload.workflow_request.model_dump(mode="json"),
         interval_seconds=payload.interval_seconds,
@@ -3119,6 +3159,7 @@ async def create_autonomy_schedule(
         next_run_at=now + timedelta(seconds=payload.interval_seconds),
     )
     session.add(schedule)
+    await _ensure_autonomy_workflow_session(session, schedule, now=now)
     await session.commit()
     await session.refresh(schedule)
     return _autonomy_schedule_payload(schedule)
@@ -3166,6 +3207,11 @@ async def update_autonomy_schedule(
         schedule.workflow_request = new_request.model_dump(mode="json")
     if "name" in changes and changes["name"] is not None:
         schedule.name = changes["name"]
+        if schedule.session_id:
+            workflow_session = await session.get(WorkflowSession, schedule.session_id)
+            if workflow_session is not None:
+                workflow_session.name = schedule.name
+                workflow_session.updated_at = datetime.now(timezone.utc)
     interval_changed = (
         "interval_seconds" in changes
         and changes["interval_seconds"] is not None

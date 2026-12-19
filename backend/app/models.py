@@ -528,9 +528,11 @@ class AgentAutonomySchedule(Base):
     __table_args__ = (
         Index("ix_agent_autonomy_schedules_due", "enabled", "next_run_at"),
         Index("uq_agent_autonomy_schedules_creation_key", "creation_key", unique=True),
+        Index("ix_agent_autonomy_schedules_session_id", "session_id"),
     )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
+    session_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
     name: Mapped[str] = mapped_column(String(120), nullable=False)
     workflow_request: Mapped[dict] = mapped_column(JSON, nullable=False)
     creation_key: Mapped[str | None] = mapped_column(String(180), nullable=True)

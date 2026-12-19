@@ -6,7 +6,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app import main
-from app.models import Agent, AgentAutonomySchedule, AgentToolAction, Base, RunRecord
+from app.models import Agent, AgentAutonomySchedule, AgentToolAction, Base, RunRecord, WorkflowSession
 from app.orchestrator import (
     _explicit_recurring_workflow_requested,
     _requested_recurring_interval_seconds,
@@ -101,6 +101,13 @@ def test_due_schedule_creates_one_durable_run_and_survives_scheduler_reentry():
             assert main._as_utc(schedule.next_run_at) == now + timedelta(seconds=900)
             assert run is not None and run.status == "queued"
             assert run.execution_state["request"]["agent_ids"] == ["agent-a"]
+            assert run.session_id == f"autonomy-{schedule.id}"
+            assert run.execution_state["request"]["session_id"] == run.session_id
+            workflow_session = await session.get(WorkflowSession, run.session_id)
+            assert workflow_session is not None
+            assert workflow_session.name == schedule.name
+            assert workflow_session.run_count == 1
+            assert workflow_session.last_run_id == run.id
             assert len(all_runs) == 1
 
         await engine.dispose()
@@ -286,6 +293,10 @@ def test_schedule_api_validates_workflow_and_updates_pause_and_resume_state():
             assert created["enabled"] is True
             assert created["runs_started"] == 0
             assert created["interval_seconds"] == 900
+            assert created["session_id"] == f"autonomy-{created['id']}"
+            workflow_session = await session.get(WorkflowSession, created["session_id"])
+            assert workflow_session is not None
+            assert workflow_session.name == "Status review"
 
             paused = await main.update_autonomy_schedule(
                 created["id"],
@@ -305,6 +316,7 @@ def test_schedule_api_validates_workflow_and_updates_pause_and_resume_state():
             )
             assert resumed["enabled"] is True
             assert resumed["interval_seconds"] == 1800
+            assert resumed["session_id"] == created["session_id"]
             assert main._as_utc(resumed["next_run_at"]) > now
 
             from fastapi import HTTPException
@@ -672,6 +684,48 @@ def test_uncertain_action_resolution_rejects_a_live_run_and_already_resolved_act
                     session,
                 )
             assert resolved_error.value.status_code == 409
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_recurring_objective_reuses_its_private_session_across_occurrences():
+    async def scenario():
+        engine, sessions = _database()
+        await _create_database(sessions)
+        now = datetime(2026, 12, 12, 10, 0, tzinfo=timezone.utc)
+        async with sessions() as session:
+            session.add(_agent())
+            session.add(_schedule(now=now, max_runs=3))
+            await session.commit()
+
+        first_ids = await main.process_due_autonomy_schedules(
+            sessions, now=now, dispatch=False
+        )
+        assert len(first_ids) == 1
+        async with sessions() as session:
+            first_run = await session.get(RunRecord, first_ids[0])
+            first_run.status = "completed"
+            first_run.result = "First operating review completed."
+            schedule = await session.get(AgentAutonomySchedule, "schedule-a")
+            stable_session_id = schedule.session_id
+            schedule.next_run_at = now + timedelta(seconds=900)
+            await session.commit()
+
+        second_ids = await main.process_due_autonomy_schedules(
+            sessions, now=now + timedelta(seconds=901), dispatch=False
+        )
+        assert len(second_ids) == 1
+        async with sessions() as session:
+            second_run = await session.get(RunRecord, second_ids[0])
+            schedule = await session.get(AgentAutonomySchedule, "schedule-a")
+            workflow_session = await session.get(WorkflowSession, stable_session_id)
+            assert second_run.session_id == stable_session_id
+            assert second_run.execution_state["request"]["session_id"] == stable_session_id
+            assert schedule.session_id == stable_session_id
+            assert workflow_session.run_count == 2
+            assert workflow_session.last_run_id == second_run.id
 
         await engine.dispose()
 

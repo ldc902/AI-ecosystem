@@ -765,6 +765,7 @@ class AgentAutonomyScheduleUpdate(BaseModel):
 
 class AgentAutonomyScheduleOut(BaseModel):
     id: str
+    session_id: str | None = None
     name: str
     workflow_request: RunCreate
     interval_seconds: int
