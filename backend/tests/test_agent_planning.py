@@ -345,7 +345,7 @@ Verification and completion criteria: Confirm the plan is persisted and returned
     record = build_task_plan_record(plan, source="model")
 
     assert record is not None
-    assert record["version"] == 1
+    assert record["version"] == 2
     assert record["source"] == "model"
     assert record["phase"] == "pre_action"
     assert record["analysis_completed_before_actions"] is True
