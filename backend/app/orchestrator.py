@@ -5370,10 +5370,13 @@ class AgentOrchestrator:
                     "\n".join(private_repository_context)[:7000],
                 ))
                 if not local_only_powershell_task:
-                    saved_workflow = await session.get(WorkflowDiagram, "workspace")
-                    saved_workflow_ids = set(
-                        getattr(saved_workflow, "node_ids", None) or []
-                    ) if saved_workflow else set()
+                    # Build context from the same live, locked membership
+                    # snapshot used by repository tool authorization. A cached
+                    # WorkflowDiagram can outlive a checkpoint commit and must
+                    # not disclose stale group/workspace repository metadata.
+                    saved_workflow_ids = await _current_saved_enabled_workflow_agent_ids(
+                        session
+                    )
                     workspace_shared_repository = await session.get(
                         WorkspaceRepository, "workspace-shared-repo"
                     )

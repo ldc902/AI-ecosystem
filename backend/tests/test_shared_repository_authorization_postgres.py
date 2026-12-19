@@ -165,7 +165,72 @@ def test_group_repository_membership_refresh_and_workflow_revocation_are_postgre
                     assert has_more is False
                     await list_session.rollback()
 
-            # Restore membership, then hold the authorization locks while an
+            # The prompt-context hydration path must also refresh a cached
+            # WorkflowDiagram. Remove the member only from the saved workflow,
+            # leaving the group repository's own membership unchanged.
+            async with sessions() as admin_session:
+                diagram = await admin_session.scalar(
+                    select(WorkflowDiagram)
+                    .where(WorkflowDiagram.id == "workspace")
+                    .with_for_update()
+                    .execution_options(populate_existing=True)
+                )
+                repository = await admin_session.scalar(
+                    workspace_repository_lock_statement(repository_id)
+                )
+                assert diagram is not None and repository is not None
+                repository.agent_ids = [authorized_id, sibling_id]
+                await admin_session.commit()
+
+            async with sessions() as context_session:
+                cached_diagram = await context_session.get(
+                    WorkflowDiagram,
+                    "workspace",
+                )
+                cached_repository = await context_session.get(
+                    WorkspaceRepository,
+                    repository_id,
+                )
+                assert cached_diagram is not None
+                assert authorized_id in cached_diagram.node_ids
+                assert cached_repository is not None
+                assert authorized_id in cached_repository.agent_ids
+                await context_session.commit()
+
+                async with sessions() as admin_session:
+                    diagram = await admin_session.scalar(
+                        select(WorkflowDiagram)
+                        .where(WorkflowDiagram.id == "workspace")
+                        .with_for_update()
+                        .execution_options(populate_existing=True)
+                    )
+                    assert diagram is not None
+                    diagram.node_ids = [
+                        agent_id
+                        for agent_id in diagram.node_ids
+                        if agent_id != authorized_id
+                    ]
+                    await admin_session.commit()
+
+                saved_ids = await _current_saved_enabled_workflow_agent_ids(
+                    context_session
+                )
+                assert authorized_id not in saved_ids
+                listed, has_more = await _list_shared_repositories_for_agent(
+                    context_session,
+                    agent_id=authorized_id,
+                    saved_workflow_agent_ids=saved_ids,
+                    current_workflow_agent_ids={
+                        authorized_id,
+                        sibling_id,
+                        excluded_id,
+                    },
+                )
+                assert repository_id not in {item.id for item in listed}
+                assert has_more is False
+                await context_session.rollback()
+
+            # Restore workflow and team membership, then hold the authorization locks while an
             # administrator concurrently removes the agent from the saved
             # workflow. The admin update must wait until the authorized write
             # commits, establishing a clear before/after revocation order.

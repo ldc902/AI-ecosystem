@@ -334,3 +334,10 @@ to finish before later operations are denied.
 
 This does not yet certify cross-group concurrent restructuring or every
 parent/child lifecycle and deletion path.
+
+
+Shared repository context hydration now obtains its saved enabled-agent set
+through that same locked refresh helper instead of reading WorkflowDiagram
+through a potentially stale identity-map object. Thus repository names and
+file manifests placed in an agent prompt are filtered against current saved
+workflow membership and live enabled state.
