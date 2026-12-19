@@ -228,11 +228,21 @@ export type Agent = {
   created_at: string;
 };
 
+export type AgentExecutionDelegatedChild = {
+  agent_id: string;
+  agent_name: string;
+  execution_status: string;
+  review_status: string;
+  criteria_count: number;
+  met_criteria_count: number;
+};
+
 export type AgentExecutionWorkUnit = {
   unit_id: string;
   sequence: number;
   objective: string;
   capability_domains?: string[];
+  delegated_children?: AgentExecutionDelegatedChild[];
 };
 
 export type AgentExecutionPlan = {
