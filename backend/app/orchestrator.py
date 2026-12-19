@@ -172,6 +172,65 @@ AGENT_BUDGET_TOOL_DESCRIPTION = (
 )
 
 
+
+def _attach_delegation_trace_to_execution_plan(
+    execution_plan: dict | None,
+    *,
+    specialists: list[Agent],
+    execution_statuses: dict[str, str],
+    acceptance_assessment: dict | None,
+) -> dict | None:
+    """Attach each child's execution and review summary to its exact parent work unit."""
+    if not isinstance(execution_plan, dict):
+        return None
+    raw_units = execution_plan.get("work_units")
+    if not isinstance(raw_units, list):
+        return None
+
+    assessed_by_agent_id = {
+        str(item.get("agent_id") or ""): item
+        for item in (acceptance_assessment or {}).get("items", [])
+        if isinstance(item, dict) and str(item.get("agent_id") or "").strip()
+    }
+    traced_units: list[dict] = []
+    for raw_unit in raw_units:
+        if not isinstance(raw_unit, dict):
+            continue
+        unit = dict(raw_unit)
+        unit_id = str(unit.get("unit_id") or "").strip()
+        delegated_children = []
+        for specialist in specialists:
+            config = getattr(specialist, "config", None)
+            contract = config.get("delegation_contract") if isinstance(config, dict) else None
+            if not isinstance(contract, dict):
+                continue
+            if not unit_id or str(contract.get("work_unit_id") or "").strip() != unit_id:
+                continue
+            child_id = str(getattr(specialist, "id", "") or "")
+            assessment = assessed_by_agent_id.get(child_id) or {}
+            criteria = assessment.get("criteria") if isinstance(assessment, dict) else []
+            if not isinstance(criteria, list):
+                criteria = []
+            delegated_children.append({
+                "agent_id": child_id,
+                "agent_name": str(getattr(specialist, "name", "") or "Specialist")[:120],
+                "execution_status": str(execution_statuses.get(child_id) or "unknown")[:30],
+                "review_status": str(assessment.get("overall_status") or "not_assessed")[:30],
+                "criteria_count": len(criteria),
+                "met_criteria_count": sum(
+                    1 for criterion in criteria
+                    if isinstance(criterion, dict)
+                    and str(criterion.get("status") or "").casefold() == "met"
+                ),
+            })
+        unit["delegated_children"] = delegated_children
+        traced_units.append(unit)
+
+    result = dict(execution_plan)
+    result["work_units"] = traced_units
+    return result
+
+
 def _normalize_delegation_acceptance_assessment(
     raw_output: str,
     targets: list[dict],
@@ -11472,6 +11531,24 @@ class AgentOrchestrator:
                             output_tokens=int(usage_event.get("output_tokens") or 0),
                             total_tokens=int(usage_event.get("total_tokens") or 0),
                         )
+
+                    if parent_step is not None and isinstance(parent_step.execution_plan, dict):
+                        child_execution_statuses = {
+                            child.id: status
+                            for child, status in zip(
+                                delegated_children_by_parent[parent_id],
+                                child_statuses,
+                            )
+                        }
+                        traced_execution_plan = _attach_delegation_trace_to_execution_plan(
+                            parent_step.execution_plan,
+                            specialists=delegated_children_by_parent[parent_id],
+                            execution_statuses=child_execution_statuses,
+                            acceptance_assessment=acceptance_assessment,
+                        )
+                        if traced_execution_plan is not None:
+                            parent_step.execution_plan = traced_execution_plan
+                            await session.flush()
 
                     criteria_accepted = (
                         not assessment_targets
