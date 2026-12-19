@@ -1244,6 +1244,7 @@ async def create_specialist_agent(
     diagram = await _get_or_create_locked_workflow_diagram(session)
     # Lock the parent before counting children. Without this lock, two workflow
     # invocations can both observe seven children and create a ninth child.
+    runtime_parent = parent
     locked_parent = await session.scalar(_specialist_parent_lock_statement(parent.id))
     if locked_parent is None or not locked_parent.enabled:
         raise ValueError("The parent agent does not exist or is disabled.")
@@ -1302,12 +1303,12 @@ async def create_specialist_agent(
         )
     child = Agent(
         id=str(uuid4()), parent_agent_id=parent.id, name=name,
-        description=description, query=query, model=parent.model,
-        system_prompt=system_prompt, max_tokens=parent.max_tokens,
-        node_type="specialist", web_research_enabled=parent.web_research_enabled,
-        max_research_searches=parent.max_research_searches,
-        research_instructions=parent.research_instructions,
-        config={"agent": f"Specialist created by {parent.name}. Focus on: {query[:1000]}"},
+        description=description, query=query, model=runtime_parent.model,
+        system_prompt=system_prompt, max_tokens=runtime_parent.max_tokens,
+        node_type="specialist", web_research_enabled=runtime_parent.web_research_enabled,
+        max_research_searches=runtime_parent.max_research_searches,
+        research_instructions=runtime_parent.research_instructions,
+        config={"agent": f"Specialist created by {runtime_parent.name}. Focus on: {query[:1000]}"},
         enabled=True,
     )
     session.add(child)
@@ -1341,7 +1342,7 @@ async def create_specialist_agent(
     await get_or_create_agent_private_repository(session, agent_id=child.id)
     await _ensure_specialist_group_repository(
         session,
-        parent=parent,
+        parent=runtime_parent,
         member_agents=[
             item for item in existing_children if item.enabled
         ] + [child],
