@@ -13,7 +13,7 @@ from email.utils import parseaddr
 from datetime import datetime, timedelta, timezone
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
-from sqlalchemy import and_, func, or_, select, update
+from sqlalchemy import and_, case, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.exc import IntegrityError
 
@@ -2442,19 +2442,119 @@ def _active_workflow_agent_ids(active_runs: list[RunRecord]) -> set[str]:
     return occupied
 
 
+async def _load_reusable_specialist_performance(
+    session: AsyncSession,
+    specialist_ids: list[str],
+    *,
+    now: datetime | None = None,
+) -> tuple[dict[str, int], dict[str, datetime | None], dict[str, dict]]:
+    """Load bounded aggregate execution and reviewed-outcome signals for candidates.
+
+    Work telemetry covers 90 days; fairness workload is counted separately over
+    30 days. Acceptance summaries are reduced to met/not-met counts only.
+    """
+    candidate_ids = list(dict.fromkeys(
+        str(agent_id).strip() for agent_id in specialist_ids if str(agent_id or "").strip()
+    ))
+    if not candidate_ids:
+        return {}, {}, {}
+
+    clock = now or datetime.now(timezone.utc)
+    if clock.tzinfo is None:
+        clock = clock.replace(tzinfo=timezone.utc)
+    cutoff_30d = clock - timedelta(days=30)
+    cutoff_90d = clock - timedelta(days=90)
+    work_rows = await session.execute(
+        select(
+            AgentExecution.agent_id,
+            func.count(AgentExecution.id),
+            func.sum(case((AgentExecution.status == "completed", 1), else_=0)),
+            func.avg(case(
+                (AgentExecution.status == "completed", AgentExecution.duration_ms),
+                else_=None,
+            )),
+            func.sum(case((AgentExecution.created_at >= cutoff_30d, 1), else_=0)),
+            func.max(AgentExecution.created_at),
+        )
+        .where(
+            AgentExecution.agent_id.in_(candidate_ids),
+            AgentExecution.phase == "work",
+            AgentExecution.created_at >= cutoff_90d,
+        )
+        .group_by(AgentExecution.agent_id)
+    )
+
+    workload_by_agent_id: dict[str, int] = {}
+    last_worked_at_by_agent_id: dict[str, datetime | None] = {}
+    performance_by_agent_id: dict[str, dict] = {}
+    for agent_id, total_steps, completed_steps, average_duration, recent_steps, last_worked in work_rows:
+        key = str(agent_id)
+        total = max(0, int(total_steps or 0))
+        completed = max(0, min(total, int(completed_steps or 0)))
+        workload_by_agent_id[key] = max(0, int(recent_steps or 0))
+        last_worked_at_by_agent_id[key] = last_worked
+        performance_by_agent_id[key] = {
+            "work_steps_90d": total,
+            "completed_work_steps_90d": completed,
+            "completion_rate_smoothed": (completed + 1) / (total + 2) if total else 0.5,
+            "average_completed_duration_ms_90d": (
+                max(0, int(round(float(average_duration))))
+                if average_duration is not None else None
+            ),
+            "reviewed_deliverables_90d": 0,
+            "accepted_deliverables_90d": 0,
+        }
+
+    # Read at most the latest 500 synthesis records in the 90-day window.
+    # No criterion text, evidence, private memory or deliverable content is retained.
+    review_plans = await session.scalars(
+        select(AgentExecution.execution_plan)
+        .where(
+            AgentExecution.phase == "aggregation",
+            AgentExecution.created_at >= cutoff_90d,
+        )
+        .order_by(AgentExecution.created_at.desc())
+        .limit(500)
+    )
+    candidate_set = set(candidate_ids)
+    for plan in review_plans:
+        if not isinstance(plan, dict):
+            continue
+        items = plan.get("items")
+        if not isinstance(items, list):
+            continue
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            agent_id = str(item.get("agent_id") or "")
+            status = str(item.get("overall_status") or "").casefold()
+            if agent_id not in candidate_set or status not in {"met", "not_met"}:
+                continue
+            metrics = performance_by_agent_id.setdefault(agent_id, {
+                "work_steps_90d": 0,
+                "completed_work_steps_90d": 0,
+                "completion_rate_smoothed": 0.5,
+                "average_completed_duration_ms_90d": None,
+                "reviewed_deliverables_90d": 0,
+                "accepted_deliverables_90d": 0,
+            })
+            metrics["reviewed_deliverables_90d"] += 1
+            if status == "met":
+                metrics["accepted_deliverables_90d"] += 1
+
+    return workload_by_agent_id, last_worked_at_by_agent_id, performance_by_agent_id
+
+
 def _rank_reusable_specialists(
     specialists: list[Agent],
     *,
     requested_domains: list[str],
     recent_workload_by_agent_id: dict[str, int] | None = None,
     last_worked_at_by_agent_id: dict[str, datetime | None] | None = None,
+    performance_by_agent_id: dict[str, dict] | None = None,
     now: datetime | None = None,
 ) -> list[dict]:
-    """Rank available direct specialists by task fit, then recent workload and recency.
-
-    Only durable public profile metadata and aggregate execution counters participate;
-    private queries, private memory, repositories, and deliverable content are excluded.
-    """
+    """Rank specialists by task fit, reviewed outcomes, reliability, speed and workload."""
     clock = now or datetime.now(timezone.utc)
     if clock.tzinfo is None:
         clock = clock.replace(tzinfo=timezone.utc)
@@ -2468,6 +2568,7 @@ def _rank_reusable_specialists(
     ordered_requested = [domain for domain in known_domains if domain in requested_set]
     workloads = recent_workload_by_agent_id or {}
     last_worked = last_worked_at_by_agent_id or {}
+    performance = performance_by_agent_id or {}
     ranked: list[dict] = []
 
     for specialist in specialists:
@@ -2492,6 +2593,22 @@ def _rank_reusable_specialists(
             if ordered_requested else 0
         )
         recent_workload = max(0, int(workloads.get(specialist.id, 0) or 0))
+        history = performance.get(specialist.id) or {}
+        work_steps = max(0, int(history.get("work_steps_90d", 0) or 0))
+        completed_steps = max(
+            0, min(work_steps, int(history.get("completed_work_steps_90d", 0) or 0))
+        )
+        completion_rate = (completed_steps + 1) / (work_steps + 2) if work_steps else 0.5
+        reviewed = max(0, int(history.get("reviewed_deliverables_90d", 0) or 0))
+        accepted = max(
+            0, min(reviewed, int(history.get("accepted_deliverables_90d", 0) or 0))
+        )
+        acceptance_rate = (accepted + 1) / (reviewed + 2) if reviewed else 0.5
+        average_duration_ms = history.get("average_completed_duration_ms_90d")
+        average_duration_ms = (
+            max(0, float(average_duration_ms))
+            if isinstance(average_duration_ms, (int, float)) else None
+        )
         last_work_at = last_worked.get(specialist.id)
         if isinstance(last_work_at, datetime):
             if last_work_at.tzinfo is None:
@@ -2503,8 +2620,6 @@ def _rank_reusable_specialists(
             last_work_sort_key = last_work_at.timestamp()
         else:
             days_since_last_work = None
-            # No recent recorded work is a fair tie-break preference, not a
-            # claim that the agent has never worked or is currently idle.
             last_work_sort_key = float("-inf")
 
         ranked.append({
@@ -2514,12 +2629,28 @@ def _rank_reusable_specialists(
             "capability_fit_percent": fit_percent,
             "recent_workload_30d": recent_workload,
             "last_work_days_ago": days_since_last_work,
+            "work_steps_90d": work_steps,
+            "completed_work_steps_90d": completed_steps,
+            "completion_reliability_percent": round(completion_rate * 100),
+            "reviewed_deliverables_90d": reviewed,
+            "accepted_deliverables_90d": accepted,
+            "review_acceptance_percent": round(acceptance_rate * 100),
+            "average_completed_duration_ms_90d": (
+                round(average_duration_ms) if average_duration_ms is not None else None
+            ),
+            "_acceptance_sort_key": acceptance_rate,
+            "_completion_sort_key": completion_rate,
+            "_duration_sort_key": (
+                average_duration_ms if average_duration_ms is not None else float("inf")
+            ),
             "_last_work_sort_key": last_work_sort_key,
         })
 
     ranked.sort(key=lambda item: (
         -item["capability_fit_percent"],
-        -len(item["matched_capability_domains"]),
+        -item["_acceptance_sort_key"],
+        -item["_completion_sort_key"],
+        item["_duration_sort_key"],
         item["recent_workload_30d"],
         item["_last_work_sort_key"],
         str(item["agent"].name or "").casefold(),
@@ -2527,7 +2658,13 @@ def _rank_reusable_specialists(
     ))
     for index, item in enumerate(ranked, start=1):
         item["rank"] = index
-        item.pop("_last_work_sort_key", None)
+        for key in (
+            "_acceptance_sort_key",
+            "_completion_sort_key",
+            "_duration_sort_key",
+            "_last_work_sort_key",
+        ):
+            item.pop(key, None)
     return ranked
 
 
@@ -3576,35 +3713,18 @@ class AgentOrchestrator:
                         != "workflow_reviewer"
                     )
                 ]
-                recent_workload_by_agent_id: dict[str, int] = {}
-                last_worked_at_by_agent_id: dict[str, datetime | None] = {}
-                available_specialist_ids = [
-                    specialist.id for specialist in available_specialists
-                ]
-                if available_specialist_ids:
-                    workload_cutoff = datetime.now(timezone.utc) - timedelta(days=30)
-                    workload_rows = await session.execute(
-                        select(
-                            AgentExecution.agent_id,
-                            func.count(AgentExecution.id),
-                            func.max(AgentExecution.created_at),
-                        )
-                        .where(
-                            AgentExecution.agent_id.in_(available_specialist_ids),
-                            AgentExecution.phase == "work",
-                            AgentExecution.created_at >= workload_cutoff,
-                        )
-                        .group_by(AgentExecution.agent_id)
+                recent_workload_by_agent_id, last_worked_at_by_agent_id, performance_by_agent_id = (
+                    await _load_reusable_specialist_performance(
+                        session,
+                        [specialist.id for specialist in available_specialists],
                     )
-                    for specialist_id, work_count, last_work_at in workload_rows:
-                        recent_workload_by_agent_id[str(specialist_id)] = int(work_count or 0)
-                        last_worked_at_by_agent_id[str(specialist_id)] = last_work_at
-
+                )
                 ranked_roster = _rank_reusable_specialists(
                     available_specialists,
                     requested_domains=classify_capability_domains(actual_prompt),
                     recent_workload_by_agent_id=recent_workload_by_agent_id,
                     last_worked_at_by_agent_id=last_worked_at_by_agent_id,
+                    performance_by_agent_id=performance_by_agent_id,
                 )
                 roster = [{
                     "rank_for_parent_task": item["rank"],
@@ -3615,21 +3735,31 @@ class AgentOrchestrator:
                     "parent_task_domain_fit_percent": item["capability_fit_percent"],
                     "recent_workload_30d": item["recent_workload_30d"],
                     "last_work_days_ago": item["last_work_days_ago"],
+                    "completed_work_steps_90d": item["completed_work_steps_90d"],
+                    "work_steps_90d": item["work_steps_90d"],
+                    "completion_reliability_percent": item["completion_reliability_percent"],
+                    "reviewed_deliverables_90d": item["reviewed_deliverables_90d"],
+                    "accepted_deliverables_90d": item["accepted_deliverables_90d"],
+                    "review_acceptance_percent": item["review_acceptance_percent"],
+                    "average_completed_duration_seconds": (
+                        round(item["average_completed_duration_ms_90d"] / 1000, 1)
+                        if item["average_completed_duration_ms_90d"] is not None else None
+                    ),
                 } for item in ranked_roster[:8]]
                 if roster:
                     model_context.append((
                         "Reusable direct specialist roster",
                         "These are your enabled direct children not already participating in this "
                         "workflow or reserved by another active or paused workflow. The baseline "
-                        "ordering uses the parent task's capability-domain overlap, followed by lower "
-                        "recorded work-step volume over the last 30 days and older last-work recency. "
-                        "When you submit a concrete specialist task, delegate_to_existing_specialist "
-                        "reranks available candidates against that exact task. Only public profile "
-                        "metadata and aggregate workload counters are shown; private queries, memory, "
-                        "repository files, and prior deliverables are never shared. Workload is a "
-                        "historical balancing signal, not a live capacity guarantee. Parent ownership, "
-                        "availability, and reservations are rechecked under database locks before "
-                        "the specialist is scheduled.\n"
+                        "ordering uses task-domain fit first, then smoothed parent-reviewed acceptance "
+                        "outcomes, completed-work reliability, average completed execution time, "
+                        "30-day workload volume, and last-work recency. Outcome/duration signals "
+                        "summarize up to 90 days of aggregate history; missing review history is "
+                        "neutral rather than a failure. A concrete subtask is reranked against its "
+                        "own domains at dispatch. Only public profile metadata and aggregate counters/"
+                        "rates are shown; private queries, memory, repositories, and deliverables "
+                        "are never shared. These historical signals are advisory, not a live capacity "
+                        "guarantee. Availability and reservations are rechecked under database locks.\n"
                         + json.dumps(roster, ensure_ascii=False)[:9000],
                     ))
             research_notes.append(
@@ -7230,25 +7360,12 @@ class AgentOrchestrator:
                                             candidate_ids = [
                                                 candidate.id for candidate in candidate_children
                                             ]
-                                            workload_cutoff = datetime.now(timezone.utc) - timedelta(days=30)
-                                            workload_rows = await session.execute(
-                                                select(
-                                                    AgentExecution.agent_id,
-                                                    func.count(AgentExecution.id),
-                                                    func.max(AgentExecution.created_at),
+                                            workload_by_agent, last_worked_by_agent, performance_by_agent = (
+                                                await _load_reusable_specialist_performance(
+                                                    session,
+                                                    candidate_ids,
                                                 )
-                                                .where(
-                                                    AgentExecution.agent_id.in_(candidate_ids),
-                                                    AgentExecution.phase == "work",
-                                                    AgentExecution.created_at >= workload_cutoff,
-                                                )
-                                                .group_by(AgentExecution.agent_id)
                                             )
-                                            workload_by_agent: dict[str, int] = {}
-                                            last_worked_by_agent: dict[str, datetime | None] = {}
-                                            for specialist_id, work_count, last_work_at in workload_rows:
-                                                workload_by_agent[str(specialist_id)] = int(work_count or 0)
-                                                last_worked_by_agent[str(specialist_id)] = last_work_at
                                             requested_domains = (
                                                 delegated_capability_domains
                                                 if isinstance(delegated_capability_domains, list)
@@ -7259,6 +7376,7 @@ class AgentOrchestrator:
                                                 requested_domains=requested_domains,
                                                 recent_workload_by_agent_id=workload_by_agent,
                                                 last_worked_at_by_agent_id=last_worked_by_agent,
+                                                performance_by_agent_id=performance_by_agent,
                                             )
                                             requested_child_id = str(
                                                 arguments.get("child_agent_id") or ""
@@ -7354,6 +7472,11 @@ class AgentOrchestrator:
                                                     "matched_capability_domains": selection["matched_capability_domains"],
                                                     "recent_workload_30d": selection["recent_workload_30d"],
                                                     "last_work_days_ago": selection["last_work_days_ago"],
+                                                    "completion_reliability_percent": selection["completion_reliability_percent"],
+                                                    "reviewed_deliverables_90d": selection["reviewed_deliverables_90d"],
+                                                    "accepted_deliverables_90d": selection["accepted_deliverables_90d"],
+                                                    "review_acceptance_percent": selection["review_acceptance_percent"],
+                                                    "average_completed_duration_ms_90d": selection["average_completed_duration_ms_90d"],
                                                 },
                                             }
                                             specialist_assignments.clear()
@@ -7404,10 +7527,17 @@ class AgentOrchestrator:
                                                     "matched_capability_domains": selection["matched_capability_domains"],
                                                     "recent_workload_30d": selection["recent_workload_30d"],
                                                     "last_work_days_ago": selection["last_work_days_ago"],
+                                                    "completion_reliability_percent": selection["completion_reliability_percent"],
+                                                    "reviewed_deliverables_90d": selection["reviewed_deliverables_90d"],
+                                                    "accepted_deliverables_90d": selection["accepted_deliverables_90d"],
+                                                    "review_acceptance_percent": selection["review_acceptance_percent"],
+                                                    "average_completed_duration_ms_90d": selection["average_completed_duration_ms_90d"],
                                                     "explanation": (
-                                                        "Selection ranks task-domain fit first, then lower recorded "
-                                                        "work-step volume over the previous 30 days and least-recent "
-                                                        "work. Current availability was rechecked under locks."
+                                                        "Selection ranks task-domain fit first, then smoothed reviewed "
+                                                        "acceptance and completion reliability, followed by average "
+                                                        "completed duration, 30-day workload and last-work recency. "
+                                                        "Historical signals are advisory; availability was rechecked "
+                                                        "under locks."
                                                     ),
                                                 },
                                                 "persistent_profile_changed": False,
