@@ -319,6 +319,8 @@ jobs:
           asyncio.run(main())
           PY
       - name: Run backend tests
+        env:
+          CI_POSTGRES_ADMIN_URL: postgresql://ecosystem:ci-only-password@127.0.0.1:5432/postgres
         run: timeout --signal=TERM --kill-after=30s 5m python -m pytest -vv -o faulthandler_timeout=90
 
   frontend:

@@ -111,6 +111,7 @@ from app.agent_core import (
     ecosystem_usage_snapshot,
     update_ecosystem_budget,
 )
+from app.agent_runtime_snapshot import build_agent_runtime_snapshot
 from app.security import constant_time_equal, decrypt_secret, encrypt_secret
 from app.google_workspace import (
     GOOGLE_OAUTH_SCOPES, GOOGLE_DATA_SCOPES, GOOGLE_DRIVE_READ_SCOPE, GOOGLE_PROVIDER,
@@ -2339,6 +2340,44 @@ async def _queue_workflow_run(
     commit: bool = True,
 ) -> RunRecord:
     """Persist one queued workflow run; callers dispatch it only after commit."""
+    # Lock the selected agent rows in a stable order before taking the
+    # configuration snapshot. This freezes task instructions and model
+    # selection at queue time, while the execution worker still rechecks live
+    # enabled state, parent identity, provider credentials, and tool grants.
+    selected_agents = list((await session.scalars(
+        select(Agent)
+        .where(
+            Agent.enabled.is_(True),
+            Agent.id.in_(payload.agent_ids),
+        )
+        .order_by(Agent.id.asc())
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )).all())
+    if {agent.id for agent in selected_agents} != set(payload.agent_ids):
+        raise HTTPException(
+            status_code=400,
+            detail="One or more workflow agents do not exist or are disabled.",
+        )
+    workspace_configuration = None
+    get_workspace_configuration = getattr(session, "get", None)
+    if callable(get_workspace_configuration):
+        workspace_configuration = await get_workspace_configuration(
+            WorkspaceAgentConfiguration,
+            "workspace",
+            with_for_update=True,
+            populate_existing=True,
+        )
+    workspace_common_context = str(
+        getattr(workspace_configuration, "common_context", "") or ""
+    ).strip()
+    agent_runtime_snapshot = build_agent_runtime_snapshot(
+        selected_agents,
+        workspace_common_context=workspace_common_context,
+    )
+
+    # Validate and derive the display prompt while the same participant rows
+    # remain locked, so the saved prompt and runtime snapshot agree.
     prompt = await _validate_workflow_request(session, payload)
     run_id = str(uuid4())
     workflow_snapshot = WorkflowExecutionSnapshot.from_request(run_id, payload)
@@ -2354,6 +2393,7 @@ async def _queue_workflow_run(
             "version": 1,
             "request": saved_payload.model_dump(mode="json"),
             "workflow_snapshot": workflow_snapshot.model_dump(mode="json"),
+            "agent_runtime_snapshot": agent_runtime_snapshot,
             "completed_agent_ids": [],
             "outputs": {},
             "handoffs": {},

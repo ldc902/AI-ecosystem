@@ -940,3 +940,63 @@ def test_group_repository_direct_operations_require_saved_workflow_membership():
         await engine.dispose()
 
     asyncio.run(scenario())
+
+
+def test_group_repository_authorization_refreshes_cached_membership_before_read():
+    from app.orchestrator import _authorize_shared_repository_for_agent
+
+    async def scenario():
+        engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+        sessions = async_sessionmaker(engine, expire_on_commit=False)
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        agents = _workflow_agents(3)
+        member, sibling, excluded = agents
+        repository_id = "cached-group-membership"
+        async with sessions() as session:
+            session.add_all([
+                *agents,
+                _saved_workflow(agents),
+                WorkspaceRepository(
+                    id=repository_id,
+                    name="Parent-managed team",
+                    description="Membership may change while a run session remains alive.",
+                    scope="group",
+                    agent_ids=[member.id, sibling.id],
+                ),
+            ])
+            await session.commit()
+
+        async with sessions() as run_session:
+            cached = await run_session.get(WorkspaceRepository, repository_id)
+            assert cached is not None
+            assert member.id in cached.agent_ids
+            await run_session.commit()
+
+            async with sessions() as admin_session:
+                repository = await admin_session.get(
+                    WorkspaceRepository,
+                    repository_id,
+                )
+                repository.agent_ids = [sibling.id]
+                await admin_session.commit()
+
+            # The same identity-map object still contains the old membership.
+            assert member.id in cached.agent_ids
+            with pytest.raises(ValueError, match="not a member"):
+                await _authorize_shared_repository_for_agent(
+                    run_session,
+                    repository_id=repository_id,
+                    agent_id=member.id,
+                    current_workflow_agent_ids={
+                        member.id,
+                        sibling.id,
+                        excluded.id,
+                    },
+                )
+            assert member.id not in cached.agent_ids
+
+        await engine.dispose()
+
+    asyncio.run(scenario())

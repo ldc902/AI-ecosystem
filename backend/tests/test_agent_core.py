@@ -17,6 +17,7 @@ from app.agent_core import (
     ecosystem_usage_snapshot,
     load_agent_memory,
     load_workflow_memory,
+    normalize_delegation_contract,
     record_agent_usage,
     record_budget_expense,
     remember_agent_turn,
@@ -53,6 +54,34 @@ def _database():
     engine = create_async_engine("sqlite+aiosqlite:///:memory:")
     sessions = async_sessionmaker(engine, expire_on_commit=False)
     return engine, sessions
+
+
+def test_specialist_delegation_contract_normalizes_and_bounds_acceptance_criteria():
+    contract = normalize_delegation_contract(
+        [
+            "  Include   three quantified customer segments. ",
+            "Cite the source and date for market-size assumptions.",
+        ],
+        " Markdown decision memo with an assumptions table ",
+    )
+
+    assert contract == {
+        "version": 1,
+        "acceptance_criteria": [
+            "Include three quantified customer segments.",
+            "Cite the source and date for market-size assumptions.",
+        ],
+        "deliverable_format": "Markdown decision memo with an assumptions table",
+    }
+
+    with pytest.raises(ValueError, match="at most 8"):
+        normalize_delegation_contract(["Criterion number one"] * 9)
+    with pytest.raises(ValueError, match="must be unique"):
+        normalize_delegation_contract(["Provide source links", "  PROVIDE SOURCE LINKS "])
+    with pytest.raises(ValueError, match="3-500 characters"):
+        normalize_delegation_contract(["x"])
+    with pytest.raises(ValueError, match="cannot exceed 160"):
+        normalize_delegation_contract([], "x" * 161)
 
 
 def test_resumed_memory_uses_last_updated_time_for_recall_without_pruning_durable_history():
@@ -814,6 +843,132 @@ def test_budget_allocations_expenses_and_idempotency_are_enforced():
             assert len(expenses) == 1
             assert len(allocations) == 2
         await engine.dispose()
+    asyncio.run(scenario())
+
+
+def test_agent_specific_allocation_caps_expenses_without_global_budget_ceiling():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        async with sessions() as session:
+            agent = _agent("unlimited-ledger-capped-agent", "Capped specialist")
+            session.add(agent)
+            session.add(_run("unlimited-ledger-run"))
+            await session.commit()
+
+            allocation = await allocate_agent_budget(
+                session,
+                target_agent_id=agent.id,
+                amount="10.00",
+            )
+            assert allocation.allocated_amount == Decimal("10.000000")
+            assert allocation.currency == "USD"
+
+            first = await record_budget_expense(
+                session,
+                agent_id=agent.id,
+                run_id="unlimited-ledger-run",
+                amount="7.00",
+                category="research",
+                note="Verified actual research invoice.",
+                idempotency_key="unlimited-ledger-run:agent:expense-one",
+            )
+            assert first.amount == Decimal("7.000000")
+
+            with pytest.raises(ValueError, match="remaining allocation"):
+                await record_budget_expense(
+                    session,
+                    agent_id=agent.id,
+                    run_id="unlimited-ledger-run",
+                    amount="3.01",
+                    category="research",
+                    note="Would exceed the child-specific expense ceiling.",
+                    idempotency_key="unlimited-ledger-run:agent:expense-two",
+                )
+
+            snapshot = await ecosystem_budget_snapshot(session)
+            assert snapshot["total_limit"] is None
+            assert snapshot["total_allocated"] == Decimal("10.000000")
+            assert snapshot["total_spent"] == Decimal("7.000000")
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_specialist_creation_assigns_parent_defined_expense_recording_ceiling():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        parent = _agent("delegated-budget-parent", "Budget parent")
+        async with sessions() as session:
+            session.add(parent)
+            await session.commit()
+
+            child, linked = await create_specialist_agent(
+                session,
+                parent=parent,
+                name="Capped research specialist",
+                query="Prepare a scoped research deliverable.",
+                system_prompt="You are a specialist completing scoped work.",
+                budget_limit="18.75",
+            )
+            allocation = await session.scalar(
+                select(AgentBudgetAllocation).where(
+                    AgentBudgetAllocation.agent_id == child.id
+                )
+            )
+            assert linked is True
+            assert allocation is not None
+            assert allocation.allocated_amount == Decimal("18.750000")
+            assert allocation.currency == "USD"
+            assert allocation.allocated_by_agent_id == parent.id
+            assert child.config["delegation_contract"]["budget_limit"] == "18.750000"
+            assert child.config["delegation_contract"]["budget_currency"] == "USD"
+            assert "expense-recording ceiling" in child.system_prompt
+            assert "not permission to make a purchase" in child.system_prompt
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_specialist_budget_allocation_failure_does_not_leave_or_link_a_child():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        parent = _agent("delegated-budget-limited-parent", "Budget-limited parent")
+        async with sessions() as session:
+            session.add(parent)
+            await session.commit()
+            await update_ecosystem_budget(session, total_limit="5.00")
+
+            with pytest.raises(ValueError, match="unallocated"):
+                await create_specialist_agent(
+                    session,
+                    parent=parent,
+                    name="Unaffordable specialist",
+                    query="Complete a scoped deliverable.",
+                    system_prompt="You are a specialist completing scoped work.",
+                    budget_limit="10.00",
+                )
+
+            assert await session.scalar(
+                select(Agent.id).where(Agent.name == "Unaffordable specialist")
+            ) is None
+            diagram = await session.get(WorkflowDiagram, "workspace")
+            assert diagram is not None
+            assert diagram.node_ids == []
+            assert diagram.connections == []
+
+        await engine.dispose()
+
     asyncio.run(scenario())
 
 
@@ -1789,6 +1944,87 @@ def test_specialist_spawn_auto_provisions_and_expands_parent_team_repository():
                 first.id,
                 second.id,
             }
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+
+def test_specialist_inherits_run_snapshot_but_requires_live_enabled_parent():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        async with sessions() as session:
+            live_parent = _agent("snapshot-parent", "Snapshot parent")
+            session.add(live_parent)
+            session.add(WorkflowDiagram(
+                id="workspace",
+                node_ids=[live_parent.id],
+                positions={},
+                scales={},
+                connections=[],
+            ))
+            await session.commit()
+
+            # Simulate the detached parent object supplied by a resumed run:
+            # its execution config is the original queue-time snapshot, whereas
+            # the database row still contains the current editable config.
+            runtime_parent = Agent(
+                id=live_parent.id,
+                name="Snapshot parent",
+                description="Queue-time description.",
+                query="Queue-time task.",
+                model="anthropic/queue-time-model",
+                system_prompt="You are the original workflow coordinator.",
+                max_tokens=2048,
+                node_type="coordinator",
+                web_research_enabled=False,
+                max_research_searches=4,
+                research_instructions="Use the original research policy.",
+                config={"agent": "Queue-time context."},
+                enabled=True,
+            )
+            session.expunge(live_parent)
+
+            child, linked = await create_specialist_agent(
+                session,
+                parent=runtime_parent,
+                name="Snapshot specialist",
+                query="Complete the specialist assignment.",
+                system_prompt="You are a careful delegated specialist.",
+            )
+            await session.commit()
+
+            assert linked is True
+            assert child.parent_agent_id == live_parent.id
+            assert child.model == "anthropic/queue-time-model"
+            assert child.max_tokens == 2048
+            assert child.web_research_enabled is False
+            assert child.max_research_searches == 4
+            assert child.research_instructions == "Use the original research policy."
+            assert child.config["agent"].startswith("Specialist created by Snapshot parent.")
+
+            current_parent = await session.get(Agent, live_parent.id)
+            assert current_parent.model == "openai/gpt-4o-mini"
+            assert current_parent.enabled is True
+            current_parent.enabled = False
+            await session.commit()
+
+            # A still-enabled snapshot object must not bypass a live revocation.
+            with pytest.raises(ValueError, match="does not exist or is disabled"):
+                await create_specialist_agent(
+                    session,
+                    parent=runtime_parent,
+                    name="Blocked after revocation",
+                    query="This child must not be created after parent revocation.",
+                    system_prompt="You are a focused project specialist.",
+                )
+            assert await session.scalar(
+                select(Agent.id).where(Agent.name == "Blocked after revocation")
+            ) is None
 
         await engine.dispose()
 
