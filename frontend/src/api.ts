@@ -228,6 +228,13 @@ export type Agent = {
   created_at: string;
 };
 
+export type AgentExecutionWorkUnit = {
+  unit_id: string;
+  sequence: number;
+  objective: string;
+  capability_domains?: string[];
+};
+
 export type AgentExecutionPlan = {
   version: number;
   source: 'model' | 'kernel_fallback' | 'checkpoint' | 'reviewer_model';
@@ -238,6 +245,8 @@ export type AgentExecutionPlan = {
   known_constraints_and_context: string;
   unknowns_and_prerequisites: string;
   ordered_strategy: string[];
+  required_capability_domains?: string[];
+  work_units?: AgentExecutionWorkUnit[];
   risks_permissions_and_approval_gates: string;
   verification_and_completion_criteria: string;
   raw: string;
