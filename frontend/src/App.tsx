@@ -82,6 +82,7 @@ import {
   type GoogleOAuthStatus,
   type GoogleDriveFile,
   type Run,
+  type WorkflowHandoffEnvelope,
   type WorkflowConnection,
   type WorkflowSession,
   type WorkflowDiagramUpdate
@@ -7659,6 +7660,8 @@ function RunsPage ({
   const [selectedAgentId, setSelectedAgentId] = useState('all')
   const [toolActions, setToolActions] = useState<ToolAction[]>([])
   const [toolActionError, setToolActionError] = useState('')
+  const [workflowHandoffs, setWorkflowHandoffs] = useState<WorkflowHandoffEnvelope[]>([])
+  const [handoffError, setHandoffError] = useState('')
   const [resolutionNotes, setResolutionNotes] = useState<Record<string, string>>({})
   const [resolvingActionId, setResolvingActionId] = useState<string | null>(null)
   const [deleteError, setDeleteError] = useState('')
@@ -7685,6 +7688,12 @@ function RunsPage ({
         (!action.agent_id && action.agent_name === selectedAgent.name)
       )
     : toolActions
+  const visibleHandoffs = selectedAgent
+    ? workflowHandoffs.filter(handoff =>
+        handoff.source_agent_id === selectedAgent.id ||
+        handoff.recipient_agent_ids.includes(selectedAgent.id)
+      )
+    : workflowHandoffs
 
   useEffect(() => {
     if (!filteredRuns.some(run => run.id === selectedId))
@@ -7704,6 +7713,25 @@ function RunsPage ({
           if (active)
             setToolActionError(
               issue instanceof Error ? issue.message : 'Could not load tool action history.'
+            )
+        })
+    }
+    return () => { active = false }
+  }, [current?.id])
+
+  useEffect(() => {
+    let active = true
+    setWorkflowHandoffs([])
+    setHandoffError('')
+    if (current?.id) {
+      api.runHandoffs(current.id)
+        .then(handoffs => {
+          if (active) setWorkflowHandoffs(handoffs) 
+        })
+        .catch(issue => {
+          if (active)
+            setHandoffError(
+              issue instanceof Error ? issue.message : 'Could not load agent handoffs.'
             )
         })
     }
@@ -8059,6 +8087,62 @@ function RunsPage ({
                   {new Date(current.created_at).toLocaleString()}
                 </span>
               </div>
+              {visibleHandoffs.length > 0 && (
+                <section className='run-handoff-panel' aria-label='Agent-to-agent workflow handoffs'>
+                  <div className='run-handoff-panel-heading'>
+                    <div className='trace-heading'>AGENT HANDOFFS · {visibleHandoffs.length}</div>
+                    <span>Validated workflow-shared context</span>
+                  </div>
+                  <div className='run-handoff-list'>
+                    {visibleHandoffs.map(handoff => {
+                      const recipientNames = handoff.recipient_agent_ids.map(id =>
+                        agents.find(agent => agent.id === id)?.name ?? id
+                      )
+                      return (
+                        <details className='run-handoff-item' key={handoff.handoff_id}>
+                          <summary>
+                            <strong>{handoff.source_agent_name}</strong>
+                            <span>→ {recipientNames.length ? recipientNames.join(', ') : 'No downstream agent'}</span>
+                            <small>{handoff.context.length} context items</small>
+                          </summary>
+                          <div className='run-handoff-body'>
+                            <div>
+                              <strong>Task query</strong>
+                              <p>{handoff.query}</p>
+                            </div>
+                            <div>
+                              <strong>Agent response</strong>
+                              <p>{handoff.response}</p>
+                            </div>
+                            {handoff.context.length > 0 && (
+                              <div className='run-handoff-context'>
+                                <strong>Structured context</strong>
+                                {handoff.context.map((item, index) => (
+                                  <div className='run-handoff-context-item' key={index}>
+                                    <small>{item.kind.replace(/_/g, ' ')}</small>
+                                    {item.source_agent_name && <small>from {item.source_agent_name}</small>}
+                                    <p>{item.content}</p>
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+                            {handoff.memory && (
+                              <div>
+                                <strong>Shared workflow memory</strong>
+                                <p>{handoff.memory}</p>
+                              </div>
+                            )}
+                            <small className='run-handoff-privacy'>
+                              Private agent configuration, system prompts, private repositories, working memory, raw tool transcripts, and credentials are excluded.
+                            </small>
+                          </div>
+                        </details>
+                      )
+                    })}
+                  </div>
+                </section>
+              )}
+              {handoffError && <div className='inline-error'>{handoffError}</div>}
               <div className='trace-heading'>
                 {selectedAgent ? selectedAgent.name.toUpperCase() + ' CONTRIBUTIONS' : 'AGENT CONTRIBUTIONS'}
               </div>

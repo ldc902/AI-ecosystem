@@ -515,6 +515,23 @@ class WorkflowHandoffEnvelope(BaseModel):
         return self
 
 
+class WorkflowHandoffOut(BaseModel):
+    """Owner-inspectable handoff record without the duplicate prompt-rendered copy."""
+
+    version: Literal[1] = 1
+    handoff_id: str = Field(min_length=1, max_length=128)
+    run_id: str = Field(min_length=1, max_length=36)
+    source_agent_id: str = Field(min_length=1, max_length=36)
+    source_agent_name: str = Field(min_length=1, max_length=120)
+    recipient_agent_ids: list[str] = Field(default_factory=list, max_length=MAX_WORKFLOW_AGENTS)
+    query: str = Field(min_length=1, max_length=12000)
+    context: list[WorkflowHandoffContext] = Field(default_factory=list, max_length=128)
+    response: str = Field(max_length=40000)
+    memory: str = Field(default="", max_length=15000)
+    privacy: WorkflowHandoffPrivacy = Field(default_factory=WorkflowHandoffPrivacy)
+    created_at: datetime
+
+
 class RunCreate(BaseModel):
     agent_ids: list[str] = Field(min_length=1, max_length=MAX_WORKFLOW_AGENTS)
     # None preserves compatibility with older clients that sent an ordered chain.

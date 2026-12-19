@@ -375,6 +375,31 @@ export type WorkflowSession = {
   updated_at: string;
 };
 
+export type WorkflowHandoffContext = {
+  kind: 'upstream' | 'workflow_context' | 'research_queries' | 'research_evidence' | 'execution_plan' | 'execution_status';
+  source_agent_id: string | null;
+  source_agent_name: string | null;
+  content: string;
+};
+
+export type WorkflowHandoffEnvelope = {
+  version: 1;
+  handoff_id: string;
+  run_id: string;
+  source_agent_id: string;
+  source_agent_name: string;
+  recipient_agent_ids: string[];
+  query: string;
+  context: WorkflowHandoffContext[];
+  response: string;
+  memory: string;
+  privacy: {
+    classification: 'workflow_shared';
+    excluded_private_data: string[];
+  };
+  created_at: string;
+};
+
 export type Run = {
   id: string;
   session_id: string | null;
@@ -617,6 +642,7 @@ export const api = {
   deleteAutonomySchedule: (id: string) =>
     request<void>("/autonomy/schedules/" + encodeURIComponent(id), { method: "DELETE" }),
   runToolActions: (runId: string) => request<ToolAction[]>("/runs/" + runId + "/tool-actions"),
+  runHandoffs: (runId: string) => request<WorkflowHandoffEnvelope[]>("/runs/" + encodeURIComponent(runId) + "/handoffs"),
   assets: () => request<WorkspaceAssetSummary[]>("/assets?limit=200"),
   assetContent: async (id: string): Promise<Blob> => {
     const headers = new Headers();

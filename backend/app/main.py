@@ -85,6 +85,7 @@ from app.schemas import (
     WorkflowSessionUpdate,
     WorkflowExecutionSnapshot,
     WorkflowHandoffEnvelope,
+    WorkflowHandoffOut,
     WorkflowDiagramOut,
     WorkflowDiagramUpdate,
     WorkspaceAgentConfigurationOut,
@@ -3294,6 +3295,57 @@ async def get_run(run_id: str, session: AsyncSession = Depends(get_session)):
     if not run:
         raise HTTPException(status_code=404, detail="Run not found.")
     return run
+
+
+@app.get(
+    "/api/v1/runs/{run_id}/handoffs",
+    response_model=list[WorkflowHandoffOut],
+)
+async def list_run_workflow_handoffs(
+    run_id: str,
+    session: AsyncSession = Depends(get_session),
+):
+    """Return validated workflow-shared handoffs for one run, excluding private data and duplicate rendered prompts."""
+    run = await session.get(RunRecord, run_id)
+    if run is None:
+        raise HTTPException(status_code=404, detail="Run not found.")
+
+    raw_envelopes = run.workflow_handoffs or {}
+    if not isinstance(raw_envelopes, dict):
+        raise HTTPException(
+            status_code=409,
+            detail="The saved workflow handoff archive is malformed.",
+        )
+
+    handoffs: list[WorkflowHandoffOut] = []
+    for source_agent_id, raw_envelope in raw_envelopes.items():
+        try:
+            envelope = WorkflowHandoffEnvelope.model_validate(raw_envelope)
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(
+                status_code=409,
+                detail="A saved workflow handoff failed schema or privacy validation.",
+            ) from exc
+
+        if (
+            not isinstance(source_agent_id, str)
+            or envelope.source_agent_id != source_agent_id
+            or envelope.run_id != run.id
+            or envelope.handoff_id != f"{run.id}:{source_agent_id}:v1"
+        ):
+            raise HTTPException(
+                status_code=409,
+                detail="A saved workflow handoff failed run or source provenance validation.",
+            )
+
+        handoffs.append(
+            WorkflowHandoffOut.model_validate(
+                envelope.model_dump(exclude={"rendered"})
+            )
+        )
+
+    handoffs.sort(key=lambda item: (item.created_at, item.source_agent_id))
+    return handoffs
 
 
 

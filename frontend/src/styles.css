@@ -228,6 +228,22 @@ input::placeholder, textarea::placeholder { color: #586881; }
 .run-prompt > span, .trace-heading { color: #7d8da7; font: 9px "DM Mono", monospace; letter-spacing: 1px; }
 .run-prompt p { margin: 7px 0 0; color: #d4deef; font-size: 11px; line-height: 1.55; white-space: pre-wrap; }
 .run-detail-meta { display: flex; flex-wrap: wrap; gap: 13px; margin: 12px 0 18px; color: #75859e; font-size: 9px; }
+.run-handoff-panel { display: flex; flex-direction: column; gap: 9px; margin: 0 0 20px; }
+.run-handoff-panel-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.run-handoff-panel-heading > span { color: #71819a; font: 9px "DM Mono", monospace; }
+.run-handoff-list { display: flex; flex-direction: column; gap: 7px; }
+.run-handoff-item { border: 1px solid rgba(143,164,201,.14); border-radius: 8px; background: rgba(5,12,24,.3); }
+.run-handoff-item summary { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 10px 12px; cursor: pointer; list-style-position: inside; color: #d4deef; font-size: 10px; }
+.run-handoff-item summary strong { color: #e4ebf8; }
+.run-handoff-item summary span { color: #91a8df; }
+.run-handoff-item summary small { margin-left: auto; color: #71819a; font: 9px "DM Mono", monospace; }
+.run-handoff-body { display: flex; flex-direction: column; gap: 12px; padding: 0 13px 13px 29px; }
+.run-handoff-body > div > strong { color: #90a3c2; font: 9px "DM Mono", monospace; text-transform: uppercase; letter-spacing: .5px; }
+.run-handoff-body p { margin: 5px 0 0; color: #b6c3d9; font-size: 10px; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; }
+.run-handoff-context { display: flex; flex-direction: column; gap: 8px; }
+.run-handoff-context-item { padding: 8px 9px; border-left: 2px solid rgba(126,153,222,.42); background: rgba(5,12,24,.36); }
+.run-handoff-context-item small { display: inline-block; margin-right: 8px; color: #8298c0; font: 9px "DM Mono", monospace; text-transform: uppercase; }
+.run-handoff-privacy { color: #687b96; font-size: 9px; line-height: 1.45; }
 .workflow-mode-control { display: flex; flex-direction: column; gap: 5px; min-width: min(330px, 100%); max-width: 440px; }
 .workflow-spawn-control { display: flex; flex-direction: column; gap: 5px; min-width: min(280px, 100%); max-width: 440px; }
 .workflow-spawn-toggle { display: inline-flex; align-items: center; gap: 8px; color: #d5e1f5; font: 10px "DM Mono", monospace; letter-spacing: .35px; }
