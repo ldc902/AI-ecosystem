@@ -24,7 +24,7 @@ CAPABILITY_DOMAINS = (
     ("coordination", ("agent", "delegate", "team", "coordinate", "ecosystem", "specialist")),
     ("data", ("data", "dataset", "analytics", "database", "sql", "etl", "dashboard")),
     ("product", ("product", "roadmap", "requirements", "user experience", "ux", "product management")),
-    ("security", ("security", "vulnerability", "threat", "penetration", "incident response", "encryption")),
+    ("security", ("security", "secure", "cybersecurity", "vulnerability", "threat", "penetration", "incident response", "encryption")),
     ("legal_compliance", ("legal", "compliance", "regulatory", "regulation", "contract", "privacy", "governance")),
     ("education", ("education", "teaching", "course", "curriculum", "tutoring", "learning", "training")),
     ("healthcare", ("healthcare", "clinical", "medical", "patient", "diagnosis", "care delivery")),
