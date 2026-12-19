@@ -78,6 +78,10 @@ class RunRecord(Base):
     strategy: Mapped[str] = mapped_column(String(30))
     status: Mapped[str] = mapped_column(String(30), default="queued")
     execution_state: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    workflow_snapshot: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    workflow_handoffs: Mapped[dict[str, dict]] = mapped_column(
+        JSON, default=dict, server_default="{}", nullable=False
+    )
     execution_lease_token: Mapped[str | None] = mapped_column(String(64), nullable=True)
     execution_lease_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     execution_attempts: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
@@ -99,6 +103,7 @@ class AgentExecution(Base):
     phase: Mapped[str] = mapped_column(String(30), default="work")
     status: Mapped[str] = mapped_column(String(30))
     input_summary: Mapped[str] = mapped_column(Text)
+    execution_plan: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     output: Mapped[str | None] = mapped_column(Text, nullable=True)
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
     duration_ms: Mapped[int] = mapped_column(Integer, default=0)
@@ -118,6 +123,9 @@ class WorkflowDiagram(Base):
     scales: Mapped[dict[str, float]] = mapped_column(JSON, default=dict, nullable=False)
     connections: Mapped[list[dict[str, str]]] = mapped_column(JSON, default=list, nullable=False)
     auto_spawn_enabled: Mapped[bool] = mapped_column(Boolean, default=True, server_default=true(), nullable=False)
+    operating_mode: Mapped[str] = mapped_column(
+        String(20), default="unsupervised", server_default="unsupervised", nullable=False
+    )
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
 
 
@@ -154,6 +162,8 @@ class IntegrationConnection(Base):
     allow_private_network: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     last_connected_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_health_check_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_health_error: Mapped[str | None] = mapped_column(String(500), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
 

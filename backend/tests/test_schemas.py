@@ -12,6 +12,8 @@ from app.schemas import (
     ProviderUpdate,
     RunCreate,
     WorkflowConnection,
+    WorkflowHandoffEnvelope,
+    WorkflowExecutionSnapshot,
     WorkflowDiagramOut,
     WorkflowDiagramUpdate,
     WorkspaceProductGitAutomationUpdate,
@@ -483,3 +485,204 @@ def test_workflow_auto_spawn_mode_defaults_on_and_can_be_disabled():
     assert disabled_diagram.auto_spawn_enabled is False
     assert legacy_run.allow_auto_spawn is True
     assert disabled_run.allow_auto_spawn is False
+
+
+
+def test_workflow_connections_enforce_explicit_output_to_input_ports():
+    edge = WorkflowConnection(source_id="agent-a", target_id="agent-b")
+    assert edge.source_port == "output"
+    assert edge.target_port == "input"
+    assert edge.model_dump() == {
+        "source_id": "agent-a",
+        "source_port": "output",
+        "target_id": "agent-b",
+        "target_port": "input",
+    }
+
+    with pytest.raises(ValidationError):
+        WorkflowConnection(
+            source_id="agent-a",
+            source_port="input",
+            target_id="agent-b",
+            target_port="input",
+        )
+    with pytest.raises(ValidationError):
+        WorkflowConnection(
+            source_id="agent-a",
+            source_port="output",
+            target_id="agent-b",
+            target_port="output",
+        )
+
+
+def test_saved_workflow_mode_is_persistable_and_defaults_to_unsupervised():
+    default_diagram = WorkflowDiagramUpdate()
+    supervised_diagram = WorkflowDiagramUpdate(operating_mode="supervised")
+
+    assert default_diagram.operating_mode == "unsupervised"
+    assert supervised_diagram.operating_mode == "supervised"
+    assert RunCreate(agent_ids=["agent-a"]).operating_mode == "unsupervised"
+
+    response = WorkflowDiagramOut(
+        node_ids=["agent-a", "agent-b"],
+        positions={},
+        scales={},
+        connections=[WorkflowConnection(source_id="agent-a", target_id="agent-b")],
+        operating_mode="supervised",
+    )
+    assert response.operating_mode == "supervised"
+    assert response.connections[0].source_port == "output"
+    assert response.connections[0].target_port == "input"
+
+    with pytest.raises(ValidationError):
+        WorkflowDiagramUpdate(operating_mode="automatic")
+
+
+
+def test_workflow_handoff_envelope_is_versioned_bounded_and_privacy_labelled():
+    envelope = WorkflowHandoffEnvelope(
+        handoff_id="run-1:agent-a:v1",
+        run_id="run-1",
+        source_agent_id="agent-a",
+        source_agent_name="Researcher",
+        recipient_agent_ids=["agent-b"],
+        query="Research the market.",
+        context=[{
+            "kind": "upstream",
+            "source_agent_id": "agent-c",
+            "source_agent_name": "Analyst",
+            "content": "Earlier evidence summary.",
+        }],
+        response="Market research result.",
+        memory="Sanitized workflow memory.",
+        rendered="Rendered prompt context.",
+        created_at="2026-12-18T00:00:00Z",
+    )
+    assert envelope.version == 1
+    assert envelope.recipient_agent_ids == ["agent-b"]
+    assert envelope.privacy.classification == "workflow_shared"
+    assert "credentials" in envelope.privacy.excluded_private_data
+
+    with pytest.raises(ValidationError):
+        WorkflowHandoffEnvelope(
+            handoff_id="run-1:agent-a:v1",
+            run_id="run-1",
+            source_agent_id="agent-a",
+            source_agent_name="Researcher",
+            recipient_agent_ids=["agent-b"],
+            query="Research the market.",
+            context=[{"kind": "upstream", "content": "Missing source."}],
+            response="Market research result.",
+            rendered="Rendered prompt context.",
+            created_at="2026-12-18T00:00:00Z",
+        )
+    with pytest.raises(ValidationError):
+        WorkflowHandoffEnvelope(
+            handoff_id="run-1:agent-a:v1",
+            run_id="run-1",
+            source_agent_id="agent-a",
+            source_agent_name="Researcher",
+            recipient_agent_ids=["agent-b"],
+            query="Research the market.",
+            response="Market research result.",
+            privacy={"excluded_private_data": []},
+            rendered="Rendered prompt context.",
+            created_at="2026-12-18T00:00:00Z",
+        )
+
+    with pytest.raises(ValidationError):
+        WorkflowHandoffEnvelope(
+            handoff_id="run-1:agent-a:v1",
+            run_id="run-1",
+            source_agent_id="agent-a",
+            source_agent_name="Researcher",
+            recipient_agent_ids=["agent-b", "agent-b"],
+            query="Research the market.",
+            response="Market research result.",
+            rendered="Rendered prompt context.",
+            created_at="2026-12-18T00:00:00Z",
+        )
+    with pytest.raises(ValidationError):
+        WorkflowHandoffEnvelope(
+            handoff_id="run-1:agent-a:v1",
+            run_id="run-1",
+            source_agent_id="agent-a",
+            source_agent_name="Researcher",
+            recipient_agent_ids=["agent-a"],
+            query="Research the market.",
+            response="Market research result.",
+            rendered="Rendered prompt context.",
+            created_at="2026-12-18T00:00:00Z",
+        )
+
+
+
+def test_shared_workflow_context_is_not_misrepresented_as_an_upstream_agent():
+    from app.schemas import WorkflowHandoffContext
+
+    context = WorkflowHandoffContext(
+        kind="workflow_context",
+        content="Workspace-wide execution policy and capability summary.",
+    )
+    assert context.source_agent_id is None
+    assert context.source_agent_name is None
+
+    with pytest.raises(ValidationError):
+        WorkflowHandoffContext(
+            kind="upstream",
+            source_agent_name="Unidentified source",
+            content="Unattributed contribution.",
+        )
+    with pytest.raises(ValidationError):
+        WorkflowHandoffContext(
+            kind="workflow_context",
+            source_agent_id="agent-a",
+            source_agent_name="Agent A",
+            content="This must be graph-attributed upstream context instead.",
+        )
+
+
+
+def test_workflow_execution_snapshot_is_immutable_and_allows_only_delegation_extensions():
+    request = RunCreate(
+        agent_ids=["root-a", "root-b"],
+        connections=[WorkflowConnection(source_id="root-a", target_id="root-b")],
+        operating_mode="supervised",
+        allow_auto_spawn=True,
+    )
+    snapshot = WorkflowExecutionSnapshot.from_request("run-snapshot-1", request)
+    serialized = snapshot.model_dump(mode="json")
+
+    assert snapshot.digest == WorkflowExecutionSnapshot.model_validate(serialized).digest
+    assert snapshot.agent_ids == ["root-a", "root-b"]
+    assert snapshot.connections[0].source_port == "output"
+    assert snapshot.connections[0].target_port == "input"
+
+    delegated_request = RunCreate(
+        agent_ids=["root-a", "root-b", "child-a"],
+        connections=[
+            WorkflowConnection(source_id="root-a", target_id="root-b"),
+            WorkflowConnection(source_id="root-a", target_id="child-a"),
+        ],
+        operating_mode="supervised",
+        allow_auto_spawn=True,
+    )
+    snapshot.assert_compatible_request(delegated_request, expected_run_id="run-snapshot-1")
+
+    changed_edge = dict(serialized)
+    changed_edge["connections"] = [{
+        "source_id": "root-b",
+        "source_port": "output",
+        "target_id": "root-a",
+        "target_port": "input",
+    }]
+    with pytest.raises(ValidationError):
+        WorkflowExecutionSnapshot.model_validate(changed_edge)
+
+    changed_mode = delegated_request.model_copy(update={"operating_mode": "unsupervised"})
+    with pytest.raises(ValueError):
+        snapshot.assert_compatible_request(changed_mode)
+
+    removed_root = RunCreate(agent_ids=["root-a"], connections=[])
+    with pytest.raises(ValueError):
+        snapshot.assert_compatible_request(removed_root)

@@ -67,6 +67,7 @@ import {
   type AgentRunHistoryDeleteResult,
   type IntegrationConnection,
   type IntegrationAccess,
+  type MCPRegistryServer,
   type ToolAction,
   type WorkspaceProductSummary,
   type WorkspaceProductDetail,
@@ -1663,7 +1664,8 @@ function WorkflowPage ({
     positions: {},
     scales: {},
     connections: [],
-    auto_spawn_enabled: true
+    auto_spawn_enabled: true,
+    operating_mode: 'supervised'
   })
   const [nodeScales, setNodeScales] = useState<Record<string, number>>(() => {
     try {
@@ -1718,22 +1720,32 @@ function WorkflowPage ({
       if (saved !== null) {
         const parsed = JSON.parse(saved)
         if (Array.isArray(parsed))
-          return parsed.filter(
-            (item): item is WorkflowConnection =>
-              !!item &&
-              typeof item.source_id === 'string' &&
-              typeof item.target_id === 'string'
-          )
+          return parsed
+            .filter(
+              item =>
+                !!item &&
+                typeof item.source_id === 'string' &&
+                typeof item.target_id === 'string'
+            )
+            .map(item => ({
+              source_id: item.source_id,
+              source_port: 'output' as const,
+              target_id: item.target_id,
+              target_port: 'input' as const
+            }))
       }
       const legacyIds = JSON.parse(
         window.localStorage.getItem('ai-ecosystem-workflow') ?? '[]'
       )
       if (!Array.isArray(legacyIds)) return []
-      const oldOrder = legacyIds
-        .filter((id): id is string => typeof id === 'string')
-              return oldOrder.slice(1).map((target_id, index) => ({
+      const oldOrder = legacyIds.filter(
+        (id): id is string => typeof id === 'string'
+      )
+      return oldOrder.slice(1).map((target_id, index) => ({
         source_id: oldOrder[index],
-        target_id
+        source_port: 'output' as const,
+        target_id,
+        target_port: 'input' as const
       }))
     } catch {
       return []
@@ -1789,7 +1801,8 @@ function WorkflowPage ({
     positions: nodePositions,
     scales: nodeScales,
     connections: workflowConnections,
-    auto_spawn_enabled: autoSpawnEnabled
+    auto_spawn_enabled: autoSpawnEnabled,
+    operating_mode: workflowMode
   }
   const positionFor = (agentId: string, index: number): DiagramPosition =>
     nodePositions[agentId] ?? {
@@ -1906,12 +1919,14 @@ function WorkflowPage ({
       scales: Record<string, number>
       connections: WorkflowConnection[]
       auto_spawn_enabled: boolean
+      operating_mode: 'supervised' | 'unsupervised'
     }) => {
       setWorkflowIds(diagram.node_ids)
       setNodePositions(diagram.positions)
       setNodeScales(diagram.scales)
       setWorkflowConnections(diagram.connections)
       setAutoSpawnEnabled(diagram.auto_spawn_enabled)
+      setWorkflowMode(diagram.operating_mode ?? 'unsupervised')
     }
 
     const loadSavedDiagram = async () => {
@@ -1938,7 +1953,8 @@ function WorkflowPage ({
                 retainedSet.has(edge.source_id) &&
                 retainedSet.has(edge.target_id)
             ),
-            auto_spawn_enabled: saved.auto_spawn_enabled ?? true
+            auto_spawn_enabled: saved.auto_spawn_enabled ?? true,
+            operating_mode: saved.operating_mode ?? 'unsupervised'
           })
         } else {
           const retainedIds = workflowIds
@@ -1959,7 +1975,8 @@ function WorkflowPage ({
                 retainedSet.has(edge.source_id) &&
                 retainedSet.has(edge.target_id)
             ),
-            auto_spawn_enabled: true
+            auto_spawn_enabled: true,
+            operating_mode: workflowMode
           }
           if (
             legacyDiagram.node_ids.length ||
@@ -1976,7 +1993,8 @@ function WorkflowPage ({
               positions: {},
               scales: {},
               connections: [],
-              auto_spawn_enabled: true
+              auto_spawn_enabled: true,
+              operating_mode: workflowMode
             })
           }
         }
@@ -2037,7 +2055,8 @@ function WorkflowPage ({
       positions: nodePositions,
       scales: nodeScales,
       connections: workflowConnections,
-      auto_spawn_enabled: autoSpawnEnabled
+      auto_spawn_enabled: autoSpawnEnabled,
+      operating_mode: workflowMode
     }
     const saveVersion = ++diagramSaveVersion.current
     setDiagramSyncState('saving')
@@ -2071,7 +2090,8 @@ function WorkflowPage ({
     nodePositions,
     nodeScales,
     workflowConnections,
-    autoSpawnEnabled
+    autoSpawnEnabled,
+    workflowMode
   ])
 
   const startNodeResize = (
@@ -2256,7 +2276,12 @@ function WorkflowPage ({
     setCanvasError('')
     setWorkflowConnections(current => [
       ...current,
-      { source_id: sourceId, target_id: targetId }
+      {
+        source_id: sourceId,
+        source_port: 'output',
+        target_id: targetId,
+        target_port: 'input'
+      }
     ])
   }
 
@@ -3491,6 +3516,57 @@ function IntegrationReconnectForm ({
 }
 
 
+
+
+
+function MCPRegistryRefreshControl ({
+  integration,
+  onRefresh
+}: {
+  integration: IntegrationConnection
+  onRefresh: () => Promise<void>
+}) {
+  const [busy, setBusy] = useState(false)
+  const [message, setMessage] = useState('')
+  const [error, setError] = useState('')
+
+  return (
+    <div className='integration-reconnect'>
+      <button
+        className='button button-secondary button-small'
+        type='button'
+        disabled={busy}
+        onClick={async () => {
+          setBusy(true)
+          setMessage('')
+          setError('')
+          try {
+            const refreshed = await api.refreshMcpIntegration(integration.id)
+            setMessage(
+              refreshed.connection_status === 'connected'
+                ? `Inventory refreshed: ${refreshed.operation_ids.length} tools · v${refreshed.registry_version || 'unversioned'}.`
+                : refreshed.last_health_error || `Connection status: ${refreshed.connection_status.replace('_', ' ')}.`
+            )
+            await onRefresh()
+          } catch (issue) {
+            setError(issue instanceof Error ? issue.message : 'Could not refresh the MCP connection.')
+          } finally {
+            setBusy(false)
+          }
+        }}
+      >
+        {busy ? 'Refreshing live inventory…' : 'Refresh MCP inventory'}
+      </button>
+      {integration.last_health_check_at && (
+        <small>Last health check {new Date(integration.last_health_check_at).toLocaleString()}</small>
+      )}
+      {message && <small className='workflow-library-warning'>{message}</small>}
+      {error && <small className='inline-error'>{error}</small>}
+    </div>
+  )
+}
+
+
 function IntegrationCreateForm ({
   onCreated
 }: {
@@ -4151,6 +4227,272 @@ function getNativeServiceKind (integration: IntegrationConnection): 'github' | '
   return null
 }
 
+function MCPRegistryConnectCard ({
+  server,
+  onConnected
+}: {
+  server: MCPRegistryServer
+  onConnected: () => Promise<void>
+}) {
+  const [busy, setBusy] = useState(false)
+  const [message, setMessage] = useState('')
+  const [error, setError] = useState('')
+  const headerFields = server.headers.filter(field => !field.has_default)
+  const variableFields = server.variables.filter(field => !field.has_default)
+  const unsupportedSecretVariable = server.variables.some(field => field.secret)
+
+  return (
+    <article className='panel mcp-registry-server-card'>
+      <div className='mcp-registry-server-heading'>
+        <div>
+          <strong>{server.title}</strong>
+          <small>{server.name} · v{server.version || 'latest'}</small>
+        </div>
+        <span className='status status-muted'>Official Registry</span>
+      </div>
+      {server.description && <p>{server.description}</p>}
+      <div className='integration-meta'>
+        {server.repository_url && <a href={server.repository_url} target='_blank' rel='noreferrer'>Source repository</a>}
+        {server.website_url && <a href={server.website_url} target='_blank' rel='noreferrer'>Website</a>}
+        <span>{server.headers.length} header setting{server.headers.length === 1 ? '' : 's'}</span>
+      </div>
+      {unsupportedSecretVariable && (
+        <small className='inline-error'>
+          This server requires a secret URL-template value. It is not connected because secret values must never be embedded in endpoint URLs.
+        </small>
+      )}
+      <form onSubmit={async event => {
+        event.preventDefault()
+        const form = event.currentTarget
+        const values = new FormData(form)
+        const headers: Record<string, string> = {}
+        const variables: Record<string, string> = {}
+        for (const field of headerFields) {
+          const value = String(values.get('header:' + field.name) || '')
+          if (value) headers[field.name] = value
+        }
+        for (const field of variableFields) {
+          const value = String(values.get('variable:' + field.name) || '')
+          if (value) variables[field.name] = value
+        }
+        setBusy(true)
+        setMessage('')
+        setError('')
+        try {
+          const connected = await api.connectMcpRegistryServer({
+            registry_name: server.name,
+            headers,
+            variables
+          })
+          setMessage(
+            connected.connection_status === 'connected'
+              ? 'Connected with ' + connected.operation_ids.length + ' discovered tools. Write permissions remain off until explicitly granted.'
+              : connected.last_health_error || 'Registered with status ' + connected.connection_status.replace('_', ' ') + '.'
+          )
+          form.reset()
+          await onConnected()
+        } catch (issue) {
+          setError(issue instanceof Error ? issue.message : 'Could not connect this MCP Registry server.')
+        } finally {
+          setBusy(false)
+        }
+      }}>
+        {(headerFields.length > 0 || variableFields.length > 0) && (
+          <div className='mcp-registry-config-grid'>
+            {headerFields.map(field => (
+              <label key={'header-' + field.name}>
+                {field.name}{field.required ? ' · required' : ' · optional'}
+                {field.description && <small>{field.description}</small>}
+                <input
+                  name={'header:' + field.name}
+                  type={field.secret ? 'password' : 'text'}
+                  autoComplete='off'
+                  required={field.required}
+                  placeholder={field.secret ? 'Enter service credential' : 'Enter value'}
+                />
+              </label>
+            ))}
+            {variableFields.map(field => (
+              <label key={'variable-' + field.name}>
+                {field.name}{field.required ? ' · required' : ' · optional'}
+                {field.description && <small>{field.description}</small>}
+                <input
+                  name={'variable:' + field.name}
+                  type='text'
+                  autoComplete='off'
+                  required={field.required}
+                  placeholder='Enter endpoint variable'
+                />
+              </label>
+            ))}
+          </div>
+        )}
+        <div className='mcp-registry-card-actions'>
+          <button className='button button-primary button-small' type='submit' disabled={busy || unsupportedSecretVariable}>
+            {busy ? 'Connecting and discovering tools…' : 'Connect and import tools'}
+          </button>
+          {server.version && <small>Registry version {server.version}</small>}
+        </div>
+        {message && <small className='workflow-library-warning'>{message}</small>}
+        {error && <small className='inline-error'>{error}</small>}
+      </form>
+    </article>
+  )
+}
+
+
+function MCPRegistryDiscovery ({ onConnected }: { onConnected: () => Promise<void> }) {
+  const [query, setQuery] = useState('')
+  const [results, setResults] = useState<MCPRegistryServer[]>([])
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const [searched, setSearched] = useState(false)
+
+  return (
+    <details className='mcp-registry-discovery'>
+      <summary>
+        <span>
+          <strong>Discover tools from the official MCP Registry</strong>
+          <small>Search capability providers, review configuration needs, and add a live tool inventory to the shared workspace.</small>
+        </span>
+        <span className='tool-add-service-summary-action'>Discover</span>
+      </summary>
+      <div className='mcp-registry-discovery-body'>
+        <form className='mcp-registry-search-form' onSubmit={async event => {
+          event.preventDefault()
+          setBusy(true)
+          setError('')
+          setSearched(true)
+          try {
+            setResults(await api.searchMcpRegistry(query, 8))
+          } catch (issue) {
+            setResults([])
+            setError(issue instanceof Error ? issue.message : 'Could not search the MCP Registry.')
+          } finally {
+            setBusy(false)
+          }
+        }}>
+          <label>
+            What capability does an agent need?
+            <input
+              value={query}
+              onChange={event => setQuery(event.target.value)}
+              minLength={3}
+              maxLength={120}
+              placeholder='e.g. project management, email, design, finance'
+              required
+            />
+          </label>
+          <button className='button button-secondary' type='submit' disabled={busy || query.trim().length < 3}>
+            <Search size={14} /> {busy ? 'Searching Registry…' : 'Search MCP Registry'}
+          </button>
+        </form>
+        {error && <small className='inline-error'>{error}</small>}
+        {searched && !busy && !error && !results.length && (
+          <small className='muted-copy'>No active latest Streamable HTTP servers matched this query.</small>
+        )}
+        {results.length > 0 && (
+          <div className='mcp-registry-results'>
+            {results.map(server => (
+              <MCPRegistryConnectCard key={server.name} server={server} onConnected={onConnected} />
+            ))}
+          </div>
+        )}
+      </div>
+    </details>
+  )
+}
+
+
+function MCPRegistryConfigurationForm ({
+  integration,
+  onRefresh
+}: {
+  integration: IntegrationConnection
+  onRefresh: () => Promise<void>
+}) {
+  const [busy, setBusy] = useState(false)
+  const [message, setMessage] = useState('')
+  const [error, setError] = useState('')
+  const headerFields = (integration.registry_headers || []).filter(field => !field.has_default)
+  const variableFields = (integration.registry_variables || []).filter(field => !field.has_default)
+  const unsupportedSecretVariable = (integration.registry_variables || []).some(field => field.secret)
+
+  if (!headerFields.length && !variableFields.length) return null
+
+  return (
+    <details className='integration-reconnect'>
+      <summary>Update Registry credentials and endpoint settings</summary>
+      <form onSubmit={async event => {
+        event.preventDefault()
+        const form = event.currentTarget
+        const values = new FormData(form)
+        const headers: Record<string, string> = {}
+        const variables: Record<string, string> = {}
+        for (const field of headerFields) {
+          const value = String(values.get('header:' + field.name) || '')
+          if (value) headers[field.name] = value
+        }
+        for (const field of variableFields) {
+          const value = String(values.get('variable:' + field.name) || '')
+          if (value) variables[field.name] = value
+        }
+        setBusy(true)
+        setMessage('')
+        setError('')
+        try {
+          const refreshed = await api.updateMcpRegistryConfiguration(integration.id, { headers, variables })
+          setMessage(
+            refreshed.connection_status === 'connected'
+              ? 'Credentials updated; ' + refreshed.operation_ids.length + ' tools are connected.'
+              : refreshed.last_health_error || 'Registry connection status: ' + refreshed.connection_status.replace('_', ' ') + '.'
+          )
+          form.reset()
+          await onRefresh()
+        } catch (issue) {
+          setError(issue instanceof Error ? issue.message : 'Could not update Registry configuration.')
+        } finally {
+          setBusy(false)
+        }
+      }}>
+        {headerFields.map(field => (
+          <label key={'header-' + field.name}>
+            {field.name}{field.required ? ' · required' : ' · optional'}
+            {field.description && <small>{field.description}</small>}
+            <input
+              name={'header:' + field.name}
+              type={field.secret ? 'password' : 'text'}
+              autoComplete='off'
+              required={field.required}
+              placeholder='Enter a new value'
+            />
+          </label>
+        ))}
+        {variableFields.map(field => (
+          <label key={'variable-' + field.name}>
+            {field.name}{field.required ? ' · required' : ' · optional'}
+            {field.description && <small>{field.description}</small>}
+            <input
+              name={'variable:' + field.name}
+              type='text'
+              autoComplete='off'
+              required={field.required}
+              placeholder='Enter endpoint variable'
+            />
+          </label>
+        ))}
+        {unsupportedSecretVariable && <small className='inline-error'>Secret endpoint variables are not accepted because they would become part of the URL.</small>}
+        <button className='button button-secondary button-small' type='submit' disabled={busy || unsupportedSecretVariable}>
+          {busy ? 'Refreshing connection…' : 'Save configuration and reconnect'}
+        </button>
+        {message && <small className='workflow-library-warning'>{message}</small>}
+        {error && <small className='inline-error'>{error}</small>}
+      </form>
+    </details>
+  )
+}
+
+
 function IntegrationsPage ({
   integrations,
   providers,
@@ -4198,6 +4540,7 @@ function IntegrationsPage ({
       />
 
       <section className='integration-section tool-connections-section'>
+        <MCPRegistryDiscovery onConnected={onRefresh} />
         <div className='panel-heading'>
           <div>
             <div className='eyebrow'>SHARED CONNECTIONS</div>
@@ -4320,7 +4663,15 @@ function IntegrationsPage ({
                             : integration.connector_type === 'mcp' ? 'Remote MCP' : 'HTTP API'}
                   </span>
                 </div>
-                {!oauthService && <IntegrationReconnectForm integration={integration} onRefresh={onRefresh} />}
+                {integration.connector_type === 'mcp' && integration.registry_name && (
+                  <>
+                    <MCPRegistryRefreshControl integration={integration} onRefresh={onRefresh} />
+                    <MCPRegistryConfigurationForm integration={integration} onRefresh={onRefresh} />
+                  </>
+                )}
+                {!oauthService && integration.connector_type !== 'mcp' && (
+                  <IntegrationReconnectForm integration={integration} onRefresh={onRefresh} />
+                )}
               </article>
             )
           })}
@@ -7399,6 +7750,38 @@ function RunsPage ({
                         {step.phase}
                       </Status>
                     </div>
+                    {step.execution_plan && (
+                      <details className='trace-input'>
+                        <summary>
+                          Pre-action plan · {step.execution_plan.acceptance_criteria.length} acceptance criteria
+                        </summary>
+                        <div className='run-agent-plan'>
+                          <small>
+                            {step.execution_plan.source.replace('_', ' ')} · validated before actions
+                          </small>
+                          <strong>Goal</strong>
+                          <p>{step.execution_plan.goal}</p>
+                          <strong>Acceptance criteria</strong>
+                          <ul>
+                            {step.execution_plan.acceptance_criteria.map((criterion, criterionIndex) => (
+                              <li key={criterionIndex}>{criterion}</li>
+                            ))}
+                          </ul>
+                          <strong>Ordered strategy</strong>
+                          <ol>
+                            {step.execution_plan.ordered_strategy.map((strategyStep, strategyIndex) => (
+                              <li key={strategyIndex}>{strategyStep}</li>
+                            ))}
+                          </ol>
+                          <strong>Risks and approval gates</strong>
+                          <p>{step.execution_plan.risks_permissions_and_approval_gates}</p>
+                          <details>
+                            <summary>Full analysis plan</summary>
+                            <pre>{step.execution_plan.raw}</pre>
+                          </details>
+                        </div>
+                      </details>
+                    )}
                     <details className='trace-input'>
                       <summary>Prompt and context sources</summary>
                       <pre>

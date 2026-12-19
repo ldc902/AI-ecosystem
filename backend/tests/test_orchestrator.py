@@ -36,6 +36,7 @@ from app.orchestrator import (
     _renew_run_execution_lease,
     _task_plan_has_required_sections,
     _workflow_revision_scope,
+    _workflow_ready_agent_ids,
     _agent_capability_inventory,
     _AGENT_CAPABILITY_TOOL_GROUPS,
     _upsert_agent_context_section,
@@ -45,7 +46,7 @@ from app.orchestrator import (
     RunExecutionLeaseLost,
     AGENT_BUDGET_TOOL_DESCRIPTION,
 )
-from app.schemas import RunCreate, WorkflowConnection
+from app.schemas import RunCreate, WorkflowConnection, WorkflowExecutionSnapshot
 from app.products import BINARY_PRODUCT_FILE_PREFIX
 from app.web_research import WebResearchResult, WebSource
 
@@ -1119,8 +1120,8 @@ def _create_agents():
     ]
 
 
-def _database():
-    engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+def _database(database_url: str = "sqlite+aiosqlite:///:memory:"):
+    engine = create_async_engine(database_url)
     return engine, async_sessionmaker(engine, expire_on_commit=False)
 
 
@@ -1667,6 +1668,42 @@ def test_handoff_shares_task_and_result_without_exposing_agent_private_configura
             assert "Answer from Market brief" in handoff
             assert "Prepare an initial battery recycling assessment." in handoff
             assert "Also compare the regulatory risks and state your assumptions." in handoff
+            envelopes = run.workflow_handoffs
+            source_envelope = envelopes["question-1"]
+            downstream_envelope = envelopes["agent-1"]
+            source_step = await session.scalar(
+                select(AgentExecution).where(
+                    AgentExecution.run_id == run.id,
+                    AgentExecution.agent_id == "question-1",
+                    AgentExecution.phase == "work",
+                )
+            )
+            assert source_step is not None
+            assert source_step.execution_plan["analysis_completed_before_actions"] is True
+            assert source_step.execution_plan["phase"] == "pre_action"
+            assert source_step.execution_plan["version"] == 1
+            assert len(source_step.execution_plan["acceptance_criteria"]) >= 1
+            assert source_envelope["version"] == 1
+            assert source_envelope["run_id"] == run.id
+            assert source_envelope["source_agent_id"] == "question-1"
+            assert source_envelope["recipient_agent_ids"] == ["agent-1"]
+            assert "Prepare an initial battery recycling assessment." in source_envelope["query"]
+            assert "Answer from Market brief" in source_envelope["response"]
+            assert isinstance(source_envelope["memory"], str)
+            assert source_envelope["privacy"]["classification"] == "workflow_shared"
+            assert set(source_envelope["privacy"]["excluded_private_data"]) >= {
+                "private_agent_configuration",
+                "system_prompt",
+                "private_repository_content",
+                "private_working_memory",
+                "raw_tool_transcripts",
+                "credentials",
+            }
+            upstream_context = next(
+                item for item in downstream_envelope["context"]
+                if item["kind"] == "upstream"
+            )
+            assert upstream_context["source_agent_id"] == "question-1"
             for private_value in (
                 "Research lead with compliance responsibility",
                 "Authored instructions: distinguish facts from estimates.",
@@ -6855,6 +6892,10 @@ def test_specialists_spawned_by_agents_execute_recursively_in_the_same_run():
                 (edge["source_id"], edge["target_id"])
                 for edge in diagram.connections
             } == {(root.id, first.id), (first.id, second.id)}
+            assert all(
+                edge["source_port"] == "output" and edge["target_port"] == "input"
+                for edge in diagram.connections
+            )
 
             second_call = next(call for call in llm.calls if call["agent_id"] == second.id)
             assert any(
@@ -8420,7 +8461,12 @@ def test_parent_can_establish_a_dependency_to_its_direct_child_during_a_run():
             ]
             diagram = await session.get(WorkflowDiagram, "workspace")
             assert diagram is not None
-            assert {"source_id": parent.id, "target_id": child.id} in diagram.connections
+            assert {
+                "source_id": parent.id,
+                "source_port": "output",
+                "target_id": child.id,
+                "target_port": "input",
+            } in diagram.connections
         await engine.dispose()
     asyncio.run(scenario())
 
@@ -8646,6 +8692,10 @@ def test_parent_can_manage_dependency_between_its_direct_children_during_a_run()
                 (edge["source_id"], edge["target_id"])
                 for edge in diagram.connections
             } == {(first.id, second.id)}
+            assert all(
+                edge["source_port"] == "output" and edge["target_port"] == "input"
+                for edge in diagram.connections
+            )
 
             second_call = next(
                 item for item in llm.calls
@@ -9978,3 +10028,119 @@ def test_explicit_video_generation_router_rejects_missing_capability_and_unsuppo
         [tool],
     ) is None
 
+
+
+
+def test_workflow_ready_agent_batches_respect_dag_fan_in_and_stable_order():
+    incoming = {
+        "research-a": [],
+        "research-b": [],
+        "merge": ["research-a", "research-b"],
+        "delivery": ["merge"],
+    }
+    completed = set()
+
+    first = _workflow_ready_agent_ids(
+        ["research-a", "research-b", "merge", "delivery"],
+        incoming,
+        completed,
+    )
+    assert first == ["research-a", "research-b"]
+
+    completed.update(first)
+    second = _workflow_ready_agent_ids(
+        ["research-a", "research-b", "merge", "delivery"],
+        incoming,
+        completed,
+    )
+    assert second == ["merge"]
+
+    completed.update(second)
+    third = _workflow_ready_agent_ids(
+        ["research-a", "research-b", "merge", "delivery"],
+        incoming,
+        completed,
+    )
+    assert third == ["delivery"]
+
+
+def test_independent_dag_branches_execute_concurrently_before_fan_in(tmp_path, monkeypatch):
+    class ConcurrentLLM(StubLLM):
+        def __init__(self):
+            super().__init__()
+            self.active_calls = 0
+            self.max_active_calls = 0
+            self.active_lock = asyncio.Lock()
+            self.started = set()
+            self.fan_in_context = []
+
+        async def complete(self, agent, provider, prompt, **kwargs):
+            async with self.active_lock:
+                self.active_calls += 1
+                self.max_active_calls = max(self.max_active_calls, self.active_calls)
+                self.started.add(agent.id)
+                if agent.id == "parallel-merge":
+                    self.fan_in_context = list(kwargs.get("context") or [])
+            await asyncio.sleep(0.08)
+            try:
+                if agent.id == "parallel-merge":
+                    assert {"parallel-a", "parallel-b"}.issubset(self.started)
+                return await super().complete(agent, provider, prompt, **kwargs)
+            finally:
+                async with self.active_lock:
+                    self.active_calls -= 1
+
+    async def scenario():
+        database_path = tmp_path / "parallel-workflow.db"
+        engine, sessions = _database(f"sqlite+aiosqlite:///{database_path}")
+        try:
+            async with engine.begin() as connection:
+                await connection.run_sync(Base.metadata.create_all)
+            agents = [
+                Agent(
+                    id=agent_id,
+                    name=name,
+                    query=query,
+                    model="stub/parallel",
+                    system_prompt="Complete the assigned independent workflow task.",
+                    web_research_enabled=False,
+                )
+                for agent_id, name, query in [
+                    ("parallel-a", "Research A", "Assess the market opportunity."),
+                    ("parallel-b", "Research B", "Assess the engineering feasibility."),
+                    ("parallel-merge", "Delivery lead", "Combine the two independent assessments."),
+                ]
+            ]
+            llm = ConcurrentLLM()
+
+            async with sessions() as session:
+                session.add_all(agents)
+                await session.commit()
+                run = await AgentOrchestrator(llm, max_concurrent_calls=4).execute(
+                    session,
+                    RunCreate(
+                        agent_ids=["parallel-a", "parallel-b", "parallel-merge"],
+                        connections=[
+                            WorkflowConnection(source_id="parallel-a", target_id="parallel-merge"),
+                            WorkflowConnection(source_id="parallel-b", target_id="parallel-merge"),
+                        ],
+                        allow_auto_spawn=False,
+                        operating_mode="unsupervised",
+                    ),
+                )
+
+                assert run.status == "completed"
+                assert llm.max_active_calls >= 2
+                assert [step.agent_id for step in run.steps if step.phase == "work"] == [
+                    "parallel-a",
+                    "parallel-b",
+                    "parallel-merge",
+                ]
+                merge_call = next(call for call in llm.calls if call["agent_id"] == "parallel-merge")
+                handoff_text = "\n".join(str(item) for item in merge_call["context"])
+                assert "Answer from Research A" in handoff_text
+                assert "Answer from Research B" in handoff_text
+        finally:
+            await engine.dispose()
+
+    asyncio.run(scenario())

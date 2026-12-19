@@ -18,6 +18,25 @@ export type IntegrationAccess = {
   allow_write: boolean;
 };
 
+export type MCPRegistryFieldRequirement = {
+  name: string;
+  description: string;
+  required: boolean;
+  secret: boolean;
+  has_default: boolean;
+};
+
+export type MCPRegistryServer = {
+  name: string;
+  title: string;
+  description: string;
+  version: string;
+  repository_url: string;
+  website_url: string;
+  headers: MCPRegistryFieldRequirement[];
+  variables: MCPRegistryFieldRequirement[];
+};
+
 export type IntegrationOperation = {
   operation_id: string;
   method: string;
@@ -34,6 +53,8 @@ export type IntegrationConnection = {
   remote_url: string | null;
   registry_name: string | null;
   registry_version: string | null;
+  registry_headers: MCPRegistryFieldRequirement[];
+  registry_variables: MCPRegistryFieldRequirement[];
   connection_status: string;
   auth_type: "none" | "bearer" | "api_key";
   credential_header: string;
@@ -53,6 +74,8 @@ export type IntegrationConnection = {
   accesses: IntegrationAccess[];
   created_at: string;
   last_connected_at: string | null;
+  last_health_check_at: string | null;
+  last_health_error: string | null;
 };
 
 export type GoogleOAuthStatus = {
@@ -205,6 +228,21 @@ export type Agent = {
   created_at: string;
 };
 
+export type AgentExecutionPlan = {
+  version: number;
+  source: 'model' | 'kernel_fallback' | 'checkpoint' | 'reviewer_model';
+  phase: 'pre_action';
+  analysis_completed_before_actions: boolean;
+  goal: string;
+  acceptance_criteria: string[];
+  known_constraints_and_context: string;
+  unknowns_and_prerequisites: string;
+  ordered_strategy: string[];
+  risks_permissions_and_approval_gates: string;
+  verification_and_completion_criteria: string;
+  raw: string;
+};
+
 export type AgentExecution = {
   id: string;
   agent_id: string | null;
@@ -213,6 +251,7 @@ export type AgentExecution = {
   phase: string;
   status: string;
   input_summary: string;
+  execution_plan: AgentExecutionPlan | null;
   output: string | null;
   error: string | null;
   duration_ms: number;
@@ -221,7 +260,9 @@ export type AgentExecution = {
 
 export type WorkflowConnection = {
   source_id: string;
+  source_port: 'output';
   target_id: string;
+  target_port: 'input';
 };
 
 export type WorkflowDiagram = {
@@ -230,6 +271,7 @@ export type WorkflowDiagram = {
   scales: Record<string, number>;
   connections: WorkflowConnection[];
   auto_spawn_enabled: boolean;
+  operating_mode: 'supervised' | 'unsupervised';
   updated_at: string | null;
 };
 
@@ -371,6 +413,27 @@ export const api = {
   deleteProvider: (id: string) => request<void>("/providers/" + id, { method: "DELETE" }),
 
   integrations: () => request<IntegrationConnection[]>("/integrations"),
+  searchMcpRegistry: (query: string, limit = 8) =>
+    request<MCPRegistryServer[]>(
+      "/mcp-registry/search?query=" + encodeURIComponent(query) + "&limit=" + encodeURIComponent(String(limit))
+    ),
+  connectMcpRegistryServer: (body: {
+    registry_name: string;
+    headers: Record<string, string>;
+    variables: Record<string, string>;
+  }) => request<IntegrationConnection>("/integrations/mcp", {
+    method: "POST",
+    body: JSON.stringify(body)
+  }),
+  updateMcpRegistryConfiguration: (id: string, body: {
+    headers: Record<string, string>;
+    variables: Record<string, string>;
+  }) => request<IntegrationConnection>("/integrations/" + encodeURIComponent(id) + "/registry-configuration", {
+    method: "PUT",
+    body: JSON.stringify(body)
+  }),
+  refreshMcpIntegration: (id: string) =>
+    request<IntegrationConnection>("/integrations/" + encodeURIComponent(id) + "/refresh", { method: "POST" }),
   googleOAuthStatus: () => request<GoogleOAuthStatus>("/oauth/google/status"),
   disconnectGoogleOAuth: () => request<{ disconnected: boolean; provider_revoked: boolean }>("/oauth/google", { method: "DELETE" }),
   disconnectGitHubOAuth: () => request<{ disconnected: boolean }>("/auth/github", { method: "DELETE" }),

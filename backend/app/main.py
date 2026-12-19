@@ -65,6 +65,10 @@ from app.schemas import (
     IntegrationCreate,
     IntegrationCredentialUpdate,
     IntegrationOut,
+    MCPRegistryConnect,
+    MCPRegistryServerOut,
+    MCPRegistryFieldRequirementOut,
+    MCPRegistryConnectionValues,
     ToolActionDecision,
     ToolActionResolution,
     ToolActionOut,
@@ -75,6 +79,8 @@ from app.schemas import (
     RunCreate,
     RunDecision,
     RunOut,
+    WorkflowExecutionSnapshot,
+    WorkflowHandoffEnvelope,
     WorkflowDiagramOut,
     WorkflowDiagramUpdate,
     WorkspaceAgentConfigurationOut,
@@ -119,7 +125,13 @@ from app.tooling import (
     mcp_tool_is_read_only,
     validate_openapi_spec,
 )
-from app.mcp_registry import call_mcp_tool
+from app.mcp_registry import (
+    call_mcp_tool,
+    get_mcp_registry_server,
+    search_mcp_registry,
+    initialize_mcp_server,
+    resolve_remote_configuration,
+)
 from app.native_services import ensure_provider_tool_integrations
 from app.products import (
     BINARY_PRODUCT_FILE_PREFIX,
@@ -164,6 +176,8 @@ _queued_run_tasks: dict[str, asyncio.Task] = {}
 _autonomy_scheduler_task: asyncio.Task | None = None
 _AUTONOMY_SCHEDULER_INTERVAL_SECONDS = 15
 _AUTONOMY_SCHEDULER_BATCH_SIZE = 20
+_MCP_REGISTRY_HEALTH_INTERVAL_SECONDS = 900
+_MCP_REGISTRY_HEALTH_BATCH_SIZE = 3
 _AUTONOMY_MAX_ENABLED_SCHEDULES = 100
 _AUTONOMY_TERMINAL_RUN_STATES = {"completed", "failed", "cancelled", "review_failed"}
 _RUN_EXECUTION_LEASE_HEARTBEAT_SECONDS = 20
@@ -683,12 +697,80 @@ async def process_due_autonomy_schedules(
     return [run_id for run_id, _ in created_runs]
 
 
+async def refresh_due_mcp_integrations(
+    *,
+    session_factory=None,
+    now: datetime | None = None,
+    limit: int | None = None,
+) -> list[str]:
+    """Refresh a bounded batch of stale registry-backed MCP services.
+
+    A persisted health timestamp acts as a short claim before network calls.
+    Row-level SKIP LOCKED lets multiple application workers share this queue
+    without refreshing the same due connection in one scheduler pass.
+    """
+    factory = session_factory or SessionLocal
+    checked_at = now or datetime.now(timezone.utc)
+    stale_before = checked_at - timedelta(seconds=_MCP_REGISTRY_HEALTH_INTERVAL_SECONDS)
+    batch_size = max(1, min(int(limit or _MCP_REGISTRY_HEALTH_BATCH_SIZE), 20))
+
+    async with factory() as session:
+        due_connections = list((await session.scalars(
+            select(IntegrationConnection)
+            .where(
+                IntegrationConnection.connector_type == "mcp",
+                IntegrationConnection.registry_name.is_not(None),
+                IntegrationConnection.enabled.is_(True),
+                IntegrationConnection.connection_status.in_(["connected", "unavailable"]),
+                or_(
+                    IntegrationConnection.last_health_check_at.is_(None),
+                    IntegrationConnection.last_health_check_at <= stale_before,
+                ),
+            )
+            .order_by(
+                IntegrationConnection.last_health_check_at.asc().nullsfirst(),
+                IntegrationConnection.updated_at.asc(),
+            )
+            .limit(batch_size)
+            .with_for_update(skip_locked=True)
+        )).all())
+
+        claimed_ids = [item.id for item in due_connections]
+        for item in due_connections:
+            # Commit a freshness claim before performing remote I/O. A second
+            # worker will no longer consider this connection due.
+            item.last_health_check_at = checked_at
+        if claimed_ids:
+            await session.commit()
+
+    async def refresh_one(integration_id: str) -> None:
+        async with factory() as session:
+            try:
+                await refresh_mcp_integration(integration_id, session)
+            except HTTPException as exc:
+                logger.warning(
+                    "Scheduled MCP refresh for %s was not completed: HTTP %s",
+                    integration_id,
+                    exc.status_code,
+                )
+            except Exception:
+                logger.exception(
+                    "Scheduled MCP refresh failed for integration %s",
+                    integration_id,
+                )
+
+    if claimed_ids:
+        await asyncio.gather(*(refresh_one(item_id) for item_id in claimed_ids))
+    return claimed_ids
+
+
 async def _autonomy_scheduler_loop() -> None:
     """Poll durable schedules and reap abandoned execution leases."""
     while True:
         try:
             await recover_expired_running_runs()
             await process_due_autonomy_schedules()
+            await refresh_due_mcp_integrations()
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -1479,6 +1561,7 @@ async def get_workflow_diagram(session: AsyncSession = Depends(get_session)):
             scales={},
             connections=[],
             auto_spawn_enabled=True,
+            operating_mode="unsupervised",
             updated_at=None,
         )
     return diagram
@@ -1542,6 +1625,7 @@ async def save_workflow_diagram(
         connection.model_dump() for connection in payload.connections
     ]
     diagram.auto_spawn_enabled = payload.auto_spawn_enabled
+    diagram.operating_mode = payload.operating_mode
     diagram.updated_at = datetime.now(timezone.utc)
     await session.commit()
     await session.refresh(diagram)
@@ -2257,17 +2341,23 @@ async def _queue_workflow_run(
     """Persist one queued workflow run; callers dispatch it only after commit."""
     prompt = await _validate_workflow_request(session, payload)
     run_id = str(uuid4())
+    workflow_snapshot = WorkflowExecutionSnapshot.from_request(run_id, payload)
+    saved_payload = payload.model_copy(update={"connections": workflow_snapshot.connections})
     run = RunRecord(
         id=run_id,
         prompt=prompt,
         strategy="workflow",
         status="queued",
+        workflow_snapshot=workflow_snapshot.model_dump(mode="json"),
+        workflow_handoffs={},
         execution_state={
             "version": 1,
-            "request": payload.model_dump(mode="json"),
+            "request": saved_payload.model_dump(mode="json"),
+            "workflow_snapshot": workflow_snapshot.model_dump(mode="json"),
             "completed_agent_ids": [],
             "outputs": {},
             "handoffs": {},
+            "handoff_envelopes": {},
             "current_agent_id": None,
             "current_agent_state": None,
         },
@@ -2276,13 +2366,15 @@ async def _queue_workflow_run(
     if commit:
         await session.commit()
         await session.refresh(run, attribute_names=["steps"])
-        schedule_queued_run(run.id, payload)
+        schedule_queued_run(run.id, saved_payload)
     return run
 
 
 def _validate_interrupted_workflow_checkpoint(
     checkpoint: dict,
     saved_request: RunCreate,
+    *,
+    expected_run_id: str | None = None,
 ) -> None:
     """Reject incompatible or internally inconsistent resume state before returning it to workers."""
     version = checkpoint.get("version")
@@ -2315,6 +2407,72 @@ def _validate_interrupted_workflow_checkpoint(
             raise ValueError(
                 f"Workflow checkpoint {label} must contain text for completed agents only."
             )
+
+    raw_snapshot = checkpoint.get("workflow_snapshot")
+    if raw_snapshot is not None:
+        snapshot = WorkflowExecutionSnapshot.model_validate(raw_snapshot)
+        snapshot.assert_compatible_request(
+            saved_request,
+            expected_run_id=expected_run_id,
+        )
+
+    raw_envelopes = checkpoint.get("handoff_envelopes")
+    if raw_envelopes is not None:
+        if not isinstance(raw_envelopes, dict):
+            raise ValueError("Workflow checkpoint handoff_envelopes must be an object.")
+        expected_recipients = {agent_id: [] for agent_id in saved_request.agent_ids}
+        expected_predecessors = {agent_id: [] for agent_id in saved_request.agent_ids}
+        edge_pairs = (
+            [
+                (saved_request.agent_ids[index], saved_request.agent_ids[index + 1])
+                for index in range(len(saved_request.agent_ids) - 1)
+            ]
+            if saved_request.connections is None
+            else [
+                (connection.source_id, connection.target_id)
+                for connection in saved_request.connections
+            ]
+        )
+        for source_id, target_id in edge_pairs:
+            if source_id in expected_recipients and target_id in expected_predecessors:
+                expected_recipients[source_id].append(target_id)
+                expected_predecessors[target_id].append(source_id)
+        required_exclusions = {
+            "private_agent_configuration",
+            "system_prompt",
+            "private_repository_content",
+            "private_working_memory",
+            "raw_tool_transcripts",
+            "credentials",
+        }
+        for agent_id, raw_envelope in raw_envelopes.items():
+            if (
+                not isinstance(agent_id, str)
+                or agent_id not in completed
+                or agent_id not in outputs
+                or agent_id not in handoffs
+            ):
+                raise ValueError("A handoff envelope must belong to a completed producer with a saved output.")
+            envelope = WorkflowHandoffEnvelope.model_validate(raw_envelope)
+            if (
+                envelope.source_agent_id != agent_id
+                or envelope.handoff_id != f"{envelope.run_id}:{agent_id}:v1"
+                or (expected_run_id is not None and envelope.run_id != expected_run_id)
+                or envelope.response != outputs[agent_id]
+                or envelope.rendered != handoffs[agent_id]
+                or envelope.recipient_agent_ids != expected_recipients.get(agent_id, [])
+                or not set(envelope.recipient_agent_ids).issubset(agent_ids)
+            ):
+                raise ValueError("A saved workflow handoff envelope failed provenance or recipient validation.")
+            allowed_context_sources = set(expected_predecessors.get(agent_id, []))
+            if any(
+                item.source_agent_id is not None
+                and item.source_agent_id not in allowed_context_sources
+                for item in envelope.context
+            ):
+                raise ValueError("A saved workflow handoff context references a non-upstream agent.")
+            if not required_exclusions.issubset(set(envelope.privacy.excluded_private_data)):
+                raise ValueError("A saved workflow handoff is missing required privacy exclusions.")
 
     current_agent_id = checkpoint.get("current_agent_id")
     current_state = checkpoint.get("current_agent_state")
@@ -2428,7 +2586,11 @@ async def resume_interrupted_run(
 
     try:
         saved_request = RunCreate.model_validate(request_payload)
-        _validate_interrupted_workflow_checkpoint(checkpoint, saved_request)
+        _validate_interrupted_workflow_checkpoint(
+            checkpoint,
+            saved_request,
+            expected_run_id=run.id,
+        )
         await _validate_workflow_request(session, saved_request)
     except (ValueError, TypeError) as exc:
         raise HTTPException(
@@ -2594,15 +2756,22 @@ async def decide_run(
     completed_agent_ids.difference_update(recompute_scope)
     outputs = dict(checkpoint.get("outputs") or {})
     handoffs = dict(checkpoint.get("handoffs") or {})
+    handoff_envelopes = dict(
+        checkpoint.get("handoff_envelopes")
+        or getattr(run, "workflow_handoffs", None)
+        or {}
+    )
     for target_agent_id in recompute_scope:
         outputs.pop(target_agent_id, None)
         handoffs.pop(target_agent_id, None)
+        handoff_envelopes.pop(target_agent_id, None)
     checkpoint.update({
         "version": 1,
         "request": revised_request.model_dump(mode="json"),
         "completed_agent_ids": sorted(completed_agent_ids),
         "outputs": outputs,
         "handoffs": handoffs,
+        "handoff_envelopes": handoff_envelopes,
         "revision_target_agent_ids": direct_targets,
         "revision_scope_agent_ids": recompute_scope,
         "current_agent_id": None,
@@ -2610,6 +2779,7 @@ async def decide_run(
     })
     checkpoint.pop("supervisor_review", None)
     run.execution_state = checkpoint
+    run.workflow_handoffs = dict(handoff_envelopes)
     run.status = "queued"
     run.result = None
     run.completed_at = None
@@ -4259,6 +4429,44 @@ async def download_shared_group_repository_file(
 
 
 
+def _mcp_registry_field_requirements(
+    server: dict,
+    field_name: str,
+) -> list[dict]:
+    raw_definitions = server.get(field_name)
+    if isinstance(raw_definitions, dict):
+        definitions = [
+            {"name": name, **(definition if isinstance(definition, dict) else {})}
+            for name, definition in raw_definitions.items()
+        ]
+    elif isinstance(raw_definitions, list):
+        definitions = raw_definitions
+    else:
+        definitions = []
+    result = []
+    for item in definitions:
+        if not isinstance(item, dict):
+            continue
+        name = str(item.get("name") or "").strip()
+        if not name:
+            continue
+        secret = bool(item.get("isSecret"))
+        result.append({
+            "name": name[:100],
+            "description": str(item.get("description") or "")[:300],
+            "required": bool(item.get("isRequired")),
+            "secret": secret,
+            # Never disclose a secret default to the browser.
+            "has_default": bool(item.get("default") is not None) and not secret,
+        })
+    return result
+
+
+def _mcp_registry_remote_config(integration: IntegrationConnection) -> dict:
+    config = integration.remote_config if isinstance(integration.remote_config, dict) else {}
+    return config
+
+
 def integration_output(
     integration: IntegrationConnection,
     accesses: list[AgentIntegrationAccess] | None = None,
@@ -4283,6 +4491,8 @@ def integration_output(
         remote_url=integration.remote_url,
         registry_name=integration.registry_name,
         registry_version=integration.registry_version,
+        registry_headers=_mcp_registry_remote_config(integration).get("registry_headers") or [],
+        registry_variables=_mcp_registry_remote_config(integration).get("registry_variables") or [],
         connection_status=integration.connection_status,
         auth_type=integration.auth_type,
         credential_header=integration.credential_header,
@@ -4313,7 +4523,40 @@ def integration_output(
         accesses=access_views,
         created_at=integration.created_at,
         last_connected_at=integration.last_connected_at,
+        last_health_check_at=integration.last_health_check_at,
+        last_health_error=integration.last_health_error,
     )
+
+
+@app.get("/api/v1/mcp-registry/search", response_model=list[MCPRegistryServerOut])
+async def search_mcp_registry_servers(
+    query: str,
+    limit: int = 8,
+):
+    search_text = " ".join(str(query or "").split())[:120]
+    if len(search_text) < 3:
+        raise HTTPException(status_code=422, detail="Enter at least three characters to search the MCP Registry.")
+    try:
+        results = await search_mcp_registry(search_text, limit=max(1, min(limit, 10)))
+    except Exception as exc:
+        logger.warning("MCP Registry discovery failed (%s)", exc.__class__.__name__)
+        raise HTTPException(
+            status_code=502,
+            detail="The MCP Registry could not be searched right now.",
+        ) from exc
+    return [
+        MCPRegistryServerOut(
+            name=item["name"],
+            title=item["title"],
+            description=item["description"],
+            version=item["version"],
+            repository_url=item["repository_url"],
+            website_url=item["website_url"],
+            headers=_mcp_registry_field_requirements(item, "headers"),
+            variables=_mcp_registry_field_requirements(item, "variables"),
+        )
+        for item in results
+    ]
 
 
 @app.get("/api/v1/integrations", response_model=list[IntegrationOut])
@@ -4351,6 +4594,361 @@ async def list_integrations(session: AsyncSession = Depends(get_session)):
         integration_output(item, by_integration.get(item.id, []), names)
         for item in integrations
     ]
+
+
+@app.post(
+    "/api/v1/integrations/{integration_id}/refresh",
+    response_model=IntegrationOut,
+)
+async def refresh_mcp_integration(
+    integration_id: str,
+    session: AsyncSession = Depends(get_session),
+):
+    """Refresh one registry-backed MCP service against its latest live tool inventory."""
+    integration = await session.get(IntegrationConnection, integration_id)
+    if integration is None:
+        raise HTTPException(status_code=404, detail="Integration not found.")
+    if integration.connector_type != "mcp" or not integration.registry_name:
+        raise HTTPException(
+            status_code=409,
+            detail="Only registry-backed MCP connections can refresh their live tool inventory.",
+        )
+
+    original_state = {
+        "registry_name": integration.registry_name,
+        "registry_version": integration.registry_version,
+        "remote_url": integration.remote_url,
+        "remote_config": integration.remote_config,
+        "credential_encrypted": integration.credential_encrypted,
+        "credential_header": integration.credential_header,
+        "credential_prefix": integration.credential_prefix,
+        "enabled": integration.enabled,
+    }
+
+    async def reload_unchanged_connection() -> IntegrationConnection:
+        current = await session.scalar(
+            select(IntegrationConnection)
+            .where(IntegrationConnection.id == integration_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+        if current is None:
+            raise HTTPException(status_code=404, detail="Integration was removed during refresh.")
+        if any(getattr(current, key) != value for key, value in original_state.items()):
+            raise HTTPException(
+                status_code=409,
+                detail="The connection changed during refresh. Reload it and retry against the current credentials and version.",
+            )
+        return current
+
+    checked_at = datetime.now(timezone.utc)
+    credential_headers: dict[str, str] = {}
+    credential_variables: dict[str, str] = {}
+    try:
+        if integration.credential_encrypted:
+            saved_credential = decrypt_secret(integration.credential_encrypted)
+            if saved_credential and integration.credential_header == "__mcp_registry_bundle__":
+                try:
+                    bundle = json.loads(saved_credential)
+                except json.JSONDecodeError as exc:
+                    raise ValueError("Stored MCP Registry credential bundle is invalid.") from exc
+                if (
+                    not isinstance(bundle, dict)
+                    or bundle.get("kind") != "mcp_registry_credentials_v1"
+                    or not isinstance(bundle.get("headers"), dict)
+                    or not isinstance(bundle.get("variables"), dict)
+                ):
+                    raise ValueError("Stored MCP Registry credential bundle is invalid.")
+                credential_headers = {
+                    str(name): str(value)
+                    for name, value in bundle["headers"].items()
+                }
+                credential_variables = {
+                    str(name): str(value)
+                    for name, value in bundle["variables"].items()
+                }
+            elif saved_credential:
+                # Backward compatibility for MCP connections created with one header credential.
+                credential_headers[integration.credential_header] = (
+                    str(integration.credential_prefix or "") + saved_credential
+                )
+        registry_record = await get_mcp_registry_server(integration.registry_name)
+        if registry_record.get("name") != original_state["registry_name"]:
+            raise ValueError("MCP Registry identity did not match the saved connection.")
+        saved_config = integration.remote_config if isinstance(integration.remote_config, dict) else {}
+        provided_variables = {
+            **(saved_config.get("variables") or {}),
+            **credential_variables,
+        }
+        endpoint, safe_headers = resolve_remote_configuration(
+            registry_record,
+            provided_headers={**(saved_config.get("headers") or {}), **credential_headers},
+            provided_variables=provided_variables,
+            allow_missing_secrets=True,
+        )
+        missing_secret = any(
+            isinstance(item, dict)
+            and item.get("isRequired")
+            and item.get("isSecret")
+            and not credential_headers.get(str(item.get("name") or "").strip())
+            for item in (registry_record.get("headers") or [])
+        )
+        if missing_secret:
+            current = await reload_unchanged_connection()
+            current.connection_status = "needs_auth"
+            current.last_health_check_at = checked_at
+            current.last_health_error = "A required MCP connection credential is missing."
+            current.updated_at = checked_at
+            await session.commit()
+            return integration_output(current)
+
+        discovered_tools, remote_config = await initialize_mcp_server(endpoint, safe_headers)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        current = await reload_unchanged_connection()
+        status_code = getattr(exc, "status_code", None)
+        diagnostic = str(exc).casefold()
+        authentication_required = (
+            status_code in {401, 403}
+            or any(marker in diagnostic for marker in (
+                "http 401", "http 403", "unauthorized", "authentication required",
+            ))
+        )
+        current.connection_status = "needs_auth" if authentication_required else "unavailable"
+        current.last_health_check_at = checked_at
+        current.last_health_error = (
+            "The remote MCP service requires valid authentication."
+            if authentication_required
+            else "The MCP Registry entry or remote service could not be refreshed."
+        )
+        current.updated_at = checked_at
+        await session.commit()
+        return integration_output(current)
+
+    current = await reload_unchanged_connection()
+    remote_config = remote_config if isinstance(remote_config, dict) else {}
+    secret_header_names = {
+        str(item.get("name") or "").strip().lower()
+        for item in (registry_record.get("headers") or [])
+        if isinstance(item, dict) and item.get("isSecret")
+    }
+    user_supplied_header_names = {name.lower() for name in credential_headers}
+    stored_headers = {
+        name: value for name, value in safe_headers.items()
+        if name.lower() not in secret_header_names
+        and name.lower() not in user_supplied_header_names
+    }
+    stored_variables = {
+        str(name): str(value)[:1000]
+        for name, value in (registry_record.get("variables") or {}).items()
+        if not (isinstance(value, dict) and value.get("isSecret"))
+        and str(name) not in credential_variables
+        and (provided_variables.get(str(name)) is not None)
+    }
+    stored_remote_config = {
+        "headers": stored_headers,
+        "variables": stored_variables,
+        "registry_headers": _mcp_registry_field_requirements(registry_record, "headers"),
+        "registry_variables": _mcp_registry_field_requirements(registry_record, "variables"),
+        "protocol_version": remote_config.get("protocol_version"),
+        "server_instructions": str(remote_config.get("server_instructions") or "")[:2000],
+    }
+
+    def inventory_digest(value: list[dict]) -> str:
+        canonical = json.dumps(
+            value,
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+            default=str,
+        )
+        return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+    new_version = str(registry_record.get("version") or "")[:80]
+    contract_changed = (
+        current.registry_version != new_version
+        or current.remote_url != endpoint
+        or inventory_digest(list(current.mcp_tools or [])) != inventory_digest(discovered_tools)
+    )
+    resumed_runs: list[tuple[str, RunCreate]] = []
+    if contract_changed:
+        resumed_runs = await _revoke_pending_integration_actions(
+            session,
+            current.id,
+            "The MCP Registry version, endpoint, or tool contract changed during inventory refresh.",
+        )
+        await _reset_integration_write_grants(session, current.id)
+
+    current.name = str(registry_record.get("title") or current.name)[:120]
+    current.base_url = endpoint[:1000]
+    current.remote_url = endpoint[:2000]
+    current.registry_version = new_version
+    current.remote_config = stored_remote_config
+    current.mcp_tools = discovered_tools
+    current.connection_status = "connected"
+    current.last_connected_at = checked_at
+    current.last_health_check_at = checked_at
+    current.last_health_error = None
+    current.updated_at = checked_at
+
+    accesses = (
+        await ensure_workspace_agent_accesses(session, current)
+        if current.enabled else list((await session.scalars(
+            select(AgentIntegrationAccess).where(
+                AgentIntegrationAccess.integration_id == current.id
+            )
+        )).all())
+    )
+    agents = list((await session.scalars(select(Agent))).all())
+    names = {agent.id: agent.name for agent in agents}
+    await session.commit()
+    await session.refresh(current)
+    for run_id, saved_request in resumed_runs:
+        schedule_queued_run(run_id, saved_request)
+    return integration_output(current, accesses, names)
+
+
+@app.post("/api/v1/integrations/mcp", response_model=IntegrationOut, status_code=201)
+async def connect_mcp_registry_server(
+    payload: MCPRegistryConnect,
+    session: AsyncSession = Depends(get_session),
+):
+    existing = await session.scalar(
+        select(IntegrationConnection).where(
+            IntegrationConnection.connector_type == "mcp",
+            IntegrationConnection.registry_name == payload.registry_name,
+        )
+    )
+    if existing is not None:
+        raise HTTPException(
+            status_code=409,
+            detail="This MCP Registry server is already installed. Refresh it or update its registry credentials.",
+        )
+    try:
+        registry_record = await get_mcp_registry_server(payload.registry_name)
+        endpoint, resolved_headers = resolve_remote_configuration(
+            registry_record,
+            provided_headers=payload.headers,
+            provided_variables=payload.variables,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except Exception as exc:
+        logger.warning("MCP Registry server resolution failed (%s)", exc.__class__.__name__)
+        raise HTTPException(status_code=502, detail="The selected MCP Registry entry could not be resolved.") from exc
+
+    secret_header_names = {
+        str(item.get("name") or "").strip().lower()
+        for item in registry_record.get("headers", [])
+        if isinstance(item, dict) and item.get("isSecret")
+    }
+    stored_default_headers = {
+        name: value
+        for name, value in resolved_headers.items()
+        if name.lower() not in secret_header_names and name not in payload.headers
+    }
+    stored_default_variables = {}
+    for name, definition in (registry_record.get("variables") or {}).items():
+        definition = definition if isinstance(definition, dict) else {}
+        if not definition.get("isSecret") and name not in payload.variables and definition.get("default") is not None:
+            stored_default_variables[str(name)] = str(definition["default"])[:1000]
+
+    remote_config = {
+        "headers": stored_default_headers,
+        "variables": stored_default_variables,
+        "registry_headers": _mcp_registry_field_requirements(registry_record, "headers"),
+        "registry_variables": _mcp_registry_field_requirements(registry_record, "variables"),
+    }
+    credential_bundle = {
+        "kind": "mcp_registry_credentials_v1",
+        "headers": payload.headers,
+        "variables": payload.variables,
+    }
+    credential_encrypted = None
+    if payload.headers or payload.variables:
+        try:
+            credential_encrypted = encrypt_secret(json.dumps(
+                credential_bundle,
+                ensure_ascii=False,
+                sort_keys=True,
+                separators=(",", ":"),
+            ))
+        except RuntimeError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+    now = datetime.now(timezone.utc)
+    integration = IntegrationConnection(
+        id=str(uuid4()),
+        name=str(registry_record.get("title") or registry_record["name"])[:120],
+        base_url=endpoint[:1000],
+        connector_type="mcp",
+        remote_url=endpoint[:2000],
+        registry_name=registry_record["name"],
+        registry_version=str(registry_record.get("version") or "")[:80],
+        remote_config=remote_config,
+        mcp_tools=[],
+        connection_status="unavailable",
+        auth_type="api_key" if credential_encrypted else "none",
+        credential_encrypted=credential_encrypted,
+        credential_header="__mcp_registry_bundle__",
+        credential_prefix="",
+        allow_private_network=False,
+        enabled=True,
+        last_health_check_at=now,
+        last_health_error="The service has not completed its initial inventory handshake.",
+        created_at=now,
+        updated_at=now,
+    )
+    session.add(integration)
+    await session.commit()
+    # Reuse the same change-aware refresh path used by the Tools UI and scheduler.
+    return await refresh_mcp_integration(integration.id, session)
+
+
+@app.put(
+    "/api/v1/integrations/{integration_id}/registry-configuration",
+    response_model=IntegrationOut,
+)
+async def update_mcp_registry_configuration(
+    integration_id: str,
+    payload: MCPRegistryConnectionValues,
+    session: AsyncSession = Depends(get_session),
+):
+    integration = await session.get(IntegrationConnection, integration_id)
+    if integration is None:
+        raise HTTPException(status_code=404, detail="Integration not found.")
+    if integration.connector_type != "mcp" or not integration.registry_name:
+        raise HTTPException(status_code=409, detail="Only registry-backed MCP services accept registry credentials.")
+    credential_bundle = {
+        "kind": "mcp_registry_credentials_v1",
+        "headers": payload.headers,
+        "variables": payload.variables,
+    }
+    try:
+        integration.credential_encrypted = (
+            encrypt_secret(json.dumps(
+                credential_bundle,
+                ensure_ascii=False,
+                sort_keys=True,
+                separators=(",", ":"),
+            ))
+            if payload.headers or payload.variables else None
+        )
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    integration.auth_type = "api_key" if integration.credential_encrypted else "none"
+    integration.credential_header = "__mcp_registry_bundle__"
+    integration.credential_prefix = ""
+    integration.updated_at = datetime.now(timezone.utc)
+    await _revoke_pending_integration_actions(
+        session,
+        integration.id,
+        "MCP Registry credentials changed while a tool action was awaiting owner approval.",
+    )
+    await _reset_integration_write_grants(session, integration.id)
+    await session.commit()
+    return await refresh_mcp_integration(integration_id, session)
 
 
 @app.post("/api/v1/integrations", response_model=IntegrationOut, status_code=201)
@@ -4763,7 +5361,11 @@ async def _queue_tool_action_run_after_decision(
         )
     try:
         saved_request = RunCreate.model_validate(request_payload)
-        _validate_interrupted_workflow_checkpoint(checkpoint, saved_request)
+        _validate_interrupted_workflow_checkpoint(
+            checkpoint,
+            saved_request,
+            expected_run_id=run.id,
+        )
         await _validate_workflow_request(session, saved_request)
     except HTTPException as exc:
         raise HTTPException(
@@ -4862,8 +5464,12 @@ async def decide_tool_action(
             AgentIntegrationAccess.agent_id == action.agent_id,
         )
     )
-    if integration is None or not integration.enabled:
-        return await revoke_pending_action("Integration is no longer enabled.")
+    if (
+        integration is None
+        or not integration.enabled
+        or integration.connection_status != "connected"
+    ):
+        return await revoke_pending_action("Integration is no longer enabled or healthy.")
     if access is None:
         return await revoke_pending_action("The agent's integration access has been revoked.")
 

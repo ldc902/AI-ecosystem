@@ -735,3 +735,51 @@ def test_modern_mcp_input_required_result_is_not_reported_as_complete(monkeypatc
                 protocol_version="2026-07-28",
             )
         )
+
+
+
+def test_remote_configuration_accepts_owner_supplied_header_and_endpoint_variables():
+    server = {
+        "endpoint": "https://{tenant}.example.com/mcp",
+        "variables": {
+            "tenant": {"isRequired": True, "isSecret": False},
+        },
+        "headers": [
+            {"name": "X-Workspace", "default": "default", "isSecret": False, "isRequired": True},
+            {"name": "X-API-Key", "isSecret": True, "isRequired": True},
+        ],
+    }
+
+    endpoint, headers = mcp_registry.resolve_remote_configuration(
+        server,
+        provided_headers={"X-Workspace": "workspace-a", "X-API-Key": "secret-value"},
+        provided_variables={"tenant": "tenant-a"},
+    )
+
+    assert endpoint == "https://tenant-a.example.com/mcp"
+    assert headers == {
+        "X-Workspace": "workspace-a",
+        "X-API-Key": "secret-value",
+    }
+
+
+def test_remote_configuration_rejects_secret_endpoint_variables_and_unknown_headers():
+    with pytest.raises(ValueError, match="marked secret"):
+        mcp_registry.resolve_remote_configuration(
+            {
+                "endpoint": "https://{token}.example.com/mcp",
+                "variables": {"token": {"isRequired": True, "isSecret": True}},
+                "headers": [],
+            },
+            provided_variables={"token": "do-not-place-secrets-in-urls"},
+        )
+
+    with pytest.raises(ValueError, match="undeclared HTTP header"):
+        mcp_registry.resolve_remote_configuration(
+            {
+                "endpoint": "https://mcp.example.com/mcp",
+                "variables": {},
+                "headers": [],
+            },
+            provided_headers={"X-Unknown": "value"},
+        )

@@ -1,5 +1,7 @@
+import hashlib
+import json
 import re
-from datetime import datetime
+from datetime import datetime, timezone
 from decimal import Decimal
 from typing import Any, Literal
 from urllib.parse import urlsplit
@@ -309,8 +311,12 @@ MAX_WORKFLOW_CONNECTIONS = MAX_WORKFLOW_AGENTS * (MAX_WORKFLOW_AGENTS - 1) // 2
 
 
 class WorkflowConnection(BaseModel):
+    """A directed link from one agent's right output port to another's left input port."""
+
     source_id: str = Field(min_length=1, max_length=36)
+    source_port: Literal["output"] = "output"
     target_id: str = Field(min_length=1, max_length=36)
+    target_port: Literal["input"] = "input"
 
     @field_validator("source_id", "target_id")
     @classmethod
@@ -361,6 +367,7 @@ class WorkflowDiagramUpdate(BaseModel):
     scales: dict[str, float] = Field(default_factory=dict, max_length=MAX_WORKFLOW_AGENTS)
     connections: list[WorkflowConnection] = Field(default_factory=list, max_length=MAX_WORKFLOW_CONNECTIONS)
     auto_spawn_enabled: bool = True
+    operating_mode: Literal["supervised", "unsupervised"] = "unsupervised"
 
     @field_validator("node_ids")
     @classmethod
@@ -407,8 +414,105 @@ class WorkflowDiagramOut(BaseModel):
     scales: dict[str, float]
     connections: list[WorkflowConnection]
     auto_spawn_enabled: bool = True
+    operating_mode: Literal["supervised", "unsupervised"] = "unsupervised"
     updated_at: datetime | None = None
     model_config = ConfigDict(from_attributes=True)
+
+
+class WorkflowHandoffContext(BaseModel):
+    """One attributable item of workflow-shared context."""
+
+    kind: Literal[
+        "upstream",
+        "workflow_context",
+        "research_queries",
+        "research_evidence",
+        "execution_plan",
+        "execution_status",
+    ]
+    source_agent_id: str | None = Field(default=None, min_length=1, max_length=36)
+    source_agent_name: str | None = Field(default=None, min_length=1, max_length=120)
+    content: str = Field(min_length=1, max_length=16000)
+
+    @model_validator(mode="after")
+    def validate_context_provenance(self):
+        has_source_id = self.source_agent_id is not None
+        has_source_name = self.source_agent_name is not None
+        if has_source_id != has_source_name:
+            raise ValueError("Handoff context source ID and name must be supplied together.")
+        if self.kind == "upstream" and not has_source_id:
+            raise ValueError("Upstream handoff context must identify its source agent.")
+        if self.kind != "upstream" and has_source_id:
+            raise ValueError("Only upstream handoff context may identify a source agent.")
+        return self
+
+
+class WorkflowHandoffPrivacy(BaseModel):
+    classification: Literal["workflow_shared"] = "workflow_shared"
+    excluded_private_data: list[
+        Literal[
+            "private_agent_configuration",
+            "system_prompt",
+            "private_repository_content",
+            "private_working_memory",
+            "raw_tool_transcripts",
+            "credentials",
+        ]
+    ] = Field(default_factory=lambda: [
+        "private_agent_configuration",
+        "system_prompt",
+        "private_repository_content",
+        "private_working_memory",
+        "raw_tool_transcripts",
+        "credentials",
+    ])
+
+    @model_validator(mode="after")
+    def require_privacy_exclusions(self):
+        required = {
+            "private_agent_configuration",
+            "system_prompt",
+            "private_repository_content",
+            "private_working_memory",
+            "raw_tool_transcripts",
+            "credentials",
+        }
+        if not required.issubset(set(self.excluded_private_data)):
+            raise ValueError("Workflow handoff privacy policy must exclude every private data class.")
+        return self
+
+
+class WorkflowHandoffEnvelope(BaseModel):
+    """Versioned durable handoff delivered only to the producer's direct successors."""
+
+    version: Literal[1] = 1
+    handoff_id: str = Field(min_length=1, max_length=128)
+    run_id: str = Field(min_length=1, max_length=36)
+    source_agent_id: str = Field(min_length=1, max_length=36)
+    source_agent_name: str = Field(min_length=1, max_length=120)
+    recipient_agent_ids: list[str] = Field(default_factory=list, max_length=MAX_WORKFLOW_AGENTS)
+    query: str = Field(min_length=1, max_length=12000)
+    context: list[WorkflowHandoffContext] = Field(default_factory=list, max_length=128)
+    response: str = Field(max_length=40000)
+    memory: str = Field(default="", max_length=15000)
+    privacy: WorkflowHandoffPrivacy = Field(default_factory=WorkflowHandoffPrivacy)
+    rendered: str = Field(min_length=1, max_length=100000)
+    created_at: datetime
+
+    @field_validator("recipient_agent_ids")
+    @classmethod
+    def recipient_ids_are_unique_and_bounded(cls, value: list[str]) -> list[str]:
+        if any(not item.strip() or len(item) > 36 for item in value):
+            raise ValueError("Handoff recipient IDs must be nonblank agent IDs.")
+        if len(value) != len(set(value)):
+            raise ValueError("Handoff recipient IDs must be unique.")
+        return value
+
+    @model_validator(mode="after")
+    def source_cannot_be_a_recipient(self):
+        if self.source_agent_id in self.recipient_agent_ids:
+            raise ValueError("A handoff cannot be sent back to its source agent.")
+        return self
 
 
 class RunCreate(BaseModel):
@@ -461,6 +565,151 @@ class RunCreate(BaseModel):
             seen.add(pair)
         _require_acyclic_workflow_connections(self.agent_ids, self.connections)
         return self
+
+
+class WorkflowExecutionSnapshot(BaseModel):
+    """Integrity-checked immutable base graph captured when a workflow run is queued."""
+
+    version: Literal[1] = 1
+    run_id: str = Field(min_length=1, max_length=36)
+    agent_ids: list[str] = Field(min_length=1, max_length=MAX_WORKFLOW_AGENTS)
+    connections: list[WorkflowConnection] = Field(default_factory=list, max_length=MAX_WORKFLOW_CONNECTIONS)
+    operating_mode: Literal["supervised", "unsupervised"]
+    allow_auto_spawn: bool
+    created_at: datetime
+    digest: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+    @staticmethod
+    def _digest_payload(
+        *,
+        version: int,
+        run_id: str,
+        agent_ids: list[str],
+        connections: list[WorkflowConnection],
+        operating_mode: str,
+        allow_auto_spawn: bool,
+        created_at: datetime,
+    ) -> str:
+        canonical = {
+            "version": version,
+            "run_id": run_id,
+            "agent_ids": list(agent_ids),
+            "connections": [item.model_dump(mode="json") for item in connections],
+            "operating_mode": operating_mode,
+            "allow_auto_spawn": allow_auto_spawn,
+            "created_at": created_at.isoformat(timespec="microseconds"),
+        }
+        encoded = json.dumps(
+            canonical,
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+        ).encode("utf-8")
+        return hashlib.sha256(encoded).hexdigest()
+
+    @classmethod
+    def from_request(
+        cls,
+        run_id: str,
+        request: RunCreate,
+        *,
+        created_at: datetime | None = None,
+    ) -> "WorkflowExecutionSnapshot":
+        edges = (
+            list(request.connections)
+            if request.connections is not None
+            else [
+                WorkflowConnection(
+                    source_id=request.agent_ids[index],
+                    target_id=request.agent_ids[index + 1],
+                )
+                for index in range(len(request.agent_ids) - 1)
+            ]
+        )
+        timestamp = created_at or datetime.now(timezone.utc)
+        digest = cls._digest_payload(
+            version=1,
+            run_id=run_id,
+            agent_ids=request.agent_ids,
+            connections=edges,
+            operating_mode=request.operating_mode,
+            allow_auto_spawn=request.allow_auto_spawn,
+            created_at=timestamp,
+        )
+        return cls(
+            version=1,
+            run_id=run_id,
+            agent_ids=list(request.agent_ids),
+            connections=edges,
+            operating_mode=request.operating_mode,
+            allow_auto_spawn=request.allow_auto_spawn,
+            created_at=timestamp,
+            digest=digest,
+        )
+
+    @model_validator(mode="after")
+    def validate_snapshot_integrity(self):
+        if len(self.agent_ids) != len(set(self.agent_ids)):
+            raise ValueError("Workflow snapshot agent IDs must be unique.")
+        if any(not item.strip() or len(item) > 36 for item in self.agent_ids):
+            raise ValueError("Workflow snapshot agent IDs must be valid agent IDs.")
+        allowed = set(self.agent_ids)
+        seen: set[tuple[str, str]] = set()
+        for edge in self.connections:
+            if edge.source_id not in allowed or edge.target_id not in allowed:
+                raise ValueError("Workflow snapshot edges must reference snapshot agents only.")
+            if edge.source_id == edge.target_id:
+                raise ValueError("Workflow snapshot cannot contain self-edges.")
+            pair = (edge.source_id, edge.target_id)
+            if pair in seen:
+                raise ValueError("Workflow snapshot cannot contain duplicate edges.")
+            seen.add(pair)
+        _require_acyclic_workflow_connections(self.agent_ids, self.connections)
+        expected = self._digest_payload(
+            version=self.version,
+            run_id=self.run_id,
+            agent_ids=self.agent_ids,
+            connections=self.connections,
+            operating_mode=self.operating_mode,
+            allow_auto_spawn=self.allow_auto_spawn,
+            created_at=self.created_at,
+        )
+        if self.digest != expected:
+            raise ValueError("Workflow execution snapshot integrity check failed.")
+        return self
+
+    def assert_compatible_request(
+        self,
+        request: RunCreate,
+        *,
+        expected_run_id: str | None = None,
+    ) -> None:
+        if expected_run_id is not None and self.run_id != expected_run_id:
+            raise ValueError("Workflow execution snapshot belongs to a different run.")
+        if (
+            self.operating_mode != request.operating_mode
+            or self.allow_auto_spawn != request.allow_auto_spawn
+        ):
+            raise ValueError("Workflow mode or delegation policy changed after the run was queued.")
+        request_edges = (
+            list(request.connections)
+            if request.connections is not None
+            else [
+                WorkflowConnection(
+                    source_id=request.agent_ids[index],
+                    target_id=request.agent_ids[index + 1],
+                )
+                for index in range(len(request.agent_ids) - 1)
+            ]
+        )
+        if not set(self.agent_ids).issubset(set(request.agent_ids)):
+            raise ValueError("The queued workflow removed an agent from its immutable base graph.")
+        edge_key = lambda item: (
+            item.source_id, item.source_port, item.target_id, item.target_port
+        )
+        current_edges = {edge_key(item) for item in request_edges}
+        if any(edge_key(item) not in current_edges for item in self.connections):
+            raise ValueError("The queued workflow changed an edge in its immutable base graph.")
 
 
 class RunDecision(BaseModel):
@@ -528,6 +777,7 @@ class AgentExecutionOut(BaseModel):
     phase: str
     status: str
     input_summary: str
+    execution_plan: dict | None = None
     output: str | None
     error: str | None
     duration_ms: int
@@ -568,6 +818,64 @@ class RunOut(BaseModel):
     steps: list[AgentExecutionOut] = Field(default_factory=list)
     model_config = ConfigDict(from_attributes=True)
 
+
+
+class MCPRegistryFieldRequirementOut(BaseModel):
+    name: str
+    description: str = ""
+    required: bool = False
+    secret: bool = False
+    has_default: bool = False
+
+
+class MCPRegistryServerOut(BaseModel):
+    name: str
+    title: str
+    description: str = ""
+    version: str = ""
+    repository_url: str = ""
+    website_url: str = ""
+    headers: list[MCPRegistryFieldRequirementOut] = Field(default_factory=list)
+    variables: list[MCPRegistryFieldRequirementOut] = Field(default_factory=list)
+
+
+class MCPRegistryConnectionValues(BaseModel):
+    headers: dict[str, str] = Field(default_factory=dict)
+    variables: dict[str, str] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def validate_configuration_values(self):
+        if len(self.headers) > 20 or len(self.variables) > 20:
+            raise ValueError("An MCP connection can contain at most 20 configured headers and 20 endpoint variables.")
+        normalized_headers: set[str] = set()
+        for name, value in self.headers.items():
+            cleaned_name = name.strip()
+            if not re.fullmatch(r"[A-Za-z0-9-]{1,100}", cleaned_name):
+                raise ValueError("MCP header names must contain only letters, digits, or hyphens.")
+            if cleaned_name.lower() in normalized_headers:
+                raise ValueError("MCP header names must be unique, ignoring case.")
+            normalized_headers.add(cleaned_name.lower())
+            if not isinstance(value, str) or not value.strip() or len(value) > 4096:
+                raise ValueError(f"MCP header '{cleaned_name}' must contain 1 to 4096 characters.")
+        for name, value in self.variables.items():
+            cleaned_name = name.strip()
+            if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,79}", cleaned_name):
+                raise ValueError("MCP endpoint variable names must be valid identifiers.")
+            if not isinstance(value, str) or not value.strip() or len(value) > 1000:
+                raise ValueError(f"MCP endpoint variable '{cleaned_name}' must contain 1 to 1000 characters.")
+        return self
+
+
+class MCPRegistryConnect(MCPRegistryConnectionValues):
+    registry_name: str = Field(min_length=3, max_length=200)
+
+    @field_validator("registry_name")
+    @classmethod
+    def registry_name_is_valid(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not re.fullmatch(r"[A-Za-z0-9._/-]{3,200}", cleaned):
+            raise ValueError("Invalid MCP Registry server name.")
+        return cleaned
 
 
 class IntegrationCredentialUpdate(BaseModel):
@@ -668,6 +976,8 @@ class IntegrationOut(BaseModel):
     remote_url: str | None = None
     registry_name: str | None = None
     registry_version: str | None = None
+    registry_headers: list[MCPRegistryFieldRequirementOut] = Field(default_factory=list)
+    registry_variables: list[MCPRegistryFieldRequirementOut] = Field(default_factory=list)
     connection_status: str = "connected"
     auth_type: str
     credential_header: str = "Authorization"
@@ -682,6 +992,8 @@ class IntegrationOut(BaseModel):
     accesses: list[dict[str, Any]] = Field(default_factory=list)
     created_at: datetime
     last_connected_at: datetime | None = None
+    last_health_check_at: datetime | None = None
+    last_health_error: str | None = None
 
 
 class AgentIntegrationAccessUpsert(BaseModel):

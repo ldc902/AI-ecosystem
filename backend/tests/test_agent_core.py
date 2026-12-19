@@ -29,6 +29,7 @@ from app.models import (
     Agent, AgentBudgetAllocation, AgentMemoryEntry, AgentUsageRecord, Base,
     BudgetTransaction, EcosystemBudget, RunRecord, WorkflowDiagram, WorkflowMemoryEntry,
     WorkspaceRepository,
+    WorkspaceRepositoryFile,
 )
 
 
@@ -1018,7 +1019,12 @@ def test_specialist_agent_inherits_runtime_and_is_linked_to_parent():
             assert linked is True
             diagram = await session.get(WorkflowDiagram, "workspace")
             assert child.id in diagram.node_ids
-            assert {"source_id": "parent", "target_id": child.id} in diagram.connections
+            assert {
+                "source_id": "parent",
+                "source_port": "output",
+                "target_id": child.id,
+                "target_port": "input",
+            } in diagram.connections
             assert diagram.positions[child.id]["x"] == 380.0
             private_repository = await session.scalar(
                 select(WorkspaceRepository).where(
@@ -1332,7 +1338,10 @@ def test_parent_can_connect_and_disconnect_only_its_direct_specialist_child():
             assert result["changed"] is True and result["connected"] is False
             await session.commit()
             diagram = await session.get(WorkflowDiagram, "workspace")
-            assert {"source_id": parent.id, "target_id": child.id} not in diagram.connections
+            assert not any(
+                edge["source_id"] == parent.id and edge["target_id"] == child.id
+                for edge in diagram.connections
+            )
 
             repeated = await set_specialist_connection(
                 session, parent_agent_id=parent.id, child_agent_id=child.id, connected=False
@@ -1346,7 +1355,12 @@ def test_parent_can_connect_and_disconnect_only_its_direct_specialist_child():
             assert result["changed"] is True and result["connected"] is True
             await session.commit()
             diagram = await session.get(WorkflowDiagram, "workspace")
-            assert {"source_id": parent.id, "target_id": child.id} in diagram.connections
+            assert {
+                "source_id": parent.id,
+                "source_port": "output",
+                "target_id": child.id,
+                "target_port": "input",
+            } in diagram.connections
 
             try:
                 await set_specialist_connection(
@@ -1689,6 +1703,93 @@ def test_specialist_graph_mutations_lock_workflow_before_agent_rows(mutation):
         assert graph_index < agent_index, (
             f"{mutation} acquired an Agent row before the workflow graph: {statements}"
         )
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+
+def test_specialist_spawn_auto_provisions_and_expands_parent_team_repository():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        async with sessions() as session:
+            parent = _agent("team-parent", "Team coordinator")
+            parent.description = "Coordinates a cross-functional team."
+            session.add(parent)
+            session.add(WorkflowDiagram(
+                id="workspace",
+                node_ids=[parent.id],
+                positions={},
+                scales={},
+                connections=[],
+            ))
+            await session.commit()
+
+            first, _ = await create_specialist_agent(
+                session,
+                parent=parent,
+                name="Market researcher",
+                query="Research the addressable market.",
+                system_prompt="Research the market and cite reliable sources.",
+            )
+            await session.commit()
+
+            repositories = list((await session.scalars(
+                select(WorkspaceRepository).where(
+                    WorkspaceRepository.scope == "group"
+                )
+            )).all())
+            assert len(repositories) == 1
+            repository = repositories[0]
+            assert repository.name == "Team coordinator team"
+            assert set(repository.agent_ids) == {parent.id, first.id}
+
+            roster = await session.scalar(
+                select(WorkspaceRepositoryFile).where(
+                    WorkspaceRepositoryFile.repository_id == repository.id,
+                    WorkspaceRepositoryFile.path == "TEAM.md",
+                )
+            )
+            assert roster is not None
+            assert roster.source_type == "system"
+            assert b"Team coordinator" in roster.data
+            assert b"Market researcher" in roster.data
+
+            second, _ = await create_specialist_agent(
+                session,
+                parent=parent,
+                name="Engineering specialist",
+                query="Design the technical solution.",
+                system_prompt="Design a maintainable implementation.",
+            )
+            await session.commit()
+
+            expanded = await session.get(WorkspaceRepository, repository.id)
+            assert set(expanded.agent_ids) == {parent.id, first.id, second.id}
+            await session.refresh(roster)
+            assert b"Market researcher" in roster.data
+            assert b"Engineering specialist" in roster.data
+
+            all_group_repositories = list((await session.scalars(
+                select(WorkspaceRepository).where(
+                    WorkspaceRepository.scope == "group"
+                )
+            )).all())
+            assert len(all_group_repositories) == 1
+
+            private_repositories = list((await session.scalars(
+                select(WorkspaceRepository).where(
+                    WorkspaceRepository.scope == "agent"
+                )
+            )).all())
+            assert {item.owner_agent_id for item in private_repositories} >= {
+                first.id,
+                second.id,
+            }
+
         await engine.dispose()
 
     asyncio.run(scenario())

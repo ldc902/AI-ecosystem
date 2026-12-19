@@ -58,6 +58,7 @@ def test_owner_can_approve_a_write_once_without_saving_future_permission(monkeyp
     integration = SimpleNamespace(
         id="plugin-one",
         enabled=True,
+        connection_status="connected",
         connector_type="mcp",
         mcp_tools=[{
             "name": "create_task",
@@ -104,6 +105,7 @@ def test_owner_can_save_one_openapi_operation_grant_for_one_agent(monkeypatch):
     integration = SimpleNamespace(
         id="plugin-one",
         enabled=True,
+        connection_status="connected",
         connector_type="openapi",
         openapi_spec={
             "openapi": "3.0.3",
@@ -185,6 +187,7 @@ def test_run_bound_owner_approval_queues_original_workflow_without_persisting_pe
     integration = SimpleNamespace(
         id="plugin-one",
         enabled=True,
+        connection_status="connected",
         connector_type="mcp",
         mcp_tools=[{
             "name": "create_task",
