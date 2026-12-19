@@ -314,3 +314,23 @@ a real database race rather than only simulating an integrity exception.
 This validates the private-repository creation race only. Cross-agent access,
 parent/child restructuring and deletion, and broader shared-repository
 concurrency remain separate acceptance requirements.
+
+
+## eco37 shared-repository membership freshness and revocation fencing
+
+Group and workflow-wide repository access must be checked against current persisted
+state, not a cached ORM object. Before an individual repository operation, the
+kernel locks the saved workflow diagram and enabled Agent rows, then locks and
+refreshes the repository row before checking the caller's membership. The
+diagram-before-Agent-before-repository order matches specialist mutations and
+repository authorization. Read operations use the same refresh as writes because
+stale group membership is also an information-disclosure risk.
+
+Paginated repository discovery refreshes ORM rows before applying exact group
+membership checks. PostgreSQL integration coverage verifies cached membership
+cannot keep a former team member authorized for reads or discovery, and that
+saved-workflow removal waits for an already-authorized repository transaction
+to finish before later operations are denied.
+
+This does not yet certify cross-group concurrent restructuring or every
+parent/child lifecycle and deletion path.

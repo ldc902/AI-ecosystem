@@ -2103,6 +2103,7 @@ async def _list_shared_repositories_for_agent(
         select(WorkspaceRepository)
         .where(WorkspaceRepository.scope.in_(["group", "workspace"]))
         .order_by(WorkspaceRepository.created_at.desc(), WorkspaceRepository.id.desc())
+        .execution_options(populate_existing=True)
     )
     # Use creation time, not mutable updated_at, so concurrent file writes do
     # not move a repository across pagination cursors.
@@ -2192,6 +2193,56 @@ async def _current_saved_enabled_workflow_agent_ids(
         .with_for_update()
     )).all())
     return {str(agent_id) for agent_id in enabled_ids}
+
+
+async def _authorize_shared_repository_for_agent(
+    session: AsyncSession,
+    *,
+    repository_id: str,
+    agent_id: str,
+    current_workflow_agent_ids: set[str],
+) -> WorkspaceRepository:
+    """Refresh and authorize one shared repository for the current workflow agent.
+
+    The workflow diagram and enabled Agent rows are locked first, followed by
+    the repository row. Always refreshing/locking the repository matters for
+    reads too: a long-lived run session may have cached group membership before
+    a parent reconfigures its specialist team. Without populate_existing, that
+    stale JSON membership could authorize a former team member to read files.
+    """
+    repository = await session.get(WorkspaceRepository, repository_id)
+    if repository is None:
+        raise ValueError(
+            "The shared repository does not exist or is not available to this agent."
+        )
+
+    saved_workflow_ids = await _current_saved_enabled_workflow_agent_ids(session)
+    repository = await session.scalar(
+        workspace_repository_lock_statement(repository.id)
+    )
+    if repository is None:
+        raise ValueError("The shared repository no longer exists.")
+
+    current_ids = {str(value) for value in current_workflow_agent_ids}
+    if repository.scope == "group":
+        is_repository_member = (
+            agent_id in (repository.agent_ids or [])
+            and agent_id in saved_workflow_ids
+            and agent_id in current_ids
+        )
+    elif repository.scope == "workspace":
+        is_repository_member = (
+            agent_id in saved_workflow_ids
+            and agent_id in current_ids
+        )
+    else:
+        is_repository_member = False
+
+    if not is_repository_member:
+        raise ValueError(
+            "The shared repository does not exist or this agent is not a member of its workflow scope."
+        )
+    return repository
 
 
 class AgentOrchestrator:
@@ -6654,33 +6705,12 @@ class AgentOrchestrator:
 
                                             else:
                                                 repository_id = str(arguments.get("repository_id") or "").strip()
-                                                repository = await session.get(WorkspaceRepository, repository_id)
-                                                saved_workflow_ids = await _current_saved_enabled_workflow_agent_ids(
-                                                    session
+                                                repository = await _authorize_shared_repository_for_agent(
+                                                    session,
+                                                    repository_id=repository_id,
+                                                    agent_id=agent.id,
+                                                    current_workflow_agent_ids=set(request.agent_ids or []),
                                                 )
-                                                if repository is None:
-                                                    raise ValueError("The shared repository does not exist or is not available to this agent.")
-                                                if operation in {"write_file", "share_product_file", "share_asset"}:
-                                                    repository = await session.scalar(
-                                                        workspace_repository_lock_statement(repository.id)
-                                                    )
-                                                    if repository is None:
-                                                        raise ValueError("The shared repository no longer exists.")
-                                                if repository.scope == "group":
-                                                    is_repository_member = (
-                                                        agent.id in (repository.agent_ids or [])
-                                                        and agent.id in saved_workflow_ids
-                                                        and agent.id in set(request.agent_ids or [])
-                                                    )
-                                                elif repository.scope == "workspace":
-                                                    is_repository_member = (
-                                                        agent.id in saved_workflow_ids
-                                                        and agent.id in set(request.agent_ids or [])
-                                                    )
-                                                else:
-                                                    is_repository_member = False
-                                                if not is_repository_member:
-                                                    raise ValueError("The shared repository does not exist or this agent is not a member of its workflow scope.")
 
                                                 if operation == "read_file":
                                                     path = str(arguments.get("path") or "").strip()
