@@ -4717,10 +4717,6 @@ function IntegrationsPage ({
   const filteredCatalog = useMemo(() => {
     const search = catalogSearch.trim().toLowerCase()
     return catalog.filter(item => {
-      if (!item.enabled && catalogAgentId !== 'all') {
-        // Disabled services remain visible so owners can distinguish an
-        // unavailable connection from a missing per-agent permission.
-      }
       if (search) {
         const searchable = [
           item.integration_name,
@@ -4736,7 +4732,7 @@ function IntegrationsPage ({
       }
       return true
     })
-  }, [catalog, catalogAgentId, catalogSearch])
+  }, [catalog, catalogSearch])
 
   const visibleCatalog = filteredCatalog.slice(0, 40)
 
@@ -4835,7 +4831,7 @@ function IntegrationsPage ({
                     <article className='tool-capability-catalog-item' key={item.integration_id + ':' + item.operation_id}>
                       <div className='tool-capability-catalog-operation'>
                         <strong>{item.integration_name} <span>/</span> {item.operation_id}</strong>
-                        <small>{item.method}{item.path ? ' · ' + item.path : ''} · {item.permission}</small>
+                        <small>{item.method}{item.path ? ' · ' + item.path : ''} · {item.permission}{item.connection_status !== 'connected' ? ' · connection ' + item.connection_status.replace(/_/g, ' ') : ''}</small>
                         <p>{item.summary}</p>
                       </div>
                       <div className='tool-capability-catalog-grants'>

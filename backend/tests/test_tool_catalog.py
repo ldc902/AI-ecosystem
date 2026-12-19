@@ -32,6 +32,7 @@ def test_tool_catalog_searches_shared_inventory_and_reports_agent_grants():
                 session.add_all([
                     Agent(id="agent-a", name="Agent A", model="test-model", system_prompt=""),
                     Agent(id="agent-b", name="Agent B", model="test-model", system_prompt=""),
+                    Agent(id="agent-c", name="Agent C", model="test-model", system_prompt=""),
                     IntegrationConnection(
                         id="messages-service",
                         name="Messaging service",
@@ -65,6 +66,15 @@ def test_tool_catalog_searches_shared_inventory_and_reports_agent_grants():
                         allow_write=False,
                         permissions_initialized=True,
                     ),
+                    AgentIntegrationAccess(
+                        id="access-c",
+                        integration_id="messages-service",
+                        agent_id="agent-c",
+                        allowed_operations=["listMessages", "sendMessage"],
+                        allowed_write_operations=["sendMessage"],
+                        allow_write=False,
+                        permissions_initialized=True,
+                    ),
                 ])
                 await session.commit()
 
@@ -84,6 +94,9 @@ def test_tool_catalog_searches_shared_inventory_and_reports_agent_grants():
                 assert write_grants["agent-a"].requires_owner_approval is True
                 assert write_grants["agent-b"].operation_granted is False
                 assert write_grants["agent-b"].requires_owner_approval is False
+                assert write_grants["agent-c"].operation_granted is True
+                assert write_grants["agent-c"].write_authorized is True
+                assert write_grants["agent-c"].requires_owner_approval is False
 
                 filtered = await main.list_tool_catalog(
                     q="send message",
@@ -105,6 +118,11 @@ def test_tool_catalog_searches_shared_inventory_and_reports_agent_grants():
                         q=None, agent_id="missing-agent", limit=100, session=session
                     )
                 assert missing.value.status_code == 404
+                with pytest.raises(HTTPException) as long_query:
+                    await main.list_tool_catalog(
+                        q="x" * 201, agent_id=None, limit=100, session=session
+                    )
+                assert long_query.value.status_code == 422
         finally:
             await engine.dispose()
 
