@@ -63,10 +63,14 @@ def test_specialist_delegation_contract_normalizes_and_bounds_acceptance_criteri
             "Cite the source and date for market-size assumptions.",
         ],
         " Markdown decision memo with an assumptions table ",
+        "work-02",
+        ["research", "market_analysis"],
     )
 
     assert contract == {
-        "version": 1,
+        "version": 2,
+        "work_unit_id": "work-02",
+        "capability_domains": ["research", "market_analysis"],
         "acceptance_criteria": [
             "Include three quantified customer segments.",
             "Cite the source and date for market-size assumptions.",
@@ -82,6 +86,12 @@ def test_specialist_delegation_contract_normalizes_and_bounds_acceptance_criteri
         normalize_delegation_contract(["x"])
     with pytest.raises(ValueError, match="cannot exceed 160"):
         normalize_delegation_contract([], "x" * 161)
+    with pytest.raises(ValueError, match="valid 1-48 character identifier"):
+        normalize_delegation_contract([], "", "invalid id")
+    with pytest.raises(ValueError, match="at most 10 capability domains"):
+        normalize_delegation_contract([], "", None, [f"domain_{i}" for i in range(11)])
+    with pytest.raises(ValueError, match="must be unique"):
+        normalize_delegation_contract([], "", None, ["research", "Research"])
 
 
 def test_resumed_memory_uses_last_updated_time_for_recall_without_pruning_durable_history():
@@ -1165,6 +1175,10 @@ def test_specialist_agent_inherits_runtime_and_is_linked_to_parent():
                 description="Researches official product documentation.",
                 query="Research the official API documentation and summarize integration steps.",
                 system_prompt="You are a documentation research specialist. Cite official sources.",
+                acceptance_criteria=["Document the official API integration sequence."],
+                deliverable_format="Markdown implementation guide",
+                work_unit_id="work-02",
+                capability_domains=["research", "engineering"],
             )
             await session.commit()
             assert child.parent_agent_id == "parent"
@@ -1172,6 +1186,13 @@ def test_specialist_agent_inherits_runtime_and_is_linked_to_parent():
             assert child.max_tokens == 2048
             assert child.web_research_enabled is False
             assert linked is True
+            assert child.config["delegation_contract"]["version"] == 2
+            assert child.config["delegation_contract"]["work_unit_id"] == "work-02"
+            assert child.config["delegation_contract"]["capability_domains"] == [
+                "research", "engineering"
+            ]
+            assert "Parent plan work-unit reference: work-02" in child.system_prompt
+            assert "Task capability-domain labels" in child.system_prompt
             diagram = await session.get(WorkflowDiagram, "workspace")
             assert child.id in diagram.node_ids
             assert {
