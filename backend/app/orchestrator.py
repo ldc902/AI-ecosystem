@@ -5064,8 +5064,8 @@ class AgentOrchestrator:
                                 "Assign a new task to one of your enabled direct specialist children. Provide a concrete "
                                 "run-specific query and, when useful, acceptance_criteria, deliverable_format, "
                                 "work_unit_id, and capability_domains. Omit child_agent_id to let the kernel select the "
-                                "best available specialist by capability overlap with this exact task, then lower "
-                                "recorded work-step volume over the last 30 days and least-recently-worked tie-break. "
+                                "best available specialist by capability overlap, historical parent-reviewed acceptance, "
+                                "completed-work reliability, average completed duration, 30-day workload and last-work recency. "
                                 "Set child_agent_id only when you deliberately prefer a specific specialist from your "
                                 "roster. Busy or already-assigned specialists are excluded and availability is "
                                 "revalidated under database locks before scheduling. The task and acceptance contract "
@@ -7399,7 +7399,7 @@ class AgentOrchestrator:
                                             else:
                                                 selection_candidates = ranked_candidates
                                                 selection_method = (
-                                                    "capability_fit_then_lowest_recent_workload"
+                                                    "capability_fit_then_review_outcomes_reliability_duration_and_workload"
                                                 )
 
                                             child = None
