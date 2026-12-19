@@ -5060,7 +5060,26 @@ def test_paused_github_run_resumes_the_same_step_without_replaying_completed_age
             "https://github.com/ldc902/ai-business-ecosystem "
             "You should create a commit in the README.md file of that repository."
         )
+        agents[1].system_prompt = "Original workflow instructions for this agent."
+        agents[1].max_tokens = 2048
         agents[1].web_research_enabled = False
+        agents[1].max_research_searches = 1
+        agents[1].research_instructions = "Original research policy."
+        agents[1].config = {"agent": "Original agent-specific context"}
+        original_runtime = {
+            "query": agents[1].query,
+            "model": agents[1].model,
+            "system_prompt": agents[1].system_prompt,
+            "max_tokens": agents[1].max_tokens,
+            "web_research_enabled": agents[1].web_research_enabled,
+            "max_research_searches": agents[1].max_research_searches,
+            "research_instructions": agents[1].research_instructions,
+            "config": dict(agents[1].config),
+        }
+        workspace_configuration = WorkspaceAgentConfiguration(
+            id="workspace",
+            common_context="Original shared workspace guidance.",
+        )
         provider = Provider(
             id="github-provider-resume",
             provider_type="github",
@@ -5079,10 +5098,22 @@ def test_paused_github_run_resumes_the_same_step_without_replaying_completed_age
             async def complete_with_tools(self, **kwargs):
                 agent_id = kwargs["agent"].id
                 history = list(kwargs["tool_history"])
+                current_agent = kwargs["agent"]
                 self.calls.append({
                     "agent_id": agent_id,
                     "tool_history": history,
                     "context": list(kwargs.get("context") or []),
+                    "agent_query": current_agent.query,
+                    "agent_model": current_agent.model,
+                    "agent_system_prompt": current_agent.system_prompt,
+                    "agent_max_tokens": current_agent.max_tokens,
+                    "agent_web_research_enabled": current_agent.web_research_enabled,
+                    "agent_max_research_searches": current_agent.max_research_searches,
+                    "agent_research_instructions": current_agent.research_instructions,
+                    "agent_config": dict(current_agent.config or {}),
+                    "common_agent_configuration": getattr(
+                        current_agent, "common_agent_configuration", ""
+                    ),
                 })
                 if agent_id == "question-1":
                     return {
@@ -5167,7 +5198,7 @@ def test_paused_github_run_resumes_the_same_step_without_replaying_completed_age
         orchestrator = AgentOrchestrator(llm)
 
         async with sessions() as session:
-            session.add_all([*agents, provider])
+            session.add_all([*agents, provider, workspace_configuration])
             session.add(_test_stub_model_provider())
             await session.commit()
             paused = await orchestrator.execute(
@@ -5180,6 +5211,15 @@ def test_paused_github_run_resumes_the_same_step_without_replaying_completed_age
             assert paused.steps[0].agent_id == "question-1"
             assert paused.execution_state["completed_agent_ids"] == ["question-1"]
             assert paused.execution_state["current_agent_id"] == "agent-1"
+            saved_runtime = paused.execution_state["agent_runtime_snapshot"]["payload"]
+            saved_runtime_agent = next(
+                item for item in saved_runtime["agents"]
+                if item["agent_id"] == "agent-1"
+            )["runtime"]
+            assert saved_runtime_agent == original_runtime
+            assert saved_runtime["workspace_common_context"] == (
+                "Original shared workspace guidance."
+            )
             assert len(llm.calls) == 3
             assert [call["agent_id"] for call in llm.calls] == [
                 "question-1",
@@ -5210,6 +5250,26 @@ def test_paused_github_run_resumes_the_same_step_without_replaying_completed_age
             notification.resolved_at = datetime.now(timezone.utc)
             current_token["value"] = "fresh-token"
             provider.api_key_encrypted = "fresh-encrypted-token"
+
+            # A workflow may be paused long enough for its editable agent and
+            # workspace settings to change. The resumed execution must keep
+            # the queued configuration while leaving these newer database
+            # settings intact for future runs.
+            changed_agent_values = {
+                "query": "A different task assigned while the run was paused.",
+                "model": "anthropic/changed-model",
+                "system_prompt": "Replacement instructions for future runs only.",
+                "max_tokens": 256,
+                "web_research_enabled": True,
+                "max_research_searches": 4,
+                "research_instructions": "Replacement research policy.",
+                "config": {"agent": "Replacement agent-specific context"},
+            }
+            for field, value in changed_agent_values.items():
+                setattr(agents[1], field, value)
+            workspace_configuration.common_context = (
+                "Changed shared workspace guidance for future runs."
+            )
             await session.commit()
             original_run_id = paused.id
 
@@ -5226,6 +5286,29 @@ def test_paused_github_run_resumes_the_same_step_without_replaying_completed_age
         resumed_agent_calls = [
             call for call in llm.calls if call["agent_id"] == "agent-1"
         ]
+        assert resumed_agent_calls
+        for call in resumed_agent_calls:
+            assert call["agent_query"] == original_runtime["query"]
+            assert call["agent_model"] == original_runtime["model"]
+            assert call["agent_system_prompt"] == original_runtime["system_prompt"]
+            assert call["agent_max_tokens"] == original_runtime["max_tokens"]
+            assert call["agent_web_research_enabled"] is original_runtime["web_research_enabled"]
+            assert call["agent_max_research_searches"] == original_runtime["max_research_searches"]
+            assert call["agent_research_instructions"] == original_runtime["research_instructions"]
+            assert call["agent_config"] == original_runtime["config"]
+            assert call["common_agent_configuration"] == (
+                "Original shared workspace guidance."
+            )
+        async with sessions() as session:
+            persisted_agent = await session.get(Agent, "agent-1")
+            persisted_workspace = await session.get(
+                WorkspaceAgentConfiguration, "workspace"
+            )
+            for field, value in changed_agent_values.items():
+                assert getattr(persisted_agent, field) == value
+            assert persisted_workspace.common_context == (
+                "Changed shared workspace guidance for future runs."
+            )
         restored_plan_context = [
             value
             for call in resumed_agent_calls
