@@ -11139,7 +11139,7 @@ def test_parent_reuses_direct_specialist_with_run_scoped_task_without_mutating_p
         "Identify the major regulatory barriers and explain their market impact.",
     ]
 
-    class SpecialistReuseLLM(StubLLM):
+    class SpecialistReuseLLM(VerifiedTestLLMMixin, StubLLM):
         def __init__(self):
             super().__init__()
             self.delegation_sent = False
@@ -11253,6 +11253,13 @@ def test_parent_reuses_direct_specialist_with_run_scoped_task_without_mutating_p
                 session.add_all([
                     parent,
                     child,
+                    Provider(
+                        id="specialist-reuse-stub-provider",
+                        provider_type="stub",
+                        name="Stub provider",
+                        api_key_encrypted=None,
+                        enabled=True,
+                    ),
                     AgentMemoryEntry(
                         id="persistent-specialist-private-memory",
                         agent_id=child.id,
