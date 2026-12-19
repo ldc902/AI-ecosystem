@@ -341,3 +341,35 @@ through that same locked refresh helper instead of reading WorkflowDiagram
 through a potentially stale identity-map object. Thus repository names and
 file manifests placed in an agent prompt are filtered against current saved
 workflow membership and live enabled state.
+
+
+## eco37 autonomous parent-agent delegation synthesis
+
+Delegation now ends with a first-class parent synthesis stage. After each agent
+and specialist has executed, the kernel gathers each parent's direct children's
+assigned query, user question, latest execution status, and durable work output.
+It then calls the parent's text-only completion method with the original
+workflow request, the parent's assigned task, its own work before delegation,
+and the specialist report. The call exposes no tools and therefore cannot
+repeat or initiate external side effects.
+
+Nested teams are processed bottom-up. An intermediate specialist that manages
+its own children first receives an integrated result; that result and its
+aggregation status then become the contribution to its parent. The root parent
+therefore receives an integrated team result rather than only the last terminal
+specialist's message.
+
+Every roll-up is persisted as an `AgentExecution` with
+`phase='aggregation'`. The record identifies the parent and direct child IDs,
+captures the synthesis method and output, and marks itself partial if the
+parent or any direct child did not complete. Parent-model token usage is
+recorded under the `delegation_synthesis` operation. If the parent model call
+is unavailable, a deterministic roll-up retains the original parent output and
+each specialist's task, status and result. It does not silently discard failed
+or partial work.
+
+The user-facing result contains top-level parent synthesis plus any independent
+terminal branches. Recursive and model-powered aggregation behavior is covered
+by `backend/tests/test_orchestrator.py`. Concurrent auto-spawn policy,
+delegation cancellation, child budget ceilings, and restart recovery during the
+synthesis stage are still separate certification tasks.
