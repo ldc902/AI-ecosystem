@@ -33,7 +33,7 @@ from app.database import SessionLocal, engine, get_session
 from app.models import (
     Agent, AgentAutonomySchedule, AgentBudgetAllocation, AgentExecution, AgentIntegrationAccess, AgentToolAction,
     Base, BudgetTransaction, EcosystemBudget, IntegrationConnection, Provider, RunRecord,
-    ServiceNotification, WorkflowDiagram, WorkspaceAgentConfiguration, WorkspaceAsset,
+    ServiceNotification, WorkflowDiagram, WorkflowSession, WorkspaceAgentConfiguration, WorkspaceAsset,
     WorkspaceProduct, WorkspaceRepository, WorkspaceRepositoryFile, WorkspaceOAuthAccount,
 )
 from app.orchestrator import (
@@ -79,6 +79,9 @@ from app.schemas import (
     RunCreate,
     RunDecision,
     RunOut,
+    WorkflowSessionCreate,
+    WorkflowSessionOut,
+    WorkflowSessionUpdate,
     WorkflowExecutionSnapshot,
     WorkflowHandoffEnvelope,
     WorkflowDiagramOut,
@@ -2333,6 +2336,50 @@ async def _validate_workflow_request(
     )
 
 
+async def _touch_workflow_session(
+    session: AsyncSession,
+    *,
+    session_id: str | None,
+    prompt: str,
+    agent_ids: list[str],
+    run_id: str,
+) -> WorkflowSession | None:
+    """Create or update durable workflow session metadata before queue commit."""
+    if not session_id:
+        return None
+
+    item = await session.scalar(
+        select(WorkflowSession)
+        .where(WorkflowSession.id == session_id)
+        .with_for_update()
+    )
+    now = datetime.now(timezone.utc)
+    clean_prompt = " ".join(str(prompt or "").split())
+    display_name = clean_prompt[:177] + ("..." if len(clean_prompt) > 180 else "")
+    if item is None:
+        item = WorkflowSession(
+            id=session_id,
+            name=display_name or "New session",
+            agent_ids=list(dict.fromkeys(agent_ids)),
+            run_count=0,
+            created_at=now,
+            updated_at=now,
+        )
+        session.add(item)
+    else:
+        if item.name.strip().casefold() in {"new session", "workflow session"} and display_name:
+            item.name = display_name
+        item.agent_ids = list(dict.fromkeys([*(item.agent_ids or []), *agent_ids]))
+        item.archived = False
+
+    item.run_count = int(item.run_count or 0) + 1
+    item.last_run_id = run_id
+    item.last_run_at = now
+    item.updated_at = now
+    await session.flush()
+    return item
+
+
 async def _queue_workflow_run(
     session: AsyncSession,
     payload: RunCreate,
@@ -2382,6 +2429,13 @@ async def _queue_workflow_run(
     run_id = str(uuid4())
     workflow_snapshot = WorkflowExecutionSnapshot.from_request(run_id, payload)
     saved_payload = payload.model_copy(update={"connections": workflow_snapshot.connections})
+    await _touch_workflow_session(
+        session,
+        session_id=saved_payload.session_id,
+        prompt=prompt,
+        agent_ids=list(saved_payload.agent_ids),
+        run_id=run_id,
+    )
     run = RunRecord(
         id=run_id,
         prompt=prompt,
@@ -2677,6 +2731,77 @@ async def resume_interrupted_run(
     await session.refresh(run, attribute_names=["steps"])
     schedule_queued_run(run.id, saved_request)
     return run
+
+
+@app.get("/api/v1/workflow-sessions", response_model=list[WorkflowSessionOut])
+async def list_workflow_sessions(
+    limit: int = 50,
+    include_archived: bool = False,
+    session: AsyncSession = Depends(get_session),
+):
+    statement = select(WorkflowSession)
+    if not include_archived:
+        statement = statement.where(WorkflowSession.archived.is_(False))
+    return list((await session.scalars(
+        statement.order_by(
+            WorkflowSession.updated_at.desc(),
+            WorkflowSession.id.desc(),
+        ).limit(max(1, min(limit, 100)))
+    )).all())
+
+
+@app.post(
+    "/api/v1/workflow-sessions",
+    response_model=WorkflowSessionOut,
+    status_code=201,
+)
+async def create_workflow_session(
+    payload: WorkflowSessionCreate,
+    session: AsyncSession = Depends(get_session),
+):
+    session_id = payload.id or str(uuid4())
+    existing = await session.get(WorkflowSession, session_id)
+    if existing is not None:
+        raise HTTPException(status_code=409, detail="A workflow session with this ID already exists.")
+    now = datetime.now(timezone.utc)
+    item = WorkflowSession(
+        id=session_id,
+        name=payload.name,
+        agent_ids=[],
+        run_count=0,
+        created_at=now,
+        updated_at=now,
+    )
+    session.add(item)
+    await session.commit()
+    await session.refresh(item)
+    return item
+
+
+@app.patch(
+    "/api/v1/workflow-sessions/{session_id}",
+    response_model=WorkflowSessionOut,
+)
+async def update_workflow_session(
+    session_id: str,
+    payload: WorkflowSessionUpdate,
+    session: AsyncSession = Depends(get_session),
+):
+    item = await session.scalar(
+        select(WorkflowSession)
+        .where(WorkflowSession.id == session_id)
+        .with_for_update()
+    )
+    if item is None:
+        raise HTTPException(status_code=404, detail="Workflow session not found.")
+    if payload.name is not None:
+        item.name = payload.name
+    if payload.archived is not None:
+        item.archived = payload.archived
+    item.updated_at = datetime.now(timezone.utc)
+    await session.commit()
+    await session.refresh(item)
+    return item
 
 
 @app.post("/api/v1/runs/start", response_model=RunOut, status_code=202)
