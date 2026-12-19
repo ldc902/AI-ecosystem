@@ -273,6 +273,9 @@ a one-time baseline snapshot when first resumed, while retaining the existing
 live-enabled and authorization checks.
 
 Validation evidence for this increment is in
-`backend/tests/test_agent_runtime_snapshot.py`. End-to-end restart, owner
-approval, dynamic delegation, and concurrent agent-edit behavior remain part of
-the broader owner-requirements certification and are not marked complete.
+`backend/tests/test_agent_runtime_snapshot.py` and
+`backend/tests/test_agent_core.py`. These cover queue-time persistence,
+snapshot integrity and isolation, specialist inheritance, and live parent
+revocation. End-to-end restart, owner approval, dynamic delegation, and
+concurrent agent-edit behavior remain part of the broader owner-requirements
+certification and are not marked complete.
