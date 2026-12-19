@@ -71,6 +71,7 @@ import {
   type IntegrationAccess,
   type MCPRegistryServer,
   type ToolAction,
+  type ToolCatalogEntry,
   type WorkspaceProductSummary,
   type WorkspaceProductDetail,
   type WorkspaceRepositorySummary,
@@ -4687,7 +4688,57 @@ function IntegrationsPage ({
   const hasGitHubIntegration = integrations.some(item => getNativeServiceKind(item) === 'github')
   const hasGoogleIntegration = integrations.some(item => getNativeServiceKind(item) === 'google')
   const [refreshing, setRefreshing] = useState(false)
+  const [catalog, setCatalog] = useState<ToolCatalogEntry[]>([])
+  const [catalogLoading, setCatalogLoading] = useState(true)
+  const [catalogError, setCatalogError] = useState('')
+  const [catalogSearch, setCatalogSearch] = useState('')
+  const [catalogAgentId, setCatalogAgentId] = useState('all')
   const pendingCount = pendingActions.length
+
+  useEffect(() => {
+    let active = true
+    setCatalogLoading(true)
+    setCatalogError('')
+    api.toolCatalog()
+      .then(items => {
+        if (active) setCatalog(items)
+      })
+      .catch(issue => {
+        if (active) setCatalogError(
+          issue instanceof Error ? issue.message : 'Could not load the connected-tool catalogue.'
+        )
+      })
+      .finally(() => {
+        if (active) setCatalogLoading(false)
+      })
+    return () => { active = false }
+  }, [integrations])
+
+  const filteredCatalog = useMemo(() => {
+    const search = catalogSearch.trim().toLowerCase()
+    return catalog.filter(item => {
+      if (!item.enabled && catalogAgentId !== 'all') {
+        // Disabled services remain visible so owners can distinguish an
+        // unavailable connection from a missing per-agent permission.
+      }
+      if (search) {
+        const searchable = [
+          item.integration_name,
+          item.registry_name || '',
+          item.connector_type,
+          item.operation_id,
+          item.method,
+          item.path,
+          item.summary,
+          item.permission
+        ].join(' ').toLowerCase()
+        if (!searchable.includes(search)) return false
+      }
+      return true
+    })
+  }, [catalog, catalogAgentId, catalogSearch])
+
+  const visibleCatalog = filteredCatalog.slice(0, 40)
 
   return (
     <>
@@ -4739,6 +4790,99 @@ function IntegrationsPage ({
             {pendingCount} tool action{pendingCount === 1 ? '' : 's'} need owner review. Permission requests appear automatically.
           </div>
         )}
+
+        <div className='panel tool-capability-catalog'>
+          <div className='tool-capability-catalog-heading'>
+            <div>
+              <div className='eyebrow'>UNIFIED CAPABILITY INVENTORY</div>
+              <h3>Search connected tools</h3>
+              <p>Search every installed operation and inspect the grants available to each agent.</p>
+            </div>
+            <span className='count-bubble'>{catalog.length}</span>
+          </div>
+          <div className='tool-capability-catalog-controls'>
+            <label>
+              <span>SEARCH CAPABILITIES</span>
+              <input
+                type='search'
+                value={catalogSearch}
+                onChange={event => setCatalogSearch(event.target.value)}
+                placeholder='Service, operation, description, method…'
+              />
+            </label>
+            <label>
+              <span>AGENT PERMISSIONS</span>
+              <select value={catalogAgentId} onChange={event => setCatalogAgentId(event.target.value)}>
+                <option value='all'>All agents</option>
+                {agents.map(agent => <option key={agent.id} value={agent.id}>{agent.name}</option>)}
+              </select>
+            </label>
+          </div>
+          {catalogLoading ? (
+            <small className='tool-catalog-feedback'>Loading connected capabilities…</small>
+          ) : catalogError ? (
+            <small className='inline-error' role='alert'>{catalogError}</small>
+          ) : visibleCatalog.length ? (
+            <>
+              <div className='tool-capability-catalog-list'>
+                {visibleCatalog.map(item => {
+                  const grants = catalogAgentId === 'all'
+                    ? item.agent_grants
+                    : item.agent_grants.filter(grant => grant.agent_id === catalogAgentId)
+                  const grantedCount = grants.filter(grant => grant.operation_granted).length
+                  const approvalCount = grants.filter(grant => grant.requires_owner_approval).length
+                  return (
+                    <article className='tool-capability-catalog-item' key={item.integration_id + ':' + item.operation_id}>
+                      <div className='tool-capability-catalog-operation'>
+                        <strong>{item.integration_name} <span>/</span> {item.operation_id}</strong>
+                        <small>{item.method}{item.path ? ' · ' + item.path : ''} · {item.permission}</small>
+                        <p>{item.summary}</p>
+                      </div>
+                      <div className='tool-capability-catalog-grants'>
+                        {!item.enabled ? (
+                          <span className='tool-catalog-grant unavailable'>Service disabled</span>
+                        ) : grants.length ? (
+                          grants.map(grant => (
+                            <span
+                              className={'tool-catalog-grant ' + (
+                                !grant.operation_granted ? 'blocked' :
+                                grant.write_authorized ? 'write' :
+                                grant.requires_owner_approval ? 'approval' : 'available'
+                              )}
+                              key={grant.agent_id}
+                            >
+                              {grant.agent_name}: {!grant.operation_granted
+                                ? 'not granted'
+                                : grant.write_authorized
+                                  ? 'write authorized'
+                                  : grant.requires_owner_approval
+                                    ? 'owner approval'
+                                    : 'available'}
+                            </span>
+                          ))
+                        ) : (
+                          <span className='tool-catalog-grant blocked'>No agent grant</span>
+                        )}
+                        {catalogAgentId === 'all' && grants.length > 0 && (
+                          <small>{grantedCount}/{grants.length} agents enabled{approvalCount ? ' · ' + approvalCount + ' require write approval' : ''}</small>
+                        )}
+                      </div>
+                    </article>
+                  )
+                })}
+              </div>
+              {filteredCatalog.length > visibleCatalog.length && (
+                <small className='tool-catalog-feedback'>
+                  Showing {visibleCatalog.length} of {filteredCatalog.length} matches. Refine the search to narrow the inventory.
+                </small>
+              )}
+            </>
+          ) : (
+            <small className='tool-catalog-feedback'>
+              {catalogSearch.trim() ? 'No connected operations match this search.' : 'No connected operations are available yet.'}
+            </small>
+          )}
+        </div>
 
         <div className='integration-grid tool-service-grid'>
           {integrations.map(integration => {

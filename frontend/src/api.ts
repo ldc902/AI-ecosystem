@@ -45,6 +45,29 @@ export type IntegrationOperation = {
   permission: "read" | "generate" | "write" | "update" | "delete";
 };
 
+export type ToolCatalogAgentGrant = {
+  agent_id: string;
+  agent_name: string;
+  operation_granted: boolean;
+  write_authorized: boolean;
+  requires_owner_approval: boolean;
+};
+
+export type ToolCatalogEntry = {
+  integration_id: string;
+  integration_name: string;
+  connector_type: string;
+  registry_name: string | null;
+  enabled: boolean;
+  connection_status: string;
+  operation_id: string;
+  method: string;
+  path: string;
+  summary: string;
+  permission: string;
+  agent_grants: ToolCatalogAgentGrant[];
+};
+
 export type IntegrationConnection = {
   id: string;
   name: string;
@@ -461,6 +484,7 @@ export const api = {
   deleteProvider: (id: string) => request<void>("/providers/" + id, { method: "DELETE" }),
 
   integrations: () => request<IntegrationConnection[]>("/integrations"),
+  toolCatalog: () => request<ToolCatalogEntry[]>("/tools/catalog?limit=500"),
   searchMcpRegistry: (query: string, limit = 8) =>
     request<MCPRegistryServer[]>(
       "/mcp-registry/search?query=" + encodeURIComponent(query) + "&limit=" + encodeURIComponent(String(limit))
