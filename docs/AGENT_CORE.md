@@ -440,3 +440,28 @@ synthesis paragraph from masking unverified delegated deliverables.
 The assessment is a durable evaluation gate, not yet an automatic specialist
 revision loop. Parent-directed bounded rework and re-assessment remain the next
 delegation capability to implement.
+
+
+## Bounded parent-directed specialist revision
+
+When a parent's structured acceptance assessment finds `not_met` or
+`unverifiable` criteria, it can supply a concise correction request. The kernel
+allows at most one revision round per specialist in a workflow run. The
+specialist receives the exact failed criteria, evidence gap, parent correction,
+original assignment, and prior deliverable. The revised result is passed back
+through the parent's acceptance evaluator; the parent synthesis is regenerated
+from the revised deliverable.
+
+The first revision path is deliberately text-only and tool-free. It cannot
+repeat external writes, create more specialists, send communications, or spend
+money. Revision attempts are reserved in the durable run checkpoint before
+calling the model, then the revision step, output, and attempt status are
+persisted. A resumed worker will not repeat an already-reserved revision; an
+interrupted attempt remains incomplete and the acceptance gate stays closed.
+Revision usage is metered separately, and the durable aggregation record stores
+the criteria revised, attempt count, result, and final evidence assessment.
+
+This is the bounded content-correction path, not yet an artifact-writing or
+tool-enabled repair loop. Authorized repository/product changes, external
+actions requiring approval, multiple revision rounds, and recovery of an
+interrupted text-generation call remain separate capabilities.

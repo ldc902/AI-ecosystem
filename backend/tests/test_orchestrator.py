@@ -7203,6 +7203,164 @@ def test_parent_synthesizes_specialist_assignments_and_results_without_tools():
     asyncio.run(scenario())
 
 
+def test_parent_runs_one_bounded_text_only_specialist_revision_and_reassesses():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        parent = Agent(
+            id="bounded-revision-parent",
+            name="Delivery coordinator",
+            query="Produce a verified market brief.",
+            model="stub/revision-model",
+            system_prompt="Coordinate and accept specialist work.",
+            web_research_enabled=False,
+            research_instructions="",
+        )
+        child = Agent(
+            id="bounded-revision-child",
+            parent_agent_id=parent.id,
+            name="Market specialist",
+            query="Research three customer segments and cite dated evidence.",
+            model="stub/revision-model",
+            system_prompt="You are a careful market research specialist.",
+            web_research_enabled=False,
+            research_instructions="",
+            config={
+                "agent": "Specialist created by Delivery coordinator.",
+                "delegation_contract": {
+                    "version": 1,
+                    "acceptance_criteria": [
+                        "Quantify at least three customer segments.",
+                    ],
+                    "deliverable_format": "Evidence-led Markdown brief",
+                },
+            },
+        )
+
+        class BoundedRevisionLLM:
+            def __init__(self):
+                self.work_calls = []
+                self.revision_calls = []
+                self.assessment_calls = []
+                self.synthesis_calls = []
+
+            async def complete_with_tools(self, **kwargs):
+                agent = kwargs["agent"]
+                self.work_calls.append(agent.id)
+                answer = (
+                    "Parent coordination draft."
+                    if agent.id == parent.id
+                    else "Initial draft: only two customer segments are quantified."
+                )
+                return {
+                    "tool_calls": [],
+                    "content": answer,
+                    "assistant_message": {"role": "assistant", "content": answer},
+                }
+
+            async def complete(self, **kwargs):
+                agent = kwargs["agent"]
+                prompt = kwargs["prompt"]
+                if "Assess every exact parent-issued acceptance criterion" in prompt:
+                    self.assessment_calls.append(kwargs)
+                    status = "not_met" if len(self.assessment_calls) == 1 else "met"
+                    return json.dumps({
+                        "assessments": [{
+                            "agent_id": child.id,
+                            "criteria": [{
+                                "criterion": "Quantify at least three customer segments.",
+                                "status": status,
+                                "evidence": (
+                                    "Only two segments are listed."
+                                    if status == "not_met"
+                                    else "The revised deliverable quantifies three distinct segments."
+                                ),
+                                "revision_request": (
+                                    "Add a third distinct customer segment and quantify its size."
+                                    if status == "not_met"
+                                    else ""
+                                ),
+                            }],
+                        }],
+                    })
+                if agent.id == child.id and "Revise your original specialist deliverable" in prompt:
+                    self.revision_calls.append(kwargs)
+                    return (
+                        "Revised evidence-led brief: three distinct customer segments "
+                        "are quantified, with their assumptions and dated evidence."
+                    )
+                self.synthesis_calls.append(kwargs)
+                return (
+                    "Integrated market brief incorporating three quantified "
+                    "customer segments and dated evidence."
+                )
+
+        llm = BoundedRevisionLLM()
+        async with sessions() as session:
+            session.add_all([parent, child])
+            await session.commit()
+            run = await AgentOrchestrator(llm).execute(
+                session,
+                RunCreate(
+                    agent_ids=[parent.id, child.id],
+                    connections=[
+                        WorkflowConnection(source_id=parent.id, target_id=child.id)
+                    ],
+                    operating_mode="unsupervised",
+                ),
+            )
+
+            assert run.status == "completed"
+            assert llm.work_calls == [parent.id, child.id]
+            assert len(llm.revision_calls) == 1
+            revision_context = dict(llm.revision_calls[0]["context"])
+            assert "Add a third distinct customer segment" in revision_context[
+                "Parent-issued bounded revision request"
+            ]
+            assert "only two customer segments" in revision_context[
+                "Previous specialist deliverable"
+            ]
+            assert "no tools" not in llm.revision_calls[0].get(
+                "system_prompt_override", ""
+            ).lower()  # The text-only complete() path is tool-free by adapter contract.
+            assert len(llm.assessment_calls) == 2
+            revised_assessment_input = json.loads(
+                dict(llm.assessment_calls[1]["context"])["Delegated specialist evidence"]
+            )
+            assert "three distinct customer segments" in revised_assessment_input[0]["deliverable"]
+            assert any(
+                "three quantified customer segments" in str(context)
+                for call in llm.synthesis_calls
+                for _, context in call["context"]
+            )
+
+            revisions = [step for step in run.steps if step.phase == "revision"]
+            aggregations = [step for step in run.steps if step.phase == "aggregation"]
+            assert len(revisions) == 1
+            assert revisions[0].status == "completed"
+            assert revisions[0].execution_plan["tools_enabled"] is False
+            assert len(aggregations) == 1
+            acceptance = aggregations[0].execution_plan
+            assert acceptance["status"] == "assessed"
+            assert acceptance["criteria_count"] == 1
+            assert acceptance["verified_count"] == 1
+            assert acceptance["items"][0]["criteria"][0]["status"] == "met"
+            assert acceptance["revision_attempt_limit_per_specialist"] == 1
+            assert acceptance["revision_history"] == [{
+                "agent_id": child.id,
+                "attempts": 1,
+                "status": "completed",
+                "criteria": ["Quantify at least three customer segments."],
+            }]
+            assert "three quantified customer segments" in run.result
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
 def test_agents_recall_prior_shared_workflow_sessions_without_sharing_private_memory():
     async def scenario():
         engine, sessions = _database()

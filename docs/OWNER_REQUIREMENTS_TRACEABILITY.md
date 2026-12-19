@@ -171,6 +171,32 @@ Regression evidence:
 - `test_parent_synthesizes_specialist_assignments_and_results_without_tools`
   covers a successful evidence-backed JSON assessment and durable persistence.
 
-Automatic bounded rework after a not_met/unverifiable assessment is still
-outstanding; this change makes the acceptance state durable so a later revision
-pass can be targeted and audited.
+One bounded text-only parent-directed revision round is now supported for
+not_met/unverifiable criteria, followed by a fresh evidence assessment. The
+revision step and attempt reservation are persisted, and the revision pass has
+no tools or external side effects. Tool-enabled artifact repair, additional
+revision rounds, and recovery of an interrupted model call remain outstanding.
+
+
+## eco37 bounded parent-directed specialist revision
+
+The parent evaluator can return an actionable correction request for every
+`not_met` or `unverifiable` criterion. The kernel permits one correction round
+per specialist per run, supplies the prior deliverable and exact evidence gaps,
+executes a text-only `complete()` pass without tools, persists a
+`phase='revision'` trace and attempt reservation, regenerates parent synthesis,
+and re-evaluates the revised deliverable. A revision attempt is not silently
+replayed after a worker restart; the reserved state prevents duplicate retries.
+The aggregation record carries revision history and only completes if the
+subsequent assessment verifies all contracted criteria as met.
+
+Regression evidence:
+- `test_parent_runs_one_bounded_text_only_specialist_revision_and_reassesses`
+  covers parent-issued correction, a single child revision, synthesis refresh,
+  second acceptance assessment, and durable attempt metadata.
+- `test_specialists_spawned_by_agents_execute_recursively_in_the_same_run`
+  continues to cover fail-closed acceptance when the evaluator is unavailable.
+
+Remaining delegation work: authorized tool-enabled artifact repair with
+idempotent action handling, more than one revision round under an explicit
+parent limit, and full restart recovery for an in-progress model request.
