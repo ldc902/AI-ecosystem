@@ -298,3 +298,19 @@ agent-facing tool schema cannot be used to select another agent's private
 repository. This does not substitute for a live multi-transaction PostgreSQL
 concurrency test; the isolation requirement remains partial until that and
 cross-agent lifecycle scenarios are demonstrated.
+
+
+## eco37 live PostgreSQL private-repository first-use race
+
+The backend CI suite runs `backend/tests/test_agent_private_repository_postgres.py`
+against an isolated temporary PostgreSQL database. Two independent transactions
+exercise simultaneous first use for the same agent: the first insert remains
+uncommitted while the second reaches and waits on the unique-owner constraint.
+After the winner commits, the losing request must roll back only its savepoint,
+reload the same repository, and continue using and committing its surrounding
+transaction. The test observes the PostgreSQL lock wait directly, so it proves
+a real database race rather than only simulating an integrity exception.
+
+This validates the private-repository creation race only. Cross-agent access,
+parent/child restructuring and deletion, and broader shared-repository
+concurrency remain separate acceptance requirements.
