@@ -339,6 +339,18 @@ export type AgentAutonomySchedule = {
   updated_at: string;
 };
 
+export type WorkflowSession = {
+  id: string;
+  name: string;
+  archived: boolean;
+  agent_ids: string[];
+  run_count: number;
+  last_run_id: string | null;
+  last_run_at: string | null;
+  created_at: string;
+  updated_at: string;
+};
+
 export type Run = {
   id: string;
   prompt: string;
@@ -380,6 +392,10 @@ export function createWorkflowSession() {
 export function getWorkflowSessionId() {
   const existing = sessionStorage.getItem(WORKFLOW_SESSION_KEY);
   return existing || createWorkflowSession();
+}
+
+export function saveWorkflowSessionId(value: string) {
+  sessionStorage.setItem(WORKFLOW_SESSION_KEY, value);
 }
 
 export function saveAppKey(value: string) {
@@ -528,6 +544,20 @@ export const api = {
     request<AgentRunHistoryDeleteResult>("/agents/" + encodeURIComponent(id) + "/run-history", { method: "DELETE" }),
   clearAllRunHistory: () =>
     request<AgentRunHistoryDeleteAllResult>("/run-history", { method: "DELETE" }),
+  workflowSessions: (includeArchived = false) =>
+    request<WorkflowSession[]>(
+      "/workflow-sessions?limit=100&include_archived=" + String(includeArchived)
+    ),
+  createWorkflowSession: (body: { id?: string; name?: string } = {}) =>
+    request<WorkflowSession>("/workflow-sessions", {
+      method: "POST",
+      body: JSON.stringify(body)
+    }),
+  updateWorkflowSession: (id: string, body: { name?: string; archived?: boolean }) =>
+    request<WorkflowSession>("/workflow-sessions/" + encodeURIComponent(id), {
+      method: "PATCH",
+      body: JSON.stringify(body)
+    }),
   runs: () => request<Run[]>("/runs?limit=100"),
   autonomySchedules: () => request<AgentAutonomySchedule[]>("/autonomy/schedules"),
   createAutonomySchedule: (body: {

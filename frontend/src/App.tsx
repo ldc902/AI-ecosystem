@@ -61,8 +61,8 @@ import {
 import {
   api,
   getAppKey,
-  createWorkflowSession,
   getWorkflowSessionId,
+  saveWorkflowSessionId,
   saveAppKey,
   type Agent,
   type AgentAutonomySchedule,
@@ -82,6 +82,7 @@ import {
   type GoogleDriveFile,
   type Run,
   type WorkflowConnection,
+  type WorkflowSession,
   type WorkflowDiagramUpdate
 } from './api'
 
@@ -1629,7 +1630,9 @@ function WorkflowPage ({
   const [running, setRunning] = useState(false)
   const [workflowMode, setWorkflowMode] = useState<'supervised' | 'unsupervised'>('supervised')
   const [autoSpawnEnabled, setAutoSpawnEnabled] = useState(true)
-  const [sessionId, setSessionId] = useState('')
+  const [sessionId, setSessionId] = useState(() => getWorkflowSessionId())
+  const [workflowSessions, setWorkflowSessions] = useState<WorkflowSession[]>([])
+  const [sessionBusy, setSessionBusy] = useState(false)
   const [error, setError] = useState('')
   const [canvasError, setCanvasError] = useState('')
   const [keyDialogProvider, setKeyDialogProvider] = useState<Provider | null>(
@@ -1645,6 +1648,26 @@ function WorkflowPage ({
   useEffect(() => {
     setCommonAgentConfigurationDraft(commonAgentConfiguration)
   }, [commonAgentConfiguration])
+
+  useEffect(() => {
+    let active = true
+    const loadSessions = async () => {
+      try {
+        let items = await api.workflowSessions()
+        if (sessionId && !items.some(item => item.id === sessionId)) {
+          const created = await api.createWorkflowSession({ id: sessionId, name: 'New session' })
+          items = [created, ...items]
+        }
+        if (active) setWorkflowSessions(items)
+      } catch (issue) {
+        if (active) setCanvasError(
+          issue instanceof Error ? issue.message : 'Could not load workflow sessions.'
+        )
+      }
+    }
+    void loadSessions()
+    return () => { active = false }
+  }, [sessionId])
 
   const saveCommonConfiguration = async () => {
     setSavingCommonAgentConfiguration(true)
@@ -2555,6 +2578,7 @@ function WorkflowPage ({
     try {
       const activeSessionId = sessionId || getWorkflowSessionId()
       setSessionId(activeSessionId)
+      saveWorkflowSessionId(activeSessionId)
       await onRun({
         agent_ids: workflowIds,
         connections: workflowConnections,
@@ -2562,6 +2586,7 @@ function WorkflowPage ({
         allow_auto_spawn: autoSpawnEnabled,
         session_id: activeSessionId
       })
+      setWorkflowSessions(await api.workflowSessions())
     } catch (issue) {
       setCanvasError(
         issue instanceof Error
@@ -3313,17 +3338,49 @@ function WorkflowPage ({
                 ? 'An independent agent reviews the result; it waits here for your approval or revision feedback.'
                 : 'The workflow returns when its connected agents finish.'}</small>
             </div>
+            <div className='workflow-mode-control'>
+              <label htmlFor='workflow-session-selector'>WORKFLOW SESSION</label>
+              <select
+                id='workflow-session-selector'
+                value={sessionId}
+                disabled={running || sessionBusy || workflowSessions.length === 0}
+                onChange={event => {
+                  setSessionId(event.target.value)
+                  saveWorkflowSessionId(event.target.value)
+                  setCanvasError('')
+                }}
+              >
+                {workflowSessions.map(item => (
+                  <option key={item.id} value={item.id}>
+                    {item.name} · {item.run_count} runs
+                  </option>
+                ))}
+              </select>
+              <small>Resume a previous session to continue with its private and shared agent memory.</small>
+            </div>
             <div className='form-footer'>
               <small>Private and shared agent memory is retained within this session across workflow runs.</small>
               <button
                 type='button'
                 className='button button-secondary button-small'
+                disabled={running || sessionBusy}
                 onClick={() => {
-                  setSessionId(createWorkflowSession())
-                  setCanvasError('')
+                  setSessionBusy(true)
+                  void api.createWorkflowSession({ name: 'New session' })
+                    .then(created => {
+                      setWorkflowSessions(current => [created, ...current])
+                      setSessionId(created.id)
+                      saveWorkflowSessionId(created.id)
+                      setCanvasError('')
+                    })
+                    .catch(issue => setCanvasError(
+                      issue instanceof Error ? issue.message : 'Could not create a workflow session.'
+                    ))
+                    .finally(() => setSessionBusy(false))
                 }}
               >
-                <RefreshCw size={14} /> New session
+                {sessionBusy ? <LoaderCircle className='spin' size={14} /> : <RefreshCw size={14} />}
+                New session
               </button>
             </div>
             <small>Each box uses its own saved maximum output-token setting.</small>
