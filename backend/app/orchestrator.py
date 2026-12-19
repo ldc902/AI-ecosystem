@@ -4197,7 +4197,7 @@ class AgentOrchestrator:
                                     "acceptance_criteria": {
                                         "type": "array",
                                         "maxItems": 8,
-                                        "uniqueItems": true,
+                                        "uniqueItems": True,
                                         "items": {"type": "string", "minLength": 3, "maxLength": 500},
                                         "description": "Observable conditions the child must satisfy and evidence in its deliverable.",
                                     },
@@ -10556,12 +10556,14 @@ class AgentOrchestrator:
                             ) if part
                         )[:1800]
                         raw_contract = (child_agent.config or {}).get("delegation_contract") or {}
+                        if not isinstance(raw_contract, dict):
+                            raw_contract = {}
                         try:
                             child_contract = normalize_delegation_contract(
                                 raw_contract.get("acceptance_criteria") or [],
                                 str(raw_contract.get("deliverable_format") or ""),
                             )
-                        except (TypeError, ValueError):
+                        except (AttributeError, TypeError, ValueError):
                             child_contract = {
                                 "version": 1,
                                 "acceptance_criteria": [],
