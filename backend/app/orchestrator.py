@@ -2402,11 +2402,13 @@ def _active_workflow_agent_ids(active_runs: list[RunRecord]) -> set[str]:
             if isinstance(state.get("request"), dict)
             else {}
         )
-        occupied.update(
-            str(agent_id)
-            for agent_id in request_state.get("agent_ids", [])
-            if str(agent_id or "").strip()
-        )
+        request_agent_ids = request_state.get("agent_ids")
+        if isinstance(request_agent_ids, (list, tuple, set)):
+            occupied.update(
+                str(agent_id)
+                for agent_id in request_agent_ids
+                if str(agent_id or "").strip()
+            )
         assignments = state.get("specialist_assignments")
         if isinstance(assignments, dict):
             occupied.update(
@@ -11113,6 +11115,7 @@ class AgentOrchestrator:
                                 "outputs": outputs,
                                 "handoffs": handoffs,
                                 "handoff_envelopes": handoff_envelopes,
+                                "specialist_assignments": dict(specialist_assignments),
                                 "active_agent_states": active_agent_states,
                                 "current_agent_id": agent.id,
                                 "current_agent_state": pause.agent_state,
@@ -11168,6 +11171,7 @@ class AgentOrchestrator:
                             "outputs": outputs,
                             "handoffs": handoffs,
                             "handoff_envelopes": handoff_envelopes,
+                            "specialist_assignments": dict(specialist_assignments),
                             "active_agent_states": active_agent_states,
                             "current_agent_id": None,
                             "current_agent_state": None,
@@ -11214,6 +11218,7 @@ class AgentOrchestrator:
                         "outputs": outputs,
                         "handoffs": handoffs,
                         "handoff_envelopes": handoff_envelopes,
+                        "specialist_assignments": dict(specialist_assignments),
                         "current_agent_id": None,
                         "current_agent_state": None,
                     }
@@ -11262,6 +11267,7 @@ class AgentOrchestrator:
                         "outputs": outputs,
                         "handoffs": handoffs,
                         "handoff_envelopes": handoff_envelopes,
+                        "specialist_assignments": dict(specialist_assignments),
                         "active_agent_states": active_agent_states,
                         "current_agent_id": agent.id,
                         "current_agent_state": pause.agent_state,
@@ -11311,6 +11317,7 @@ class AgentOrchestrator:
                     "outputs": outputs,
                     "handoffs": handoffs,
                     "handoff_envelopes": handoff_envelopes,
+                    "specialist_assignments": dict(specialist_assignments),
                     "active_agent_states": active_agent_states,
                     "current_agent_id": None,
                     "current_agent_state": None,
@@ -12346,6 +12353,7 @@ class AgentOrchestrator:
                         "outputs": outputs,
                         "handoffs": handoffs,
                         "handoff_envelopes": handoff_envelopes,
+                        "specialist_assignments": dict(specialist_assignments),
                         "current_agent_id": None,
                         "current_agent_state": None,
                         "supervisor_review": {
