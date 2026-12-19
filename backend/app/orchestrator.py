@@ -179,6 +179,7 @@ def _attach_delegation_trace_to_execution_plan(
     specialists: list[Agent],
     execution_statuses: dict[str, str],
     acceptance_assessment: dict | None,
+    delegation_contracts_by_agent_id: dict[str, dict] | None = None,
 ) -> dict | None:
     """Attach each child's execution and review summary to its exact parent work unit."""
     if not isinstance(execution_plan, dict):
@@ -200,8 +201,11 @@ def _attach_delegation_trace_to_execution_plan(
         unit_id = str(unit.get("unit_id") or "").strip()
         delegated_children = []
         for specialist in specialists:
-            config = getattr(specialist, "config", None)
-            contract = config.get("delegation_contract") if isinstance(config, dict) else None
+            child_id = str(getattr(specialist, "id", "") or "")
+            contract = (delegation_contracts_by_agent_id or {}).get(child_id)
+            if not isinstance(contract, dict):
+                config = getattr(specialist, "config", None)
+                contract = config.get("delegation_contract") if isinstance(config, dict) else None
             if not isinstance(contract, dict):
                 continue
             if not unit_id or str(contract.get("work_unit_id") or "").strip() != unit_id:
@@ -734,6 +738,7 @@ _AGENT_CAPABILITY_TOOL_GROUPS = (
         "Workflow delegation, scheduling and budget operations",
         frozenset({
             "create_specialist_agent",
+            "delegate_to_existing_specialist",
             "manage_specialist_connection",
             "manage_specialist_dependency",
             "create_recurring_workflow_schedule",
@@ -2383,11 +2388,55 @@ async def _persist_external_action_start(
         raise
 
 
+def _active_workflow_agent_ids(active_runs: list[RunRecord]) -> set[str]:
+    """Return agent IDs already participating in queued or running workflows."""
+    occupied: set[str] = set()
+    for active_run in active_runs:
+        state = (
+            active_run.execution_state
+            if isinstance(active_run.execution_state, dict)
+            else {}
+        )
+        request_state = (
+            state.get("request")
+            if isinstance(state.get("request"), dict)
+            else {}
+        )
+        occupied.update(
+            str(agent_id)
+            for agent_id in request_state.get("agent_ids", [])
+            if str(agent_id or "").strip()
+        )
+        assignments = state.get("specialist_assignments")
+        if isinstance(assignments, dict):
+            occupied.update(
+                str(agent_id)
+                for agent_id in assignments
+                if str(agent_id or "").strip()
+            )
+        current_agent_id = str(state.get("current_agent_id") or "").strip()
+        if current_agent_id:
+            occupied.add(current_agent_id)
+        active_states = state.get("active_agent_states")
+        if isinstance(active_states, dict):
+            occupied.update(
+                str(agent_id)
+                for agent_id in active_states
+                if str(agent_id or "").strip()
+            )
+    return occupied
+
+
 def _filter_child_agent_creation_tool(tool_definitions: list[dict], enabled: bool) -> list[dict]:
-    """Remove specialist creation and dependency controls when child mode is off."""
+    """Remove specialist creation, reuse, and dependency controls when child mode is off."""
     if enabled:
         return tool_definitions
-    child_tools = {"create_specialist_agent", "manage_specialist_connection", "manage_specialist_dependency"}
+    child_tools = {
+        "create_specialist_agent",
+        "delegate_to_existing_specialist",
+        "manage_specialist_connection",
+        "manage_specialist_dependency",
+    }
     return [
         definition for definition in tool_definitions
         if str((definition.get("function") or {}).get("name") or "") not in child_tools
@@ -2927,6 +2976,7 @@ class AgentOrchestrator:
                     if resume_run_id
                     else "The queued workflow is missing its saved execution request."
                 )
+            execution_state.setdefault("specialist_assignments", {})
         else:
             run_id = preallocated_run_id or str(uuid4())
             workflow_snapshot = WorkflowExecutionSnapshot.from_request(run_id, request)
@@ -2942,6 +2992,7 @@ class AgentOrchestrator:
                 "outputs": {},
                 "handoffs": {},
                 "handoff_envelopes": {},
+                "specialist_assignments": {},
                 "current_agent_id": None,
                 "current_agent_state": None,
             }
@@ -2964,6 +3015,8 @@ class AgentOrchestrator:
             session.add(run)
             await session.commit()
             await session.refresh(run)
+
+        specialist_assignments = dict(execution_state.get("specialist_assignments") or {})
 
         def provider_for(agent: Agent) -> ProviderRuntime | None:
             return providers.get(agent.model.split("/", 1)[0])
@@ -3328,7 +3381,11 @@ class AgentOrchestrator:
                     )
                     usage_events.pop(0)
 
-            actual_prompt = _agent_task_prompt(agent, prompt)
+            assignment = specialist_assignments.get(agent.id)
+            actual_prompt = (
+                str(assignment.get("query") or "").strip()
+                if isinstance(assignment, dict) else ""
+            ) or _agent_task_prompt(agent, prompt)
             context = list(context or [])
             model_context = list(context)
             feedback_targets = set(request.user_feedback_target_agent_ids or [])
@@ -3375,6 +3432,71 @@ class AgentOrchestrator:
             )
             if private_memory:
                 model_context.append(("Private working memory from your own prior sessions", private_memory))
+            if isinstance(assignment, dict):
+                model_context.append((
+                    "Current parent-issued specialist assignment for this run",
+                    json.dumps({
+                        "parent_agent_id": assignment.get("parent_agent_id"),
+                        "assigned_query": actual_prompt,
+                        "delegation_contract": assignment.get("delegation_contract") or {},
+                        "precedence": (
+                            "This run-scoped task and acceptance contract replace earlier delegation "
+                            "acceptance criteria for this run only. They do not replace durable role "
+                            "instructions or override system policy, tool permissions, privacy boundaries, "
+                            "owner approvals, or the existing budget allocation."
+                        ),
+                    }, ensure_ascii=False)[:10000],
+                ))
+            if request.allow_auto_spawn:
+                active_run_records = list((await session.scalars(
+                    select(RunRecord).where(RunRecord.status.in_(("queued", "running")))
+                )).all())
+                occupied_specialist_ids = _active_workflow_agent_ids(
+                    [item for item in active_run_records if item.id != run.id]
+                )
+                reusable_specialists = list((await session.scalars(
+                    select(Agent)
+                    .where(
+                        Agent.parent_agent_id == agent.id,
+                        Agent.enabled.is_(True),
+                    )
+                    .order_by(Agent.name.asc(), Agent.id.asc())
+                )).all())
+                roster = []
+                for specialist in reusable_specialists:
+                    if (
+                        specialist.id in by_id
+                        or specialist.id in occupied_specialist_ids
+                        or specialist.id in specialist_assignments
+                        or (specialist.config or {}).get("ecosystem_system_agent") == "workflow_reviewer"
+                    ):
+                        continue
+                    specialist_contract = (specialist.config or {}).get("delegation_contract") or {}
+                    domains = (
+                        specialist_contract.get("capability_domains", [])
+                        if isinstance(specialist_contract, dict) else []
+                    )
+                    roster.append({
+                        "agent_id": specialist.id,
+                        "name": specialist.name,
+                        "description": str(specialist.description or "")[:500],
+                        "capability_domains": [
+                            str(domain)[:48]
+                            for domain in domains[:10]
+                            if isinstance(domain, str)
+                        ],
+                    })
+                if roster:
+                    model_context.append((
+                        "Reusable direct specialist roster",
+                        "These are your enabled direct children not already participating in this "
+                        "workflow or reserved by another queued/running workflow. Prefer reusing a "
+                        "suitable specialist with delegate_to_existing_specialist before creating a "
+                        "duplicate role. Only profile metadata is shown; private memory, private "
+                        "repository files, and prior run contents are not shared. Availability and "
+                        "parent ownership are rechecked when an assignment is submitted.\n"
+                        + json.dumps(roster[:8], ensure_ascii=False)[:9000],
+                    ))
             research_notes.append(
                 "Workflow automatic child-agent creation mode: "
                 + ("enabled; specialist fan-out remains bounded." if request.allow_auto_spawn
@@ -3385,11 +3507,15 @@ class AgentOrchestrator:
                     "User feedback for this revision (address this before continuing)",
                     feedback_text[:12000],
                 ))
-            agent_task_text = "\n".join(
-                part for part in (
-                    str(agent.query or ""),
-                    str(agent.user_question or ""),
-                ) if part
+            agent_task_text = (
+                actual_prompt
+                if isinstance(assignment, dict)
+                else "\n".join(
+                    part for part in (
+                        str(agent.query or ""),
+                        str(agent.user_question or ""),
+                    ) if part
+                )
             )
             local_only_powershell_task = _is_explicit_local_only_powershell_task(
                 agent_task_text
@@ -4661,6 +4787,69 @@ class AgentOrchestrator:
                                     },
                                 },
                                 "required": ["name", "query", "system_prompt"],
+                                "additionalProperties": False,
+                            },
+                        },
+                    },
+                    {
+                        "type": "function",
+                        "function": {
+                            "name": "delegate_to_existing_specialist",
+                            "description": (
+                                "Assign a new task to one of your enabled direct specialist children listed in your "
+                                "Reusable direct specialist roster. Prefer this when an existing specialist already "
+                                "has the required role; it reuses the durable identity rather than creating a duplicate. "
+                                "Provide a new run-specific query and, where useful, acceptance_criteria, "
+                                "deliverable_format, work_unit_id, and capability_domains. The task and acceptance "
+                                "contract apply only to this workflow run. The specialist's saved profile, durable "
+                                "instructions, private memory, private repository, and existing budget allocation are "
+                                "preserved. The specialist is scheduled after you and receives your completed output "
+                                "and workflow context. A specialist participating in another queued/running workflow "
+                                "cannot be reserved a second time. This tool creates no agent and grants no permissions."
+                            ),
+                            "parameters": {
+                                "type": "object",
+                                "properties": {
+                                    "child_agent_id": {
+                                        "type": "string",
+                                        "minLength": 1,
+                                        "maxLength": 36,
+                                        "description": "Exact agent_id shown in your reusable direct specialist roster.",
+                                    },
+                                    "query": {
+                                        "type": "string",
+                                        "minLength": 2,
+                                        "maxLength": 20000,
+                                        "description": "Complete task for this specialist in the current workflow run.",
+                                    },
+                                    "acceptance_criteria": {
+                                        "type": "array",
+                                        "maxItems": 8,
+                                        "uniqueItems": True,
+                                        "items": {"type": "string", "minLength": 3, "maxLength": 500},
+                                    },
+                                    "deliverable_format": {
+                                        "type": "string",
+                                        "maxLength": 160,
+                                    },
+                                    "work_unit_id": {
+                                        "type": "string",
+                                        "minLength": 1,
+                                        "maxLength": 48,
+                                        "description": "Exact unit_id from your active structured execution plan.",
+                                    },
+                                    "capability_domains": {
+                                        "type": "array",
+                                        "maxItems": 10,
+                                        "uniqueItems": True,
+                                        "items": {
+                                            "type": "string",
+                                            "pattern": "^[a-z][a-z0-9_]{0,47}$",
+                                            "maxLength": 48,
+                                        },
+                                    },
+                                },
+                                "required": ["child_agent_id", "query"],
                                 "additionalProperties": False,
                             },
                         },
@@ -6817,6 +7006,146 @@ class AgentOrchestrator:
                                                 "message": (
                                                     "The specialist is saved and queued to execute after "
                                                     "its parent in the active workflow run."
+                                                ),
+                                            }
+                                        elif tool_name == "delegate_to_existing_specialist":
+                                            _require_child_agent_creation_enabled(request)
+                                            _require_workflow_agent_capacity(len(agents))
+                                            # Lock the run before the specialist to serialize reservations.
+                                            locked_run = await session.scalar(
+                                                select(RunRecord)
+                                                .where(RunRecord.id == run.id)
+                                                .with_for_update()
+                                                .execution_options(populate_existing=True)
+                                            )
+                                            if locked_run is None or locked_run.status != "running":
+                                                raise ValueError("The workflow run is no longer active.")
+                                            child_agent_id = str(
+                                                arguments.get("child_agent_id") or ""
+                                            ).strip()
+                                            child = await session.scalar(
+                                                select(Agent)
+                                                .where(Agent.id == child_agent_id)
+                                                .with_for_update()
+                                                .execution_options(populate_existing=True)
+                                            )
+                                            if (
+                                                child is None
+                                                or not child.enabled
+                                                or child.parent_agent_id != agent.id
+                                                or (child.config or {}).get("ecosystem_system_agent") == "workflow_reviewer"
+                                            ):
+                                                raise ValueError(
+                                                    "Only an enabled direct specialist child of this agent can be reused."
+                                                )
+                                            fresh_state = dict(locked_run.execution_state or {})
+                                            fresh_assignments = dict(
+                                                fresh_state.get("specialist_assignments") or {}
+                                            )
+                                            fresh_assignments.update(specialist_assignments)
+                                            if child.id in by_id or child.id in completed_agent_ids:
+                                                raise ValueError(
+                                                    "This specialist is already participating in the current workflow."
+                                                )
+                                            if child.id in fresh_assignments:
+                                                raise ValueError(
+                                                    "This specialist already has an assignment in the current workflow."
+                                                )
+                                            active_run_records = list((await session.scalars(
+                                                select(RunRecord).where(
+                                                    RunRecord.status.in_(("queued", "running")),
+                                                    RunRecord.id != run.id,
+                                                )
+                                            )).all())
+                                            occupied_specialist_ids = _active_workflow_agent_ids(
+                                                active_run_records
+                                            )
+                                            if child.id in occupied_specialist_ids:
+                                                raise ValueError(
+                                                    "This specialist is reserved by another queued or running workflow. "
+                                                    "Choose another direct specialist or create a distinct specialist."
+                                                )
+                                            assignment_query = str(arguments.get("query") or "").strip()
+                                            if len(assignment_query) < 2 or len(assignment_query) > 20000:
+                                                raise ValueError(
+                                                    "The run-specific specialist query must contain 2-20,000 characters."
+                                                )
+                                            delegated_work_unit_id = arguments.get("work_unit_id")
+                                            delegated_work_unit = None
+                                            delegated_work_unit_objective = ""
+                                            if delegated_work_unit_id:
+                                                delegated_work_unit = find_execution_work_unit(
+                                                    execution_plan,
+                                                    str(delegated_work_unit_id),
+                                                )
+                                                if delegated_work_unit is None:
+                                                    raise ValueError(
+                                                        "The specialist work_unit_id must reference an exact unit in the active pre-action plan."
+                                                    )
+                                                delegated_work_unit_objective = str(
+                                                    delegated_work_unit.get("objective") or ""
+                                                )
+                                            delegated_capability_domains = (
+                                                arguments.get("capability_domains")
+                                                or (
+                                                    delegated_work_unit.get("capability_domains") or []
+                                                    if delegated_work_unit else []
+                                                )
+                                            )
+                                            run_contract = normalize_delegation_contract(
+                                                arguments.get("acceptance_criteria") or [],
+                                                str(arguments.get("deliverable_format") or ""),
+                                                delegated_work_unit_id,
+                                                delegated_capability_domains,
+                                                delegated_work_unit_objective,
+                                            )
+                                            fresh_assignments[child.id] = {
+                                                "parent_agent_id": agent.id,
+                                                "query": assignment_query,
+                                                "delegation_contract": run_contract,
+                                            }
+                                            specialist_assignments.clear()
+                                            specialist_assignments.update(fresh_assignments)
+                                            execution_state["specialist_assignments"] = dict(fresh_assignments)
+
+                                            child.common_agent_configuration = common_agent_configuration
+                                            by_id[child.id] = child
+                                            incoming[child.id] = [agent.id]
+                                            outgoing.setdefault(agent.id, []).append(child.id)
+                                            outgoing[child.id] = []
+                                            if request.connections is None:
+                                                request.connections = [
+                                                    WorkflowConnection(source_id=source_id, target_id=target_id)
+                                                    for source_id, target_id in edge_pairs
+                                                ]
+                                            request.agent_ids.append(child.id)
+                                            request.connections.append(
+                                                WorkflowConnection(source_id=agent.id, target_id=child.id)
+                                            )
+                                            edge_pairs.append((agent.id, child.id))
+                                            agents.append(child)
+                                            agent_runtime_snapshot = build_agent_runtime_snapshot(
+                                                agents,
+                                                workspace_common_context=common_agent_configuration,
+                                            )
+                                            execution_state["agent_runtime_snapshot"] = agent_runtime_snapshot
+                                            execution_state["request"] = request.model_dump(mode="json")
+                                            locked_run.execution_state = dict(execution_state)
+                                            run.execution_state = locked_run.execution_state
+                                            tool_result = {
+                                                "status": "reused_and_scheduled",
+                                                "agent_id": child.id,
+                                                "parent_agent_id": agent.id,
+                                                "name": child.name,
+                                                "model": child.model,
+                                                "delegation_contract": run_contract,
+                                                "persistent_profile_changed": False,
+                                                "private_memory_preserved": True,
+                                                "scheduled_in_current_run": True,
+                                                "message": (
+                                                    f"{child.name} was reserved for this run and will execute "
+                                                    "after you with your output and workflow context. Its durable "
+                                                    "profile, private repository, and private memory were not changed."
                                                 ),
                                             }
                                         elif tool_name == "manage_specialist_connection":
@@ -11073,13 +11402,20 @@ class AgentOrchestrator:
                             or (child_step.error if child_step is not None else "")
                             or "No deliverable was produced."
                         )[:7000]
-                        child_task = " ".join(
+                        run_assignment = specialist_assignments.get(child_agent.id)
+                        child_task = (
+                            str(run_assignment.get("query") or "").strip()
+                            if isinstance(run_assignment, dict) else ""
+                        ) or " ".join(
                             part for part in (
                                 str(child_agent.query or "").strip(),
                                 str(child_agent.user_question or "").strip(),
                             ) if part
                         )[:1800]
-                        raw_contract = (child_agent.config or {}).get("delegation_contract") or {}
+                        raw_contract = (
+                            run_assignment.get("delegation_contract")
+                            if isinstance(run_assignment, dict) else None
+                        ) or (child_agent.config or {}).get("delegation_contract") or {}
                         if not isinstance(raw_contract, dict):
                             raw_contract = {}
                         try:
@@ -11168,7 +11504,13 @@ class AgentOrchestrator:
                     specialist_report = "\n\n".join(child_sections)[:26000]
                     synthesis_context = [
                         ("Original workflow request", str(prompt or "")[:5000]),
-                        ("Parent's assigned task", str(parent_agent.query or "")[:3000]),
+                        (
+                            "Parent's assigned task",
+                            str(
+                                (specialist_assignments.get(parent_id) or {}).get("query")
+                                or parent_agent.query or ""
+                            )[:3000],
+                        ),
                         ("Parent's own work before delegation", parent_output),
                         ("Direct specialist assignments and outcomes", specialist_report),
                     ]
@@ -11576,6 +11918,11 @@ class AgentOrchestrator:
                             specialists=delegated_children_by_parent[parent_id],
                             execution_statuses=child_execution_statuses,
                             acceptance_assessment=acceptance_assessment,
+                            delegation_contracts_by_agent_id={
+                                child_id: assignment.get("delegation_contract", {})
+                                for child_id, assignment in specialist_assignments.items()
+                                if isinstance(assignment, dict)
+                            },
                         )
                         if traced_execution_plan is not None:
                             parent_step.execution_plan = traced_execution_plan
