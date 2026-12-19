@@ -11324,6 +11324,9 @@ def test_parent_auto_selects_best_fit_reusable_specialist_without_mutating_profi
                 assert decoy.id in llm.parent_roster
                 assert decoy.name in llm.parent_roster
                 assert "recent_workload_30d" in llm.parent_roster
+                assert "completion_reliability_percent" in llm.parent_roster
+                assert "review_acceptance_percent" in llm.parent_roster
+                assert "average_completed_duration_seconds" in llm.parent_roster
                 assert "Private specialist insight" not in llm.parent_roster
                 assert llm.child_prompt == assigned_query
                 assert "Current parent-issued specialist assignment for this run" in [
@@ -11666,7 +11669,7 @@ def test_reusable_specialist_performance_loader_aggregates_bounded_execution_and
                 )
 
                 assert workload == {"specialist-a": 2, "specialist-b": 1}
-                assert last_worked["specialist-a"] == now - timedelta(days=1)
+                assert last_worked["specialist-a"].replace(tzinfo=timezone.utc) == now - timedelta(days=1)
                 assert performance["specialist-a"] == {
                     "work_steps_90d": 3,
                     "completed_work_steps_90d": 2,
