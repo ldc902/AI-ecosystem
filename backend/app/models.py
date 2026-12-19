@@ -92,6 +92,28 @@ class RunRecord(Base):
         back_populates="run", cascade="all, delete-orphan", order_by="AgentExecution.created_at"
     )
 
+
+class WorkflowSession(Base):
+    """Durable, resumable workspace workflow conversation and memory boundary."""
+
+    __tablename__ = "workflow_sessions"
+    __table_args__ = (
+        Index("ix_workflow_sessions_updated", "updated_at"),
+        Index("ix_workflow_sessions_last_run_at", "last_run_at"),
+    )
+
+    id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    name: Mapped[str] = mapped_column(String(180), nullable=False, default="New session")
+    archived: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false(), nullable=False)
+    agent_ids: Mapped[list[str]] = mapped_column(JSON, default=list, nullable=False)
+    run_count: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
+    last_run_id: Mapped[str | None] = mapped_column(
+        ForeignKey("runs.id", ondelete="SET NULL"), nullable=True
+    )
+    last_run_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
+
 class AgentExecution(Base):
     __tablename__ = "agent_executions"
     __table_args__ = (Index("ix_agent_executions_run_id", "run_id"),)

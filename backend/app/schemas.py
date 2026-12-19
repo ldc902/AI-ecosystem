@@ -831,6 +831,49 @@ class RunOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
+class WorkflowSessionCreate(BaseModel):
+    id: str | None = Field(default=None, min_length=1, max_length=128)
+    name: str = Field(default="New session", min_length=1, max_length=180)
+
+    @field_validator("id")
+    @classmethod
+    def session_id_is_safe(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        normalized = _clean_text(value, "Session ID")
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}", normalized):
+            raise ValueError("Session ID may contain only letters, numbers, periods, underscores, colons, and hyphens.")
+        return normalized
+
+    @field_validator("name")
+    @classmethod
+    def session_name_is_clean(cls, value: str) -> str:
+        return _clean_text(" ".join(value.split()), "Session name")
+
+
+class WorkflowSessionUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=180)
+    archived: bool | None = None
+
+    @field_validator("name")
+    @classmethod
+    def session_name_is_clean(cls, value: str | None) -> str | None:
+        return _clean_text(" ".join(value.split()), "Session name") if value is not None else None
+
+
+class WorkflowSessionOut(BaseModel):
+    id: str
+    name: str
+    archived: bool
+    agent_ids: list[str] = Field(default_factory=list)
+    run_count: int
+    last_run_id: str | None = None
+    last_run_at: datetime | None = None
+    created_at: datetime
+    updated_at: datetime
+    model_config = ConfigDict(from_attributes=True)
+
+
 
 class MCPRegistryFieldRequirementOut(BaseModel):
     name: str
