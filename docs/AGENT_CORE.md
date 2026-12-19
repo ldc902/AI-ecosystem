@@ -279,3 +279,22 @@ snapshot integrity and isolation, specialist inheritance, and live parent
 revocation. End-to-end restart, owner approval, dynamic delegation, and
 concurrent agent-edit behavior remain part of the broader owner-requirements
 certification and are not marked complete.
+
+
+## eco37 private repository first-use and caller scope
+
+Each agent's private repository is provisioned by a unique `owner_agent_id`
+constraint. First-use creation isolates the insert inside a savepoint and, when
+a competing request wins the unique insert, reloads and returns that winner
+without rolling back the caller's wider workflow transaction. The runtime's
+private-repository tool schema intentionally accepts no agent or repository
+identifier; the orchestrator supplies the currently executing agent ID. Private
+tool transcripts are not propagated through downstream handoffs. Owner uploads
+remain on the separately authorized private-repository endpoint.
+
+Regression coverage in `backend/tests/test_agent_private_repository.py`
+simulates a duplicate-owner insert and verifies recovery, and checks that the
+agent-facing tool schema cannot be used to select another agent's private
+repository. This does not substitute for a live multi-transaction PostgreSQL
+concurrency test; the isolation requirement remains partial until that and
+cross-agent lifecycle scenarios are demonstrated.
