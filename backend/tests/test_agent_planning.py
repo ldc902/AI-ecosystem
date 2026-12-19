@@ -363,3 +363,46 @@ def test_invalid_plan_is_not_promoted_to_a_durable_execution_artifact():
     from app.agent_planning import build_task_plan_record
 
     assert build_task_plan_record("Goal: do it.") is None
+
+
+
+def test_execution_plan_builds_capability_tagged_work_units_and_delegation_guidance():
+    from app.agent_planning import (
+        build_task_plan_record,
+        render_execution_work_breakdown,
+    )
+
+    plan = """Goal: Build a secure education product and validate its market fit.
+Acceptance criteria:
+- Deliver a working API and a deployment plan.
+- Provide evidence for the market assessment and launch recommendations.
+Known constraints and context: Use existing authorized services and preserve agent-private data.
+Unknowns and prerequisites: Confirm available cloud services, data access, and required approvals.
+Ordered strategy:
+1. Research the education market and compare provider options.
+2. Build a secure cloud API for course delivery.
+3. Validate product analytics and write the launch playbook.
+Risks, permissions and approval gates: Do not infer credentials, permission, or customer consent.
+Verification and completion criteria: Verify the API, evidence, and final launch deliverables independently.
+"""
+
+    record = build_task_plan_record(plan, source="model")
+
+    assert record is not None
+    assert len(record["work_units"]) == 3
+    assert [unit["sequence"] for unit in record["work_units"]] == [1, 2, 3]
+    assert record["work_units"][0]["capability_domains"]
+    assert "research" in record["work_units"][0]["capability_domains"]
+    assert "engineering" in record["work_units"][1]["capability_domains"]
+    assert "security" in record["work_units"][1]["capability_domains"]
+    assert "data" in record["work_units"][2]["capability_domains"]
+    assert "education" in record["required_capability_domains"]
+
+    enabled = render_execution_work_breakdown(record, allow_auto_spawn=True)
+    assert "create a focused child" in enabled
+    assert "relevant subset of acceptance criteria" in enabled
+    assert "real handoff or prerequisite" in enabled
+
+    disabled = render_execution_work_breakdown(record, allow_auto_spawn=False)
+    assert "Automatic child-agent creation is disabled" in disabled
+    assert "without attempting to spawn children" in disabled
