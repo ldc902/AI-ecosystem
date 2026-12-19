@@ -53,6 +53,7 @@ def test_group_repository_membership_refresh_and_workflow_revocation_are_postgre
             max_overflow=2,
             pool_pre_ping=True,
         )
+        revoke_task = None
         try:
             async with engine.begin() as connection:
                 await connection.run_sync(Base.metadata.create_all)
@@ -182,7 +183,6 @@ def test_group_repository_membership_refresh_and_workflow_revocation_are_postgre
                 repository.agent_ids = [authorized_id, sibling_id]
                 await admin_session.commit()
 
-            revoke_task = None
             async with sessions() as operator_session:
                 repository = await _authorize_shared_repository_for_agent(
                     operator_session,
@@ -284,6 +284,9 @@ def test_group_repository_membership_refresh_and_workflow_revocation_are_postgre
 
             assert revoke_task is None
         finally:
+            if revoke_task is not None and not revoke_task.done():
+                revoke_task.cancel()
+                await asyncio.gather(revoke_task, return_exceptions=True)
             await engine.dispose()
             admin = await connect("postgres")
             try:
