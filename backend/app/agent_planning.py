@@ -347,7 +347,7 @@ def build_task_plan_record(
     required_domains = classify_capability_domains(" ".join([goal, *strategy_steps]))
 
     return {
-        "version": 1,
+        "version": 2,
         "source": normalized_source,
         "phase": "pre_action",
         "analysis_completed_before_actions": True,
