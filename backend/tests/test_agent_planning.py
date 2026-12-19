@@ -406,3 +406,30 @@ Verification and completion criteria: Verify the API, evidence, and final launch
     disabled = render_execution_work_breakdown(record, allow_auto_spawn=False)
     assert "Automatic child-agent creation is disabled" in disabled
     assert "without attempting to spawn children" in disabled
+
+
+
+def test_exact_work_unit_lookup_supports_traceable_delegation():
+    from app.agent_planning import build_task_plan_record, find_execution_work_unit
+
+    plan = """Goal: Research and build a small training platform.
+Acceptance criteria:
+- Document the market and its target users.
+- Deliver a working platform prototype.
+Known constraints and context: Use available tools only.
+Unknowns and prerequisites: Confirm data sources and service access.
+Ordered strategy:
+1. Research the education market and user needs.
+2. Build and test the training platform prototype.
+Risks, permissions and approval gates: Do not assume credentials or permission.
+Verification and completion criteria: Verify the research and prototype independently.
+"""
+    record = build_task_plan_record(plan)
+
+    unit = find_execution_work_unit(record, "work-02")
+    assert unit is not None
+    assert unit["unit_id"] == "work-02"
+    assert unit["objective"] == "Build and test the training platform prototype."
+    assert "engineering" in unit["capability_domains"]
+    assert find_execution_work_unit(record, "work-99") is None
+    assert find_execution_work_unit(None, "work-01") is None
