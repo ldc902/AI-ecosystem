@@ -4178,8 +4178,10 @@ class AgentOrchestrator:
                                 "specialist capability. Give it a specific task and operating instructions. Optionally "
                                 "provide up to eight observable acceptance_criteria and a deliverable_format so the "
                                 "child knows what evidence and output structure are expected. The contract is persisted "
-                                "with the child and included in the parent's final synthesis. The child inherits this "
-                                "agent's model and bounded runtime defaults, is recorded as its child, and is connected "
+                                "with the child and included in the parent's final synthesis. Optionally set "
+                                "budget_limit in the workspace budget currency to establish a cap on the child's "
+                                "recorded actual expenses; this does not authorize a payment or bypass owner approvals. "
+                                "The child inherits this agent's model and bounded runtime defaults, is recorded as its child, and is connected "
                                 "immediately after this agent in the saved workflow. The child is also queued in the "
                                 "active run and will execute after this agent completes, receiving "
                                 "this agent's answer and working context. Specialist fan-out is bounded to 8 direct "
@@ -4205,6 +4207,11 @@ class AgentOrchestrator:
                                         "type": "string",
                                         "maxLength": 160,
                                         "description": "Requested output structure, for example a decision memo, tested patch, or comparison table.",
+                                    },
+                                    "budget_limit": {
+                                        "type": "number",
+                                        "exclusiveMinimum": 0,
+                                        "description": "Optional maximum for this agent's recorded actual expenses, in the workspace budget currency. It does not authorize purchases or payments.",
                                     },
                                 },
                                 "required": ["name", "query", "system_prompt"],
@@ -4297,8 +4304,9 @@ class AgentOrchestrator:
                             "name": "record_budget_expense",
                             "description": (
                                 "Record an actual, verified charge already incurred by this agent. Never record "
-                                "a forecast, quote, proposed spend, or estimated token cost as an expense. A "
-                                "configured ecosystem budget requires an allocation before this agent can record spend."
+                                "a forecast, quote, proposed spend, or estimated token cost as an expense. An "
+                                "explicit per-agent allocation is enforced even when the workspace budget is unlimited; "
+                                "a configured workspace ceiling also requires an allocation."
                             ),
                             "parameters": {
                                 "type": "object",
@@ -6272,6 +6280,7 @@ class AgentOrchestrator:
                                                 system_prompt=str(arguments.get("system_prompt") or ""),
                                                 acceptance_criteria=arguments.get("acceptance_criteria"),
                                                 deliverable_format=str(arguments.get("deliverable_format") or ""),
+                                                budget_limit=arguments.get("budget_limit"),
                                             )
                                             # Dynamic specialists join the current run, not just the
                                             # persistent diagram. Appending to this list makes the outer
@@ -6304,6 +6313,14 @@ class AgentOrchestrator:
                                                 "name": child.name,
                                                 "model": child.model,
                                                 "delegation_contract": child.config.get("delegation_contract", {}),
+                                                "budget_allocation": (
+                                                    {
+                                                        "allocated_amount": child.config["delegation_contract"]["budget_limit"],
+                                                        "currency": child.config["delegation_contract"]["budget_currency"],
+                                                    }
+                                                    if child.config.get("delegation_contract", {}).get("budget_limit") is not None
+                                                    else None
+                                                ),
                                                 "linked_to_parent": linked,
                                                 "scheduled_in_current_run": True,
                                                 "message": (
@@ -10580,6 +10597,13 @@ class AgentOrchestrator:
                             contract_lines.append(
                                 "Requested deliverable format: "
                                 + child_contract["deliverable_format"]
+                            )
+                        if raw_contract.get("budget_limit") is not None:
+                            contract_lines.append(
+                                "Maximum actual-expense ledger allocation: "
+                                f"{raw_contract.get('budget_limit')} "
+                                f"{str(raw_contract.get('budget_currency') or '').strip()}. "
+                                "This is an expense-recording ceiling, not payment authorization."
                             )
                         contract_text = (
                             "\n".join(contract_lines)

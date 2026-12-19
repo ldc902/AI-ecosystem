@@ -18,7 +18,7 @@ from app.agent_core import (
     set_specialist_dependency,
 )
 from app.models import (
-    Agent, AgentExecution, AgentIntegrationAccess, AgentMemoryEntry, AgentToolAction, AgentUsageRecord, Base,
+    Agent, AgentBudgetAllocation, AgentExecution, AgentIntegrationAccess, AgentMemoryEntry, AgentToolAction, AgentUsageRecord, Base,
     IntegrationConnection, Provider, RunRecord, ServiceNotification, WorkflowDiagram,
     WorkspaceAgentConfiguration, WorkspaceAsset, WorkspaceProduct, WorkflowMemoryEntry,
     WorkspaceOAuthAccount,
@@ -6904,6 +6904,7 @@ def test_specialists_spawned_by_agents_execute_recursively_in_the_same_run():
                             "Provide dated sources for all market-size estimates.",
                         ],
                         "deliverable_format": "Markdown market brief with an evidence table",
+                        "budget_limit": 30.00,
                     },
                     "First specialist": {
                         "name": "Second specialist",
@@ -6994,6 +6995,17 @@ def test_specialists_spawned_by_agents_execute_recursively_in_the_same_run():
             assert first.config["delegation_contract"]["deliverable_format"] == (
                 "Markdown market brief with an evidence table"
             )
+            assert first.config["delegation_contract"]["budget_limit"] == "30.000000"
+            assert first.config["delegation_contract"]["budget_currency"] == "USD"
+            child_allocation = await session.scalar(
+                select(AgentBudgetAllocation).where(
+                    AgentBudgetAllocation.agent_id == first.id
+                )
+            )
+            assert child_allocation is not None
+            assert child_allocation.allocated_amount == 30
+            assert child_allocation.allocated_by_agent_id == root.id
+            assert "expense-recording ceiling" in first.system_prompt
             assert "Parent-issued delegation contract" in first.system_prompt
             assert "Quantify at least three customer segments." in first.system_prompt
 
@@ -7004,6 +7016,7 @@ def test_specialists_spawned_by_agents_execute_recursively_in_the_same_run():
             assert "Delegation contract:" in root_aggregation
             assert "Provide dated sources for all market-size estimates." in root_aggregation
             assert "Markdown market brief with an evidence table" in root_aggregation
+            assert "Maximum actual-expense ledger allocation: 30.000000 USD" in root_aggregation
 
             diagram = await session.get(WorkflowDiagram, "workspace")
             assert set(diagram.node_ids) == {root.id, first.id, second.id}
@@ -7068,6 +7081,8 @@ def test_parent_synthesizes_specialist_assignments_and_results_without_tools():
                         "Provide dated sources for all market-size estimates.",
                     ],
                     "deliverable_format": "Markdown market brief with an evidence table",
+                    "budget_limit": "25.000000",
+                    "budget_currency": "USD",
                 },
             },
         )
@@ -7128,6 +7143,8 @@ def test_parent_synthesizes_specialist_assignments_and_results_without_tools():
             assert "Quantify at least three customer segments." in contexts["Direct specialist assignments and outcomes"]
             assert "Provide dated sources for all market-size estimates." in contexts["Direct specialist assignments and outcomes"]
             assert "Markdown market brief with an evidence table" in contexts["Direct specialist assignments and outcomes"]
+            assert "Maximum actual-expense ledger allocation: 25.000000 USD" in contexts["Direct specialist assignments and outcomes"]
+            assert "not payment authorization" in contexts["Direct specialist assignments and outcomes"]
             assert "evaluate each parent-issued acceptance criterion" in synthesis_call["prompt"].lower()
 
             aggregations = [

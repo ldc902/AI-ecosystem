@@ -393,3 +393,26 @@ incomplete outcomes. The contract is carried by the existing agent runtime
 snapshot and requires no schema migration. This improves task allocation and
 result evaluation; full automated revision loops and enforceable child spend
 ceilings remain separate capabilities to develop.
+
+
+## Parent-assigned specialist expense ceilings
+
+The specialist creation tool accepts an optional `budget_limit` in the
+workspace budget currency. When supplied, the kernel allocates that amount to
+the new direct child through the existing serialized workspace budget ledger,
+records the parent as allocator, and carries the allocation into the child's
+runtime snapshot and delegation contract. The child is told to check its live
+ledger and the parent receives the cap in its final synthesis context.
+
+An explicit per-agent allocation is enforced by `record_budget_expense` even
+when the workspace has no global ceiling. With a configured workspace ceiling,
+the child must also have an allocation and each expense is checked against
+both the child's remaining allocation and the ecosystem's remaining limit.
+Failed child allocation does not leave a partially created specialist.
+
+This is a ceiling on verified actual expenses recorded in the ledger. It is
+not a provider token-price estimate, does not automatically infer an external
+service's charge, and does not authorize a purchase, payment, trade, invoice,
+or other external write. Existing task authorization and owner-approval rules
+remain mandatory; automatic pre-dispatch cost reservation for arbitrary
+connected tools remains future work.

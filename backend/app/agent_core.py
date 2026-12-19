@@ -423,6 +423,8 @@ async def record_budget_expense(
     session: AsyncSession, *, agent_id: str, run_id: str | None,
     amount, category: str, note: str, idempotency_key: str,
 ) -> BudgetTransaction:
+    """Record a verified charge within any explicit per-agent and workspace caps."""
+
     amount = _decimal(amount, "expense")
     if amount <= ZERO:
         raise ValueError("Expense must be greater than zero.")
@@ -488,13 +490,13 @@ async def record_budget_expense(
     total_spent = _decimal(await session.scalar(
         select(func.coalesce(func.sum(BudgetTransaction.amount), 0))
     ) or ZERO)
-    if budget.total_limit is not None:
-        if allocation is None:
-            raise ValueError("Allocate funds to this agent before it records an expense.")
+    if allocation is not None:
         if amount > _decimal(allocation.allocated_amount) - spent_by_agent:
             raise ValueError("The expense exceeds this agent's remaining allocation.")
-        if total_spent + amount > _decimal(budget.total_limit):
-            raise ValueError("The expense exceeds the remaining ecosystem budget.")
+    elif budget.total_limit is not None:
+        raise ValueError("Allocate funds to this agent before it records an expense.")
+    if budget.total_limit is not None and total_spent + amount > _decimal(budget.total_limit):
+        raise ValueError("The expense exceeds the remaining ecosystem budget.")
     transaction = BudgetTransaction(
         id=str(uuid4()), agent_id=agent_id, run_id=run_id, amount=amount,
         currency=budget.currency, category=category, note=note,
@@ -1295,8 +1297,9 @@ async def create_specialist_agent(
     system_prompt: str, description: str = "",
     acceptance_criteria: list[str] | None = None,
     deliverable_format: str = "",
+    budget_limit=None,
 ) -> tuple[Agent, bool]:
-    """Create a specialist with an optional durable acceptance contract."""
+    """Create a specialist with a durable acceptance contract and optional expense cap."""
     name = " ".join(str(name or "").split())
     query = str(query or "").strip()
     system_prompt = str(system_prompt or "").strip()
@@ -1305,6 +1308,11 @@ async def create_specialist_agent(
         acceptance_criteria,
         deliverable_format,
     )
+    requested_budget_limit = None
+    if budget_limit is not None:
+        requested_budget_limit = _decimal(budget_limit, "specialist budget limit")
+        if requested_budget_limit <= ZERO:
+            raise ValueError("A specialist budget limit must be greater than zero.")
     if len(name) < 2 or len(name) > 120:
         raise ValueError("Agent name must contain 2-120 characters.")
     if len(query) < 2 or len(query) > 20000:
@@ -1399,6 +1407,55 @@ async def create_specialist_agent(
         enabled=True,
     )
     session.add(child)
+    await session.flush()
+
+    budget_allocation = None
+    if requested_budget_limit is not None:
+        try:
+            # The child and its allocation are created together. A budget
+            # ceiling failure removes the not-yet-linked child rather than
+            # leaving a specialist without its requested cap.
+            async with session.begin_nested():
+                budget_allocation = await allocate_agent_budget(
+                    session,
+                    target_agent_id=child.id,
+                    amount=requested_budget_limit,
+                    allocated_by_agent_id=parent.id,
+                )
+        except Exception:
+            await session.delete(child)
+            await session.flush()
+            raise
+
+        delegation_contract = {
+            **delegation_contract,
+            "budget_limit": str(budget_allocation.allocated_amount),
+            "budget_currency": budget_allocation.currency,
+        }
+        budget_instruction = (
+            "\n\n## Parent-assigned expense-recording ceiling\n"
+            f"The workspace ledger allocates a maximum of "
+            f"{budget_allocation.allocated_amount} {budget_allocation.currency} "
+            "for actual expenses recorded by this agent. Check the live budget "
+            "ledger before recording a charge; the ledger rejects expenses "
+            "above your remaining allocation. This is not permission to make "
+            "a purchase, payment, trade, or external write. Existing task "
+            "authorization and owner-approval rules still apply. Never record "
+            "estimates or token prices as actual expenses."
+        )
+        if len(child.system_prompt) + len(budget_instruction) > 12000:
+            await session.delete(budget_allocation)
+            await session.delete(child)
+            await session.flush()
+            raise ValueError(
+                "The specialist instructions and budget ceiling exceed the 12,000-character limit; shorten the instructions."
+            )
+        child.system_prompt = child.system_prompt.rstrip() + budget_instruction
+        child.config = {
+            **(child.config or {}),
+            "delegation_contract": delegation_contract,
+        }
+
     linked = True
     node_ids.append(child.id)
     diagram.node_ids = node_ids

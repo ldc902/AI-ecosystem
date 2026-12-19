@@ -846,6 +846,132 @@ def test_budget_allocations_expenses_and_idempotency_are_enforced():
     asyncio.run(scenario())
 
 
+def test_agent_specific_allocation_caps_expenses_without_global_budget_ceiling():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        async with sessions() as session:
+            agent = _agent("unlimited-ledger-capped-agent", "Capped specialist")
+            session.add(agent)
+            session.add(_run("unlimited-ledger-run"))
+            await session.commit()
+
+            allocation = await allocate_agent_budget(
+                session,
+                target_agent_id=agent.id,
+                amount="10.00",
+            )
+            assert allocation.allocated_amount == Decimal("10.000000")
+            assert allocation.currency == "USD"
+
+            first = await record_budget_expense(
+                session,
+                agent_id=agent.id,
+                run_id="unlimited-ledger-run",
+                amount="7.00",
+                category="research",
+                note="Verified actual research invoice.",
+                idempotency_key="unlimited-ledger-run:agent:expense-one",
+            )
+            assert first.amount == Decimal("7.000000")
+
+            with pytest.raises(ValueError, match="remaining allocation"):
+                await record_budget_expense(
+                    session,
+                    agent_id=agent.id,
+                    run_id="unlimited-ledger-run",
+                    amount="3.01",
+                    category="research",
+                    note="Would exceed the child-specific expense ceiling.",
+                    idempotency_key="unlimited-ledger-run:agent:expense-two",
+                )
+
+            snapshot = await ecosystem_budget_snapshot(session)
+            assert snapshot["total_limit"] is None
+            assert snapshot["total_allocated"] == Decimal("10.000000")
+            assert snapshot["total_spent"] == Decimal("7.000000")
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_specialist_creation_assigns_parent_defined_expense_recording_ceiling():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        parent = _agent("delegated-budget-parent", "Budget parent")
+        async with sessions() as session:
+            session.add(parent)
+            await session.commit()
+
+            child, linked = await create_specialist_agent(
+                session,
+                parent=parent,
+                name="Capped research specialist",
+                query="Prepare a scoped research deliverable.",
+                system_prompt="You are a specialist completing scoped work.",
+                budget_limit="18.75",
+            )
+            allocation = await session.scalar(
+                select(AgentBudgetAllocation).where(
+                    AgentBudgetAllocation.agent_id == child.id
+                )
+            )
+            assert linked is True
+            assert allocation is not None
+            assert allocation.allocated_amount == Decimal("18.750000")
+            assert allocation.currency == "USD"
+            assert allocation.allocated_by_agent_id == parent.id
+            assert child.config["delegation_contract"]["budget_limit"] == "18.750000"
+            assert child.config["delegation_contract"]["budget_currency"] == "USD"
+            assert "expense-recording ceiling" in child.system_prompt
+            assert "not permission to make a purchase" in child.system_prompt
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_specialist_budget_allocation_failure_does_not_leave_or_link_a_child():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        parent = _agent("delegated-budget-limited-parent", "Budget-limited parent")
+        async with sessions() as session:
+            session.add(parent)
+            await session.commit()
+            await update_ecosystem_budget(session, total_limit="5.00")
+
+            with pytest.raises(ValueError, match="unallocated"):
+                await create_specialist_agent(
+                    session,
+                    parent=parent,
+                    name="Unaffordable specialist",
+                    query="Complete a scoped deliverable.",
+                    system_prompt="You are a specialist completing scoped work.",
+                    budget_limit="10.00",
+                )
+
+            assert await session.scalar(
+                select(Agent.id).where(Agent.name == "Unaffordable specialist")
+            ) is None
+            diagram = await session.get(WorkflowDiagram, "workspace")
+            assert diagram is not None
+            assert diagram.node_ids == []
+            assert diagram.connections == []
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
 def test_agents_can_allocate_only_to_themselves_or_direct_specialist_children():
     async def scenario():
         engine, sessions = _database()
