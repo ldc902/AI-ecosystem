@@ -6979,6 +6979,13 @@ def test_specialists_spawned_by_agents_execute_recursively_in_the_same_run():
                 step for step in aggregation_steps
                 if step.agent_name.endswith("Market brief")
             )
+            root_work_step = next(
+                step for step in work_steps if step.agent_id == root.id
+            )
+            planned_unit = next(
+                unit for unit in root_work_step.execution_plan["work_units"]
+                if unit["unit_id"] == "work-02"
+            )
             assert root_aggregation_step.execution_plan["kind"] == "delegation_acceptance_assessment"
             assert root_aggregation_step.execution_plan["status"] == "incomplete"
             root_delegation_criteria = root_aggregation_step.execution_plan["items"][0]["criteria"]
@@ -7013,13 +7020,6 @@ def test_specialists_spawned_by_agents_execute_recursively_in_the_same_run():
             second = next(agent for agent in children if agent.name == "Second specialist")
             assert first.parent_agent_id == root.id
             assert second.parent_agent_id == first.id
-            root_work_step = next(
-                step for step in work_steps if step.agent_id == root.id
-            )
-            planned_unit = next(
-                unit for unit in root_work_step.execution_plan["work_units"]
-                if unit["unit_id"] == "work-02"
-            )
             assert first.config["delegation_contract"]["work_unit_id"] == "work-02"
             assert first.config["delegation_contract"]["work_unit_objective"] == planned_unit["objective"]
             assert first.config["delegation_contract"]["capability_domains"] == planned_unit["capability_domains"]
