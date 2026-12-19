@@ -1793,3 +1793,84 @@ def test_specialist_spawn_auto_provisions_and_expands_parent_team_repository():
         await engine.dispose()
 
     asyncio.run(scenario())
+
+
+
+def test_specialist_inherits_run_snapshot_but_requires_live_enabled_parent():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        async with sessions() as session:
+            live_parent = _agent("snapshot-parent", "Snapshot parent")
+            session.add(live_parent)
+            session.add(WorkflowDiagram(
+                id="workspace",
+                node_ids=[live_parent.id],
+                positions={},
+                scales={},
+                connections=[],
+            ))
+            await session.commit()
+
+            # Simulate the detached parent object supplied by a resumed run:
+            # its execution config is the original queue-time snapshot, whereas
+            # the database row still contains the current editable config.
+            runtime_parent = Agent(
+                id=live_parent.id,
+                name="Snapshot parent",
+                description="Queue-time description.",
+                query="Queue-time task.",
+                model="anthropic/queue-time-model",
+                system_prompt="You are the original workflow coordinator.",
+                max_tokens=2048,
+                node_type="coordinator",
+                web_research_enabled=False,
+                max_research_searches=4,
+                research_instructions="Use the original research policy.",
+                config={"agent": "Queue-time context."},
+                enabled=True,
+            )
+            session.expunge(live_parent)
+
+            child, linked = await create_specialist_agent(
+                session,
+                parent=runtime_parent,
+                name="Snapshot specialist",
+                query="Complete the specialist assignment.",
+                system_prompt="You are a careful delegated specialist.",
+            )
+            await session.commit()
+
+            assert linked is True
+            assert child.parent_agent_id == live_parent.id
+            assert child.model == "anthropic/queue-time-model"
+            assert child.max_tokens == 2048
+            assert child.web_research_enabled is False
+            assert child.max_research_searches == 4
+            assert child.research_instructions == "Use the original research policy."
+            assert child.config["agent"].startswith("Specialist created by Snapshot parent.")
+
+            current_parent = await session.get(Agent, live_parent.id)
+            assert current_parent.model == "openai/gpt-4o-mini"
+            assert current_parent.enabled is True
+            current_parent.enabled = False
+            await session.commit()
+
+            # A still-enabled snapshot object must not bypass a live revocation.
+            with pytest.raises(ValueError, match="does not exist or is disabled"):
+                await create_specialist_agent(
+                    session,
+                    parent=runtime_parent,
+                    name="Blocked after revocation",
+                    query="This child must not be created after parent revocation.",
+                    system_prompt="You are a focused project specialist.",
+                )
+            assert await session.scalar(
+                select(Agent.id).where(Agent.name == "Blocked after revocation")
+            ) is None
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
