@@ -2847,6 +2847,10 @@ class AgentOrchestrator:
             context: list[tuple[str, str]] | None = None,
             resume_state: dict | None = None,
         ) -> tuple[AgentExecution, str | None, dict | None]:
+            # Dynamic child-agent creation replaces the run's participant
+            # snapshot. Declare the closure mutation explicitly so this value
+            # remains shared with checkpoint writers and sibling invocations.
+            nonlocal agent_runtime_snapshot
             started = time.perf_counter()
             usage_events: list[dict] = []
             research_notes: list[str] = []
