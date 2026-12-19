@@ -48,6 +48,7 @@ from app.agent_planning import (
     build_fallback_task_plan,
     build_task_plan_record,
     enforce_verification_coverage,
+    render_execution_work_breakdown,
 )
 from app.agent_runtime_snapshot import (
     apply_agent_runtime_snapshot,
@@ -3283,6 +3284,19 @@ class AgentOrchestrator:
             # still the kernel's mandatory analysis when an LLM adapter does not expose
             # plan_task (or when the planning provider is temporarily unavailable).
             model_context.append(("Mandatory pre-action analysis and execution plan", task_plan))
+            work_breakdown = render_execution_work_breakdown(
+                execution_plan,
+                allow_auto_spawn=request.allow_auto_spawn,
+            )
+            if work_breakdown:
+                model_context.append((
+                    "Structured execution work units and delegation strategy",
+                    work_breakdown,
+                ))
+                research_notes.append(
+                    f"Prepared {len(execution_plan.get('work_units') or [])} structured work units "
+                    "with capability-domain mapping and workflow-aware delegation guidance."
+                )
             research_notes.append("Completed the mandatory pre-action analysis and strategy phase before research or tools.")
             research_notes.append("Pre-action plan excerpt:\n" + task_plan[:500])
 
