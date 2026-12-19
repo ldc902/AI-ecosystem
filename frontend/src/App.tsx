@@ -61,6 +61,8 @@ import {
 import {
   api,
   getAppKey,
+  createWorkflowSession,
+  getWorkflowSessionId,
   saveAppKey,
   type Agent,
   type AgentAutonomySchedule,
@@ -1600,6 +1602,7 @@ function WorkflowPage ({
     connections: WorkflowConnection[]
     operating_mode: 'supervised' | 'unsupervised'
     allow_auto_spawn: boolean
+    session_id: string
   }) => Promise<void>
 }) {
   const [commonAgentConfigurationDraft, setCommonAgentConfigurationDraft] = useState(commonAgentConfiguration)
@@ -1626,6 +1629,7 @@ function WorkflowPage ({
   const [running, setRunning] = useState(false)
   const [workflowMode, setWorkflowMode] = useState<'supervised' | 'unsupervised'>('supervised')
   const [autoSpawnEnabled, setAutoSpawnEnabled] = useState(true)
+  const [sessionId, setSessionId] = useState('')
   const [error, setError] = useState('')
   const [canvasError, setCanvasError] = useState('')
   const [keyDialogProvider, setKeyDialogProvider] = useState<Provider | null>(
@@ -2549,11 +2553,14 @@ function WorkflowPage ({
     }
     setRunning(true)
     try {
+      const activeSessionId = sessionId || getWorkflowSessionId()
+      setSessionId(activeSessionId)
       await onRun({
         agent_ids: workflowIds,
         connections: workflowConnections,
         operating_mode: workflowMode,
-        allow_auto_spawn: autoSpawnEnabled
+        allow_auto_spawn: autoSpawnEnabled,
+        session_id: activeSessionId
       })
     } catch (issue) {
       setCanvasError(
@@ -3305,6 +3312,19 @@ function WorkflowPage ({
               <small>{workflowMode === 'supervised'
                 ? 'An independent agent reviews the result; it waits here for your approval or revision feedback.'
                 : 'The workflow returns when its connected agents finish.'}</small>
+            </div>
+            <div className='form-footer'>
+              <small>Private and shared agent memory is retained within this session across workflow runs.</small>
+              <button
+                type='button'
+                className='button button-secondary button-small'
+                onClick={() => {
+                  setSessionId(createWorkflowSession())
+                  setCanvasError('')
+                }}
+              >
+                <RefreshCw size={14} /> New session
+              </button>
             </div>
             <small>Each box uses its own saved maximum output-token setting.</small>
             <button

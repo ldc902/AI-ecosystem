@@ -406,11 +406,13 @@ class AgentMemoryEntry(Base):
         UniqueConstraint("agent_id", "run_id", name="uq_agent_memory_agent_run"),
         Index("ix_agent_memory_agent_created", "agent_id", "created_at"),
         Index("ix_agent_memory_agent_updated", "agent_id", "updated_at"),
+        Index("ix_agent_memory_agent_session_updated", "agent_id", "session_id", "updated_at"),
     )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
     agent_id: Mapped[str] = mapped_column(ForeignKey("agents.id", ondelete="CASCADE"), nullable=False)
     run_id: Mapped[str | None] = mapped_column(ForeignKey("runs.id", ondelete="SET NULL"), nullable=True)
+    session_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
     task: Mapped[str] = mapped_column(Text, nullable=False)
     context_summary: Mapped[str] = mapped_column(Text, default="", server_default="", nullable=False)
     response: Mapped[str] = mapped_column(Text, nullable=False)
@@ -432,12 +434,14 @@ class WorkflowMemoryEntry(Base):
         ),
         Index("ix_workflow_memory_workflow_created", "workflow_id", "created_at"),
         Index("ix_workflow_memory_workflow_updated", "workflow_id", "updated_at"),
+        Index("ix_workflow_memory_session_updated", "workflow_id", "session_id", "updated_at"),
     )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
     workflow_id: Mapped[str] = mapped_column(String(36), default="workspace", server_default="workspace", nullable=False)
     agent_id: Mapped[str] = mapped_column(ForeignKey("agents.id", ondelete="CASCADE"), nullable=False)
     run_id: Mapped[str | None] = mapped_column(ForeignKey("runs.id", ondelete="SET NULL"), nullable=True)
+    session_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
     task: Mapped[str] = mapped_column(Text, nullable=False)
     context_summary: Mapped[str] = mapped_column(Text, default="", server_default="", nullable=False)
     response: Mapped[str] = mapped_column(Text, nullable=False)

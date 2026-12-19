@@ -520,6 +520,8 @@ class RunCreate(BaseModel):
     # None preserves compatibility with older clients that sent an ordered chain.
     # New diagram clients always send the explicit list, including an empty list.
     connections: list[WorkflowConnection] | None = Field(default=None, max_length=MAX_WORKFLOW_CONNECTIONS)
+    # Reuse this key to isolate memory across multiple runs in one user flow.
+    session_id: str | None = Field(default=None, min_length=1, max_length=128)
     # Accepted for older clients; current workflow execution uses each Agent.max_tokens.
     max_tokens: int = Field(default=1200, ge=64, le=4096)
     # API/scheduled-workflow compatibility defaults to unsupervised; the primary UI defaults to supervised.
@@ -529,6 +531,16 @@ class RunCreate(BaseModel):
     # Only direct recipients see the feedback; downstream agents receive their
     # updated handoffs through the ordinary workflow graph.
     user_feedback_target_agent_ids: list[str] = Field(default_factory=list, max_length=64)
+
+    @field_validator("session_id")
+    @classmethod
+    def session_id_is_safe(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        normalized = _clean_text(value, "Session ID")
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}", normalized):
+            raise ValueError("Session ID may contain only letters, numbers, periods, underscores, colons, and hyphens.")
+        return normalized
 
     @field_validator("agent_ids")
     @classmethod

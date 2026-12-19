@@ -3666,6 +3666,7 @@ class AgentOrchestrator:
             workflow_memory = await load_workflow_memory(
                 session,
                 workflow_id="workspace",
+                session_id=request.session_id,
                 agent_ids=request.agent_ids,
                 exclude_run_id=run.id,
                 query=actual_prompt,
@@ -3678,6 +3679,7 @@ class AgentOrchestrator:
             private_memory = await load_agent_memory(
                 session,
                 agent_id=agent.id,
+                session_id=request.session_id,
                 exclude_run_id=run.id,
                 query=actual_prompt,
             )
@@ -7692,6 +7694,7 @@ class AgentOrchestrator:
                                             tool_result = await search_workflow_memory(
                                                 session,
                                                 workflow_id="workspace",
+                                                session_id=request.session_id,
                                                 agent_ids=list(request.agent_ids or []),
                                                 query=str(arguments.get("query") or ""),
                                                 exclude_run_id=run.id,
@@ -11111,6 +11114,7 @@ class AgentOrchestrator:
                 await remember_agent_turn(
                     session,
                     agent_id=agent.id,
+                    session_id=request.session_id,
                     run_id=run.id,
                     task=actual_prompt,
                     context=memory_context_with_plan(execution_context_plan),
@@ -11125,6 +11129,7 @@ class AgentOrchestrator:
                 handoff_memory = await load_workflow_memory(
                     session,
                     workflow_id="workspace",
+                    session_id=request.session_id,
                     agent_ids=[agent.id],
                     query=actual_prompt,
                 )
@@ -11190,6 +11195,7 @@ class AgentOrchestrator:
                 await remember_agent_turn(
                     session,
                     agent_id=agent.id,
+                    session_id=request.session_id,
                     run_id=run.id,
                     task=actual_prompt,
                     context=memory_context_with_plan(
@@ -11203,6 +11209,7 @@ class AgentOrchestrator:
                 failure_handoff_memory = await load_workflow_memory(
                     session,
                     workflow_id="workspace",
+                    session_id=request.session_id,
                     agent_ids=[agent.id],
                     query=actual_prompt,
                 )
@@ -12205,6 +12212,7 @@ class AgentOrchestrator:
                                 await remember_agent_turn(
                                     session,
                                     agent_id=child_id,
+                                    session_id=request.session_id,
                                     run_id=run.id,
                                     task=str(target.get("assigned_task") or child_agent.query or ""),
                                     context=revision_context,
@@ -12550,6 +12558,7 @@ class AgentOrchestrator:
                 reviewer_memory = await load_agent_memory(
                     session,
                     agent_id=reviewer_agent.id,
+                    session_id=request.session_id,
                     exclude_run_id=run.id,
                     query=(
                         str(prompt or "")
@@ -12693,6 +12702,7 @@ class AgentOrchestrator:
                     await remember_agent_turn(
                         session,
                         agent_id=reviewer_agent.id,
+                        session_id=request.session_id,
                         run_id=run.id,
                         task=prompt,
                         context=review_context,

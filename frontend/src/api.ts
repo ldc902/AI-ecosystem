@@ -369,6 +369,18 @@ export type Metrics = {
 };
 
 const TOKEN_KEY = "ai-ecosystem-app-key";
+const WORKFLOW_SESSION_KEY = "ai-ecosystem-workflow-session-id";
+
+export function createWorkflowSession() {
+  const sessionId = crypto.randomUUID();
+  sessionStorage.setItem(WORKFLOW_SESSION_KEY, sessionId);
+  return sessionId;
+}
+
+export function getWorkflowSessionId() {
+  const existing = sessionStorage.getItem(WORKFLOW_SESSION_KEY);
+  return existing || createWorkflowSession();
+}
 
 export function saveAppKey(value: string) {
   if (value.trim()) sessionStorage.setItem(TOKEN_KEY, value.trim());
@@ -711,6 +723,7 @@ export const api = {
     connections: WorkflowConnection[];
     operating_mode?: "supervised" | "unsupervised";
     allow_auto_spawn?: boolean;
+    session_id?: string;
   }) => request<Run>("/runs/start", { method: "POST", body: JSON.stringify(body) }),
   decideRun: (id: string, body: RunDecision) =>
     request<Run>("/runs/" + encodeURIComponent(id) + "/decision", {
