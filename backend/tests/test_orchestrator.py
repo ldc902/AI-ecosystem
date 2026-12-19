@@ -10607,3 +10607,36 @@ def test_independent_dag_branches_execute_concurrently_before_fan_in(tmp_path, m
             await engine.dispose()
 
     asyncio.run(scenario())
+
+
+def test_agent_capability_inventory_routes_task_domains_to_only_exposed_tool_groups():
+    available_tools = [
+        {"type": "function", "function": {
+            "name": "browser_open_public_page",
+            "description": "Read a public web page.",
+        }},
+        {"type": "function", "function": {
+            "name": "create_or_update_workspace_product",
+            "description": "Build or revise a software product.",
+        }},
+        {"type": "function", "function": {
+            "name": "generate_workspace_video",
+            "description": "Generate an MP4 video.",
+        }},
+    ]
+
+    inventory = _agent_capability_inventory(
+        available_tools,
+        task="Research competitors, build a secure software product, and create a launch video.",
+    )
+
+    assert "Task-specific capability routing hints" in inventory
+    assert "research:" in inventory
+    assert "browser_open_public_page" in inventory
+    assert "engineering:" in inventory
+    assert "create_or_update_workspace_product" in inventory
+    assert "creation:" in inventory
+    assert "generate_workspace_video" in inventory
+    assert "capability" in inventory.lower()
+    assert "not a restriction on tool use" in inventory
+    assert "analyze_investment_case" not in inventory
