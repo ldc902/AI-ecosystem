@@ -6,6 +6,8 @@ analysis contract can be tested without running workflow side effects.
 
 import re
 
+from app.universal_agent import classify_capability_domains
+
 
 TASK_PLAN_REQUIRED_SECTIONS = (
     "Goal",
@@ -331,16 +333,31 @@ def build_task_plan_record(
     if normalized_source not in allowed_sources:
         normalized_source = "model"
 
+    goal = section_text("Goal")
+    acceptance_criteria = extract_acceptance_criteria(raw, max_items=24)
+    work_units = [
+        {
+            "unit_id": f"work-{index:02d}",
+            "sequence": index,
+            "objective": step,
+            "capability_domains": classify_capability_domains(step),
+        }
+        for index, step in enumerate(strategy_steps[:5], start=1)
+    ]
+    required_domains = classify_capability_domains(" ".join([goal, *strategy_steps]))
+
     return {
         "version": 1,
         "source": normalized_source,
         "phase": "pre_action",
         "analysis_completed_before_actions": True,
-        "goal": section_text("Goal"),
-        "acceptance_criteria": extract_acceptance_criteria(raw, max_items=24),
+        "goal": goal,
+        "acceptance_criteria": acceptance_criteria,
         "known_constraints_and_context": section_text("Known constraints and context"),
         "unknowns_and_prerequisites": section_text("Unknowns and prerequisites"),
         "ordered_strategy": strategy_steps[:5],
+        "required_capability_domains": required_domains,
+        "work_units": work_units,
         "risks_permissions_and_approval_gates": section_text(
             "Risks, permissions and approval gates"
         ),
@@ -349,6 +366,60 @@ def build_task_plan_record(
         ),
         "raw": raw,
     }
+
+
+def render_execution_work_breakdown(
+    execution_plan: dict | None,
+    *,
+    allow_auto_spawn: bool,
+) -> str:
+    """Render the validated work breakdown into actionable orchestration guidance."""
+    if not isinstance(execution_plan, dict):
+        return ""
+    units = execution_plan.get("work_units")
+    if not isinstance(units, list) or not units:
+        return ""
+
+    lines = [
+        "Kernel-generated execution work breakdown",
+        "The work units are derived from the validated pre-action strategy. Preserve their intent and planned order while adapting to evidence and real dependencies.",
+    ]
+    overall_domains = execution_plan.get("required_capability_domains")
+    if isinstance(overall_domains, list) and overall_domains:
+        lines.append("Overall capability domains: " + ", ".join(
+            str(item) for item in overall_domains if str(item).strip()
+        ))
+    for item in units[:5]:
+        if not isinstance(item, dict):
+            continue
+        unit_id = str(item.get("unit_id") or "work")
+        objective = " ".join(str(item.get("objective") or "").split())[:1200]
+        domains = item.get("capability_domains")
+        domain_text = ", ".join(
+            str(domain) for domain in domains
+            if isinstance(domain, str) and domain.strip()
+        ) if isinstance(domains, list) else ""
+        lines.append(
+            f"{unit_id} (sequence {item.get('sequence', '?')}): {objective}"
+            + (f" | capability domains: {domain_text}" if domain_text else " | capability domains: determine from the objective")
+        )
+
+    lines.extend((
+        "Keep end-to-end ownership with the current agent unless delegation creates a distinct expertise benefit, genuinely independent work, or meaningful parallel progress.",
+        "Use capability-domain labels as planning hints only. They do not grant tools, credentials, budget, permissions, or approval.",
+    ))
+    if allow_auto_spawn:
+        lines.append(
+            "When a work unit is a good specialist assignment, create a focused child with a concrete query, operating instructions, the relevant subset of acceptance criteria, and a clear deliverable format. Do not delegate the entire parent task, duplicate work, or spawn agents merely to appear autonomous."
+        )
+        lines.append(
+            "Connect child agents or child-to-child dependencies only when a real handoff or prerequisite exists; otherwise preserve independent operation. Evaluate each child deliverable against its assigned acceptance criteria before synthesis."
+        )
+    else:
+        lines.append(
+            "Automatic child-agent creation is disabled for this run. Complete the work through this agent and the existing workflow participants without attempting to spawn children."
+        )
+    return "\n".join(lines)[:6000]
 
 
 def _task_plan_has_required_sections(plan: str | None) -> bool:
