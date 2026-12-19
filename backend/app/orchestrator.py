@@ -2388,6 +2388,15 @@ async def _persist_external_action_start(
         raise
 
 
+SPECIALIST_RESERVATION_RUN_STATUSES = (
+    "queued",
+    "running",
+    "waiting_for_tool_approval",
+    "waiting_for_connection",
+    "awaiting_agent_revision",
+)
+
+
 def _active_workflow_agent_ids(active_runs: list[RunRecord]) -> set[str]:
     """Return agent IDs already participating in queued or running workflows."""
     occupied: set[str] = set()
@@ -3451,7 +3460,7 @@ class AgentOrchestrator:
                 ))
             if request.allow_auto_spawn:
                 active_run_records = list((await session.scalars(
-                    select(RunRecord).where(RunRecord.status.in_(("queued", "running")))
+                    select(RunRecord).where(RunRecord.status.in_(SPECIALIST_RESERVATION_RUN_STATUSES))
                 )).all())
                 occupied_specialist_ids = _active_workflow_agent_ids(
                     [item for item in active_run_records if item.id != run.id]
@@ -7055,7 +7064,7 @@ class AgentOrchestrator:
                                                 )
                                             active_run_records = list((await session.scalars(
                                                 select(RunRecord).where(
-                                                    RunRecord.status.in_(("queued", "running")),
+                                                    RunRecord.status.in_(SPECIALIST_RESERVATION_RUN_STATUSES),
                                                     RunRecord.id != run.id,
                                                 )
                                             )).all())
@@ -7064,7 +7073,7 @@ class AgentOrchestrator:
                                             )
                                             if child.id in occupied_specialist_ids:
                                                 raise ValueError(
-                                                    "This specialist is reserved by another queued or running workflow. "
+                                                    "This specialist is reserved by another active or paused workflow. "
                                                     "Choose another direct specialist or create a distinct specialist."
                                                 )
                                             assignment_query = str(arguments.get("query") or "").strip()
