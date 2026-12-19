@@ -2224,7 +2224,6 @@ class AgentOrchestrator:
             select(Agent)
             .where(Agent.enabled.is_(True), Agent.id.in_(request.agent_ids))
             .order_by(Agent.id.asc())
-            .with_for_update()
         )
         fetched_agents = list((await session.scalars(query)).all())
         by_id = {agent.id: agent for agent in fetched_agents}
