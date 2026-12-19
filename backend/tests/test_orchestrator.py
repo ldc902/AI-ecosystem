@@ -43,6 +43,7 @@ from app.orchestrator import (
     _checkpoint_agent_execution_state,
     _attach_delegation_trace_to_execution_plan,
     _active_workflow_agent_ids,
+    _load_reusable_specialist_performance,
     _rank_reusable_specialists,
     _persist_external_action_start,
     _prior_invocation_blocks_permission_prompt,
@@ -11471,3 +11472,215 @@ def test_reusable_specialist_ranking_uses_workload_when_task_has_no_known_domain
 
     assert [item["agent"].id for item in ranked] == ["unused", "light", "frequent"]
     assert all(item["capability_fit_percent"] == 0 for item in ranked)
+
+
+
+def test_reusable_specialist_ranking_uses_review_outcomes_reliability_and_duration_before_load():
+    from types import SimpleNamespace
+
+    candidates = [
+        SimpleNamespace(
+            id="outcome-strong",
+            name="Research specialist with strong reviews",
+            description="",
+            config={"delegation_contract": {"capability_domains": ["research", "analysis"]}},
+        ),
+        SimpleNamespace(
+            id="reliability-strong",
+            name="Research specialist with reliable execution",
+            description="",
+            config={"delegation_contract": {"capability_domains": ["research", "analysis"]}},
+        ),
+        SimpleNamespace(
+            id="duration-fast",
+            name="Research specialist with fast delivery",
+            description="",
+            config={"delegation_contract": {"capability_domains": ["research", "analysis"]}},
+        ),
+        SimpleNamespace(
+            id="no-history",
+            name="Research specialist without history",
+            description="",
+            config={"delegation_contract": {"capability_domains": ["research", "analysis"]}},
+        ),
+    ]
+    outcomes = {
+        "outcome-strong": {
+            "work_steps_90d": 10,
+            "completed_work_steps_90d": 5,
+            "reviewed_deliverables_90d": 10,
+            "accepted_deliverables_90d": 8,
+            "average_completed_duration_ms_90d": 50000,
+        },
+        "reliability-strong": {
+            "work_steps_90d": 10,
+            "completed_work_steps_90d": 9,
+            "reviewed_deliverables_90d": 2,
+            "accepted_deliverables_90d": 1,
+            "average_completed_duration_ms_90d": 90000,
+        },
+        "duration-fast": {
+            "work_steps_90d": 10,
+            "completed_work_steps_90d": 9,
+            "reviewed_deliverables_90d": 2,
+            "accepted_deliverables_90d": 1,
+            "average_completed_duration_ms_90d": 20000,
+        },
+    }
+
+    ranked = _rank_reusable_specialists(
+        candidates,
+        requested_domains=["research", "analysis"],
+        recent_workload_by_agent_id={
+            "outcome-strong": 10,
+            "reliability-strong": 5,
+            "duration-fast": 4,
+        },
+        performance_by_agent_id=outcomes,
+    )
+
+    assert [item["agent"].id for item in ranked] == [
+        "outcome-strong",
+        "duration-fast",
+        "reliability-strong",
+        "no-history",
+    ]
+    assert ranked[0]["review_acceptance_percent"] == 75
+    assert ranked[0]["completion_reliability_percent"] == 50
+    assert ranked[0]["reviewed_deliverables_90d"] == 10
+    assert ranked[1]["completion_reliability_percent"] == 83
+    assert ranked[1]["average_completed_duration_ms_90d"] == 20000
+    assert ranked[2]["average_completed_duration_ms_90d"] == 90000
+    assert ranked[3]["review_acceptance_percent"] == 50
+    assert ranked[3]["completion_reliability_percent"] == 50
+    assert ranked[3]["average_completed_duration_ms_90d"] is None
+
+
+def test_reusable_specialist_performance_loader_aggregates_bounded_execution_and_reviews(tmp_path):
+    async def scenario():
+        now = datetime.now(timezone.utc)
+        engine, sessions = _database(f"sqlite+aiosqlite:///{tmp_path / 'specialist-performance.db'}")
+        try:
+            async with engine.begin() as connection:
+                await connection.run_sync(Base.metadata.create_all)
+
+            async with sessions() as session:
+                session.add(RunRecord(
+                    id="specialist-performance-run",
+                    prompt="historical specialist performance",
+                    strategy="workflow",
+                    status="completed",
+                    created_at=now,
+                ))
+                session.add_all([
+                    AgentExecution(
+                        id="perf-a-completed-1",
+                        run_id="specialist-performance-run",
+                        agent_id="specialist-a",
+                        agent_name="Specialist A",
+                        model="test-model",
+                        phase="work",
+                        status="completed",
+                        input_summary="completed work",
+                        duration_ms=1000,
+                        created_at=now - timedelta(days=1),
+                    ),
+                    AgentExecution(
+                        id="perf-a-completed-2",
+                        run_id="specialist-performance-run",
+                        agent_id="specialist-a",
+                        agent_name="Specialist A",
+                        model="test-model",
+                        phase="work",
+                        status="completed",
+                        input_summary="completed work",
+                        duration_ms=3000,
+                        created_at=now - timedelta(days=10),
+                    ),
+                    AgentExecution(
+                        id="perf-a-partial",
+                        run_id="specialist-performance-run",
+                        agent_id="specialist-a",
+                        agent_name="Specialist A",
+                        model="test-model",
+                        phase="work",
+                        status="partial",
+                        input_summary="partial work",
+                        duration_ms=9000,
+                        created_at=now - timedelta(days=40),
+                    ),
+                    AgentExecution(
+                        id="perf-b-partial",
+                        run_id="specialist-performance-run",
+                        agent_id="specialist-b",
+                        agent_name="Specialist B",
+                        model="test-model",
+                        phase="work",
+                        status="partial",
+                        input_summary="partial work",
+                        duration_ms=7000,
+                        created_at=now - timedelta(days=2),
+                    ),
+                    AgentExecution(
+                        id="perf-a-review",
+                        run_id="specialist-performance-run",
+                        agent_id=None,
+                        agent_name="Delegation synthesis",
+                        model="test-model",
+                        phase="aggregation",
+                        status="completed",
+                        input_summary="aggregate review",
+                        execution_plan={
+                            "version": 1,
+                            "kind": "delegation_acceptance_assessment",
+                            "items": [
+                                {"agent_id": "specialist-a", "overall_status": "met"},
+                                {"agent_id": "specialist-a", "overall_status": "not_met"},
+                                {"agent_id": "specialist-b", "overall_status": "not_met"},
+                                {"agent_id": "specialist-b", "overall_status": "unverifiable"},
+                                {"agent_id": "unrelated-agent", "overall_status": "met"},
+                            ],
+                        },
+                        duration_ms=50,
+                        created_at=now - timedelta(days=1),
+                    ),
+                    AgentExecution(
+                        id="perf-a-old-work",
+                        run_id="specialist-performance-run",
+                        agent_id="specialist-a",
+                        agent_name="Specialist A",
+                        model="test-model",
+                        phase="work",
+                        status="completed",
+                        input_summary="out-of-window work",
+                        duration_ms=100,
+                        created_at=now - timedelta(days=120),
+                    ),
+                ])
+                await session.commit()
+
+                workload, last_worked, performance = await _load_reusable_specialist_performance(
+                    session,
+                    ["specialist-a", "specialist-b"],
+                    now=now,
+                )
+
+                assert workload == {"specialist-a": 2, "specialist-b": 1}
+                assert last_worked["specialist-a"] == now - timedelta(days=1)
+                assert performance["specialist-a"] == {
+                    "work_steps_90d": 3,
+                    "completed_work_steps_90d": 2,
+                    "completion_rate_smoothed": 0.6,
+                    "average_completed_duration_ms_90d": 2000,
+                    "reviewed_deliverables_90d": 2,
+                    "accepted_deliverables_90d": 1,
+                }
+                assert performance["specialist-b"]["work_steps_90d"] == 1
+                assert performance["specialist-b"]["completed_work_steps_90d"] == 0
+                assert performance["specialist-b"]["reviewed_deliverables_90d"] == 1
+                assert performance["specialist-b"]["accepted_deliverables_90d"] == 0
+                assert "unrelated-agent" not in performance
+        finally:
+            await engine.dispose()
+
+    asyncio.run(scenario())
