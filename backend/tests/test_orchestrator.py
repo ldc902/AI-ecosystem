@@ -6949,11 +6949,24 @@ def test_specialists_spawned_by_agents_execute_recursively_in_the_same_run():
                     for step in run.steps
                 ],
             )
-            assert len(run.steps) == 3
-            assert [step.agent_name for step in run.steps] == [
+            work_steps = [step for step in run.steps if step.phase == "work"]
+            aggregation_steps = [
+                step for step in run.steps if step.phase == "aggregation"
+            ]
+            assert len(work_steps) == 3
+            assert [step.agent_name for step in work_steps] == [
                 "Market brief", "First specialist", "Second specialist",
             ]
-            assert run.result == "Completed by Second specialist"
+            assert len(aggregation_steps) == 2
+            assert all(step.status == "completed" for step in aggregation_steps)
+            assert "delegated work synthesis" in run.result
+            assert "Completed by Market brief" in run.result
+            assert "Completed by First specialist" in run.result
+            assert "Completed by Second specialist" in run.result
+            assert "First specialist" in next(
+                step.output for step in aggregation_steps
+                if step.agent_name.endswith("Market brief")
+            )
 
             stored_agents = list((await session.scalars(select(Agent))).all())
             first_id = next(agent.id for agent in stored_agents if agent.name == "First specialist")
@@ -6998,7 +7011,100 @@ def test_specialists_spawned_by_agents_execute_recursively_in_the_same_run():
     asyncio.run(scenario())
 
 
-def test_agents_recall_prior_shared_workflow_sessions_without_sharing_private_memory():
+
+
+def test_parent_synthesizes_specialist_assignments_and_results_without_tools():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        parent = Agent(
+            id="delegation-synthesis-parent",
+            name="Delivery coordinator",
+            query="Build a product launch recommendation from specialist research.",
+            model="stub/synthesis-model",
+            system_prompt="Coordinate the work and integrate specialist outcomes.",
+            web_research_enabled=False,
+            research_instructions="",
+        )
+        child = Agent(
+            id="delegation-synthesis-child",
+            parent_agent_id=parent.id,
+            name="Market researcher",
+            query="Estimate target customer segments and market demand.",
+            model="stub/synthesis-model",
+            system_prompt="Research market segments and quantify demand.",
+            web_research_enabled=False,
+            research_instructions="",
+        )
+
+        class DelegationSynthesisLLM:
+            def __init__(self):
+                self.synthesis_calls = []
+
+            async def complete_with_tools(self, **kwargs):
+                agent = kwargs["agent"]
+                answer = (
+                    "Parent delegation brief issued."
+                    if agent.id == parent.id
+                    else "Market evidence: three target segments and indicative demand."
+                )
+                return {
+                    "tool_calls": [],
+                    "content": answer,
+                    "assistant_message": {"role": "assistant", "content": answer},
+                }
+
+            async def complete(self, **kwargs):
+                self.synthesis_calls.append(kwargs)
+                return (
+                    "Integrated launch recommendation: prioritize the three "
+                    "evidence-backed segments, compare demand assumptions, and "
+                    "validate pricing before committing spend."
+                )
+
+        llm = DelegationSynthesisLLM()
+        async with sessions() as session:
+            session.add_all([parent, child])
+            await session.commit()
+            run = await AgentOrchestrator(llm).execute(
+                session,
+                RunCreate(
+                    agent_ids=[parent.id, child.id],
+                    connections=[
+                        WorkflowConnection(
+                            source_id=parent.id,
+                            target_id=child.id,
+                        )
+                    ],
+                    operating_mode="unsupervised",
+                ),
+            )
+
+            assert run.status == "completed"
+            assert len(llm.synthesis_calls) == 1
+            synthesis_call = llm.synthesis_calls[0]
+            assert synthesis_call["agent"].id == parent.id
+            assert "no tools" in synthesis_call["system_prompt_override"].lower()
+            contexts = dict(synthesis_call["context"])
+            assert "Build a product launch recommendation" in contexts["Parent's assigned task"]
+            assert "Estimate target customer segments" in contexts["Direct specialist assignments and outcomes"]
+            assert "Market evidence: three target segments" in contexts["Direct specialist assignments and outcomes"]
+
+            aggregations = [
+                step for step in run.steps if step.phase == "aggregation"
+            ]
+            assert len(aggregations) == 1
+            assert aggregations[0].status == "completed"
+            assert aggregations[0].output.startswith("Integrated launch recommendation:")
+            assert "Integrated launch recommendation:" in run.result
+            assert "Market evidence: three target segments" not in run.result
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+\n\ndef test_agents_recall_prior_shared_workflow_sessions_without_sharing_private_memory():
     async def scenario():
         engine, sessions = _database()
         async with engine.begin() as connection:
