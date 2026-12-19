@@ -8865,9 +8865,15 @@ def test_parent_can_manage_dependency_between_its_direct_children_during_a_run()
                     for step in run.steps
                 ],
             )
-            assert [step.agent_name for step in run.steps] == [
+            work_steps = [step for step in run.steps if step.phase == "work"]
+            aggregation_steps = [
+                step for step in run.steps if step.phase == "aggregation"
+            ]
+            assert [step.agent_name for step in work_steps] == [
                 parent.name, first.name, second.name,
             ]
+            assert len(aggregation_steps) == 1
+            assert aggregation_steps[0].status == "completed"
             expected_edges = [
                 (parent.id, first.id),
                 (parent.id, second.id),
