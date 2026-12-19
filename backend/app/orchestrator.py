@@ -7134,6 +7134,12 @@ class AgentOrchestrator:
                                             execution_state["request"] = request.model_dump(mode="json")
                                             locked_run.execution_state = dict(execution_state)
                                             run.execution_state = locked_run.execution_state
+                                            await _assert_run_execution_lease(
+                                                session, run.id, execution_lease_token, lock=True
+                                            )
+                                            # A committed reservation is visible to other workers and releases
+                                            # the run-row lock before the coordinator continues its own task.
+                                            await session.commit()
                                             tool_result = {
                                                 "status": "reused_and_scheduled",
                                                 "agent_id": child.id,
