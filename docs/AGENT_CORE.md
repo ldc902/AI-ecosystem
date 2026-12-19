@@ -244,3 +244,35 @@ Income-opportunity estimates accept only finite, representable numeric inputs. T
 ## eco34 mandatory verifier adapter capability
 
 When an agent has an available model provider, its configured model adapter must implement the mandatory independent `verify_task_result` pass. If the provider is available but the adapter lacks that capability, the kernel records `INCOMPLETE / NOT VERIFIED`, marks the work step `partial`, includes the blocker in the agent handoff, and prevents the missing verifier from being interpreted as success. A missing provider remains a separate blocked-verification condition.
+
+
+## eco37 immutable agent runtime snapshots
+
+Each durable workflow checkpoint carries a versioned, SHA-256 checked snapshot of
+the execution configuration for every current participant, including specialists
+that join dynamically. The snapshot covers the task/query, supplemental question,
+name and description, model, system instructions, token limit, research settings,
+agent configuration, and shared workspace context. A resumed worker verifies the
+snapshot and exact participant set, then restores those execution fields before
+constructing prompts or selecting model providers. This prevents a queued, paused,
+or approval-gated run from silently changing its task or instructions after an
+agent is edited.
+
+The snapshot is deliberately not an authorization snapshot. The agent must still
+exist and be enabled, and its parent identity must remain unchanged. Provider
+availability and credentials, connected-service versions, per-agent operation
+grants, write permissions, owner approvals, and pending-action status are read
+from live workspace records. A configuration snapshot can preserve what the run
+was asked to do, but it can never preserve or create permission to do it.
+
+Newly spawned specialists are added to the same checkpoint snapshot before the
+next durable pause or resume boundary. The snapshot is preserved through active
+agent pauses, batch checkpoints, skipped dependencies, completed-agent
+checkpoints, and supervised review. Older checkpoints without this field receive
+a one-time baseline snapshot when first resumed, while retaining the existing
+live-enabled and authorization checks.
+
+Validation evidence for this increment is in
+`backend/tests/test_agent_runtime_snapshot.py`. End-to-end restart, owner
+approval, dynamic delegation, and concurrent agent-edit behavior remain part of
+the broader owner-requirements certification and are not marked complete.
