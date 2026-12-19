@@ -42,6 +42,7 @@ from app.orchestrator import (
     _upsert_agent_context_section,
     _checkpoint_agent_execution_state,
     _attach_delegation_trace_to_execution_plan,
+    _active_workflow_agent_ids,
     _persist_external_action_start,
     _prior_invocation_blocks_permission_prompt,
     RunExecutionLeaseLost,
@@ -11055,3 +11056,284 @@ def test_delegation_trace_is_attached_only_to_the_exact_parent_plan_work_unit():
         execution_statuses={},
         acceptance_assessment=None,
     ) is None
+
+
+
+def test_active_workflow_agent_ids_includes_saved_participants_and_reservations():
+    active = RunRecord(
+        id="active-agent-reservation-run",
+        prompt="ongoing workflow",
+        strategy="workflow",
+        status="running",
+        execution_state={
+            "request": {"agent_ids": ["root-agent", "existing-child"]},
+            "specialist_assignments": {
+                "reserved-child": {
+                    "parent_agent_id": "root-agent",
+                    "query": "new run-specific task",
+                },
+            },
+            "current_agent_id": "current-agent",
+            "active_agent_states": {"parallel-agent": {"phase": "work"}},
+        },
+    )
+    queued = RunRecord(
+        id="queued-agent-reservation-run",
+        prompt="queued workflow",
+        strategy="workflow",
+        status="queued",
+        execution_state={"request": {"agent_ids": ["queued-agent"]}},
+    )
+
+    assert _active_workflow_agent_ids([active, queued]) == {
+        "root-agent",
+        "existing-child",
+        "reserved-child",
+        "current-agent",
+        "parallel-agent",
+        "queued-agent",
+    }
+
+
+def test_parent_reuses_direct_specialist_with_run_scoped_task_without_mutating_profile(tmp_path):
+    parent = _create_agents()[0]
+    parent.id = "specialist-reuse-parent"
+    parent.name = "Research coordinator"
+    parent.query = "Coordinate a market assessment and delegate a specialist task."
+    parent.web_research_enabled = False
+    child = Agent(
+        id="persistent-market-specialist",
+        parent_agent_id=parent.id,
+        name="Market research specialist",
+        description="Long-lived specialist for market sizing and industry analysis.",
+        query="Historical default task for this specialist.",
+        model=parent.model,
+        system_prompt=(
+            "You are a durable market research specialist. Preserve your role and "
+            "independently evaluate market evidence."
+        ),
+        web_research_enabled=False,
+        config={
+            "agent": "Persistent market research role.",
+            "delegation_contract": {
+                "version": 2,
+                "work_unit_id": None,
+                "work_unit_objective": "",
+                "capability_domains": ["research", "analysis"],
+                "acceptance_criteria": ["Historical criterion that must not leak into this run."],
+                "deliverable_format": "Historical report",
+            },
+        },
+    )
+    original_profile = {
+        "query": child.query,
+        "system_prompt": child.system_prompt,
+        "config": json.loads(json.dumps(child.config)),
+    }
+    assigned_query = (
+        "Prepare a concise market assessment for second-hand battery pack refurbishment, "
+        "including market segments and major regulatory barriers."
+    )
+    assigned_criteria = [
+        "Quantify the addressable customer segments using concrete evidence.",
+        "Identify the major regulatory barriers and explain their market impact.",
+    ]
+
+    class SpecialistReuseLLM(StubLLM):
+        def __init__(self):
+            super().__init__()
+            self.delegation_sent = False
+            self.parent_roster = ""
+            self.child_prompt = ""
+            self.child_context = []
+            self.child_call_count = 0
+            self.acceptance_targets = []
+
+        @staticmethod
+        def tool_call(call_id, name, arguments):
+            return {
+                "tool_calls": [{
+                    "id": call_id,
+                    "name": name,
+                    "arguments": json.dumps(arguments),
+                }],
+                "assistant_message": {
+                    "role": "assistant",
+                    "content": None,
+                    "tool_calls": [{
+                        "id": call_id,
+                        "type": "function",
+                        "function": {
+                            "name": name,
+                            "arguments": json.dumps(arguments),
+                        },
+                    }],
+                },
+            }
+
+        async def complete_with_tools(self, **kwargs):
+            agent = kwargs["agent"]
+            context = list(kwargs.get("context") or [])
+            if agent.id == parent.id:
+                roster_entries = [
+                    value for name, value in context
+                    if name == "Reusable direct specialist roster"
+                ]
+                if roster_entries:
+                    self.parent_roster = "\n".join(roster_entries)
+                tool_names = {
+                    item["function"]["name"] for item in kwargs.get("tools") or []
+                }
+                assert "delegate_to_existing_specialist" in tool_names
+                if not self.delegation_sent:
+                    self.delegation_sent = True
+                    return self.tool_call(
+                        "reuse-persistent-specialist",
+                        "delegate_to_existing_specialist",
+                        {
+                            "child_agent_id": child.id,
+                            "query": assigned_query,
+                            "acceptance_criteria": assigned_criteria,
+                            "deliverable_format": "Evidence-based market assessment",
+                        },
+                    )
+                return {
+                    "tool_calls": [],
+                    "content": "The coordinator completed its own research.",
+                    "assistant_message": {
+                        "role": "assistant",
+                        "content": "The coordinator completed its own research.",
+                    },
+                }
+
+            if agent.id == child.id:
+                self.child_call_count += 1
+                self.child_prompt = str(kwargs.get("prompt") or "")
+                self.child_context = context
+                answer = (
+                    "Market assessment: evidence-based customer segments were quantified. "
+                    "Regulatory barriers include battery transport, safety certification, "
+                    "and extended producer responsibility obligations."
+                )
+                return {
+                    "tool_calls": [],
+                    "content": answer,
+                    "assistant_message": {"role": "assistant", "content": answer},
+                }
+
+            raise AssertionError(f"Unexpected agent invoked: {agent.id}")
+
+        async def complete(self, **kwargs):
+            prompt = str(kwargs.get("prompt") or "")
+            if "Return only one valid JSON object with a top-level assessments array" in prompt:
+                raw_targets = (kwargs.get("context") or [("", "[]")])[0][1]
+                targets = json.loads(raw_targets)
+                self.acceptance_targets = targets
+                return json.dumps({
+                    "assessments": [{
+                        "agent_id": target["agent_id"],
+                        "criteria": [{
+                            "criterion": criterion,
+                            "status": "met",
+                            "evidence": "The recorded specialist deliverable explicitly addresses this requirement.",
+                            "revision_request": "",
+                        } for criterion in target["criteria"]],
+                    } for target in targets],
+                })
+            return await super().complete(**kwargs)
+
+    async def scenario():
+        database_path = tmp_path / "persistent-specialist-reuse.db"
+        engine, sessions = _database(f"sqlite+aiosqlite:///{database_path}")
+        try:
+            async with engine.begin() as connection:
+                await connection.run_sync(Base.metadata.create_all)
+
+            async with sessions() as session:
+                session.add_all([
+                    parent,
+                    child,
+                    AgentMemoryEntry(
+                        id="persistent-specialist-private-memory",
+                        agent_id=child.id,
+                        run_id=None,
+                        task="Prior market assessment",
+                        context_summary="Private research continuity.",
+                        response="Private specialist insight: prior customer interviews indicate strong refurbisher demand.",
+                        status="completed",
+                    ),
+                ])
+                await session.commit()
+
+                llm = SpecialistReuseLLM()
+                request = RunCreate(
+                    agent_ids=[parent.id],
+                    allow_auto_spawn=True,
+                    operating_mode="unsupervised",
+                )
+                run = await AgentOrchestrator(llm).execute(session, request)
+
+                assert run.status == "completed", (
+                    run.result,
+                    [(step.agent_name, step.phase, step.status, step.error) for step in run.steps],
+                )
+                assert llm.delegation_sent is True
+                assert llm.child_call_count == 1
+                assert child.id in request.agent_ids
+                assert len(request.agent_ids) == 2
+                assert llm.parent_roster
+                assert child.id in llm.parent_roster
+                assert child.name in llm.parent_roster
+                assert "Private specialist insight" not in llm.parent_roster
+                assert llm.child_prompt == assigned_query
+                assert "Current parent-issued specialist assignment for this run" in [
+                    name for name, _ in llm.child_context
+                ]
+                private_memory = "\n".join(
+                    value for name, value in llm.child_context
+                    if name == "Private working memory from your own prior sessions"
+                )
+                assert "Private specialist insight" in private_memory
+                assignment_context = "\n".join(
+                    value for name, value in llm.child_context
+                    if name == "Current parent-issued specialist assignment for this run"
+                )
+                assert all(criterion in assignment_context for criterion in assigned_criteria)
+                assert "Historical criterion that must not leak into this run." not in assignment_context
+                assert {target["agent_id"] for target in llm.acceptance_targets} == {child.id}
+                assert llm.acceptance_targets[0]["criteria"] == assigned_criteria
+
+                stored_child = await session.get(Agent, child.id)
+                assert stored_child is not None
+                assert stored_child.query == original_profile["query"]
+                assert stored_child.system_prompt == original_profile["system_prompt"]
+                assert stored_child.config == original_profile["config"]
+
+                stored_agents = list((await session.scalars(select(Agent))).all())
+                assert {item.id for item in stored_agents} == {parent.id, child.id}
+                child_memory_entries = list((await session.scalars(
+                    select(AgentMemoryEntry).where(AgentMemoryEntry.agent_id == child.id)
+                )).all())
+                assert any(
+                    entry.response.startswith("Private specialist insight")
+                    for entry in child_memory_entries
+                )
+                assert any(entry.task == assigned_query for entry in child_memory_entries)
+
+                child_work_step = next(
+                    step for step in run.steps
+                    if step.agent_id == child.id and step.phase == "work"
+                )
+                assert child_work_step.status == "completed"
+                assert assigned_query in child_work_step.input_summary
+                assert any(
+                    step.phase == "aggregation"
+                    and step.execution_plan.get("items", [{}])[0].get("overall_status") == "met"
+                    for step in run.steps
+                    if isinstance(step.execution_plan, dict)
+                )
+                assert run.execution_state["specialist_assignments"][child.id]["query"] == assigned_query
+        finally:
+            await engine.dispose()
+
+    asyncio.run(scenario())
