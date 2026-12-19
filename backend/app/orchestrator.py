@@ -4542,8 +4542,11 @@ class AgentOrchestrator:
                                 "Create a durable downstream specialist when the task needs a distinct subtask or "
                                 "specialist capability. Give it a specific task and operating instructions. Optionally "
                                 "provide up to eight observable acceptance_criteria and a deliverable_format so the "
-                                "child knows what evidence and output structure are expected. The contract is persisted "
-                                "with the child and included in the parent's final synthesis. Optionally set "
+                                "child knows what evidence and output structure are expected. When delegating a unit from "
+                                "the active structured plan, also pass its exact work_unit_id and relevant capability_domains "
+                                "so the child deliverable can be traced to that plan unit and assessed in parent synthesis. "
+                                "These fields are trace metadata only and do not grant tools, permissions, or budget. "
+                                "The contract is persisted with the child and included in the parent's final synthesis. Optionally set "
                                 "budget_limit in the workspace budget currency to establish a cap on the child's "
                                 "recorded actual expenses; this does not authorize a payment or bypass owner approvals. "
                                 "The child inherits this agent's model and bounded runtime defaults, is recorded as its child, and is connected "
@@ -4572,6 +4575,23 @@ class AgentOrchestrator:
                                         "type": "string",
                                         "maxLength": 160,
                                         "description": "Requested output structure, for example a decision memo, tested patch, or comparison table.",
+                                    },
+                                    "work_unit_id": {
+                                        "type": "string",
+                                        "minLength": 1,
+                                        "maxLength": 48,
+                                        "description": "Exact unit_id from this agent's active structured execution plan when this child owns that unit.",
+                                    },
+                                    "capability_domains": {
+                                        "type": "array",
+                                        "maxItems": 10,
+                                        "uniqueItems": True,
+                                        "items": {
+                                            "type": "string",
+                                            "pattern": "^[a-z][a-z0-9_]{0,47}$",
+                                            "maxLength": 48,
+                                        },
+                                        "description": "Relevant capability-domain tags from the assigned unit, for traceability only.",
                                     },
                                     "budget_limit": {
                                         "type": "number",
@@ -6649,6 +6669,8 @@ class AgentOrchestrator:
                                                 system_prompt=str(arguments.get("system_prompt") or ""),
                                                 acceptance_criteria=arguments.get("acceptance_criteria"),
                                                 deliverable_format=str(arguments.get("deliverable_format") or ""),
+                                                work_unit_id=arguments.get("work_unit_id"),
+                                                capability_domains=arguments.get("capability_domains"),
                                                 budget_limit=arguments.get("budget_limit"),
                                             )
                                             # Dynamic specialists join the current run, not just the
@@ -10951,14 +10973,27 @@ class AgentOrchestrator:
                             child_contract = normalize_delegation_contract(
                                 raw_contract.get("acceptance_criteria") or [],
                                 str(raw_contract.get("deliverable_format") or ""),
+                                raw_contract.get("work_unit_id"),
+                                raw_contract.get("capability_domains") or [],
                             )
                         except (AttributeError, TypeError, ValueError):
                             child_contract = {
-                                "version": 1,
+                                "version": 2,
+                                "work_unit_id": None,
+                                "capability_domains": [],
                                 "acceptance_criteria": [],
                                 "deliverable_format": "",
                             }
                         contract_lines = []
+                        if child_contract.get("work_unit_id"):
+                            contract_lines.append(
+                                "Parent plan work unit: " + child_contract["work_unit_id"]
+                            )
+                        if child_contract.get("capability_domains"):
+                            contract_lines.append(
+                                "Capability domains: "
+                                + ", ".join(child_contract["capability_domains"])
+                            )
                         if child_contract["acceptance_criteria"]:
                             contract_lines.append("Acceptance criteria:")
                             contract_lines.extend(
