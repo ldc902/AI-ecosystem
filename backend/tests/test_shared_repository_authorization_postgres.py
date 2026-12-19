@@ -245,6 +245,7 @@ def test_group_repository_membership_refresh_and_workflow_revocation_are_postgre
                     workspace_repository_lock_statement(repository_id)
                 )
                 assert diagram is not None and repository is not None
+                diagram.node_ids = [agent.id for agent in agents]
                 repository.agent_ids = [authorized_id, sibling_id]
                 await admin_session.commit()
 
