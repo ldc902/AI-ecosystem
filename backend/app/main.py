@@ -64,6 +64,7 @@ from app.schemas import (
     AgentIntegrationAccessUpsert,
     IntegrationCreate,
     IntegrationCredentialUpdate,
+    ToolCatalogEntryOut,
     IntegrationOut,
     MCPRegistryConnect,
     MCPRegistryServerOut,
@@ -4782,6 +4783,133 @@ async def list_integrations(session: AsyncSession = Depends(get_session)):
         integration_output(item, by_integration.get(item.id, []), names)
         for item in integrations
     ]
+
+
+@app.get(
+    "/api/v1/tools/catalog",
+    response_model=list[ToolCatalogEntryOut],
+)
+async def list_tool_catalog(
+    q: str | None = None,
+    agent_id: str | None = None,
+    limit: int = 250,
+    session: AsyncSession = Depends(get_session),
+):
+    """Search the shared connected-tool inventory with explicit per-agent grant status."""
+    search = str(q or "").strip().casefold()
+    if len(search) > 200:
+        raise HTTPException(status_code=422, detail="Tool catalogue search cannot exceed 200 characters.")
+    safe_limit = max(1, min(limit, 500))
+
+    selected_agent = None
+    if agent_id is not None:
+        selected_agent = await session.get(Agent, agent_id)
+        if selected_agent is None:
+            raise HTTPException(status_code=404, detail="Agent not found.")
+
+    google_account = await session.get(WorkspaceOAuthAccount, GOOGLE_PROVIDER)
+    if google_account is not None:
+        google_integration = await ensure_google_workspace_integration(session)
+        await ensure_workspace_agent_accesses(session, google_integration)
+    await ensure_provider_tool_integrations(session)
+
+    integrations = list((await session.scalars(
+        select(IntegrationConnection).order_by(IntegrationConnection.name.asc())
+    )).all())
+    for integration in integrations:
+        if integration.enabled or integration.connector_type == "builtin":
+            await ensure_workspace_agent_accesses(session, integration)
+    await session.commit()
+
+    integration_ids = [item.id for item in integrations]
+    accesses = (
+        list((await session.scalars(
+            select(AgentIntegrationAccess).where(
+                AgentIntegrationAccess.integration_id.in_(integration_ids)
+            )
+        )).all())
+        if integration_ids else []
+    )
+    agents = [selected_agent] if selected_agent is not None else list(
+        (await session.scalars(select(Agent).order_by(Agent.name.asc()))).all()
+    )
+    agent_names = {item.id: item.name for item in agents}
+    access_by_pair = {
+        (item.integration_id, item.agent_id): item
+        for item in accesses
+    }
+
+    catalogue: list[ToolCatalogEntryOut] = []
+    for integration in integrations:
+        try:
+            operations = integration_operation_details(integration)
+            write_ids = set(integration_write_operation_ids(integration))
+        except ValueError:
+            # A stale/invalid connector document must not break discovery for
+            # the other healthy services in the shared inventory.
+            continue
+
+        for operation in operations:
+            operation_id = str(operation.get("operation_id") or "")
+            if not operation_id:
+                continue
+            if search:
+                searchable = " ".join((
+                    integration.name or "",
+                    integration.registry_name or "",
+                    integration.connector_type or "",
+                    operation_id,
+                    str(operation.get("method") or ""),
+                    str(operation.get("path") or ""),
+                    str(operation.get("summary") or ""),
+                    str(operation.get("permission") or ""),
+                )).casefold()
+                if search not in searchable:
+                    continue
+
+            permission = str(operation.get("permission") or "read")
+            is_write = operation_id in write_ids
+            grants: list[dict[str, Any]] = []
+            for agent in agents:
+                access = access_by_pair.get((integration.id, agent.id))
+                allowed_operations = set(access.allowed_operations or []) if access else set()
+                operation_granted = bool(
+                    integration.enabled
+                    and access is not None
+                    and ("*" in allowed_operations or operation_id in allowed_operations)
+                )
+                write_authorized = bool(
+                    operation_granted
+                    and is_write
+                    and has_integration_write_permission(access, operation_id)
+                )
+                grants.append({
+                    "agent_id": agent.id,
+                    "agent_name": agent_names.get(agent.id, "Unknown agent"),
+                    "operation_granted": operation_granted,
+                    "write_authorized": write_authorized,
+                    "requires_owner_approval": bool(
+                        operation_granted and is_write and not write_authorized
+                    ),
+                })
+
+            catalogue.append(ToolCatalogEntryOut(
+                integration_id=integration.id,
+                integration_name=integration.name,
+                connector_type=integration.connector_type,
+                registry_name=integration.registry_name,
+                enabled=integration.enabled,
+                connection_status=integration.connection_status,
+                operation_id=operation_id,
+                method=str(operation.get("method") or ""),
+                path=str(operation.get("path") or ""),
+                summary=str(operation.get("summary") or operation_id)[:1200],
+                permission=permission,
+                agent_grants=grants,
+            ))
+            if len(catalogue) >= safe_limit:
+                return catalogue
+    return catalogue
 
 
 @app.post(

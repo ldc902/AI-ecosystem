@@ -1052,6 +1052,29 @@ class IntegrationOut(BaseModel):
     last_health_error: str | None = None
 
 
+class ToolCatalogAgentGrantOut(BaseModel):
+    agent_id: str
+    agent_name: str
+    operation_granted: bool
+    write_authorized: bool
+    requires_owner_approval: bool
+
+
+class ToolCatalogEntryOut(BaseModel):
+    integration_id: str
+    integration_name: str
+    connector_type: str
+    registry_name: str | None = None
+    enabled: bool
+    connection_status: str
+    operation_id: str
+    method: str
+    path: str
+    summary: str
+    permission: str
+    agent_grants: list[ToolCatalogAgentGrantOut] = Field(default_factory=list)
+
+
 class AgentIntegrationAccessUpsert(BaseModel):
     allowed_operations: list[str] = Field(default_factory=list, max_length=200)
     allowed_write_operations: list[str] = Field(default_factory=list, max_length=200)
