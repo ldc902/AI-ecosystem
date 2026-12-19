@@ -55,7 +55,7 @@ from app.agent_runtime_snapshot import (
     build_agent_runtime_snapshot,
     validate_agent_runtime_snapshot,
 )
-from app.universal_agent import build_universal_agent_contract
+from app.universal_agent import build_universal_agent_contract, classify_capability_domains
 from app.income_opportunities import is_income_related_task
 from app.income_discovery_runtime import (
     build_income_evidence_context,
@@ -684,6 +684,99 @@ _AGENT_CAPABILITY_TOOL_GROUPS = (
 )
 
 
+_CAPABILITY_DOMAIN_TOOL_GROUP_HINTS = {
+    "research": (
+        "Research, public browsing and service discovery",
+        "Repositories, shared knowledge and generated assets",
+    ),
+    "analysis": (
+        "Financial research and scenario modelling",
+        "Business development, sales and lawful monetization",
+    ),
+    "engineering": (
+        "Software, code and digital-product engineering",
+        "Source control and GitHub delivery",
+    ),
+    "creation": (
+        "Image, animation and video creation",
+        "Software, code and digital-product engineering",
+    ),
+    "business": (
+        "Business development, sales and lawful monetization",
+        "Financial research and scenario modelling",
+        "Workflow delegation, scheduling and budget operations",
+    ),
+    "marketing": (
+        "Business development, sales and lawful monetization",
+        "Image, animation and video creation",
+        "Communications and connected workspace applications",
+    ),
+    "sales": (
+        "Business development, sales and lawful monetization",
+        "Communications and connected workspace applications",
+    ),
+    "finance": (
+        "Financial research and scenario modelling",
+        "Business development, sales and lawful monetization",
+        "Workflow delegation, scheduling and budget operations",
+    ),
+    "operations": (
+        "Workflow delegation, scheduling and budget operations",
+        "Software, code and digital-product engineering",
+        "Repositories, shared knowledge and generated assets",
+    ),
+    "coordination": (
+        "Workflow delegation, scheduling and budget operations",
+        "Repositories, shared knowledge and generated assets",
+    ),
+    "data": (
+        "Software, code and digital-product engineering",
+        "Repositories, shared knowledge and generated assets",
+        "Financial research and scenario modelling",
+    ),
+    "product": (
+        "Software, code and digital-product engineering",
+        "Source control and GitHub delivery",
+        "Image, animation and video creation",
+    ),
+    "security": (
+        "Software, code and digital-product engineering",
+        "Source control and GitHub delivery",
+        "Research, public browsing and service discovery",
+    ),
+    "legal_compliance": (
+        "Research, public browsing and service discovery",
+        "Communications and connected workspace applications",
+    ),
+    "education": (
+        "Research, public browsing and service discovery",
+        "Software, code and digital-product engineering",
+        "Image, animation and video creation",
+    ),
+    "healthcare": (
+        "Research, public browsing and service discovery",
+        "Software, code and digital-product engineering",
+    ),
+    "customer_support": (
+        "Communications and connected workspace applications",
+        "Repositories, shared knowledge and generated assets",
+    ),
+    "infrastructure": (
+        "Software, code and digital-product engineering",
+        "Source control and GitHub delivery",
+    ),
+    "science": (
+        "Research, public browsing and service discovery",
+        "Financial research and scenario modelling",
+        "Repositories, shared knowledge and generated assets",
+    ),
+    "people_operations": (
+        "Communications and connected workspace applications",
+        "Workflow delegation, scheduling and budget operations",
+    ),
+}
+
+
 def _checkpoint_agent_execution_state(
     existing_state: dict | None,
     *,
@@ -729,6 +822,8 @@ def _upsert_agent_context_section(
 def _agent_capability_inventory(
     available_tools: list[dict],
     tool_lookup: dict[str, dict] | None = None,
+    *,
+    task: str = "",
 ) -> str:
     """Describe only the executable tool schemas exposed to this agent now."""
     descriptions: dict[str, str] = {}
@@ -788,6 +883,44 @@ def _agent_capability_inventory(
     ]
     for label, names in sections:
         lines.append(f"{label}: " + ", ".join(names[:40]))
+
+    # Add task-aware navigation over the tools that survived the current
+    # permission filters. These routes are convenience hints, never an
+    # allowlist: the full executable inventory and tool schemas remain
+    # available to the model.
+    if task:
+        relevant_domains = classify_capability_domains(task)
+        exposed_groups = {label: names for label, names in sections}
+        routed_domains = []
+        for domain in relevant_domains:
+            candidate_groups = _CAPABILITY_DOMAIN_TOOL_GROUP_HINTS.get(domain, ())
+            matches = [
+                (label, exposed_groups[label])
+                for label in candidate_groups
+                if label in exposed_groups
+            ]
+            if matches:
+                rendered_matches = " | ".join(
+                    f"{label}: {', '.join(names[:12])}"
+                    for label, names in matches
+                )
+                routed_domains.append(f"{domain}: {rendered_matches}")
+            else:
+                routed_domains.append(
+                    f"{domain}: no directly mapped built-in tool group is exposed; "
+                    "inspect the complete inventory and connected operations."
+                )
+        if routed_domains:
+            lines.extend([
+                "Task-specific capability routing hints (not a restriction on tool use):",
+                *routed_domains,
+            ])
+        if "Permission-scoped connected MCP/OpenAPI operations" in exposed_groups:
+            lines.append(
+                "Connected MCP/OpenAPI operations may cover additional domains; inspect their "
+                "provided schemas and descriptions individually before choosing one."
+            )
+
     lines.extend([
         UNTRUSTED_DATA_BOUNDARY,
         (
@@ -5586,7 +5719,11 @@ class AgentOrchestrator:
                 capability_context_label = "Current executable capability inventory"
 
                 def refresh_agent_capability_context() -> None:
-                    inventory = _agent_capability_inventory(available_tools, tool_lookup)
+                    inventory = _agent_capability_inventory(
+                        available_tools,
+                        tool_lookup,
+                        task=actual_prompt,
+                    )
                     # Tool-call and text-only fallback adapters consume different
                     # context lists. Keep both synchronized so a no-tools run cannot
                     # accidentally imply that external execution was available.
