@@ -1,4 +1,5 @@
 import asyncio
+from datetime import datetime, timedelta, timezone
 
 import pytest
 from fastapi import HTTPException
@@ -103,6 +104,60 @@ def test_queue_touch_updates_session_name_participants_and_activity():
             assert item.run_count == 2
             assert item.last_run_id == "run-2"
             assert item.last_run_at >= first_activity
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_workflow_session_run_history_is_scoped_ordered_and_bounded():
+    async def scenario():
+        engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+        sessions = async_sessionmaker(engine, expire_on_commit=False)
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        async with sessions() as session:
+            await main.create_workflow_session(
+                WorkflowSessionCreate(id="history-session", name="History"),
+                session,
+            )
+            now = datetime.now(timezone.utc)
+            session.add_all([
+                RunRecord(
+                    id="history-old", session_id="history-session",
+                    prompt="Older task", strategy="workflow", status="completed",
+                    created_at=now - timedelta(minutes=2),
+                ),
+                RunRecord(
+                    id="history-new", session_id="history-session",
+                    prompt="Newer task", strategy="workflow", status="running",
+                    created_at=now - timedelta(minutes=1),
+                ),
+                RunRecord(
+                    id="other-session-run", session_id="another-session",
+                    prompt="Other session", strategy="workflow",
+                    status="completed", created_at=now,
+                ),
+            ])
+            await session.commit()
+
+            history = await main.list_workflow_session_runs(
+                "history-session", limit=10, session=session
+            )
+            assert [run.id for run in history] == ["history-new", "history-old"]
+            assert {run.session_id for run in history} == {"history-session"}
+
+            bounded = await main.list_workflow_session_runs(
+                "history-session", limit=1, session=session
+            )
+            assert [run.id for run in bounded] == ["history-new"]
+
+            with pytest.raises(HTTPException) as missing:
+                await main.list_workflow_session_runs(
+                    "missing-session", limit=10, session=session
+                )
+            assert missing.value.status_code == 404
 
         await engine.dispose()
 

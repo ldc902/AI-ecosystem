@@ -72,8 +72,10 @@ class RunRecord(Base):
     __table_args__ = (
         Index("ix_runs_created_at", "created_at"),
         Index("ix_runs_status_lease_expiry", "status", "execution_lease_expires_at"),
+        Index("ix_runs_session_created_at", "session_id", "created_at"),
     )
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
+    session_id: Mapped[str | None] = mapped_column(String(128), nullable=True, index=False)
     prompt: Mapped[str] = mapped_column(Text)
     strategy: Mapped[str] = mapped_column(String(30))
     status: Mapped[str] = mapped_column(String(30), default="queued")

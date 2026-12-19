@@ -820,6 +820,7 @@ class AgentRunHistoryDeleteAllOut(BaseModel):
 
 class RunOut(BaseModel):
     id: str
+    session_id: str | None = None
     prompt: str
     strategy: str
     status: str

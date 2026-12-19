@@ -2431,6 +2431,7 @@ async def _queue_workflow_run(
     saved_payload = payload.model_copy(update={"connections": workflow_snapshot.connections})
     run = RunRecord(
         id=run_id,
+        session_id=saved_payload.session_id,
         prompt=prompt,
         strategy="workflow",
         status="queued",
@@ -2802,6 +2803,28 @@ async def update_workflow_session(
     await session.commit()
     await session.refresh(item)
     return item
+
+
+@app.get(
+    "/api/v1/workflow-sessions/{session_id}/runs",
+    response_model=list[RunOut],
+)
+async def list_workflow_session_runs(
+    session_id: str,
+    limit: int = 20,
+    session: AsyncSession = Depends(get_session),
+):
+    """Return the newest execution records belonging to one durable session."""
+    item = await session.get(WorkflowSession, session_id)
+    if item is None:
+        raise HTTPException(status_code=404, detail="Workflow session not found.")
+    return list((await session.scalars(
+        select(RunRecord)
+        .options(selectinload(RunRecord.steps))
+        .where(RunRecord.session_id == session_id)
+        .order_by(RunRecord.created_at.desc(), RunRecord.id.desc())
+        .limit(max(1, min(limit, 100)))
+    )).all())
 
 
 @app.post("/api/v1/runs/start", response_model=RunOut, status_code=202)
