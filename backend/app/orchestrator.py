@@ -48,6 +48,7 @@ from app.agent_planning import (
     build_fallback_task_plan,
     build_task_plan_record,
     enforce_verification_coverage,
+    find_execution_work_unit,
     render_execution_work_breakdown,
 )
 from app.agent_runtime_snapshot import (
@@ -6660,6 +6661,26 @@ class AgentOrchestrator:
                                         elif tool_name == "create_specialist_agent":
                                             _require_child_agent_creation_enabled(request)
                                             _require_workflow_agent_capacity(len(agents))
+                                            delegated_work_unit_id = arguments.get("work_unit_id")
+                                            delegated_work_unit = None
+                                            delegated_capability_domains = arguments.get("capability_domains")
+                                            delegated_work_unit_objective = ""
+                                            if delegated_work_unit_id:
+                                                delegated_work_unit = find_execution_work_unit(
+                                                    execution_plan,
+                                                    str(delegated_work_unit_id),
+                                                )
+                                                if delegated_work_unit is None:
+                                                    raise ValueError(
+                                                        "The specialist work_unit_id must reference an exact unit in the active pre-action plan."
+                                                    )
+                                                if not delegated_capability_domains:
+                                                    delegated_capability_domains = list(
+                                                        delegated_work_unit.get("capability_domains") or []
+                                                    )
+                                                delegated_work_unit_objective = str(
+                                                    delegated_work_unit.get("objective") or ""
+                                                )
                                             child, linked = await create_specialist_agent(
                                                 session,
                                                 parent=agent,
@@ -6669,8 +6690,9 @@ class AgentOrchestrator:
                                                 system_prompt=str(arguments.get("system_prompt") or ""),
                                                 acceptance_criteria=arguments.get("acceptance_criteria"),
                                                 deliverable_format=str(arguments.get("deliverable_format") or ""),
-                                                work_unit_id=arguments.get("work_unit_id"),
-                                                capability_domains=arguments.get("capability_domains"),
+                                                work_unit_id=delegated_work_unit_id,
+                                                capability_domains=delegated_capability_domains,
+                                                work_unit_objective=delegated_work_unit_objective,
                                                 budget_limit=arguments.get("budget_limit"),
                                             )
                                             # Dynamic specialists join the current run, not just the
@@ -10975,11 +10997,13 @@ class AgentOrchestrator:
                                 str(raw_contract.get("deliverable_format") or ""),
                                 raw_contract.get("work_unit_id"),
                                 raw_contract.get("capability_domains") or [],
+                                str(raw_contract.get("work_unit_objective") or ""),
                             )
                         except (AttributeError, TypeError, ValueError):
                             child_contract = {
                                 "version": 2,
                                 "work_unit_id": None,
+                                "work_unit_objective": "",
                                 "capability_domains": [],
                                 "acceptance_criteria": [],
                                 "deliverable_format": "",
@@ -10988,6 +11012,10 @@ class AgentOrchestrator:
                         if child_contract.get("work_unit_id"):
                             contract_lines.append(
                                 "Parent plan work unit: " + child_contract["work_unit_id"]
+                            )
+                        if child_contract.get("work_unit_objective"):
+                            contract_lines.append(
+                                "Parent plan objective: " + child_contract["work_unit_objective"]
                             )
                         if child_contract.get("capability_domains"):
                             contract_lines.append(
