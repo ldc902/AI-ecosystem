@@ -368,6 +368,26 @@ def build_task_plan_record(
     }
 
 
+def find_execution_work_unit(
+    execution_plan: dict | None,
+    work_unit_id: str | None,
+) -> dict | None:
+    """Resolve one exact work-unit reference from the current structured plan."""
+    requested_id = str(work_unit_id or "").strip()
+    if not requested_id or not isinstance(execution_plan, dict):
+        return None
+    units = execution_plan.get("work_units")
+    if not isinstance(units, list):
+        return None
+    for unit in units:
+        if (
+            isinstance(unit, dict)
+            and str(unit.get("unit_id") or "").strip() == requested_id
+        ):
+            return dict(unit)
+    return None
+
+
 def render_execution_work_breakdown(
     execution_plan: dict | None,
     *,
