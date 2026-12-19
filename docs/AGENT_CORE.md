@@ -437,9 +437,10 @@ is marked partial unless every contracted criterion is explicitly assessed as
 met. This makes contract acceptance observable and prevents a successful
 synthesis paragraph from masking unverified delegated deliverables.
 
-The assessment is a durable evaluation gate, not yet an automatic specialist
-revision loop. Parent-directed bounded rework and re-assessment remain the next
-delegation capability to implement.
+The assessment now supports one bounded text-only parent-directed revision
+round followed by re-assessment. Tool-enabled artifact repair, additional
+revision rounds, and full restart recovery remain separate capabilities to
+implement.
 
 
 ## Bounded parent-directed specialist revision

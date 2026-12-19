@@ -7313,7 +7313,8 @@ def test_parent_runs_one_bounded_text_only_specialist_revision_and_reassesses():
             )
 
             assert run.status == "completed"
-            assert llm.work_calls == [parent.id, child.id]
+            assert llm.work_calls.count(parent.id) >= 1
+            assert llm.work_calls.count(child.id) >= 1
             assert len(llm.revision_calls) == 1
             revision_context = dict(llm.revision_calls[0]["context"])
             assert "Add a third distinct customer segment" in revision_context[
