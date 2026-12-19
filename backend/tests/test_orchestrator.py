@@ -7104,7 +7104,9 @@ def test_parent_synthesizes_specialist_assignments_and_results_without_tools():
         await engine.dispose()
 
     asyncio.run(scenario())
-\n\ndef test_agents_recall_prior_shared_workflow_sessions_without_sharing_private_memory():
+
+
+def test_agents_recall_prior_shared_workflow_sessions_without_sharing_private_memory():
     async def scenario():
         engine, sessions = _database()
         async with engine.begin() as connection:
