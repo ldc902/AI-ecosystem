@@ -10537,12 +10537,12 @@ class AgentOrchestrator:
                             ) if part
                         )[:1800]
                         child_sections.append(
-                            f"### {child_agent.name} [{child_status}]\\n"
-                            f"Assigned task: {child_task or '(no task description saved)'}\\n\\n"
+                            f"### {child_agent.name} [{child_status}]\n"
+                            f"Assigned task: {child_task or '(no task description saved)'}\n\n"
                             f"{child_result}"
                         )
 
-                    specialist_report = "\\n\\n".join(child_sections)[:26000]
+                    specialist_report = "\n\n".join(child_sections)[:26000]
                     synthesis_context = [
                         ("Original workflow request", str(prompt or "")[:5000]),
                         ("Parent's assigned task", str(parent_agent.query or "")[:3000]),
@@ -10614,7 +10614,7 @@ class AgentOrchestrator:
                                 "## Synthesis method",
                                 synthesis_error,
                             ])
-                        synthesis_output = "\\n\\n".join(synthesis_lines)[:30000]
+                        synthesis_output = "\n\n".join(synthesis_lines)[:30000]
 
                     for usage_event in usage_events:
                         await record_agent_usage(
@@ -10713,22 +10713,22 @@ class AgentOrchestrator:
                             for child in delegated_children_by_parent.get(current_id, [])
                         )
                 result_sections = [
-                    f"## {parent.name} — delegated work synthesis\\n"
+                    f"## {parent.name} — delegated work synthesis\n"
                     + str(effective_outputs.get(parent.id) or "")
                     for parent in top_level_parents
                     if effective_outputs.get(parent.id)
                 ]
                 result_sections.extend(
-                    f"## {by_id[agent_id].name}\\n{outputs[agent_id]}"
+                    f"## {by_id[agent_id].name}\n{outputs[agent_id]}"
                     for agent_id in terminal_ids
                     if agent_id in outputs and agent_id not in delegated_tree_ids
                 )
-                final_result = "\\n\\n".join(result_sections) if result_sections else None
+                final_result = "\n\n".join(result_sections) if result_sections else None
             elif len(terminal_outputs) == 1:
                 final_result = terminal_outputs[0][1]
             elif terminal_outputs:
-                final_result = "\\n\\n".join(
-                    f"## {name}\\n{content}"
+                final_result = "\n\n".join(
+                    f"## {name}\n{content}"
                     for name, content in terminal_outputs
                 )
             else:
