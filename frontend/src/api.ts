@@ -353,6 +353,7 @@ export type WorkflowSession = {
 
 export type Run = {
   id: string;
+  session_id: string | null;
   prompt: string;
   strategy: string;
   status: string;
@@ -559,6 +560,10 @@ export const api = {
       body: JSON.stringify(body)
     }),
   runs: () => request<Run[]>("/runs?limit=100"),
+  workflowSessionRuns: (id: string, limit = 12) =>
+    request<Run[]>(
+      "/workflow-sessions/" + encodeURIComponent(id) + "/runs?limit=" + String(limit)
+    ),
   autonomySchedules: () => request<AgentAutonomySchedule[]>("/autonomy/schedules"),
   createAutonomySchedule: (body: {
     name: string;

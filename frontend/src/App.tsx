@@ -1632,6 +1632,10 @@ function WorkflowPage ({
   const [autoSpawnEnabled, setAutoSpawnEnabled] = useState(true)
   const [sessionId, setSessionId] = useState(() => getWorkflowSessionId())
   const [workflowSessions, setWorkflowSessions] = useState<WorkflowSession[]>([])
+  const [sessionRuns, setSessionRuns] = useState<Run[]>([])
+  const [sessionRunsLoading, setSessionRunsLoading] = useState(false)
+  const [sessionHistoryError, setSessionHistoryError] = useState('')
+  const [sessionHistoryVersion, setSessionHistoryVersion] = useState(0)
   const [sessionBusy, setSessionBusy] = useState(false)
   const [error, setError] = useState('')
   const [canvasError, setCanvasError] = useState('')
@@ -1668,6 +1672,29 @@ function WorkflowPage ({
     void loadSessions()
     return () => { active = false }
   }, [sessionId])
+
+  useEffect(() => {
+    if (!sessionId) {
+      setSessionRuns([])
+      return
+    }
+    let active = true
+    setSessionRunsLoading(true)
+    setSessionHistoryError('')
+    api.workflowSessionRuns(sessionId)
+      .then(items => {
+        if (active) setSessionRuns(items)
+      })
+      .catch(issue => {
+        if (active) setSessionHistoryError(
+          issue instanceof Error ? issue.message : 'Could not load this session’s run history.'
+        )
+      })
+      .finally(() => {
+        if (active) setSessionRunsLoading(false)
+      })
+    return () => { active = false }
+  }, [sessionId, sessionHistoryVersion])
 
   const saveCommonConfiguration = async () => {
     setSavingCommonAgentConfiguration(true)
@@ -2587,6 +2614,7 @@ function WorkflowPage ({
         session_id: activeSessionId
       })
       setWorkflowSessions(await api.workflowSessions())
+      setSessionHistoryVersion(version => version + 1)
     } catch (issue) {
       setCanvasError(
         issue instanceof Error
@@ -3357,6 +3385,33 @@ function WorkflowPage ({
                 ))}
               </select>
               <small>Resume a previous session to continue with its private and shared agent memory.</small>
+              <div className='workflow-session-history' aria-live='polite'>
+                <div className='workflow-session-history-heading'>
+                  <span>SESSION RUN HISTORY</span>
+                  <small>{sessionRuns.length} recent</small>
+                </div>
+                {sessionRunsLoading ? (
+                  <small>Loading session history…</small>
+                ) : sessionRuns.length ? (
+                  <div className='workflow-session-history-list'>
+                    {sessionRuns.slice(0, 8).map(run => (
+                      <div className='workflow-session-history-item' key={run.id}>
+                        <div className='workflow-session-history-prompt'>{run.prompt}</div>
+                        <div className='workflow-session-history-meta'>
+                          <span className={'workflow-session-history-status status-' + (
+                            run.status === 'completed' ? 'good' :
+                            ['failed', 'cancelled', 'review_failed'].includes(run.status) ? 'bad' : 'muted'
+                          )}>{formatRunStatus(run.status)}</span>
+                          <time dateTime={run.created_at}>{new Date(run.created_at).toLocaleString()}</time>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <small>No runs have been recorded in this session yet.</small>
+                )}
+                {sessionHistoryError && <small role='alert'>{sessionHistoryError}</small>}
+              </div>
             </div>
             <div className='form-footer'>
               <small>Private and shared agent memory is retained within this session across workflow runs.</small>
