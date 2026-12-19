@@ -2480,6 +2480,7 @@ async def _load_reusable_specialist_performance(
             AgentExecution.agent_id.in_(candidate_ids),
             AgentExecution.phase == "work",
             AgentExecution.created_at >= cutoff_90d,
+            AgentExecution.created_at <= clock,
         )
         .group_by(AgentExecution.agent_id)
     )
@@ -2512,6 +2513,7 @@ async def _load_reusable_specialist_performance(
         .where(
             AgentExecution.phase == "aggregation",
             AgentExecution.created_at >= cutoff_90d,
+            AgentExecution.created_at <= clock,
         )
         .order_by(AgentExecution.created_at.desc())
         .limit(500)
@@ -2519,6 +2521,14 @@ async def _load_reusable_specialist_performance(
     candidate_set = set(candidate_ids)
     for plan in review_plans:
         if not isinstance(plan, dict):
+            continue
+        # Only the explicitly versioned kernel assessment is ranking evidence.
+        # Other aggregation records may also contain items/status fields.
+        if (
+            type(plan.get("version")) is not int
+            or plan.get("version") != 1
+            or plan.get("kind") != "delegation_acceptance_assessment"
+        ):
             continue
         items = plan.get("items")
         if not isinstance(items, list):
