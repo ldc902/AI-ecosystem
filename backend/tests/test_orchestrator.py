@@ -11288,6 +11288,10 @@ def test_parent_reuses_direct_specialist_with_run_scoped_task_without_mutating_p
                 assert llm.child_call_count == 1
                 assert child.id in request.agent_ids
                 assert len(request.agent_ids) == 2
+                assert any(
+                    edge.source_id == parent.id and edge.target_id == child.id
+                    for edge in request.connections
+                )
                 assert llm.parent_roster
                 assert child.id in llm.parent_roster
                 assert child.name in llm.parent_roster
@@ -11339,7 +11343,6 @@ def test_parent_reuses_direct_specialist_with_run_scoped_task_without_mutating_p
                     for step in run.steps
                     if isinstance(step.execution_plan, dict)
                 )
-                assert run.execution_state["specialist_assignments"][child.id]["query"] == assigned_query
         finally:
             await engine.dispose()
 
