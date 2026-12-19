@@ -10605,10 +10605,7 @@ class AgentOrchestrator:
                 and getattr(database_url, "database", None) in (None, "", ":memory:")
             )
             parallel_execution_enabled = (
-                (
-                    (len(agents) > 1 and not request.allow_auto_spawn)
-                    or (len(agents) == 1 and request.allow_auto_spawn)
-                )
+                (len(agents) > 1 or request.allow_auto_spawn)
                 and not has_enabled_tool_writes
                 and not has_google_oauth
                 and not github_remote_write_enabled
@@ -10617,9 +10614,10 @@ class AgentOrchestrator:
             )
 
             if parallel_execution_enabled:
-                # Execute independent DAG branches, including dynamically spawned
-                # specialists, in readiness waves. External write-enabled configurations
-                # remain sequential so approval and side-effect ordering stay explicit.
+                # Execute independent DAG branches and auto-spawned specialist teams
+                # in readiness waves, including workflows with multiple coordinators.
+                # External write-enabled configurations remain sequential so approval
+                # and side-effect ordering stay explicit.
                 # Each isolated agent session commits its work before the next wave is
                 # computed, so newly created specialists are durable before dispatch.
                 parallel_limit = asyncio.Semaphore(min(4, max(2, len(agents))))
