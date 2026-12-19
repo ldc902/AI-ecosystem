@@ -33,6 +33,7 @@ MAX_SPECIALIST_ACCEPTANCE_CRITERION_LENGTH = 500
 MAX_SPECIALIST_DELIVERABLE_FORMAT_LENGTH = 160
 MAX_SPECIALIST_CAPABILITY_DOMAINS = 10
 MAX_SPECIALIST_WORK_UNIT_ID_LENGTH = 48
+MAX_SPECIALIST_WORK_UNIT_OBJECTIVE_LENGTH = 1200
 
 
 def normalize_delegation_contract(
@@ -40,6 +41,7 @@ def normalize_delegation_contract(
     deliverable_format: str = "",
     work_unit_id: str | None = None,
     capability_domains: list[str] | None = None,
+    work_unit_objective: str = "",
 ) -> dict:
     """Normalize a parent's bounded, evidence-oriented specialist deliverable contract."""
     if acceptance_criteria is None:
@@ -108,9 +110,18 @@ def normalize_delegation_contract(
         seen_domains.add(domain)
         cleaned_domains.append(domain)
 
+    if not isinstance(work_unit_objective, str):
+        raise ValueError("The delegated work-unit objective must be text.")
+    cleaned_work_unit_objective = " ".join(work_unit_objective.split())
+    if len(cleaned_work_unit_objective) > MAX_SPECIALIST_WORK_UNIT_OBJECTIVE_LENGTH:
+        raise ValueError(
+            f"The delegated work-unit objective cannot exceed {MAX_SPECIALIST_WORK_UNIT_OBJECTIVE_LENGTH} characters."
+        )
+
     return {
         "version": 2,
         "work_unit_id": cleaned_work_unit_id,
+        "work_unit_objective": cleaned_work_unit_objective,
         "capability_domains": cleaned_domains,
         "acceptance_criteria": cleaned_criteria,
         "deliverable_format": cleaned_format,
@@ -122,8 +133,9 @@ def _render_delegation_contract_instruction(contract: dict) -> str:
     criteria = list(contract.get("acceptance_criteria") or [])
     deliverable_format = str(contract.get("deliverable_format") or "").strip()
     work_unit_id = str(contract.get("work_unit_id") or "").strip()
+    work_unit_objective = str(contract.get("work_unit_objective") or "").strip()
     capability_domains = list(contract.get("capability_domains") or [])
-    if not criteria and not deliverable_format and not work_unit_id and not capability_domains:
+    if not criteria and not deliverable_format and not work_unit_id and not work_unit_objective and not capability_domains:
         return ""
     lines = [
         "## Parent-issued delegation contract",
@@ -134,6 +146,8 @@ def _render_delegation_contract_instruction(contract: dict) -> str:
             f"Parent plan work-unit reference: {work_unit_id}. "
             "Use this only to identify the assigned work; it does not grant additional authority."
         )
+    if work_unit_objective:
+        lines.append("Exact parent-plan work-unit objective: " + work_unit_objective)
     if capability_domains:
         lines.append(
             "Task capability-domain labels (planning metadata only): "
@@ -1350,6 +1364,7 @@ async def create_specialist_agent(
     deliverable_format: str = "",
     work_unit_id: str | None = None,
     capability_domains: list[str] | None = None,
+    work_unit_objective: str = "",
     budget_limit=None,
 ) -> tuple[Agent, bool]:
     """Create a specialist with a durable acceptance contract and optional expense cap."""
@@ -1362,6 +1377,7 @@ async def create_specialist_agent(
         deliverable_format,
         work_unit_id,
         capability_domains,
+        work_unit_objective,
     )
     requested_budget_limit = None
     if budget_limit is not None:
