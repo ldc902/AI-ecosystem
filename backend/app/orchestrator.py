@@ -5855,7 +5855,7 @@ class AgentOrchestrator:
                         WorkspaceRepository, "workspace-shared-repo"
                     )
                     if workspace_shared_repository is None and agent.id in saved_workflow_ids:
-                        workspace_shared_repository = WorkspaceRepository(
+                        candidate_repository = WorkspaceRepository(
                             id="workspace-shared-repo",
                             name="Workspace shared repository",
                             description=(
@@ -5865,8 +5865,26 @@ class AgentOrchestrator:
                             scope="workspace",
                             agent_ids=[],
                         )
-                        session.add(workspace_shared_repository)
-                        await session.flush()
+                        # Newly spawned siblings may start their first run in
+                        # the same readiness wave. Initialize the workspace
+                        # singleton in a savepoint so a concurrent winner does
+                        # not poison this agent's independent transaction.
+                        try:
+                            async with session.begin_nested():
+                                session.add(candidate_repository)
+                                await session.flush()
+                            workspace_shared_repository = candidate_repository
+                        except IntegrityError:
+                            workspace_shared_repository = await session.scalar(
+                                select(WorkspaceRepository)
+                                .where(WorkspaceRepository.id == "workspace-shared-repo")
+                                .execution_options(populate_existing=True)
+                            )
+                            if (
+                                workspace_shared_repository is None
+                                or workspace_shared_repository.scope != "workspace"
+                            ):
+                                raise
 
                     all_shared_repositories, more_shared_repositories = (
                         await _list_shared_repositories_for_agent(
@@ -10587,7 +10605,10 @@ class AgentOrchestrator:
                 and getattr(database_url, "database", None) in (None, "", ":memory:")
             )
             parallel_execution_enabled = (
-                (len(agents) > 1 or request.allow_auto_spawn)
+                (
+                    (len(agents) > 1 and not request.allow_auto_spawn)
+                    or (len(agents) == 1 and request.allow_auto_spawn)
+                )
                 and not has_enabled_tool_writes
                 and not has_google_oauth
                 and not github_remote_write_enabled
