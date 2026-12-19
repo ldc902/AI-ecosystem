@@ -6913,6 +6913,8 @@ def test_specialists_spawned_by_agents_execute_recursively_in_the_same_run():
                             "Provide dated sources for all market-size estimates.",
                         ],
                         "deliverable_format": "Markdown market brief with an evidence table",
+                        "work_unit_id": "work-02",
+                        "capability_domains": ["research", "market_analysis"],
                         "budget_limit": 30.00,
                     },
                     "First specialist": {
@@ -7008,6 +7010,10 @@ def test_specialists_spawned_by_agents_execute_recursively_in_the_same_run():
             second = next(agent for agent in children if agent.name == "Second specialist")
             assert first.parent_agent_id == root.id
             assert second.parent_agent_id == first.id
+            assert first.config["delegation_contract"]["work_unit_id"] == "work-02"
+            assert first.config["delegation_contract"]["capability_domains"] == [
+                "research", "market_analysis"
+            ]
             assert first.config["delegation_contract"]["acceptance_criteria"] == [
                 "Quantify at least three customer segments.",
                 "Provide dated sources for all market-size estimates.",
@@ -7034,6 +7040,8 @@ def test_specialists_spawned_by_agents_execute_recursively_in_the_same_run():
                 if step.agent_name.endswith("Market brief")
             )
             assert "Delegation contract:" in root_aggregation
+            assert "Parent plan work unit: work-02" in root_aggregation
+            assert "Capability domains: research, market_analysis" in root_aggregation
             assert "Provide dated sources for all market-size estimates." in root_aggregation
             assert "Markdown market brief with an evidence table" in root_aggregation
             assert "Maximum actual-expense ledger allocation: 30.000000 USD" in root_aggregation
