@@ -342,6 +342,7 @@ export type AgentRunHistoryDeleteAllResult = {
 
 export type AgentAutonomySchedule = {
   id: string;
+  session_id: string | null;
   name: string;
   workflow_request: {
     agent_ids: string[];

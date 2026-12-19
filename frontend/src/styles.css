@@ -3437,6 +3437,7 @@ input::placeholder, textarea::placeholder { color: #586881; }
   color: #7f93b0;
   font-size: 8px;
 }
+.autonomy-session-note { color: #8191aa; font-size: 9px; }
 .autonomy-card-footer > div {
   display: flex;
   flex-wrap: wrap;

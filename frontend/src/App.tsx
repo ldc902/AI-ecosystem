@@ -1168,6 +1168,10 @@ function App () {
                   agents={agents}
                   workflowIds={workflowIds}
                   onNavigate={setTab}
+                  onOpenSession={sessionId => {
+                    saveWorkflowSessionId(sessionId)
+                    setTab('workflow')
+                  }}
                   onChanged={async () => { await load(true) }}
                 />
               )}
@@ -7293,12 +7297,14 @@ function AutonomyPage ({
   agents,
   workflowIds,
   onNavigate,
+  onOpenSession,
   onChanged
 }: {
   schedules: AgentAutonomySchedule[]
   agents: Agent[]
   workflowIds: string[]
   onNavigate: (tab: Tab) => void
+  onOpenSession: (sessionId: string) => void
   onChanged: () => Promise<void>
 }) {
   const enabledAgents = useMemo(
@@ -7570,8 +7576,19 @@ function AutonomyPage ({
                 <div className='autonomy-last-error'><strong>Last failure</strong><span>{schedule.last_error}</span></div>
               )}
               <div className='autonomy-card-footer'>
-                <span>Created {formatAutonomyDate(schedule.created_at)}</span>
+                <span>
+                  Created {formatAutonomyDate(schedule.created_at)}
+                  <small className='autonomy-session-note'> · Persistent session memory</small>
+                </span>
                 <div>
+                  {schedule.session_id && (
+                    <button
+                      className='button button-secondary button-small'
+                      onClick={() => onOpenSession(schedule.session_id as string)}
+                    >
+                      <Workflow size={12} /> Open session
+                    </button>
+                  )}
                   <button
                     className='button button-secondary button-small'
                     disabled={busyId === schedule.id || (!schedule.enabled && schedule.runs_started >= schedule.max_runs)}
