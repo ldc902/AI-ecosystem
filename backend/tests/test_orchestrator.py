@@ -7322,16 +7322,16 @@ def test_parent_runs_one_bounded_text_only_specialist_revision_and_reassesses():
             assert "only two customer segments" in revision_context[
                 "Previous specialist deliverable"
             ]
-            assert "no tools" not in llm.revision_calls[0].get(
-                "system_prompt_override", ""
-            ).lower()  # The text-only complete() path is tool-free by adapter contract.
+            assert "No tools, external actions" in revision_context[
+                "Revision execution boundary"
+            ]
             assert len(llm.assessment_calls) == 2
             revised_assessment_input = json.loads(
                 dict(llm.assessment_calls[1]["context"])["Delegated specialist evidence"]
             )
             assert "three distinct customer segments" in revised_assessment_input[0]["deliverable"]
             assert any(
-                "three quantified customer segments" in str(context)
+                "three distinct customer segments" in str(context)
                 for call in llm.synthesis_calls
                 for _, context in call["context"]
             )
