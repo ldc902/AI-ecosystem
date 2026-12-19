@@ -65,11 +65,13 @@ def test_specialist_delegation_contract_normalizes_and_bounds_acceptance_criteri
         " Markdown decision memo with an assumptions table ",
         "work-02",
         ["research", "market_analysis"],
+        "Research the market and compare three providers.",
     )
 
     assert contract == {
         "version": 2,
         "work_unit_id": "work-02",
+        "work_unit_objective": "Research the market and compare three providers.",
         "capability_domains": ["research", "market_analysis"],
         "acceptance_criteria": [
             "Include three quantified customer segments.",
@@ -92,6 +94,8 @@ def test_specialist_delegation_contract_normalizes_and_bounds_acceptance_criteri
         normalize_delegation_contract([], "", None, [f"domain_{i}" for i in range(11)])
     with pytest.raises(ValueError, match="must be unique"):
         normalize_delegation_contract([], "", None, ["research", "Research"])
+    with pytest.raises(ValueError, match="cannot exceed 1200 characters"):
+        normalize_delegation_contract([], "", None, [], "x" * 1201)
 
 
 def test_resumed_memory_uses_last_updated_time_for_recall_without_pruning_durable_history():
@@ -1179,6 +1183,7 @@ def test_specialist_agent_inherits_runtime_and_is_linked_to_parent():
                 deliverable_format="Markdown implementation guide",
                 work_unit_id="work-02",
                 capability_domains=["research", "engineering"],
+                work_unit_objective="Research the official API documentation and summarize integration steps.",
             )
             await session.commit()
             assert child.parent_agent_id == "parent"
@@ -1188,6 +1193,9 @@ def test_specialist_agent_inherits_runtime_and_is_linked_to_parent():
             assert linked is True
             assert child.config["delegation_contract"]["version"] == 2
             assert child.config["delegation_contract"]["work_unit_id"] == "work-02"
+            assert child.config["delegation_contract"]["work_unit_objective"] == (
+                "Research the official API documentation and summarize integration steps."
+            )
             assert child.config["delegation_contract"]["capability_domains"] == [
                 "research", "engineering"
             ]
