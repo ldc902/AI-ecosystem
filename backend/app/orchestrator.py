@@ -3280,23 +3280,30 @@ class AgentOrchestrator:
             execution_plan = build_task_plan_record(task_plan, source=task_plan_source)
             if execution_plan is None:
                 raise ValueError("The kernel could not create a validated pre-action execution plan.")
-            # Always pass the plan to the work phase. The deterministic fallback is
-            # still the kernel's mandatory analysis when an LLM adapter does not expose
-            # plan_task (or when the planning provider is temporarily unavailable).
-            model_context.append(("Mandatory pre-action analysis and execution plan", task_plan))
+            # Keep the structured work breakdown inside the existing plan context
+            # envelope. This makes the new planning data available to the work model
+            # and downstream handoffs without changing the shape/count of upstream
+            # workflow contributions.
             work_breakdown = render_execution_work_breakdown(
                 execution_plan,
                 allow_auto_spawn=request.allow_auto_spawn,
             )
+            execution_context_plan = task_plan
             if work_breakdown:
-                model_context.append((
-                    "Structured execution work units and delegation strategy",
-                    work_breakdown,
-                ))
+                execution_context_plan += (
+                    "\n\nStructured execution work units and delegation strategy:\n"
+                    + work_breakdown
+                )
                 research_notes.append(
                     f"Prepared {len(execution_plan.get('work_units') or [])} structured work units "
                     "with capability-domain mapping and workflow-aware delegation guidance."
                 )
+            # The deterministic fallback is still the kernel's mandatory analysis
+            # when an LLM adapter does not expose plan_task or planning is unavailable.
+            model_context.append((
+                "Mandatory pre-action analysis and execution plan",
+                execution_context_plan,
+            ))
             research_notes.append("Completed the mandatory pre-action analysis and strategy phase before research or tools.")
             research_notes.append("Pre-action plan excerpt:\n" + task_plan[:500])
 
@@ -10134,7 +10141,7 @@ class AgentOrchestrator:
                     tool_execution_failed,
                     tool_execution_error,
                     handoff_memory,
-                    task_plan=task_plan,
+                    task_plan=execution_context_plan,
                 )
             except RunExecutionLeaseLost:
                 # A stale worker must never turn lease loss into a normal failed step.
@@ -10210,7 +10217,7 @@ class AgentOrchestrator:
                     locals().get("tool_execution_failed", False),
                     locals().get("tool_execution_error", str(exc)[:500]),
                     failure_handoff_memory,
-                    task_plan=str(locals().get("task_plan") or ""),
+                    task_plan=str(locals().get("execution_context_plan") or locals().get("task_plan") or ""),
                 )
                 return step, failure_output, failure_handoff
 
