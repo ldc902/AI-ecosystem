@@ -1683,6 +1683,15 @@ def test_handoff_shares_task_and_result_without_exposing_agent_private_configura
             assert source_step.execution_plan["phase"] == "pre_action"
             assert source_step.execution_plan["version"] == 2
             assert len(source_step.execution_plan["acceptance_criteria"]) >= 1
+            assert len(source_step.execution_plan["work_units"]) >= 2
+            assert source_step.execution_plan["work_units"][0]["unit_id"] == "work-01"
+            structured_handoff_plan = next(
+                item["content"]
+                for item in source_envelope["context"]
+                if item["kind"] == "execution_plan"
+            )
+            assert "work-01" in structured_handoff_plan
+            assert "capability domains" in structured_handoff_plan
             assert source_envelope["version"] == 1
             assert source_envelope["run_id"] == run.id
             assert source_envelope["source_agent_id"] == "question-1"
