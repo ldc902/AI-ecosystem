@@ -10113,7 +10113,7 @@ class AgentOrchestrator:
                     agent_id=agent.id,
                     run_id=run.id,
                     task=actual_prompt,
-                    context=memory_context_with_plan(task_plan),
+                    context=memory_context_with_plan(execution_context_plan),
                     tool_history=locals().get("tool_history", []),
                     private_context_sections=private_memory_context_sections,
                     response=output,
@@ -10192,7 +10192,9 @@ class AgentOrchestrator:
                     agent_id=agent.id,
                     run_id=run.id,
                     task=actual_prompt,
-                    context=memory_context_with_plan(locals().get("task_plan")),
+                    context=memory_context_with_plan(
+                        locals().get("execution_context_plan") or locals().get("task_plan")
+                    ),
                     tool_history=locals().get("tool_history", []),
                     private_context_sections=private_memory_context_sections,
                     response=failure_output,
