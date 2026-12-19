@@ -192,3 +192,28 @@ def test_queued_workflow_persists_agent_and_workspace_context_snapshots():
         await engine.dispose()
 
     asyncio.run(scenario())
+
+
+def test_transient_sqlalchemy_agent_uses_the_declared_database_defaults():
+    from app.models import Agent
+
+    agent = Agent(
+        id="transient-agent",
+        name="Transient agent",
+        query="Complete the saved task.",
+        model="openai/gpt-4o-mini",
+        system_prompt="You are a reliable autonomous agent.",
+        web_research_enabled=False,
+    )
+
+    snapshot = build_agent_runtime_snapshot([agent])
+    payload = validate_agent_runtime_snapshot(
+        snapshot, expected_agent_ids=["transient-agent"]
+    )
+    runtime = payload["agents"][0]["runtime"]
+
+    assert runtime["max_tokens"] == 1200
+    assert runtime["node_type"] == "specialist"
+    assert runtime["web_research_enabled"] is False
+    assert runtime["max_research_searches"] == 2
+    assert runtime["config"] == {"agent": ""}
