@@ -1679,6 +1679,7 @@ function WorkflowPage ({
       return
     }
     let active = true
+    setSessionRuns([])
     setSessionRunsLoading(true)
     setSessionHistoryError('')
     api.workflowSessionRuns(sessionId)
@@ -1695,6 +1696,40 @@ function WorkflowPage ({
       })
     return () => { active = false }
   }, [sessionId, sessionHistoryVersion])
+
+  const sessionHasActiveRuns = sessionRuns.some(run => [
+    'queued',
+    'running',
+    'waiting_for_connection',
+    'waiting_for_auth',
+    'waiting_for_tool_approval',
+    'awaiting_user_approval',
+    'awaiting_agent_revision'
+  ].includes(run.status))
+
+  useEffect(() => {
+    if (!sessionId || !sessionHasActiveRuns) return
+    let active = true
+    let inFlight = false
+    const interval = window.setInterval(() => {
+      if (inFlight) return
+      inFlight = true
+      api.workflowSessionRuns(sessionId)
+        .then(items => {
+          if (active) setSessionRuns(items)
+        })
+        .catch(issue => {
+          if (active) setSessionHistoryError(
+            issue instanceof Error ? issue.message : 'Could not refresh this session’s run history.'
+          )
+        })
+        .finally(() => { inFlight = false })
+    }, 8000)
+    return () => {
+      active = false
+      window.clearInterval(interval)
+    }
+  }, [sessionId, sessionHasActiveRuns])
 
   const saveCommonConfiguration = async () => {
     setSavingCommonAgentConfiguration(true)
@@ -3373,6 +3408,8 @@ function WorkflowPage ({
                 value={sessionId}
                 disabled={running || sessionBusy || workflowSessions.length === 0}
                 onChange={event => {
+                  setSessionRuns([])
+                  setSessionHistoryError('')
                   setSessionId(event.target.value)
                   saveWorkflowSessionId(event.target.value)
                   setCanvasError('')
@@ -3424,6 +3461,8 @@ function WorkflowPage ({
                   void api.createWorkflowSession({ name: 'New session' })
                     .then(created => {
                       setWorkflowSessions(current => [created, ...current])
+                      setSessionRuns([])
+                      setSessionHistoryError('')
                       setSessionId(created.id)
                       saveWorkflowSessionId(created.id)
                       setCanvasError('')

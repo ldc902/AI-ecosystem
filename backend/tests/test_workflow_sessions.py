@@ -7,7 +7,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app import main
 from app.models import Agent, Base, RunRecord
-from app.schemas import WorkflowSessionCreate, WorkflowSessionUpdate
+from app.schemas import RunOut, WorkflowSessionCreate, WorkflowSessionUpdate
 
 
 def test_workflow_session_create_update_list_and_archive():
@@ -147,6 +147,8 @@ def test_workflow_session_run_history_is_scoped_ordered_and_bounded():
             )
             assert [run.id for run in history] == ["history-new", "history-old"]
             assert {run.session_id for run in history} == {"history-session"}
+            serialized = RunOut.model_validate(history[0])
+            assert serialized.session_id == "history-session"
 
             bounded = await main.list_workflow_session_runs(
                 "history-session", limit=1, session=session
