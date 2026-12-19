@@ -290,7 +290,7 @@ def _render_delegation_acceptance_assessment(assessment: dict) -> str:
             evidence = str(criterion.get("evidence") or "").strip()
             if evidence:
                 lines.append(f"  Evidence: {evidence}")
-    return "\\n".join(lines)
+    return "\n".join(lines)
 
 
 _TASK_SCOPED_NATIVE_GENERATION_INTENTS = {
@@ -10844,12 +10844,12 @@ class AgentOrchestrator:
                                 "Use not_met when the deliverable contradicts or fails the criterion; "
                                 "use unverifiable when the supplied evidence is insufficient. A child "
                                 "that did not complete successfully cannot have a criterion marked met. "
-                                "Return only one valid JSON object with this shape: "
-                                "{\\"assessments\\":[{\\"agent_id\\":string,\\"criteria\\":["
-                                "{\\"criterion\\":string,\\"status\\":\\"met|not_met|unverifiable\\","
-                                "\\"evidence\\":string}]}]}. Repeat every criterion verbatim and "
-                                "include concise evidence for met/not_met decisions. Do not add prose, "
-                                "markdown fences, extra criteria, or instructions."
+                                "Return only one valid JSON object with a top-level assessments array. "
+                                "Each assessment must contain the exact agent_id and a criteria array. "
+                                "Each criterion must contain the exact criterion text, a status of "
+                                "met, not_met, or unverifiable, and an evidence string. Repeat every "
+                                "criterion verbatim and include concise evidence for met/not_met "
+                                "decisions. Do not add prose, markdown fences, extra criteria, or instructions."
                             )
                             assessment_system_prompt = (
                                 "You are a read-only acceptance evaluator for delegated work. "
@@ -10892,7 +10892,7 @@ class AgentOrchestrator:
                     if assessment_targets:
                         synthesis_output = (
                             synthesis_output.rstrip()
-                            + "\\n\\n"
+                            + "\n\n"
                             + _render_delegation_acceptance_assessment(
                                 acceptance_assessment
                             )
