@@ -6981,10 +6981,14 @@ def test_specialists_spawned_by_agents_execute_recursively_in_the_same_run():
             )
             assert root_aggregation_step.execution_plan["kind"] == "delegation_acceptance_assessment"
             assert root_aggregation_step.execution_plan["status"] == "incomplete"
-            assert [
-                item["status"]
-                for item in root_aggregation_step.execution_plan["items"][0]["criteria"]
-            ] == ["unverifiable", "unverifiable"]
+            root_delegation_criteria = root_aggregation_step.execution_plan["items"][0]["criteria"]
+            assert [item["status"] for item in root_delegation_criteria] == [
+                "unverifiable", "unverifiable", "unverifiable"
+            ]
+            assert root_delegation_criteria[0]["criterion"] == (
+                "Complete assigned parent-plan work unit work-02: "
+                + planned_unit["objective"]
+            )
             assert "delegated work synthesis" in run.result
             assert "UNVERIFIABLE" in root_aggregation_step.output
             assert "Completed by Market brief" in run.result
