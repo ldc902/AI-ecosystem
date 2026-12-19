@@ -1681,7 +1681,7 @@ def test_handoff_shares_task_and_result_without_exposing_agent_private_configura
             assert source_step is not None
             assert source_step.execution_plan["analysis_completed_before_actions"] is True
             assert source_step.execution_plan["phase"] == "pre_action"
-            assert source_step.execution_plan["version"] == 1
+            assert source_step.execution_plan["version"] == 2
             assert len(source_step.execution_plan["acceptance_criteria"]) >= 1
             assert source_envelope["version"] == 1
             assert source_envelope["run_id"] == run.id
