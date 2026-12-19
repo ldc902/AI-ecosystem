@@ -23,7 +23,7 @@ Status vocabulary:
 | Pass query, context, response, and memory to the next connected agent | `WorkflowHandoffEnvelope` persists version, producer, direct recipients, query, structured context, response, sanitized workflow memory, rendered compatibility payload, and privacy exclusions in the run checkpoint | Present (partial). Runtime validates producer/run/recipient provenance and sends envelopes only across configured incoming edges; still verify restart/resume, dynamic graph edits, fan-in, and privacy isolation end to end. |
 | Independent and connected agents coexist | `WorkflowDiagram.connections`, stable topological execution, directed typed handoffs, and per-run `WorkflowExecutionSnapshot` with a digest over original agent IDs, edges, mode and delegation policy | Present (partial). A run retains its base graph after terminal completion; delegated child nodes/edges may extend but not rewrite the base graph. Still verify fan-in, concurrent canvas edits during running jobs, and end-to-end restart/resume. |
 | Two ports per agent (input and output) | Agent canvas exposes a right-side output handle and left-side input handle; `WorkflowConnection` validates explicit ports; user-edited, auto-spawned, and parent-managed specialist edges are stored as output → input | Present (partial). A backfill normalizes existing saved edges and runtime tests cover specialist spawn/link paths. Still verify browser-to-database-to-run round-trip and graph snapshot behavior end to end. |
-| Workflow-shared automatic child-agent spawning with bounded count | `WorkflowDiagram.auto_spawn_enabled`, per-run `allow_auto_spawn`, execution-boundary guard, durable parent relationship, 8 direct children/4 nesting levels/64 total workflow agents, per-child task and instructions, and bounded budget tools. After execution, each parent now receives a no-tools synthesis pass over direct child assignments/results; nested teams are aggregated bottom-up and the roll-up is stored as an `AgentExecution` aggregation phase. | Present (partial). Tests cover recursive spawning, parent-model synthesis with assigned task/status/result context, nested deterministic roll-up, and durable aggregation trace entries. Parent synthesis usage is metered; deterministic fallback preserves results when the parent model is unavailable; any incomplete parent/child result marks the aggregation partial. Still prove workflow-wide spawning policy across concurrent runs, child budget ceilings, cancellation propagation and failure recovery after process restart. |
+| Workflow-shared automatic child-agent spawning with bounded count | `WorkflowDiagram.auto_spawn_enabled`, per-run `allow_auto_spawn`, execution-boundary guard, durable parent relationship, 8 direct children/4 nesting levels/64 total workflow agents, per-child task and instructions, and bounded budget tools. Parent-created specialists can receive a durable contract of up to eight observable acceptance criteria and a requested deliverable format. The contract is persisted in the child's configuration/runtime snapshot and included in child instructions and parent synthesis. After execution, parents receive a no-tools synthesis pass over direct child assignments, contract criteria, statuses, and outcomes; nested teams are aggregated bottom-up and the roll-up is stored as an `AgentExecution` aggregation phase. | Present (partial). Tests cover recursive spawning, parent-model synthesis with assigned task/status/result context, nested deterministic roll-up, and durable aggregation trace entries. Parent synthesis usage is metered; deterministic fallback preserves results when the parent model is unavailable; any incomplete parent/child result marks the aggregation partial. Still prove workflow-wide spawning policy across concurrent runs, child budget ceilings, cancellation propagation and failure recovery after process restart. |
 | Unsupervised mode (default) | `RunCreate.operating_mode` and database/API model defaults are unsupervised; explicit run payloads retain the workflow's selected mode | Present (partial). Unsupervised remains the API/scheduled default. The primary interactive UI retains supervised as its system-primary default; verify both paths through end-to-end runs and terminal verification. |
 | Supervised mode as primary ecosystem mode | Primary interactive UI defaults to supervised; persisted workflow mode is shared by all agents in a run; orchestrator reviewer and user-approval states exist | Present (partial). Existing diagrams retain supervised mode through migration; still verify every terminal path, reviewer failure, revision routing, and final user approval. |
 | User disagreement routed to the correct responsible agent | `decide_run` validates reviewer-supplied agent IDs, persists user feedback with direct recipient IDs, expands recomputation to downstream dependents, and clears stale outputs/handoffs/envelopes only in that scope; invalid or ambiguous routing falls back to the full workflow | Present (partial). Runtime tests verify feedback reaches only selected agents; decision-endpoint tests verify targeted downstream recomputation, unaffected upstream preservation, and safe full-workflow fallback. Still prove the complete agent-review → user-decision → revision → re-review lifecycle under restart and concurrency. |
@@ -105,3 +105,24 @@ and the recursive two-level specialist-spawn test. This is a feature increment,
 not full bounded-delegation certification: workflow-wide concurrent spawning
 policy, child budget ceilings, cancellation propagation, and process-restart
 recovery of an in-progress synthesis remain outstanding.
+
+
+## eco37 contract-driven specialist delegation
+
+The specialist creation tool accepts optional `acceptance_criteria` (up to
+eight distinct items, each 3–500 characters) and `deliverable_format` (up to
+160 characters). The kernel normalizes and persists the versioned contract in
+the specialist's existing JSON configuration, adds it to the specialist's
+instructions, and includes it in the runtime snapshot without a database
+migration. The parent synthesis context receives the contract with the child's
+assignment and result, and explicitly evaluates every criterion against
+supplied evidence as met, not met, or unverifiable.
+
+Regression evidence:
+- `test_specialist_delegation_contract_normalizes_and_bounds_acceptance_criteria`
+- `test_specialists_spawned_by_agents_execute_recursively_in_the_same_run`
+- `test_parent_synthesizes_specialist_assignments_and_results_without_tools`
+
+This is a feature increment, not completion of the bounded-delegation
+requirement. Automated child revision loops, enforceable delegated spend
+ceilings, cancellation propagation, and full restart recovery remain partial.

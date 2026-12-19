@@ -6899,6 +6899,11 @@ def test_specialists_spawned_by_agents_execute_recursively_in_the_same_run():
                         "name": "First specialist",
                         "query": "Research and synthesize the specialist subtask.",
                         "system_prompt": "You are a specialist who performs the assigned research task.",
+                        "acceptance_criteria": [
+                            "Quantify at least three customer segments.",
+                            "Provide dated sources for all market-size estimates.",
+                        ],
+                        "deliverable_format": "Markdown market brief with an evidence table",
                     },
                     "First specialist": {
                         "name": "Second specialist",
@@ -6982,6 +6987,23 @@ def test_specialists_spawned_by_agents_execute_recursively_in_the_same_run():
             second = next(agent for agent in children if agent.name == "Second specialist")
             assert first.parent_agent_id == root.id
             assert second.parent_agent_id == first.id
+            assert first.config["delegation_contract"]["acceptance_criteria"] == [
+                "Quantify at least three customer segments.",
+                "Provide dated sources for all market-size estimates.",
+            ]
+            assert first.config["delegation_contract"]["deliverable_format"] == (
+                "Markdown market brief with an evidence table"
+            )
+            assert "Parent-issued delegation contract" in first.system_prompt
+            assert "Quantify at least three customer segments." in first.system_prompt
+
+            root_aggregation = next(
+                step.output for step in aggregation_steps
+                if step.agent_name.endswith("Market brief")
+            )
+            assert "Delegation contract:" in root_aggregation
+            assert "Provide dated sources for all market-size estimates." in root_aggregation
+            assert "Markdown market brief with an evidence table" in root_aggregation
 
             diagram = await session.get(WorkflowDiagram, "workspace")
             assert set(diagram.node_ids) == {root.id, first.id, second.id}
@@ -7037,6 +7059,17 @@ def test_parent_synthesizes_specialist_assignments_and_results_without_tools():
             system_prompt="Research market segments and quantify demand.",
             web_research_enabled=False,
             research_instructions="",
+            config={
+                "agent": "Specialist created by Delivery coordinator.",
+                "delegation_contract": {
+                    "version": 1,
+                    "acceptance_criteria": [
+                        "Quantify at least three customer segments.",
+                        "Provide dated sources for all market-size estimates.",
+                    ],
+                    "deliverable_format": "Markdown market brief with an evidence table",
+                },
+            },
         )
 
         class DelegationSynthesisLLM:
@@ -7091,6 +7124,11 @@ def test_parent_synthesizes_specialist_assignments_and_results_without_tools():
             assert "Build a product launch recommendation" in contexts["Parent's assigned task"]
             assert "Estimate target customer segments" in contexts["Direct specialist assignments and outcomes"]
             assert "Market evidence: three target segments" in contexts["Direct specialist assignments and outcomes"]
+            assert "Acceptance criteria:" in contexts["Direct specialist assignments and outcomes"]
+            assert "Quantify at least three customer segments." in contexts["Direct specialist assignments and outcomes"]
+            assert "Provide dated sources for all market-size estimates." in contexts["Direct specialist assignments and outcomes"]
+            assert "Markdown market brief with an evidence table" in contexts["Direct specialist assignments and outcomes"]
+            assert "evaluate each parent-issued acceptance criterion" in synthesis_call["prompt"].lower()
 
             aggregations = [
                 step for step in run.steps if step.phase == "aggregation"

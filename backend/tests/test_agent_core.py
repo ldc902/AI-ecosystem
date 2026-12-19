@@ -17,6 +17,7 @@ from app.agent_core import (
     ecosystem_usage_snapshot,
     load_agent_memory,
     load_workflow_memory,
+    normalize_delegation_contract,
     record_agent_usage,
     record_budget_expense,
     remember_agent_turn,
@@ -53,6 +54,34 @@ def _database():
     engine = create_async_engine("sqlite+aiosqlite:///:memory:")
     sessions = async_sessionmaker(engine, expire_on_commit=False)
     return engine, sessions
+
+
+def test_specialist_delegation_contract_normalizes_and_bounds_acceptance_criteria():
+    contract = normalize_delegation_contract(
+        [
+            "  Include   three quantified customer segments. ",
+            "Cite the source and date for market-size assumptions.",
+        ],
+        " Markdown decision memo with an assumptions table ",
+    )
+
+    assert contract == {
+        "version": 1,
+        "acceptance_criteria": [
+            "Include three quantified customer segments.",
+            "Cite the source and date for market-size assumptions.",
+        ],
+        "deliverable_format": "Markdown decision memo with an assumptions table",
+    }
+
+    with pytest.raises(ValueError, match="at most 8"):
+        normalize_delegation_contract(["Criterion number one"] * 9)
+    with pytest.raises(ValueError, match="must be unique"):
+        normalize_delegation_contract(["Provide source links", "  PROVIDE SOURCE LINKS "])
+    with pytest.raises(ValueError, match="3-500 characters"):
+        normalize_delegation_contract(["x"])
+    with pytest.raises(ValueError, match="cannot exceed 160"):
+        normalize_delegation_contract([], "x" * 161)
 
 
 def test_resumed_memory_uses_last_updated_time_for_recall_without_pruning_durable_history():

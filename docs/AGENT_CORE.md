@@ -373,3 +373,23 @@ terminal branches. Recursive and model-powered aggregation behavior is covered
 by `backend/tests/test_orchestrator.py`. Concurrent auto-spawn policy,
 delegation cancellation, child budget ceilings, and restart recovery during the
 synthesis stage are still separate certification tasks.
+
+
+## Contract-driven specialist delegation
+
+Parent agents can provide a structured deliverable contract when creating a
+specialist. The contract supports up to eight distinct, bounded acceptance
+criteria and an optional requested output format. The kernel validates and
+normalizes the fields, persists them in the child agent configuration, and
+adds them to the child instructions as acceptance conditions—not as extra
+permission or authority. If the resulting instructions exceed the existing
+12,000-character limit, creation is rejected with a clear request to shorten
+the instructions or contract.
+
+The parent's final no-tools synthesis receives each child's contract alongside
+its task, status, and deliverable. It is instructed to assess every criterion
+as met, not met, or unverifiable using concrete evidence, and to preserve
+incomplete outcomes. The contract is carried by the existing agent runtime
+snapshot and requires no schema migration. This improves task allocation and
+result evaluation; full automated revision loops and enforceable child spend
+ceilings remain separate capabilities to develop.
