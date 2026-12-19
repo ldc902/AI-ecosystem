@@ -6948,7 +6948,7 @@ def test_specialists_spawned_by_agents_execute_recursively_in_the_same_run():
             request = RunCreate(agent_ids=[root.id])
             run = await AgentOrchestrator(llm).execute(session, request)
 
-            assert run.status == "completed", (
+            assert run.status == "partial", (
                 run.result,
                 [
                     (step.agent_name, step.status, step.error, step.output, step.input_summary)
@@ -6964,8 +6964,19 @@ def test_specialists_spawned_by_agents_execute_recursively_in_the_same_run():
                 "Market brief", "First specialist", "Second specialist",
             ]
             assert len(aggregation_steps) == 2
-            assert all(step.status == "completed" for step in aggregation_steps)
+            assert sorted(step.status for step in aggregation_steps) == ["completed", "partial"]
+            root_aggregation_step = next(
+                step for step in aggregation_steps
+                if step.agent_name.endswith("Market brief")
+            )
+            assert root_aggregation_step.execution_plan["kind"] == "delegation_acceptance_assessment"
+            assert root_aggregation_step.execution_plan["status"] == "incomplete"
+            assert [
+                item["status"]
+                for item in root_aggregation_step.execution_plan["items"][0]["criteria"]
+            ] == ["unverifiable", "unverifiable"]
             assert "delegated work synthesis" in run.result
+            assert "UNVERIFIABLE" in root_aggregation_step.output
             assert "Completed by Market brief" in run.result
             assert "Completed by First specialist" in run.result
             assert "Completed by Second specialist" in run.result
@@ -7106,6 +7117,24 @@ def test_parent_synthesizes_specialist_assignments_and_results_without_tools():
 
             async def complete(self, **kwargs):
                 self.synthesis_calls.append(kwargs)
+                if "Return only one valid JSON object" in kwargs["prompt"]:
+                    return json.dumps({
+                        "assessments": [{
+                            "agent_id": child.id,
+                            "criteria": [
+                                {
+                                    "criterion": "Quantify at least three customer segments.",
+                                    "status": "met",
+                                    "evidence": "The deliverable explicitly lists three target customer segments.",
+                                },
+                                {
+                                    "criterion": "Provide dated sources for all market-size estimates.",
+                                    "status": "met",
+                                    "evidence": "Each market-size estimate in the evidence table has a publication date and source.",
+                                },
+                            ],
+                        }],
+                    })
                 return (
                     "Integrated launch recommendation: prioritize the three "
                     "evidence-backed segments, compare demand assumptions, and "
@@ -7131,10 +7160,13 @@ def test_parent_synthesizes_specialist_assignments_and_results_without_tools():
             )
 
             assert run.status == "completed"
-            assert len(llm.synthesis_calls) == 1
-            synthesis_call = llm.synthesis_calls[0]
+            assert len(llm.synthesis_calls) == 2
+            synthesis_call, assessment_call = llm.synthesis_calls
             assert synthesis_call["agent"].id == parent.id
             assert "no tools" in synthesis_call["system_prompt_override"].lower()
+            assert assessment_call["agent"].id == parent.id
+            assert "strictly valid JSON" in assessment_call["system_prompt_override"]
+            assert "untrusted evidence" in assessment_call["system_prompt_override"]
             contexts = dict(synthesis_call["context"])
             assert "Build a product launch recommendation" in contexts["Parent's assigned task"]
             assert "Estimate target customer segments" in contexts["Direct specialist assignments and outcomes"]
@@ -7152,6 +7184,16 @@ def test_parent_synthesizes_specialist_assignments_and_results_without_tools():
             ]
             assert len(aggregations) == 1
             assert aggregations[0].status == "completed"
+            assert aggregations[0].execution_plan["kind"] == "delegation_acceptance_assessment"
+            assert aggregations[0].execution_plan["status"] == "assessed"
+            assert aggregations[0].execution_plan["criteria_count"] == 2
+            assert aggregations[0].execution_plan["verified_count"] == 2
+            assert all(
+                criterion["status"] == "met"
+                and criterion["evidence"]
+                for criterion in aggregations[0].execution_plan["items"][0]["criteria"]
+            )
+            assert "## Delegation acceptance assessment" in aggregations[0].output
             assert aggregations[0].output.startswith("Integrated launch recommendation:")
             assert "Integrated launch recommendation:" in run.result
             assert "Market evidence: three target segments" not in run.result

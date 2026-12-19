@@ -416,3 +416,27 @@ service's charge, and does not authorize a purchase, payment, trade, invoice,
 or other external write. Existing task authorization and owner-approval rules
 remain mandatory; automatic pre-dispatch cost reservation for arbitrary
 connected tools remains future work.
+
+
+## Durable structured acceptance assessment
+
+For every direct specialist with an acceptance contract, the parent receives a
+separate read-only evaluation pass after synthesis. The kernel requires strict
+JSON keyed by the saved child ID and exact criterion text, validates the
+allowed statuses (`met`, `not_met`, `unverifiable`), and requires concrete
+evidence for a `met` result. Missing, duplicate, malformed, or unsupported
+assessment records fail closed to `unverifiable`; a failed/partial child cannot
+be marked as having met a criterion.
+
+The criterion-by-criterion result is stored in the existing
+`AgentExecution.execution_plan` JSON column on the parent's durable
+aggregation record, with evaluator method and verified/required counts. A
+human-readable assessment is also included in the aggregation output. The
+assessment pass is tool-free and separately usage-metered. A parent aggregation
+is marked partial unless every contracted criterion is explicitly assessed as
+met. This makes contract acceptance observable and prevents a successful
+synthesis paragraph from masking unverified delegated deliverables.
+
+The assessment is a durable evaluation gate, not yet an automatic specialist
+revision loop. Parent-directed bounded rework and re-assessment remain the next
+delegation capability to implement.
