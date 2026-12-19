@@ -49,6 +49,11 @@ from app.agent_planning import (
     build_task_plan_record,
     enforce_verification_coverage,
 )
+from app.agent_runtime_snapshot import (
+    apply_agent_runtime_snapshot,
+    build_agent_runtime_snapshot,
+    validate_agent_runtime_snapshot,
+)
 from app.universal_agent import build_universal_agent_contract
 from app.income_opportunities import is_income_related_task
 from app.income_discovery_runtime import (
@@ -2218,6 +2223,8 @@ class AgentOrchestrator:
         query = (
             select(Agent)
             .where(Agent.enabled.is_(True), Agent.id.in_(request.agent_ids))
+            .order_by(Agent.id.asc())
+            .with_for_update()
         )
         fetched_agents = list((await session.scalars(query)).all())
         by_id = {agent.id: agent for agent in fetched_agents}
@@ -2225,16 +2232,55 @@ class AgentOrchestrator:
             raise ValueError("One or more workflow agents do not exist or are disabled.")
 
         selected_agents = [by_id[agent_id] for agent_id in request.agent_ids]
+
+        # A paused/queued run resumes from its original agent instructions and
+        # task configuration. Authorization state is deliberately excluded:
+        # enabled flags, parent identity, credentials, connector grants and
+        # owner approvals are re-read from live records on every attempt.
+        runtime_snapshot_payload = None
+        saved_runtime_snapshot = None
+        if resume_run_id or queued_run_id:
+            checkpoint_run_id = resume_run_id or queued_run_id
+            checkpoint_run = await session.get(RunRecord, checkpoint_run_id)
+            expected_status = "running" if resume_run_id else "queued"
+            if checkpoint_run is not None and checkpoint_run.status == expected_status:
+                checkpoint_state = dict(checkpoint_run.execution_state or {})
+                saved_runtime_snapshot = checkpoint_state.get("agent_runtime_snapshot")
+                if saved_runtime_snapshot is not None:
+                    runtime_snapshot_payload = validate_agent_runtime_snapshot(
+                        saved_runtime_snapshot,
+                        expected_agent_ids=request.agent_ids,
+                    )
+                    saved_agents = {
+                        item["agent_id"]: item
+                        for item in runtime_snapshot_payload["agents"]
+                    }
+                    for selected_agent in selected_agents:
+                        session.expunge(selected_agent)
+                        apply_agent_runtime_snapshot(
+                            selected_agent,
+                            saved_agents[selected_agent.id],
+                        )
+
         workspace_agent_configuration = await session.get(
             WorkspaceAgentConfiguration, "workspace"
         )
         common_agent_configuration = str(
             getattr(workspace_agent_configuration, "common_context", "") or ""
         ).strip()
+        if runtime_snapshot_payload is not None:
+            common_agent_configuration = runtime_snapshot_payload[
+                "workspace_common_context"
+            ]
         for selected_agent in selected_agents:
             # Runtime-only context: the shared workspace setting is not copied
             # into individual agent records or their editable config.agent.
             selected_agent.common_agent_configuration = common_agent_configuration
+
+        agent_runtime_snapshot = saved_runtime_snapshot or build_agent_runtime_snapshot(
+            selected_agents,
+            workspace_common_context=common_agent_configuration,
+        )
 
         # Explicit edges are the diagram. Older clients that omit connections
         # retain their previous ordered-chain behavior.
@@ -2413,6 +2459,9 @@ class AgentOrchestrator:
                 execution_state["request"] = request.model_dump(mode="json")
                 run.workflow_snapshot = workflow_snapshot.model_dump(mode="json")
                 run.execution_state = execution_state
+            if not isinstance(execution_state.get("agent_runtime_snapshot"), dict):
+                execution_state["agent_runtime_snapshot"] = agent_runtime_snapshot
+                run.execution_state = execution_state
             if run.workflow_snapshot is None:
                 run.workflow_snapshot = workflow_snapshot.model_dump(mode="json")
             if not isinstance(execution_state.get("request"), dict):
@@ -2431,6 +2480,7 @@ class AgentOrchestrator:
                 "version": 1,
                 "request": request.model_dump(mode="json"),
                 "workflow_snapshot": workflow_snapshot.model_dump(mode="json"),
+                "agent_runtime_snapshot": agent_runtime_snapshot,
                 "completed_agent_ids": [],
                 "outputs": {},
                 "handoffs": {},
@@ -5433,6 +5483,7 @@ class AgentOrchestrator:
                             current_agent_state=agent_pause_state,
                         )
                         checkpoint["active_agent_states"] = active_states
+                        checkpoint["agent_runtime_snapshot"] = agent_runtime_snapshot
                         persisted_run.execution_state = checkpoint
                         await session.commit()
 
@@ -6166,6 +6217,11 @@ class AgentOrchestrator:
                                             )
                                             edge_pairs.append((agent.id, child.id))
                                             agents.append(child)
+                                            agent_runtime_snapshot = build_agent_runtime_snapshot(
+                                                agents,
+                                                workspace_common_context=common_agent_configuration,
+                                            )
+                                            execution_state["agent_runtime_snapshot"] = agent_runtime_snapshot
                                             tool_result = {
                                                 "status": "created",
                                                 "agent_id": child.id,
@@ -10145,6 +10201,7 @@ class AgentOrchestrator:
                                 "version": 1,
                                 "request": request.model_dump(mode="json"),
                                 "workflow_snapshot": workflow_snapshot.model_dump(mode="json"),
+                                "agent_runtime_snapshot": agent_runtime_snapshot,
                                 "completed_agent_ids": sorted(completed_agent_ids),
                                 "outputs": outputs,
                                 "handoffs": handoffs,
@@ -10199,6 +10256,7 @@ class AgentOrchestrator:
                             "version": 1,
                             "request": request.model_dump(mode="json"),
                             "workflow_snapshot": workflow_snapshot.model_dump(mode="json"),
+                            "agent_runtime_snapshot": agent_runtime_snapshot,
                             "completed_agent_ids": sorted(completed_agent_ids),
                             "outputs": outputs,
                             "handoffs": handoffs,
@@ -10244,6 +10302,7 @@ class AgentOrchestrator:
                         "version": 1,
                         "request": request.model_dump(mode="json"),
                         "workflow_snapshot": workflow_snapshot.model_dump(mode="json"),
+                        "agent_runtime_snapshot": agent_runtime_snapshot,
                         "completed_agent_ids": sorted(completed_agent_ids),
                         "outputs": outputs,
                         "handoffs": handoffs,
@@ -10291,6 +10350,7 @@ class AgentOrchestrator:
                         "version": 1,
                         "request": request.model_dump(mode="json"),
                         "workflow_snapshot": workflow_snapshot.model_dump(mode="json"),
+                        "agent_runtime_snapshot": agent_runtime_snapshot,
                         "completed_agent_ids": sorted(completed_agent_ids),
                         "outputs": outputs,
                         "handoffs": handoffs,
@@ -10339,6 +10399,7 @@ class AgentOrchestrator:
                     "version": 1,
                     "request": request.model_dump(mode="json"),
                     "workflow_snapshot": workflow_snapshot.model_dump(mode="json"),
+                    "agent_runtime_snapshot": agent_runtime_snapshot,
                     "completed_agent_ids": sorted(completed_agent_ids),
                     "outputs": outputs,
                     "handoffs": handoffs,
@@ -10641,6 +10702,7 @@ class AgentOrchestrator:
                         "version": 1,
                         "request": request.model_dump(mode="json"),
                         "workflow_snapshot": workflow_snapshot.model_dump(mode="json"),
+                        "agent_runtime_snapshot": agent_runtime_snapshot,
                         "completed_agent_ids": sorted(completed_agent_ids),
                         "outputs": outputs,
                         "handoffs": handoffs,
