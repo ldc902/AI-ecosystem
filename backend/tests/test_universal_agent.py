@@ -52,3 +52,22 @@ def test_empty_task_does_not_invent_a_capability_domain():
     contract = build_universal_agent_contract("", allow_auto_spawn=False)
     assert "Determine from the full task" in contract
     assert len(UNIVERSAL_EXECUTION_PRINCIPLES) >= 7
+
+
+
+def test_capability_catalog_covers_additional_real_world_specialties():
+    domains = classify_capability_domains(
+        "Design a product roadmap, secure cloud infrastructure, write a healthcare "
+        "compliance training course, and analyze operational datasets."
+    )
+
+    for expected in (
+        "product",
+        "security",
+        "infrastructure",
+        "healthcare",
+        "legal_compliance",
+        "education",
+        "data",
+    ):
+        assert expected in domains
