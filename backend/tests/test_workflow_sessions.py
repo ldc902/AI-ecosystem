@@ -5,7 +5,7 @@ from fastapi import HTTPException
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app import main
-from app.models import Agent, Base
+from app.models import Agent, Base, RunRecord
 from app.schemas import WorkflowSessionCreate, WorkflowSessionUpdate
 
 
@@ -72,6 +72,10 @@ def test_queue_touch_updates_session_name_participants_and_activity():
                 model="openai/gpt-test", system_prompt="You are a builder.",
                 max_tokens=512, enabled=True,
             ))
+            session.add_all([
+                RunRecord(id="run-1", prompt="First", strategy="workflow", status="queued"),
+                RunRecord(id="run-2", prompt="Second", strategy="workflow", status="queued"),
+            ])
             await session.flush()
             item = await main._touch_workflow_session(
                 session,

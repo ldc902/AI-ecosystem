@@ -2429,13 +2429,6 @@ async def _queue_workflow_run(
     run_id = str(uuid4())
     workflow_snapshot = WorkflowExecutionSnapshot.from_request(run_id, payload)
     saved_payload = payload.model_copy(update={"connections": workflow_snapshot.connections})
-    await _touch_workflow_session(
-        session,
-        session_id=saved_payload.session_id,
-        prompt=prompt,
-        agent_ids=list(saved_payload.agent_ids),
-        run_id=run_id,
-    )
     run = RunRecord(
         id=run_id,
         prompt=prompt,
@@ -2457,6 +2450,13 @@ async def _queue_workflow_run(
         },
     )
     session.add(run)
+    await _touch_workflow_session(
+        session,
+        session_id=saved_payload.session_id,
+        prompt=prompt,
+        agent_ids=list(saved_payload.agent_ids),
+        run_id=run_id,
+    )
     if commit:
         await session.commit()
         await session.refresh(run, attribute_names=["steps"])
