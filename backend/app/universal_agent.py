@@ -22,6 +22,16 @@ CAPABILITY_DOMAINS = (
     ("finance", ("finance", "financial", "budget", "cost", "revenue", "payment", "cash", "invoice", "profit")),
     ("operations", ("operat", "workflow", "autom", "monitor", "support", "inventory", "fulfil")),
     ("coordination", ("agent", "delegate", "team", "coordinate", "ecosystem", "specialist")),
+    ("data", ("data", "dataset", "analytics", "database", "sql", "etl", "dashboard")),
+    ("product", ("product", "roadmap", "requirements", "user experience", "ux", "product management")),
+    ("security", ("security", "vulnerability", "threat", "penetration", "incident response", "encryption")),
+    ("legal_compliance", ("legal", "compliance", "regulatory", "regulation", "contract", "privacy", "governance")),
+    ("education", ("education", "teaching", "course", "curriculum", "tutoring", "learning", "training")),
+    ("healthcare", ("healthcare", "clinical", "medical", "patient", "diagnosis", "care delivery")),
+    ("customer_support", ("customer support", "customer service", "helpdesk", "support ticket", "service desk")),
+    ("infrastructure", ("infrastructure", "cloud", "server", "network", "kubernetes", "docker", "devops")),
+    ("science", ("scientific", "experiment", "laboratory", "science", "research paper")),
+    ("people_operations", ("human resources", "recruiting", "hiring", "onboarding", "payroll", "talent")),
 )
 
 UNIVERSAL_EXECUTION_PRINCIPLES = (
