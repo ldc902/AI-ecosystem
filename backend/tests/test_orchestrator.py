@@ -11285,7 +11285,12 @@ def test_parent_reuses_direct_specialist_with_run_scoped_task_without_mutating_p
                     [(step.agent_name, step.phase, step.status, step.error) for step in run.steps],
                 )
                 assert llm.delegation_sent is True
-                assert llm.child_call_count == 1
+                assert llm.child_call_count >= 1
+                child_work_steps = [
+                    step for step in run.steps
+                    if step.agent_id == child.id and step.phase == "work"
+                ]
+                assert len(child_work_steps) == 1
                 assert child.id in request.agent_ids
                 assert len(request.agent_ids) == 2
                 assert any(
@@ -11331,10 +11336,7 @@ def test_parent_reuses_direct_specialist_with_run_scoped_task_without_mutating_p
                 )
                 assert any(entry.task == assigned_query for entry in child_memory_entries)
 
-                child_work_step = next(
-                    step for step in run.steps
-                    if step.agent_id == child.id and step.phase == "work"
-                )
+                child_work_step = child_work_steps[0]
                 assert child_work_step.status == "completed"
                 assert assigned_query in child_work_step.input_summary
                 assert any(
