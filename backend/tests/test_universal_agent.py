@@ -129,3 +129,23 @@ def test_capability_classification_uses_word_boundaries_for_short_terms():
     assert "integrations" in real_capabilities
     assert "data" in real_capabilities
     assert "communications" in real_capabilities
+
+
+
+def test_short_capability_terms_do_not_match_common_proper_nouns():
+    apple_task = classify_capability_domains(
+        "Research Apple stock and analyze its revenue before making a recommendation."
+    )
+    assert "engineering" not in apple_task
+    assert "finance" in apple_task
+
+    application_task = classify_capability_domains(
+        "Build a mobile application for the Apple platform."
+    )
+    assert "engineering" in application_task
+
+    api_connection = classify_capability_domains(
+        "Connect the product to multiple external APIs."
+    )
+    assert "integrations" in api_connection
+    assert "engineering" in api_connection

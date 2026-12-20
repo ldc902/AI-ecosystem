@@ -14,9 +14,9 @@ from app.income_opportunities import build_income_discovery_contract, is_income_
 CAPABILITY_DOMAINS = (
     ("research", ("research", "market", "competitor", "customer", "documentation", "search")),
     ("analysis", ("analy", "evaluate", "evaluation", "assess", "assessment", "feasibility", "due diligence", "planning", "forecast", "compare", "model", "strateg")),
-    ("engineering", ("code", "source code", "programming", "software", "software development", "website", "app", "api", "debug", "build", "construct", "construction", "architecture", "deploy", "deployment")),
+    ("engineering", ("code", "source code", "programming", "software", "software development", "website", "app", "apps", "application", "web app", "mobile app", "app development", "api", "apis", "debug", "build", "construct", "construction", "architecture", "deploy", "deployment")),
     ("games", ("game", "gameplay", "game engine", "multiplayer", "level design", "game mechanic", "sprite", "unity", "unreal", "godot")),
-    ("integrations", ("plugin", "integration", "connector", "mcp", "openapi", "webhook", "oauth", "api connection", "service connection")),
+    ("integrations", ("plugin", "integration", "connector", "mcp", "openapi", "webhook", "oauth", "api", "apis", "api integration", "api connection", "rest api", "rest apis", "service connection")),
     ("creation", ("image", "video", "video editing", "film", "movie", "cinema", "cinematic", "post-production", "motion graphics", "animation", "audio", "soundtrack", "design", "content", "write", "document")),
     ("communications", ("email", "e-mail", "mail", "newsletter", "outreach", "messaging", "message", "communication", "correspondence")),
     ("business", ("business", "monetiz", "revenue", "profit", "product", "service", "startup")),
@@ -26,7 +26,7 @@ CAPABILITY_DOMAINS = (
     ("operations", ("operat", "workflow", "autom", "monitor", "support", "inventory", "fulfil")),
     ("coordination", ("agent", "delegate", "team", "coordinate", "ecosystem", "specialist")),
     ("data", ("data", "dataset", "analytics", "database", "sql", "etl", "dashboard")),
-    ("product", ("product", "roadmap", "requirements", "user experience", "ux", "product management")),
+    ("product", ("product", "roadmap", "requirements", "user experience", "user interface", "ui", "ux", "ui design", "product management")),
     ("security", ("security", "secure", "cybersecurity", "vulnerability", "threat", "penetration", "incident response", "encryption")),
     ("legal_compliance", ("legal", "compliance", "regulatory", "regulation", "contract", "privacy", "governance")),
     ("education", ("education", "teaching", "course", "curriculum", "tutoring", "learning", "training")),
@@ -84,14 +84,15 @@ def classify_capability_domains(task: str) -> list[str]:
         return []
     matches: list[str] = []
     for domain, terms in CAPABILITY_DOMAINS:
-        if any(
-            re.search(
-                rf"(?<!\w){re.escape(str(term).casefold())}\w*(?!\w)",
+        for term in terms:
+            normalized_term = str(term).casefold()
+            suffix = r"\w*" if len(normalized_term) > 3 else ""
+            if re.search(
+                rf"(?<!\w){re.escape(normalized_term)}{suffix}(?!\w)",
                 text,
-            )
-            for term in terms
-        ):
-            matches.append(domain)
+            ):
+                matches.append(domain)
+                break
     return matches
 
 
