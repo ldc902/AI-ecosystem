@@ -1560,3 +1560,79 @@ def test_delegation_acceptance_never_verifies_without_explicit_met_criteria():
     assert progress["units"][0]["status"] == "awaiting_verification"
     assert progress["units"][0]["delegation_review"]["accepted_child_count"] == 0
     assert progress["verification_status"] == "pending"
+
+
+
+def test_work_unit_ledger_records_bounded_specialist_revision_and_re_review():
+    from app.agent_planning import (
+        apply_delegation_acceptance_to_work_unit_progress,
+        build_work_unit_progress,
+        render_work_unit_progress,
+    )
+
+    plan = {
+        "work_units": [
+            {
+                "unit_id": "work-01",
+                "objective": "Deliver the revised market analysis.",
+                "delegated_children": [{
+                    "agent_id": "research-specialist",
+                    "agent_name": "Research specialist",
+                    "execution_status": "completed",
+                    "review_status": "met",
+                    "criteria_count": 3,
+                    "met_criteria_count": 3,
+                    "revision_attempts": 1,
+                    "revision_status": "completed",
+                    "revision_criteria_count": 2,
+                    "re_review_status": "met",
+                }],
+            },
+            {
+                "unit_id": "work-02",
+                "objective": "Complete the infrastructure handoff.",
+                "delegated_children": [{
+                    "agent_id": "infra-specialist",
+                    "agent_name": "Infrastructure specialist",
+                    "execution_status": "partial",
+                    "review_status": "not_met",
+                    "criteria_count": 2,
+                    "met_criteria_count": 1,
+                    "revision_attempts": 1,
+                    "revision_status": "partial",
+                    "revision_criteria_count": 1,
+                    "re_review_status": "not_run",
+                }],
+            },
+        ],
+    }
+
+    progress = apply_delegation_acceptance_to_work_unit_progress(
+        plan, build_work_unit_progress(plan)
+    )
+    by_id = {unit["work_unit_id"]: unit for unit in progress["units"]}
+    accepted = by_id["work-01"]["delegation_review"]
+    attention = by_id["work-02"]["delegation_review"]
+
+    assert by_id["work-01"]["status"] == "verified"
+    assert accepted["revision_attempts"] == 1
+    assert accepted["revised_child_count"] == 1
+    assert accepted["revision_criteria_count"] == 2
+    assert accepted["children"][0]["revision_status"] == "completed"
+    assert accepted["children"][0]["re_review_status"] == "met"
+
+    assert by_id["work-02"]["status"] == "needs_attention"
+    assert attention["revision_attempts"] == 1
+    assert attention["children"][0]["revision_status"] == "partial"
+    assert attention["children"][0]["re_review_status"] == "not_run"
+    assert progress["verification_status"] == "pending"
+
+    rendered = render_work_unit_progress(progress)
+    assert "bounded revision(s)" in rendered
+    assert "re-review=met" in rendered
+    assert "re-review=not_run" in rendered
+
+    resumed = build_work_unit_progress(plan, progress)
+    resumed_by_id = {unit["work_unit_id"]: unit for unit in resumed["units"]}
+    assert resumed_by_id["work-01"]["delegation_review"]["revision_attempts"] == 1
+    assert resumed_by_id["work-02"]["delegation_review"]["children"][0]["revision_status"] == "partial"
