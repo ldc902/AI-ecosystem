@@ -814,6 +814,15 @@ _WORK_UNIT_TOOL_INTENT_PROFILES = {
         "record expense", "record tool cost", "budget expense",
     ),
 }
+_EXPLICIT_INTENT_ONLY_TOOLS = frozenset({
+    "send_workspace_email",
+    "send_email",
+    "publish_workspace_product_to_github",
+    "publish_product",
+    "create_recurring_workflow_schedule",
+    "allocate_agent_budget",
+    "record_budget_expense",
+})
 _TOOL_SELECTION_STOPWORDS = frozenset({
     "the", "and", "for", "with", "from", "into", "onto", "that", "this",
     "then", "when", "where", "what", "which", "while", "your", "their",
@@ -837,7 +846,7 @@ def _rank_work_unit_tools(
     so newly connected tools can become useful without changing this catalogue.
     """
     normalized_task = re.sub(r"[_/-]+", " ", str(task_text or "").casefold())
-    normalized_task = re.sub(r"\\s+", " ", normalized_task).strip()
+    normalized_task = re.sub(r"\s+", " ", normalized_task).strip()
     task_tokens = {
         token for token in re.findall(r"[a-z0-9]+", normalized_task)
         if len(token) >= 3 and token not in _TOOL_SELECTION_STOPWORDS
@@ -854,6 +863,11 @@ def _rank_work_unit_tools(
             intent for intent in profile
             if intent in normalized_task
         ]
+        # Some tools perform meaningful external side effects. A shared token
+        # such as "email", "publish", or "budget" is not enough to recommend
+        # them; require the explicit task intent represented by their profile.
+        if name in _EXPLICIT_INTENT_ONLY_TOOLS and not matched_intents:
+            continue
         normalized_name = re.sub(r"[_/-]+", " ", name.casefold())
         name_tokens = {
             token for token in re.findall(r"[a-z0-9]+", normalized_name)
