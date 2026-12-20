@@ -3,6 +3,7 @@ from app.agent_planning import (
     _task_plan_has_required_sections,
     build_fallback_task_plan,
     is_lightweight_conversation,
+    finalize_work_unit_progress,
 )
 
 
@@ -1862,3 +1863,13 @@ def test_lightweight_conversation_matches_only_standalone_social_messages():
         "Hi and welcome to the meeting", "I said hello yesterday",
     ):
         assert not is_lightweight_conversation(message), message
+
+
+
+def test_lightweight_chat_can_mark_independent_verification_not_required():
+    progress = finalize_work_unit_progress(
+        {"version": 1, "unit_count": 0, "units": []},
+        verification_status="not_required",
+    )
+
+    assert progress["verification_status"] == "not_required"
