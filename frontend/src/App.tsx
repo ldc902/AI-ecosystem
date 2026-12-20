@@ -1500,6 +1500,16 @@ function IncomePreparationForm ({
   const [approvalEvidence, setApprovalEvidence] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const draftDirty = Boolean(saved && (
+    destination.trim() !== saved.destination_url ||
+    recipient.trim() !== saved.recipient_name ||
+    subject.trim() !== saved.subject ||
+    opening.trim() !== saved.opening ||
+    proposal.trim() !== saved.proposal_body ||
+    delivery.trim() !== saved.delivery_plan ||
+    JSON.stringify(milestones.split('\n').map(item => item.trim()).filter(Boolean)) !== JSON.stringify(saved.milestones) ||
+    risks.trim() !== saved.risks_and_assumptions
+  ))
 
   const saveDraft = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
@@ -1611,6 +1621,7 @@ function IncomePreparationForm ({
           ) : (
             <form className='income-assessment-form' onSubmit={event => void approveDraft(event)}>
               <p>Approval is bound to the complete draft and destination fingerprint above. Editing either one invalidates this approval. This records permission only; it does not perform a submission.</p>
+              {draftDirty && <small className='income-draft-dirty'>The visible proposal has unsaved edits. Save the new version before approving it.</small>}
               <label className='income-assessment-evidence'>Approval review evidence
                 <textarea rows={3} maxLength={2000} value={approvalEvidence} onChange={event => setApprovalEvidence(event.target.value)} placeholder='Confirm the proposal, claims, terms, recipient, destination and requested commitment have been reviewed.' />
               </label>
@@ -1620,7 +1631,7 @@ function IncomePreparationForm ({
               </label>
               {error && <div className='inline-error'>{error}</div>}
               <div className='income-schedule-actions'>
-                <button className='button button-primary button-small' type='submit' disabled={busy}>
+                <button className='button button-primary button-small' type='submit' disabled={busy || draftDirty || !confirmed}>
                   {busy ? <LoaderCircle className='spin' size={13} /> : <ShieldCheck size={13} />}
                   Approve exact draft
                 </button>
