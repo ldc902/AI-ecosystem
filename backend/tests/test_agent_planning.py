@@ -109,6 +109,102 @@ def test_plan_rejects_missing_or_misordered_execution_steps():
     assert not _task_plan_has_required_sections(one_step)
 
 
+def test_eight_step_execution_plans_survive_routing_checkpoint_and_rendering():
+    from app.agent_planning import (
+        MAX_TASK_PLAN_WORK_UNITS,
+        build_execution_capability_routes,
+        build_task_plan_record,
+        build_work_unit_progress,
+        render_execution_work_breakdown,
+    )
+
+    objectives = [
+        "Research current customer needs and market evidence.",
+        "Analyze competitor positioning and pricing.",
+        "Design product requirements and system architecture.",
+        "Build the core application and public API.",
+        "Create the visual identity and launch assets.",
+        "Prepare customer communications and launch materials.",
+        "Configure product analytics and the operations dashboard.",
+        "Validate the complete release and prepare the final handover.",
+    ]
+    strategy = "\n".join(
+        f"{index}. {objective}"
+        for index, objective in enumerate(objectives, start=1)
+    )
+    dependencies = "\n".join(
+        f"{index}: " + ("none" if index == 1 else f"work-{index - 1:02d}")
+        for index in range(1, MAX_TASK_PLAN_WORK_UNITS + 1)
+    )
+    contracts = "\n".join(
+        f"{index}: inputs=" + (
+            "owner brief" if index == 1 else f"work-{index - 1:02d} deliverable"
+        )
+        + f" | outputs=Stage {index} deliverable | checks=Stage {index} acceptance evidence"
+        for index in range(1, MAX_TASK_PLAN_WORK_UNITS + 1)
+    )
+    plan = f"""Goal: Deliver an integrated eight-stage product launch package.
+Acceptance criteria:
+- All eight planned deliverables are represented in the execution record.
+- Every unit has explicit inputs, outputs, and acceptance checks.
+- Declared prerequisites are enforced before dependent work begins.
+- The complete plan remains available for routing, checkpointing, and review.
+Known constraints and context: Use only capabilities exposed to the current agent.
+Unknowns and prerequisites: Confirm runtime availability and permissions before external actions.
+Ordered strategy:
+{strategy}
+Work-unit dependencies:
+{dependencies}
+Work-unit contracts:
+{contracts}
+Risks, permissions and approval gates: External writes require explicit task intent and applicable approval.
+Verification and completion criteria: Verify each stage against its acceptance evidence and report unresolved blockers.
+"""
+
+    assert _task_plan_has_required_sections(plan)
+    record = build_task_plan_record(plan)
+    assert record is not None
+    assert len(record["work_units"]) == MAX_TASK_PLAN_WORK_UNITS
+    assert record["work_units"][-1]["unit_id"] == "work-08"
+    assert record["work_units"][-1]["depends_on"] == ["work-07"]
+    assert record["work_units"][-1]["output_deliverables"] == "Stage 8 deliverable"
+    assert record["work_execution_graph"]["dependency_status"] == "declared"
+    assert record["work_execution_graph"]["parallel_waves"][-1] == ["work-08"]
+
+    routes = build_execution_capability_routes(
+        record,
+        {"mcp_release_validation"},
+        capability_group_catalog={},
+        capability_domain_tool_group_hints={},
+        connected_tool_names={"mcp_release_validation"},
+        available_tool_descriptions={
+            "mcp_release_validation": (
+                "Validate release status and prepare a final operations handover."
+            ),
+        },
+        task_text="Validate the release and prepare the final operations handover.",
+    )
+    assert len(routes["work_units"]) == MAX_TASK_PLAN_WORK_UNITS
+    final_route = routes["work_units"][-1]
+    assert final_route["work_unit_id"] == "work-08"
+    assert final_route["recommended_tools"][0]["tool_name"] == "mcp_release_validation"
+    assert final_route["recommended_tools"][0]["connected_operation"] is True
+
+    checkpoint = build_work_unit_progress(record)
+    assert checkpoint["unit_count"] == MAX_TASK_PLAN_WORK_UNITS
+    assert checkpoint["units"][-1]["work_unit_id"] == "work-08"
+    breakdown = render_execution_work_breakdown(record, allow_auto_spawn=False)
+    assert "work-08 (sequence 8" in breakdown
+    assert objectives[-1] in breakdown
+
+    nine_step_plan = plan.replace(
+        "8. Validate the complete release and prepare the final handover.",
+        "8. Validate the complete release and prepare the final handover.\n"
+        "9. Publish the release without the required authorization.",
+    )
+    assert not _task_plan_has_required_sections(nine_step_plan)
+
+
 def test_plan_rejects_duplicate_strategy_steps_even_when_numbered_sequentially():
     plan = build_fallback_task_plan("Build and verify the requested feature.")
     duplicated = plan.replace(

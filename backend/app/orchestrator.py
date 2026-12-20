@@ -51,6 +51,7 @@ from app.schemas import (
     WorkflowExecutionSnapshot,
 )
 from app.agent_planning import (
+    MAX_TASK_PLAN_WORK_UNITS,
     TASK_PLAN_REQUIRED_SECTIONS,
     apply_delegation_acceptance_to_work_unit_progress,
     _task_plan_has_required_sections,
@@ -2973,7 +2974,7 @@ def _build_work_unit_specialist_dispatch(
     used_specialist_ids: set[str] = set()
     recommendations: list[dict] = []
 
-    for raw_unit in raw_units[:5]:
+    for raw_unit in raw_units[:MAX_TASK_PLAN_WORK_UNITS]:
         if not isinstance(raw_unit, dict):
             continue
         unit_id = " ".join(str(raw_unit.get("unit_id") or "").split())[:48]

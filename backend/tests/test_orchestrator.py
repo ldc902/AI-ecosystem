@@ -46,6 +46,7 @@ from app.orchestrator import (
     _load_reusable_specialist_performance,
     _rank_reusable_specialists,
     _planned_specialist_dependency_edges,
+    _build_work_unit_specialist_dispatch,
     _apply_planned_specialist_dependencies,
     _persist_external_action_start,
     _prior_invocation_blocks_permission_prompt,
@@ -55,6 +56,31 @@ from app.orchestrator import (
 from app.schemas import RunCreate, WorkflowConnection, WorkflowExecutionSnapshot
 from app.products import BINARY_PRODUCT_FILE_PREFIX
 from app.web_research import WebResearchResult, WebSource
+
+
+def test_specialist_dispatch_covers_all_eight_supported_plan_work_units():
+    from app.agent_planning import MAX_TASK_PLAN_WORK_UNITS
+
+    units = [
+        {
+            "unit_id": f"work-{index:02d}",
+            "objective": f"Research and deliver work package {index}.",
+            "capability_domains": ["research"],
+            "depends_on": [],
+        }
+        for index in range(1, MAX_TASK_PLAN_WORK_UNITS + 1)
+    ]
+    dispatch = _build_work_unit_specialist_dispatch(
+        {"work_units": units},
+        [],
+        allow_auto_spawn=False,
+        max_assignments=5,
+    )
+
+    assert len(dispatch["work_units"]) == MAX_TASK_PLAN_WORK_UNITS
+    assert [item["work_unit_id"] for item in dispatch["work_units"]] == [
+        f"work-{index:02d}" for index in range(1, MAX_TASK_PLAN_WORK_UNITS + 1)
+    ]
 
 
 def test_agent_budget_tool_description_states_self_and_direct_child_scope():

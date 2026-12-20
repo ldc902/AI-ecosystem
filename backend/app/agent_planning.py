@@ -23,6 +23,7 @@ TASK_PLAN_OPTIONAL_SECTIONS = (
     "Work-unit dependencies",
     "Work-unit contracts",
 )
+MAX_TASK_PLAN_WORK_UNITS = 8
 _TASK_PLAN_SECTIONS = TASK_PLAN_REQUIRED_SECTIONS + TASK_PLAN_OPTIONAL_SECTIONS
 
 # Semantic routing is deliberately based on the descriptions of connected operations
@@ -187,10 +188,10 @@ def _connected_operation_domain_matches(
 
 
 def _has_sequential_strategy_steps(body: str) -> bool:
-    """Require two to five substantive, sequentially numbered execution steps."""
-    matches = list(re.finditer(r"(?<!\w)([1-5])[.)]\s+", body))
+    """Require two to eight substantive, sequentially numbered execution steps."""
+    matches = list(re.finditer(r"(?<!\w)(\d+)[.)]\s+", body))
     step_numbers = [int(match.group(1)) for match in matches]
-    if not 2 <= len(matches) <= 5:
+    if not 2 <= len(matches) <= MAX_TASK_PLAN_WORK_UNITS:
         return False
     if step_numbers != list(range(1, len(matches) + 1)):
         return False
@@ -480,7 +481,7 @@ def _parse_work_unit_contracts(
     "1: inputs=task brief | outputs=research memo | checks=three dated sources".
     Incomplete contracts are ignored as a set; they are never partially trusted.
     """
-    if not 1 <= work_unit_count <= 5:
+    if not 1 <= work_unit_count <= MAX_TASK_PLAN_WORK_UNITS
         return {}
     raw_lines = section_lines.get("Work-unit contracts", [])
     if not raw_lines:
@@ -723,7 +724,7 @@ def build_task_plan_record(
         return "\n".join(section_lines.get(name, [])).strip()[:3000]
 
     strategy_body = section_text("Ordered strategy")
-    matches = list(re.finditer(r"(?<!\w)([1-5])[.)]\s+", strategy_body))
+    matches = list(re.finditer(r"(?<!\w)(\d+)[.)]\s+", strategy_body))
     strategy_steps: list[str] = []
     for index, match in enumerate(matches):
         end = matches[index + 1].start() if index + 1 < len(matches) else len(strategy_body)
@@ -767,7 +768,7 @@ def build_task_plan_record(
             "objective": step,
             "capability_domains": classify_capability_domains(step),
         }
-        for index, step in enumerate(strategy_steps[:5], start=1)
+        for index, step in enumerate(strategy_steps[:MAX_TASK_PLAN_WORK_UNITS], start=1)
     ]
     # Capability routing must cover the full requested outcome, not only the
     # planner's wording for its numbered steps. A planner can correctly identify
@@ -1298,7 +1299,7 @@ def build_execution_capability_routes(
         raw_units = []
 
     routed_units: list[dict] = []
-    for raw_unit in raw_units[:5]:
+    for raw_unit in raw_units[:MAX_TASK_PLAN_WORK_UNITS]:
         if not isinstance(raw_unit, dict):
             continue
         unit_id = " ".join(str(raw_unit.get("unit_id") or "").split())[:48]
@@ -1558,7 +1559,7 @@ def render_execution_work_breakdown(
                 "preserve strategy order and resolve prerequisites before parallelizing work units."
             )
 
-    for item in units[:5]:
+    for item in units[:MAX_TASK_PLAN_WORK_UNITS]:
         if not isinstance(item, dict):
             continue
         unit_id = str(item.get("unit_id") or "work")
@@ -1609,7 +1610,7 @@ def render_execution_work_breakdown(
         lines.append(
             "Automatic child-agent creation is disabled for this run. Complete the work through this agent and the existing workflow participants without attempting to spawn children."
         )
-    return "\n".join(lines)[:6000]
+    return "\n".join(lines)[:9000]
 
 
 def _task_plan_has_required_sections(plan: str | None) -> bool:
@@ -2126,7 +2127,7 @@ def apply_delegation_acceptance_to_work_unit_progress(
     if not isinstance(plan_units, list):
         return current
 
-    for raw_unit in plan_units[:5]:
+    for raw_unit in plan_units[:MAX_TASK_PLAN_WORK_UNITS]:
         if not isinstance(raw_unit, dict):
             continue
         unit_id = " ".join(str(raw_unit.get("unit_id") or "").split())[:48]
@@ -2301,7 +2302,7 @@ def render_work_unit_progress(progress: dict | None) -> str:
         "A successful tool result is evidence of an operation, not proof that its deliverable is complete. "
         "Do not mark a unit complete until its acceptance checks have independent evidence.",
     ]
-    for unit in units[:5]:
+    for unit in units[:MAX_TASK_PLAN_WORK_UNITS]:
         if not isinstance(unit, dict):
             continue
         unit_id = str(unit.get("work_unit_id") or "")[:48]
