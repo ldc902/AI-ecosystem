@@ -65,7 +65,7 @@ class Settings(BaseSettings):
             raise ValueError("INCOME_WEBHOOK_SECRETS must be a JSON object keyed by provider slug.")
         validated: dict[str, str] = {}
         for provider, secret in value.items():
-            provider_key = str(provider).strip().lower()
+            provider_key = str(provider).strip()
             if not re.fullmatch(r"[a-z][a-z0-9_-]{1,49}", provider_key):
                 raise ValueError("INCOME_WEBHOOK_SECRETS contains an invalid provider slug.")
             if not isinstance(secret, str) or len(secret.strip()) < 32:
