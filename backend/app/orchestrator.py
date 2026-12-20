@@ -974,7 +974,7 @@ def _apply_planned_specialist_dependencies(
     outgoing: dict[str, list[str]],
     request: RunCreate,
 ) -> list[tuple[str, str]]:
-    """Apply validated work-unit dependencies to the active and saved child graph."""
+    """Apply validated work-unit dependencies to this run's active scheduler graph."""
     added: list[tuple[str, str]] = []
     existing_edges = set(edge_pairs)
     for source_child_id, target_child_id in _planned_specialist_dependency_edges(
@@ -5161,7 +5161,11 @@ class AgentOrchestrator:
                                 "child knows what evidence and output structure are expected. When delegating a unit from "
                                 "the active structured plan, also pass its exact work_unit_id and relevant capability_domains "
                                 "so the child deliverable can be traced to that plan unit and assessed in parent synthesis. "
-                                "These fields are trace metadata only and do not grant tools, permissions, or budget. "
+                                "The kernel reads prerequisite work units and the parallel-ready wave from that exact plan unit. "
+                                "When prerequisite units are also assigned to direct sibling specialists, it adds run-scoped "
+                                "scheduler edges automatically; an omitted or invalid dependency map defaults to sequential order. "
+                                "These task-specific edges do not modify the durable team diagram. Work-unit and domain fields "
+                                "are trace metadata only and do not grant tools, permissions, or budget. "
                                 "The contract is persisted with the child and included in the parent's final synthesis. Optionally set "
                                 "budget_limit in the workspace budget currency to establish a cap on the child's "
                                 "recorded actual expenses; this does not authorize a payment or bypass owner approvals. "
@@ -5227,7 +5231,11 @@ class AgentOrchestrator:
                             "description": (
                                 "Assign a new task to one of your enabled direct specialist children. Provide a concrete "
                                 "run-specific query and, when useful, acceptance_criteria, deliverable_format, "
-                                "work_unit_id, and capability_domains. Omit child_agent_id to let the kernel select the "
+                                "work_unit_id, and capability_domains. When assigning a planned unit, use its exact "
+                                "work_unit_id: the kernel carries its prerequisites into the child's contract and adds "
+                                "run-scoped dependency edges when prerequisite units are assigned to sibling specialists. "
+                                "Missing or invalid plan dependencies default to sequential order; saved team topology is unchanged. "
+                                "Omit child_agent_id to let the kernel select the "
                                 "best available specialist by capability overlap, historical parent-reviewed acceptance, "
                                 "completed-work reliability, average completed duration, 30-day workload and last-work recency. "
                                 "Set child_agent_id only when you deliberately prefer a specific specialist from your "

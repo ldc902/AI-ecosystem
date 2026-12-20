@@ -11897,6 +11897,16 @@ def test_planned_child_dependencies_update_only_the_active_run_graph():
     assert added == [(prerequisite.id, dependent.id)]
     assert incoming[dependent.id] == [parent_id, prerequisite.id]
     assert outgoing[prerequisite.id] == [dependent.id]
+    assert _workflow_ready_agent_ids(
+        [prerequisite.id, dependent.id],
+        incoming,
+        {parent_id},
+    ) == [prerequisite.id]
+    assert _workflow_ready_agent_ids(
+        [prerequisite.id, dependent.id],
+        incoming,
+        {parent_id, prerequisite.id},
+    ) == [dependent.id]
     assert (prerequisite.id, dependent.id) in edge_pairs
     assert [
         (edge.source_id, edge.target_id)
