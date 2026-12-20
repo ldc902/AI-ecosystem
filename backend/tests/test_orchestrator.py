@@ -378,7 +378,7 @@ def test_every_agent_receives_and_can_execute_business_unit_economics():
 
 
 
-def test_one_general_purpose_agent_can_analyze_business_and_build_a_product_in_one_run():
+def test_one_general_purpose_agent_can_analyze_build_and_verify_a_product_in_one_run(monkeypatch):
     class MixedBusinessAndBuildLLM:
         def __init__(self):
             self.turn = 0
@@ -503,18 +503,36 @@ def test_one_general_purpose_agent_can_analyze_business_and_build_a_product_in_o
             assert set(product["file_paths"]) == {
                 "README.md", "index.html", "styles.css", "app.js"
             }
+            if self.turn == 3:
+                assert "run_workspace_product_check" in tool_names
+                return self.result({
+                    "id": "mixed-product-verification",
+                    "name": "run_workspace_product_check",
+                    "arguments": json.dumps({
+                        "product_id": product["product_id"],
+                        "action": "node_check",
+                        "path": "app.js",
+                    }),
+                })
+
+            verification = next(
+                item for item in tool_outputs
+                if item.get("action") == "node_check"
+                and item.get("status") == "passed"
+            )
+            assert verification["exit_code"] == 0
             return {
                 "tool_calls": [],
                 "content": (
                     "The business model is calculated and the Vietnamese language-learning "
                     "game MVP source has been saved. The supplied assumptions model 300 USD "
                     "operating profit per period and a 12:1 LTV-to-CAC ratio; these are "
-                    "assumption-based calculations, not forecasts. The source bundle has "
-                    "not yet been executed, tested, or deployed."
+                    "assumption-based calculations, not forecasts. The JavaScript syntax "
+                    "check passed in the isolated network-disabled sandbox."
                 ),
                 "assistant_message": {
                     "role": "assistant",
-                    "content": "Both deliverables are saved with their tool results.",
+                    "content": "Business, product, and verification deliverables are complete.",
                 },
             }
 
@@ -531,10 +549,32 @@ def test_one_general_purpose_agent_can_analyze_business_and_build_a_product_in_o
             "variable cost 20 USD, fixed costs 900 USD per month, 40 sales per month, "
             "customer acquisition cost 60 USD, two units per customer per month, and "
             "12-month customer lifetime. Then build a responsive Vietnamese language-learning "
-            "game website MVP with a lesson and interactive quiz, and save its source files."
+            "game website MVP with a lesson and interactive quiz, save its source files, "
+            "and test the generated JavaScript."
         )
         agent.web_research_enabled = False
         llm = MixedBusinessAndBuildLLM()
+        sandbox_calls = []
+
+        async def fake_product_sandbox(files, action, path):
+            sandbox_calls.append({
+                "files": dict(files),
+                "action": action,
+                "path": path,
+            })
+            return {
+                "status": "passed",
+                "exit_code": 0,
+                "stdout": "Node.js syntax check passed for app.js.",
+                "stderr": "",
+                "duration_ms": 12,
+                "action": action,
+            }
+
+        monkeypatch.setattr(
+            "app.orchestrator.run_product_sandbox",
+            fake_product_sandbox,
+        )
 
         async with sessions() as session:
             session.add(agent)
@@ -550,7 +590,7 @@ def test_one_general_purpose_agent_can_analyze_business_and_build_a_product_in_o
             )
 
             assert run.status == "completed", run.result
-            assert llm.turn == 3
+            assert llm.turn == 4
             assert llm.tools_by_turn
             assert all(
                 "analyze_business_unit_economics" in tool_set
@@ -571,17 +611,26 @@ def test_one_general_purpose_agent_can_analyze_business_and_build_a_product_in_o
             }
             assert "Vietnamese Quest" in product.files["index.html"]
             assert "operating profit" in run.result
-            assert "not yet been executed, tested, or deployed" in run.result
+            assert "JavaScript syntax check passed" in run.result
+            assert sandbox_calls == [{
+                "files": product.files,
+                "action": "node_check",
+                "path": "app.js",
+            }]
 
             assert run.steps
             work_step = next(step for step in run.steps if step.phase == "work")
             assert work_step.status == "completed"
-            assert any(
-                action.operation_id == "create_or_update_workspace_product"
+            action_names = {
+                action.operation_id
                 for action in (await session.scalars(
                     select(AgentToolAction).where(AgentToolAction.run_id == run.id)
                 )).all()
-            )
+            }
+            assert {
+                "create_or_update_workspace_product",
+                "run_workspace_product_check",
+            } <= action_names
 
         await engine.dispose()
 
