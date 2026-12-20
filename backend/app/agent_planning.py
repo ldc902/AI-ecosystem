@@ -18,6 +18,8 @@ TASK_PLAN_REQUIRED_SECTIONS = (
     "Risks, permissions and approval gates",
     "Verification and completion criteria",
 )
+TASK_PLAN_OPTIONAL_SECTIONS = ("Evaluation and decision rationale",)
+_TASK_PLAN_SECTIONS = TASK_PLAN_REQUIRED_SECTIONS + TASK_PLAN_OPTIONAL_SECTIONS
 
 
 def _has_sequential_strategy_steps(body: str) -> bool:
@@ -51,7 +53,7 @@ def _has_sequential_strategy_steps(body: str) -> bool:
 def _task_plan_section_lines(plan: str | None) -> dict[str, list[str]]:
     """Extract recognized plan sections while preserving their line structure."""
     section_bodies: dict[str, list[str]] = {
-        heading: [] for heading in TASK_PLAN_REQUIRED_SECTIONS
+        heading: [] for heading in _TASK_PLAN_SECTIONS
     }
     current_section: str | None = None
     for raw_line in str(plan or "").splitlines():
@@ -65,7 +67,7 @@ def _task_plan_section_lines(plan: str | None) -> dict[str, list[str]]:
             candidate,
         ).strip()
         matched_heading = False
-        for heading in TASK_PLAN_REQUIRED_SECTIONS:
+        for heading in _TASK_PLAN_SECTIONS:
             match = re.match(
                 rf"^{re.escape(heading)}\s*:?\s*(.*)$",
                 candidate,
@@ -335,6 +337,24 @@ def build_task_plan_record(
 
     goal = section_text("Goal")
     acceptance_criteria = extract_acceptance_criteria(raw, max_items=24)
+    evaluation = section_text("Evaluation and decision rationale")
+    evaluation_source = "planner"
+    if not evaluation:
+        evaluation_source = "kernel_derived"
+        criteria_summary = "; ".join(acceptance_criteria[:3]) or goal or "the stated task outcome"
+        prerequisite_summary = section_text("Unknowns and prerequisites") or (
+            "No material prerequisites were identified in the supplied plan; confirm runtime availability."
+        )
+        risk_summary = section_text("Risks, permissions and approval gates") or (
+            "Use only capabilities and permissions actually available at execution time."
+        )
+        evaluation = "\n".join((
+            "Feasibility: provisional; validate runtime capabilities, prerequisites, and evidence before dependent actions.",
+            f"Expected value and success measures: deliver {criteria_summary[:900]} and measure completion against the explicit acceptance criteria.",
+            f"Dependencies and uncertainty: {prerequisite_summary[:900]}",
+            f"Trade-offs and risk posture: {risk_summary[:900]}",
+            "Decision rationale: preserve the requested scope, follow the ordered strategy, and revise the sequence when verified evidence materially changes feasibility, expected benefit, effort, or risk.",
+        ))
     work_units = [
         {
             "unit_id": f"work-{index:02d}",
@@ -347,12 +367,14 @@ def build_task_plan_record(
     required_domains = classify_capability_domains(" ".join([goal, *strategy_steps]))
 
     return {
-        "version": 2,
+        "version": 3,
         "source": normalized_source,
         "phase": "pre_action",
         "analysis_completed_before_actions": True,
         "goal": goal,
         "acceptance_criteria": acceptance_criteria,
+        "evaluation_and_decision_rationale": evaluation[:3000],
+        "evaluation_source": evaluation_source,
         "known_constraints_and_context": section_text("Known constraints and context"),
         "unknowns_and_prerequisites": section_text("Unknowns and prerequisites"),
         "ordered_strategy": strategy_steps[:5],
@@ -404,6 +426,14 @@ def render_execution_work_breakdown(
         "Kernel-generated execution work breakdown",
         "The work units are derived from the validated pre-action strategy. Preserve their intent and planned order while adapting to evidence and real dependencies.",
     ]
+    evaluation = " ".join(
+        str(execution_plan.get("evaluation_and_decision_rationale") or "").split()
+    )
+    if evaluation:
+        lines.extend((
+            "Pre-action evaluation (provisional; not an execution result):",
+            evaluation[:2200],
+        ))
     overall_domains = execution_plan.get("required_capability_domains")
     if isinstance(overall_domains, list) and overall_domains:
         lines.append("Overall capability domains: " + ", ".join(
@@ -484,6 +514,7 @@ def build_fallback_task_plan(prompt: str | None) -> str:
 Acceptance criteria:
 - Produce every explicit deliverable in the requested format and satisfy every stated constraint.
 - Report unsupported items and evidence gaps rather than fabricating results or claiming incomplete work is complete.
+Evaluation and decision rationale: Preliminary evaluation only; feasibility remains conditional on confirming prerequisites and runtime capability availability. Estimate expected benefit and effort against the acceptance criteria, compare material alternatives and trade-offs, and revise the approach when evidence changes the risk or feasibility assessment.
 Known constraints and context: Use the configured agent role, the current task, and explicitly shareable workflow context. Select only capabilities actually supplied at execution time. Keep private working memory agent-local; keep private-repository contents and private tool transcripts local to their owning agent.
 Unknowns and prerequisites: Identify missing inputs, uncertain or time-sensitive facts, dependency state, service availability, and permissions not already granted. Resolve uncertainty with read-only inspection where possible; do not infer credentials, consent, or authority.
 Ordered strategy: 1. Decompose the assigned task into concrete deliverables and observable acceptance checks. 2. Map dependencies and identify the facts, files, services, and permissions required for each deliverable. 3. Verify prerequisites and gather current evidence before relying on assumptions. 4. Execute the smallest authorized sequence incrementally, preserving completed work and recording outcomes. 5. Validate every deliverable against its acceptance checks and revise incomplete items.

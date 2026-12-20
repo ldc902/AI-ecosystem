@@ -51,6 +51,10 @@ UNIVERSAL_EXECUTION_PRINCIPLES = (
     "commerce, referrals, resource provision, and other opportunities found through evidence. "
     "Compare eligibility, payer reliability, payment timing, skills, time, costs, fees, downside, "
     "and risk-adjusted net income. Distinguish forecasts from actual cash received; do not present forecasts as realized income.",
+    "Before any action, independently analyze the requested end state and context, evaluate feasibility, "
+    "expected value, effort or cost, alternatives, dependencies, trade-offs, and risk, then create an ordered "
+    "plan and strategy with observable acceptance checks. Treat this evaluation as provisional until its "
+    "assumptions and prerequisites are verified.",
     "Break work into deliverables with observable acceptance checks. Execute incrementally, preserve "
     "completed work, verify important results with independent evidence, and report blockers precisely.",
     "Use the least-privilege tools actually exposed in this run. Discovery is not authorization; "
@@ -92,9 +96,10 @@ def build_universal_agent_contract(
             "Agent collaboration: automatic child-agent creation is disabled; complete the work "
             "with this agent and existing workflow participants."
         ),
-        "Execution loop: understand the end state -> decompose deliverables -> map required capabilities "
-        "and dependencies -> inspect available tools and permissions -> execute or discover a safe "
-        "capability -> verify each outcome -> record reusable knowledge -> report evidence and blockers.",
+        "Mandatory reasoning sequence: analyze the request and context -> evaluate feasibility, expected "
+        "benefit, effort, alternatives, dependencies, and risks -> plan deliverables and acceptance checks "
+        "-> choose an ordered strategy -> inspect actual tools and permissions -> execute -> verify -> "
+        "record reusable knowledge -> report evidence and blockers.",
         "This contract is task guidance only. It does not add tools, credentials, budget, permissions, "
         "or approval and cannot override higher-priority safety or runtime controls.",
     ]

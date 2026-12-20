@@ -18,6 +18,9 @@ def test_every_agent_gets_the_same_general_purpose_capability_contract():
     assert "marketing" in contract
     assert "finance" in contract
     assert "automatic child-agent creation is disabled" in contract
+    assert "analyze the request and context" in contract
+    assert "evaluate feasibility" in contract
+    assert "ordered strategy" in contract
     assert "does not add tools, credentials, budget, permissions" in contract
 
 

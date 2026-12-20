@@ -19,6 +19,8 @@ def test_fallback_plan_is_task_specific_and_contains_all_analysis_sections():
     assert "commit the changes to eco32" in plan
     assert "Decompose the assigned task into concrete deliverables" in plan
     assert "Validate every deliverable against its acceptance checks" in plan
+    assert "Evaluation and decision rationale:" in plan
+    assert "feasibility remains conditional" in plan
     for heading in TASK_PLAN_REQUIRED_SECTIONS:
         assert f"{heading}:" in plan
 
@@ -345,7 +347,9 @@ Verification and completion criteria: Confirm the plan is persisted and returned
     record = build_task_plan_record(plan, source="model")
 
     assert record is not None
-    assert record["version"] == 2
+    assert record["version"] == 3
+    assert record["evaluation_source"] == "kernel_derived"
+    assert "Feasibility: provisional" in record["evaluation_and_decision_rationale"]
     assert record["source"] == "model"
     assert record["phase"] == "pre_action"
     assert record["analysis_completed_before_actions"] is True
@@ -399,6 +403,7 @@ Verification and completion criteria: Verify the API, evidence, and final launch
     assert "education" in record["required_capability_domains"]
 
     enabled = render_execution_work_breakdown(record, allow_auto_spawn=True)
+    assert "Pre-action evaluation (provisional" in enabled
     assert "create a focused child" in enabled
     assert "relevant subset of acceptance criteria" in enabled
     assert "real handoff or prerequisite" in enabled
@@ -433,3 +438,19 @@ Verification and completion criteria: Verify the research and prototype independ
     assert "engineering" in unit["capability_domains"]
     assert find_execution_work_unit(record, "work-99") is None
     assert find_execution_work_unit(None, "work-01") is None
+
+
+
+def test_planner_evaluation_is_preserved_as_a_separate_structured_stage():
+    from app.agent_planning import build_fallback_task_plan, build_task_plan_record
+
+    plan = build_fallback_task_plan("Assess and implement a new integration.")
+    plan = plan.replace(
+        "Evaluation and decision rationale: Preliminary evaluation only; feasibility remains conditional on confirming prerequisites and runtime capability availability. Estimate expected benefit and effort against the acceptance criteria, compare material alternatives and trade-offs, and revise the approach when evidence changes the risk or feasibility assessment.",
+        "Evaluation and decision rationale: The integration is feasible using the confirmed API, offers measurable workflow-time savings, and has lower maintenance effort than a custom connector. Proceed with the existing API after validating its write permissions.",
+    )
+    record = build_task_plan_record(plan, source="model")
+
+    assert record is not None
+    assert record["evaluation_source"] == "planner"
+    assert "measurable workflow-time savings" in record["evaluation_and_decision_rationale"]
