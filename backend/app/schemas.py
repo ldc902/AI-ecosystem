@@ -1461,6 +1461,37 @@ class BudgetTransactionOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
+class IncomeOpportunityAssessmentIn(BaseModel):
+    payout_currency: str | None = Field(default=None, min_length=3, max_length=3)
+    gross_payout: Decimal | None = Field(default=None, ge=0, le=1000000000000000)
+    estimated_hours: Decimal | None = Field(default=None, gt=0, le=1000000000)
+    direct_cost: Decimal | None = Field(default=None, ge=0, le=1000000000000000)
+    platform_fees: Decimal | None = Field(default=None, ge=0, le=1000000000000000)
+    success_probability: Decimal | None = Field(default=None, ge=0, le=1)
+    payment_reliability: Decimal | None = Field(default=None, ge=0, le=1)
+    execution_feasibility: Decimal | None = Field(default=None, ge=0, le=1)
+    downside_risk: Decimal | None = Field(default=None, ge=0, le=1)
+    lawful: bool | None = None
+    platform_compliant: bool | None = None
+    source_verified: bool
+    evidence_note: str = Field(min_length=20, max_length=2000)
+
+    @field_validator("payout_currency")
+    @classmethod
+    def normalize_assessment_currency(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip().upper()
+        if not cleaned.isalpha():
+            raise ValueError("Payout currency must contain three letters.")
+        return cleaned
+
+    @field_validator("evidence_note")
+    @classmethod
+    def clean_assessment_evidence(cls, value: str) -> str:
+        return _clean_text(value, "Assessment evidence", 20)
+
+
 class IncomeOpportunityLeadOut(BaseModel):
     id: str
     name: str
@@ -1483,6 +1514,9 @@ class IncomeOpportunityLeadOut(BaseModel):
     economics_complete: bool
     status: str
     actual_income_verified: bool
+    assessment: dict[str, Any] | None = None
+    assessment_evidence: str | None = None
+    assessed_at: datetime | None = None
     first_run_id: str | None = None
     last_run_id: str | None = None
     discovered_at: datetime
