@@ -3973,7 +3973,7 @@ class AgentOrchestrator:
                                 provider=provider_for(agent),
                                 prompt=actual_prompt,
                                 context=model_context,
-                                max_tokens=min(768, max(256, int(agent.max_tokens or 512))),
+                                max_tokens=min(1536, max(1024, int(agent.max_tokens or 1024))),
                                 usage_callback=usage_events.append,
                             )
                     except Exception as planning_error:
