@@ -1144,7 +1144,7 @@ def test_member_agent_can_inspect_read_restore_and_delete_shared_file_versions()
                     "operation": "restore_version",
                     "repository_id": repository_id,
                     "path": "reports/brief.md",
-                    "version": 1,
+                    "version": 2,
                 },
                 {
                     "operation": "read_file",
@@ -1205,7 +1205,8 @@ def test_member_agent_can_inspect_read_restore_and_delete_shared_file_versions()
             assert restored_after_delete["status"] == "restored"
             assert restored_after_delete["version_number"] == 4
             recovered_after_delete = results["group-repository-" + member.id + "-8"]
-            assert recovered_after_delete["content"] == original.decode("utf-8")
+            second_version = "# Version two\nUpdated by the agent."
+            assert recovered_after_delete["content"] == second_version
 
             live_after_recovery = await session.scalar(
                 select(WorkspaceRepositoryFile).where(
@@ -1215,7 +1216,7 @@ def test_member_agent_can_inspect_read_restore_and_delete_shared_file_versions()
             )
             assert live_after_recovery is not None
             assert live_after_recovery.version_number == 4
-            assert live_after_recovery.data == original
+            assert live_after_recovery.data == second_version.encode("utf-8")
             archived = list((await session.scalars(
                 select(WorkspaceRepositoryFileVersion).where(
                     WorkspaceRepositoryFileVersion.repository_id == repository_id,
