@@ -27,6 +27,22 @@ def test_every_agent_gets_the_same_general_purpose_capability_contract():
     assert "does not add tools, credentials, budget, permissions" in contract
 
 
+def test_versatility_means_any_task_scope_not_simultaneous_execution():
+    contract = build_universal_agent_contract(
+        "Transcribe a handwritten archive and create a searchable family-history index.",
+        allow_auto_spawn=False,
+    )
+
+    assert "breadth of task scope" in contract
+    assert "any kind of user task" in contract
+    assert "does not mean that one agent must execute several tasks simultaneously" in contract
+    assert "non-exhaustive routing metadata" in contract
+    assert "not a task allowlist, role boundary, or capability ceiling" in contract
+    assert "An unclassified task is still a valid task" in contract
+    assert "Concurrency is a separate workflow scheduling concern" in contract
+    assert "No catalogue label matched" in contract
+
+
 def test_capability_classification_is_stable_and_not_a_role_allowlist():
     domains = classify_capability_domains(
         "Research customer demand, build an API, sell the service and measure profit."
