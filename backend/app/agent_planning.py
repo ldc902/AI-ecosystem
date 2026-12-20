@@ -1434,6 +1434,34 @@ def _normalize_work_unit_delegation_review(value: object) -> dict | None:
             met_criteria_count = min(
                 criteria_count, bounded_count(child.get("met_criteria_count"))
             )
+            raw_audit = child.get("revision_audit")
+            revision_audit = []
+            if isinstance(raw_audit, list):
+                for audit_item in raw_audit[:10]:
+                    if not isinstance(audit_item, dict):
+                        continue
+                    criterion = " ".join(str(audit_item.get("criterion") or "").split())[:600]
+                    if not criterion:
+                        continue
+                    before_status = str(audit_item.get("before_status") or "unverifiable").casefold()
+                    if before_status not in {"met", "not_met", "unverifiable"}:
+                        before_status = "unverifiable"
+                    after_status = str(audit_item.get("after_status") or "not_run").casefold()
+                    if after_status not in {"met", "not_met", "unverifiable", "not_run"}:
+                        after_status = "not_run"
+                    revision_audit.append({
+                        "criterion": criterion,
+                        "before_status": before_status,
+                        "after_status": after_status,
+                        "changed": (
+                            audit_item.get("changed") is True
+                            and after_status != "not_run"
+                            and before_status != after_status
+                        ),
+                    })
+            changed_criteria_count = sum(
+                1 for audit_item in revision_audit if audit_item["changed"]
+            )
             children.append({
                 "agent_id": agent_id,
                 "agent_name": " ".join(str(child.get("agent_name") or "Specialist").split())[:120],
@@ -1445,6 +1473,13 @@ def _normalize_work_unit_delegation_review(value: object) -> dict | None:
                 "revision_status": revision_status,
                 "revision_criteria_count": revision_criteria_count,
                 "re_review_status": re_review_status,
+                "revision_audit": revision_audit,
+                "changed_criteria_count": min(
+                    changed_criteria_count,
+                    bounded_count(child.get("changed_criteria_count"))
+                    if child.get("changed_criteria_count") is not None
+                    else changed_criteria_count,
+                ),
             })
     child_count = len(children)
     accepted_count = min(child_count, bounded_count(value.get("accepted_child_count")))
@@ -1453,6 +1488,7 @@ def _normalize_work_unit_delegation_review(value: object) -> dict | None:
     revision_attempts = sum(child["revision_attempts"] for child in children)
     revised_child_count = sum(1 for child in children if child["revision_attempts"] > 0)
     revision_criteria_count = sum(child["revision_criteria_count"] for child in children)
+    changed_criteria_count = sum(child["changed_criteria_count"] for child in children)
     return {
         "status": status,
         "child_count": child_count,
@@ -1462,6 +1498,7 @@ def _normalize_work_unit_delegation_review(value: object) -> dict | None:
         "revision_attempts": revision_attempts,
         "revised_child_count": revised_child_count,
         "revision_criteria_count": revision_criteria_count,
+        "changed_criteria_count": changed_criteria_count,
         "children": children,
     }
 
@@ -1845,6 +1882,31 @@ def apply_delegation_acceptance_to_work_unit_progress(
             criteria_count = max(0, min(10000, criteria_count)) if type(criteria_count) is int else 0
             met_count = child.get("met_criteria_count")
             met_count = max(0, min(criteria_count, met_count)) if type(met_count) is int else 0
+            raw_audit = child.get("revision_audit")
+            revision_audit = []
+            if isinstance(raw_audit, list):
+                for audit_item in raw_audit[:10]:
+                    if not isinstance(audit_item, dict):
+                        continue
+                    criterion = " ".join(str(audit_item.get("criterion") or "").split())[:600]
+                    if not criterion:
+                        continue
+                    before_status = str(audit_item.get("before_status") or "unverifiable").casefold()
+                    if before_status not in {"met", "not_met", "unverifiable"}:
+                        before_status = "unverifiable"
+                    after_status = str(audit_item.get("after_status") or "not_run").casefold()
+                    if after_status not in {"met", "not_met", "unverifiable", "not_run"}:
+                        after_status = "not_run"
+                    revision_audit.append({
+                        "criterion": criterion,
+                        "before_status": before_status,
+                        "after_status": after_status,
+                        "changed": (
+                            audit_item.get("changed") is True
+                            and after_status != "not_run"
+                            and before_status != after_status
+                        ),
+                    })
             children.append({
                 "agent_id": agent_id,
                 "agent_name": " ".join(str(child.get("agent_name") or "Specialist").split())[:120],
@@ -1856,6 +1918,10 @@ def apply_delegation_acceptance_to_work_unit_progress(
                 "revision_status": revision_status,
                 "revision_criteria_count": revision_criteria_count,
                 "re_review_status": re_review_status,
+                "revision_audit": revision_audit,
+                "changed_criteria_count": sum(
+                    1 for audit_item in revision_audit if audit_item["changed"]
+                ),
             })
         if not children:
             continue
@@ -1892,6 +1958,7 @@ def apply_delegation_acceptance_to_work_unit_progress(
             "revision_attempts": sum(child["revision_attempts"] for child in children),
             "revised_child_count": sum(1 for child in children if child["revision_attempts"] > 0),
             "revision_criteria_count": sum(child["revision_criteria_count"] for child in children),
+            "changed_criteria_count": sum(child["changed_criteria_count"] for child in children),
             "children": children,
         })
         if summary is None:
@@ -1981,7 +2048,8 @@ def render_work_unit_progress(progress: dict | None) -> str:
                 f"{delegation_review['met_criteria_count']}/"
                 f"{delegation_review['criteria_count']} criterion(s) met; "
                 f"{delegation_review['revision_attempts']} bounded revision(s) across "
-                f"{delegation_review['revised_child_count']} specialist(s)."
+                f"{delegation_review['revised_child_count']} specialist(s); "
+                f"{delegation_review['changed_criteria_count']} criterion status change(s)."
             )
             for child in delegation_review["children"]:
                 if child["revision_attempts"]:
@@ -1989,8 +2057,14 @@ def render_work_unit_progress(progress: dict | None) -> str:
                         "  Specialist revision: "
                         f"{child['agent_id']} [{child['revision_status']}]; "
                         f"re-review={child['re_review_status']}; "
-                        f"{child['revision_criteria_count']} correction(s)."
+                        f"{child['revision_criteria_count']} correction(s); "
+                        f"{child['changed_criteria_count']} status change(s)."
                     )
+                    for audit_item in child["revision_audit"][:5]:
+                        lines.append(
+                            "    " + audit_item["criterion"][:180]
+                            + f" [{audit_item['before_status']} -> {audit_item['after_status']}]"
+                        )
                 elif child["revision_status"] == "attempt_limit_reached":
                     lines.append(
                         f"  Specialist revision limit reached for {child['agent_id']}."
