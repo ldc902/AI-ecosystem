@@ -822,6 +822,14 @@ class LLMService:
                     # the request instead of repeating the same oversized payload.
                     "num_retries": 0,
                 }
+                ollama_model_name = agent.model.split("/", 1)[-1].lower()
+                if (
+                    provider.provider_type.strip().lower() == "ollama"
+                    and ollama_model_name.startswith("qwen3")
+                ):
+                    # Disable Qwen3's default extended reasoning on every plain-text
+                    # inference as well as on its tool-enabled turns.
+                    completion_kwargs["think"] = False
                 if (
                     provider.provider_type.lower() == "groq"
                     and "openai/gpt-oss-" in agent.model.lower()
