@@ -1419,7 +1419,8 @@ def build_execution_capability_routes(
             "Tool presence is not write authorization or owner approval."
         ),
         "tool_selection_policy": (
-            "Recommendations are ranked hints based on each work unit's objective and artifact contract. "
+            "Recommendations are ranked hints based on each work unit's objective and artifact contract; "
+            "they do not restrict the agent from using any other relevant available capability. "
             "Custom connected operations may also be routed by matching their live descriptions to capability domains. "
             "Description matches are navigation hints only; inspect the exact tool schema and retain all intent, "
             "permission, privacy, and owner-approval checks. "
