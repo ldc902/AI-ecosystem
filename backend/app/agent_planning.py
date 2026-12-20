@@ -25,6 +25,41 @@ TASK_PLAN_OPTIONAL_SECTIONS = (
 )
 _TASK_PLAN_SECTIONS = TASK_PLAN_REQUIRED_SECTIONS + TASK_PLAN_OPTIONAL_SECTIONS
 
+# Conservative local-model fast path: this is a task-complexity classification,
+# not a greeting detector and never an authorization decision. It applies only to
+# short, text-only requests that need no current research, tools, artifact, or side effect.
+_TEXT_ONLY_EXECUTION_BLOCKERS = re.compile(
+    r"\\b(?:build|create|generate|render|produce|execute|run|test|debug|fix|modify|update|"
+    r"delete|remove|install|deploy|publish|commit|push|pull|merge|send|schedule|book|buy|"
+    r"purchase|pay|transfer|trade|invest|investigate|research|search|browse|fetch|retrieve|"
+    r"download|upload|connect|integrate|automate|analy[sz]e|assess|evaluate|forecast|compare|"
+    r"audit|diagnose|prepare|save|export|import|latest|current|today|tomorrow|yesterday|"
+    r"recent|right now|this week|this month|price|exchange rate|weather|news|opening hours|"
+    r"live score|medical|clinical|diagnosis|legal|contract|security audit|cybersecurity|"
+    r"investment|financial|tax|portfolio|bank account|payment|business plan|revenue|"
+    r"customer data|personal data|code|program|software|application|website|web app|"
+    r"image|video|audio|file|document|report|presentation|spreadsheet|repository|"
+    r"database|server|cloud|api|plugin|integration|mcp|agent|specialist|workflow)\\b",
+    re.IGNORECASE,
+)
+
+
+def is_low_risk_text_only_request(prompt: str | None) -> bool:
+    """Classify a short request that can be completed as one text-only model turn.
+
+    False means use the full autonomous planning, tool-routing, and verification
+    path. True is deliberately conservative and does not grant any tool access.
+    """
+    task = " ".join(str(prompt or "").split())
+    if not task or len(task) > 600 or task.count("?") > 3:
+        return False
+    if _TEXT_ONLY_EXECUTION_BLOCKERS.search(task):
+        return False
+    if len(re.findall(r"[.!?]", task)) > 4:
+        return False
+    return True
+
+
 # Semantic routing is deliberately based on the descriptions of connected operations
 # that survived this agent's live permission filter. It lets new MCP/OpenAPI
 # integrations become useful without requiring a code change for every plugin.
