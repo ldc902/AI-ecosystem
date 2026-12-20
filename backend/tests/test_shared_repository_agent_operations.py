@@ -1145,6 +1145,17 @@ def test_member_agent_can_inspect_read_restore_and_delete_shared_file_versions()
                     "repository_id": repository_id,
                     "path": "reports/brief.md",
                 },
+                {
+                    "operation": "restore_version",
+                    "repository_id": repository_id,
+                    "path": "reports/brief.md",
+                    "version": 1,
+                },
+                {
+                    "operation": "read_file",
+                    "repository_id": repository_id,
+                    "path": "reports/brief.md",
+                },
             ],
         })
         original = b"# Version one\nOriginal owner-approved brief."
@@ -1198,13 +1209,21 @@ def test_member_agent_can_inspect_read_restore_and_delete_shared_file_versions()
             after_delete = results["group-repository-" + member.id + "-7"]
             assert after_delete["current"] is None
             assert {item["version_number"] for item in after_delete["versions"]} == {1, 2, 3}
+            restored_after_delete = results["group-repository-" + member.id + "-8"]
+            assert restored_after_delete["status"] == "restored"
+            assert restored_after_delete["version_number"] == 4
+            recovered_after_delete = results["group-repository-" + member.id + "-9"]
+            assert recovered_after_delete["content"] == original.decode("utf-8")
 
-            assert await session.scalar(
+            live_after_recovery = await session.scalar(
                 select(WorkspaceRepositoryFile).where(
                     WorkspaceRepositoryFile.repository_id == repository_id,
                     WorkspaceRepositoryFile.path == "reports/brief.md",
                 )
-            ) is None
+            )
+            assert live_after_recovery is not None
+            assert live_after_recovery.version_number == 4
+            assert live_after_recovery.data == original
             archived = list((await session.scalars(
                 select(WorkspaceRepositoryFileVersion).where(
                     WorkspaceRepositoryFileVersion.repository_id == repository_id,

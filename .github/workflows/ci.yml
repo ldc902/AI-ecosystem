@@ -224,7 +224,7 @@ jobs:
                   revision = await connection.fetchval(
                       "SELECT version_num FROM alembic_version"
                   )
-                  assert revision == "0059_autonomy_sessions", revision
+                  assert revision == "0060_shared_repository_file_versions", revision
               finally:
                   await connection.close()
 
@@ -305,7 +305,7 @@ jobs:
                       "WHERE table_name = 'alembic_version' "
                       "AND column_name = 'version_num'"
                   )
-                  assert revision == "0059_autonomy_sessions", revision
+                  assert revision == "0060_shared_repository_file_versions", revision
                   assert column_length == 128, column_length
                   auto_spawn_type = await connection.fetchval(
                       "SELECT data_type FROM information_schema.columns "
