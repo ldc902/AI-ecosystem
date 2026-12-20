@@ -1850,7 +1850,7 @@ class IncomeWebhookEventIn(BaseModel):
 
     event_id: str = Field(min_length=1, max_length=200)
     transaction_id: str = Field(min_length=1, max_length=200)
-    event_type: str = Field(min_length=1, max_length=120)
+    event_type: str = Field(min_length=1, max_length=40)
     amount: Decimal = Field(gt=Decimal("0"), max_digits=18, decimal_places=6)
     currency: str = Field(pattern=r"^[A-Za-z]{3}$")
     occurred_at: datetime

@@ -146,7 +146,11 @@ from app.income_discovery_runtime import (
     build_income_opportunity_assessment,
     transition_income_opportunity,
 )
-from app.income_ledger import get_income_ledger_summary, record_verified_payout_event
+from app.income_ledger import (
+    IncomeLedgerEventConflict,
+    get_income_ledger_summary,
+    record_verified_payout_event,
+)
 from app.income_webhooks import MAX_INCOME_WEBHOOK_BODY_BYTES, verify_income_webhook_signature
 from app.security import constant_time_equal, decrypt_secret, encrypt_secret
 from app.google_workspace import (
@@ -1486,6 +1490,9 @@ async def ingest_income_webhook(
     try:
         result = await record_verified_payout_event(session, normalized_event)
         await session.commit()
+    except IncomeLedgerEventConflict as exc:
+        await session.rollback()
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except IntegrityError as exc:
         await session.rollback()
         existing = await session.scalar(

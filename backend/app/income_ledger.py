@@ -11,14 +11,19 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models import IncomeLedgerEntry
 
 
+class IncomeLedgerEventConflict(ValueError):
+    """A signed provider event conflicts with an already-recorded payout."""
+
+
 async def record_verified_payout_event(
     session: AsyncSession,
     event: Mapping[str, Any],
 ) -> dict[str, Any]:
-    """Persist an already signature-verified normalized event exactly once.
+    """Persist a verified normalized event without counting a payout twice.
 
-    The caller must commit the session. Duplicate provider event IDs return the
-    existing row. Only destination-credited/settled events count as received cash.
+    Exact event retries and repeated settlement events for one provider
+    transaction are idempotent. Conflicting event IDs or transaction amounts
+    are rejected. The caller must commit the session.
     """
     if event.get("signature_verified") is not True:
         raise ValueError("Only signature-verified payout events can enter the ledger.")
@@ -37,6 +42,12 @@ async def record_verified_payout_event(
     if occurred_at.tzinfo is None:
         raise ValueError("Payout event timestamp must include a timezone.")
 
+    received = (
+        event.get("actual_income_verified") is True
+        and str(event.get("destination_status") or "").casefold() in {"credited", "settled"}
+        and bool(str(event.get("destination_reference") or "").strip())
+    )
+
     existing = await session.scalar(
         select(IncomeLedgerEntry).where(
             IncomeLedgerEntry.provider == provider,
@@ -44,6 +55,22 @@ async def record_verified_payout_event(
         )
     )
     if existing is not None:
+        same_event = (
+            existing.provider_transaction_id == transaction_id
+            and existing.event_type == event_type
+            and Decimal(str(existing.amount)) == amount
+            and existing.currency == currency
+            and existing.occurred_at == occurred_at
+            and existing.actual_income_verified is received
+            and (
+                not event.get("destination_reference")
+                or existing.destination_reference == str(event.get("destination_reference")).strip()[:200]
+            )
+        )
+        if not same_event:
+            raise IncomeLedgerEventConflict(
+                "Provider event ID was reused with a different payout payload."
+            )
         return {
             "entry_id": existing.id,
             "duplicate": True,
@@ -51,11 +78,37 @@ async def record_verified_payout_event(
             "actual_income_verified": existing.actual_income_verified,
         }
 
-    received = (
-        event.get("actual_income_verified") is True
-        and str(event.get("destination_status") or "").casefold() in {"credited", "settled"}
-        and bool(str(event.get("destination_reference") or "").strip())
-    )
+    # Different provider event IDs can describe the same payout as its state
+    # changes. Never count one settled transaction twice.
+    if received:
+        settled_transaction = await session.scalar(
+            select(IncomeLedgerEntry).where(
+                IncomeLedgerEntry.provider == provider,
+                IncomeLedgerEntry.provider_transaction_id == transaction_id,
+                IncomeLedgerEntry.status == "received",
+                IncomeLedgerEntry.actual_income_verified.is_(True),
+            )
+        )
+        if settled_transaction is not None:
+            same_transaction = (
+                Decimal(str(settled_transaction.amount)) == amount
+                and settled_transaction.currency == currency
+                and (
+                    not event.get("destination_reference")
+                    or settled_transaction.destination_reference
+                    == str(event.get("destination_reference")).strip()[:200]
+                )
+            )
+            if not same_transaction:
+                raise IncomeLedgerEventConflict(
+                    "A settled payout transaction was reported with conflicting amount, currency, or destination."
+                )
+            return {
+                "entry_id": settled_transaction.id,
+                "duplicate": True,
+                "status": settled_transaction.status,
+                "actual_income_verified": settled_transaction.actual_income_verified,
+            }
     entry = IncomeLedgerEntry(
         provider=provider,
         provider_event_id=event_id,

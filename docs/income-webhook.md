@@ -31,7 +31,9 @@ The webhook is exempt from the application's bearer-key middleware only because 
 
 Amounts must be positive with at most six decimal places. Currency is a three-letter ISO-style code. occurred_at must include a timezone. Credited or settled events require a destination_reference. event_id is the source event identifier; transaction_id must identify one individual payout transfer, not an invoice or a batch containing unrelated receipts.
 
-Only destination_status values credited or settled, together with a destination reference, enter the cash-received total. Pending, processing, failed, and reversed events are retained as non-received events. Duplicate source event IDs are idempotent.
+Only destination_status values credited or settled, together with a destination reference, enter the cash-received total. Pending, processing, failed, and reversed events are retained as non-received events. An exact retry with the same provider event ID is idempotent. Distinct provider event IDs that refer to the same settled transaction also cannot add its amount to the cash total again; conflicting amounts, currencies, or destinations are rejected with a conflict response.
+
+A reversal notification is currently retained as a non-received event for review; it does not automatically reverse an earlier receipt or undo an invoice reconciliation. Do not use this relay as a complete chargeback/reversal accounting system until an owner-reviewed reversal workflow has been added.
 
 ## Provider adapter boundary
 
