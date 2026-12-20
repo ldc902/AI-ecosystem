@@ -1932,7 +1932,7 @@ def test_kernel_fallback_routes_task_specific_domains_to_its_execution_work_unit
     from app.agent_planning import build_task_plan_record
 
     task = (
-        "Build a website and multiplayer game, connect an email service, "
+        "Build a website and multiplayer game, connect an email plugin integration, "
         "create launch videos, and evaluate the investment."
     )
     plan = build_fallback_task_plan(task)
