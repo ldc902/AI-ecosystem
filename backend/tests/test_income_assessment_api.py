@@ -150,3 +150,109 @@ def test_assess_income_opportunity_returns_not_found_for_unknown_lead():
 
     assert error.value.status_code == 404
     assert session.commits == 0
+
+
+
+def _scored_eligible_assessment():
+    return {
+        "version": 1,
+        "assessment_status": "scored",
+        "missing_fields": [],
+        "score": {
+            "eligible_for_consideration": True,
+            "risk_adjusted_net_estimate": 151.2,
+        },
+        "actual_income_verified": False,
+        "score_is_not_authorization": True,
+    }
+
+
+def test_qualify_income_opportunity_requires_owner_confirmation_and_records_audit():
+    lead = _lead(status="assessed", assessment=_scored_eligible_assessment())
+    session = FakeSession(lead)
+    payload = main.IncomeOpportunityQualificationIn(
+        owner_confirmed=True,
+        evidence_note="Checked original eligibility, payout country, withdrawal method and closing date.",
+    )
+
+    result = asyncio.run(main.qualify_income_opportunity(lead.id, payload, session))
+
+    assert result is lead
+    assert lead.status == "eligible"
+    assert lead.assessment["qualification"]["owner_confirmed"] is True
+    assert lead.assessment["qualification"]["evidence_note"].startswith("Checked original")
+    assert lead.assessment["qualification"]["qualified_at"]
+    assert lead.assessment["actual_income_verified"] is False
+    assert lead.actual_income_verified is False
+    assert session.commits == 1
+    assert session.refreshed is lead
+
+
+def test_qualify_income_opportunity_rejects_ineligible_score():
+    assessment = _scored_eligible_assessment()
+    assessment["score"]["eligible_for_consideration"] = False
+    lead = _lead(status="assessed", assessment=assessment)
+    session = FakeSession(lead)
+    payload = main.IncomeOpportunityQualificationIn(
+        owner_confirmed=True,
+        evidence_note="Checked source eligibility, payout country and payment method.",
+    )
+
+    with pytest.raises(HTTPException) as error:
+        asyncio.run(main.qualify_income_opportunity(lead.id, payload, session))
+
+    assert error.value.status_code == 409
+    assert session.commits == 0
+    assert lead.status == "assessed"
+
+
+def test_qualify_income_opportunity_rejects_incomplete_assessment():
+    lead = _lead(
+        status="assessed",
+        assessment={
+            "assessment_status": "incomplete",
+            "score": None,
+            "actual_income_verified": False,
+        },
+    )
+    session = FakeSession(lead)
+    payload = main.IncomeOpportunityQualificationIn(
+        owner_confirmed=True,
+        evidence_note="Checked source eligibility, payout country and payment method.",
+    )
+
+    with pytest.raises(HTTPException) as error:
+        asyncio.run(main.qualify_income_opportunity(lead.id, payload, session))
+
+    assert error.value.status_code == 409
+    assert session.commits == 0
+
+
+def test_qualify_income_opportunity_rejects_without_owner_confirmation():
+    lead = _lead(status="assessed", assessment=_scored_eligible_assessment())
+    session = FakeSession(lead)
+    payload = main.IncomeOpportunityQualificationIn(
+        owner_confirmed=False,
+        evidence_note="Checked source eligibility, payout country and payment method.",
+    )
+
+    with pytest.raises(HTTPException) as error:
+        asyncio.run(main.qualify_income_opportunity(lead.id, payload, session))
+
+    assert error.value.status_code == 422
+    assert session.commits == 0
+
+
+def test_qualify_income_opportunity_rejects_invalid_lifecycle_and_missing_leads():
+    payload = main.IncomeOpportunityQualificationIn(
+        owner_confirmed=True,
+        evidence_note="Checked source eligibility, payout country and payment method.",
+    )
+    wrong_state = _lead(status="accepted", assessment=_scored_eligible_assessment())
+    with pytest.raises(HTTPException) as wrong_state_error:
+        asyncio.run(main.qualify_income_opportunity(wrong_state.id, payload, FakeSession(wrong_state)))
+    assert wrong_state_error.value.status_code == 409
+
+    with pytest.raises(HTTPException) as missing_error:
+        asyncio.run(main.qualify_income_opportunity("missing", payload, FakeSession(None)))
+    assert missing_error.value.status_code == 404
