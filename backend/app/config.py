@@ -8,6 +8,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 class Settings(BaseSettings):
     app_env: str = "development"
     app_api_key: str | None = None
+    income_webhook_secret: str | None = None
     encryption_key: str | None = None
     tavily_api_key: str | None = None
     github_oauth_client_id: str | None = None
@@ -44,6 +45,16 @@ class Settings(BaseSettings):
         if value is None or not value.strip():
             return None
         return value.strip()
+
+    @field_validator("income_webhook_secret")
+    @classmethod
+    def validate_income_webhook_secret(cls, value: str | None) -> str | None:
+        if value is None or not value.strip():
+            return None
+        cleaned = value.strip()
+        if len(cleaned) < 32:
+            raise ValueError("INCOME_WEBHOOK_SECRET must contain at least 32 characters.")
+        return cleaned
 
     @property
     def allowed_origins(self) -> list[str]:

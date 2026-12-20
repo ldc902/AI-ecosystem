@@ -132,6 +132,7 @@ from app.schemas import (
     IncomeOpportunityInvoiceApprovalIn,
     IncomeOpportunityInvoiceIssueIn,
     IncomeOpportunityInvoiceReconcileIn,
+    IncomeWebhookEventIn,
 )
 from app.agent_core import (
     _get_or_create_locked_workflow_diagram,
@@ -145,7 +146,8 @@ from app.income_discovery_runtime import (
     build_income_opportunity_assessment,
     transition_income_opportunity,
 )
-from app.income_ledger import get_income_ledger_summary
+from app.income_ledger import get_income_ledger_summary, record_verified_payout_event
+from app.income_webhooks import MAX_INCOME_WEBHOOK_BODY_BYTES, verify_income_webhook_signature
 from app.security import constant_time_equal, decrypt_secret, encrypt_secret
 from app.google_workspace import (
     GOOGLE_OAUTH_SCOPES, GOOGLE_DATA_SCOPES, GOOGLE_DRIVE_READ_SCOPE, GOOGLE_PROVIDER,
@@ -962,10 +964,12 @@ async def require_application_key(request: Request, call_next):
         "/api/v1/auth/google/callback",
         "/api/v1/auth/status",
     }
+    signed_income_webhook = request.url.path.startswith("/api/v1/webhooks/income/")
     protected = (
         request.url.path.startswith("/api/v1/")
         and request.url.path != "/api/v1/health"
         and request.url.path not in oauth_public_paths
+        and not signed_income_webhook
     )
     if protected and settings.app_api_key:
         supplied = request.headers.get("authorization", "")
@@ -1426,6 +1430,85 @@ async def health(session: AsyncSession = Depends(get_session)):
         "database": "ok",
         "service": "ai-ecosystem-api",
         "version": "0.2.0",
+    }
+
+
+
+@app.post("/api/v1/webhooks/income/{provider}")
+async def ingest_income_webhook(
+    provider: str,
+    request: Request,
+    session: AsyncSession = Depends(get_session),
+):
+    """Accept normalized payout events from a timestamped HMAC-authenticated relay."""
+    if not re.fullmatch(r"[a-z][a-z0-9_-]{1,49}", provider):
+        raise HTTPException(status_code=404, detail="Unknown income webhook provider.")
+
+    secret = settings.income_webhook_secret
+    if not secret:
+        raise HTTPException(status_code=503, detail="Income webhook ingress is not configured.")
+
+    content_type = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+    if content_type != "application/json":
+        raise HTTPException(status_code=415, detail="Income webhook requires application/json.")
+
+    content_length = request.headers.get("content-length")
+    if content_length:
+        if not content_length.isdigit():
+            raise HTTPException(status_code=400, detail="Invalid content length.")
+        if int(content_length) > MAX_INCOME_WEBHOOK_BODY_BYTES:
+            raise HTTPException(status_code=413, detail="Income webhook payload is too large.")
+
+    body = bytearray()
+    async for chunk in request.stream():
+        if len(body) + len(chunk) > MAX_INCOME_WEBHOOK_BODY_BYTES:
+            raise HTTPException(status_code=413, detail="Income webhook payload is too large.")
+        body.extend(chunk)
+    raw_body = bytes(body)
+
+    signature = request.headers.get("x-income-signature", "")
+    if not verify_income_webhook_signature(provider, raw_body, signature, secret):
+        raise HTTPException(status_code=401, detail="Invalid or expired income webhook signature.")
+
+    try:
+        payload = IncomeWebhookEventIn.model_validate_json(raw_body)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail="Invalid normalized payout event.") from exc
+
+    normalized_event = payload.model_dump(mode="json")
+    normalized_event.update(
+        {
+            "provider": provider,
+            "signature_verified": True,
+            "actual_income_verified": payload.destination_status in {"credited", "settled"},
+        }
+    )
+    try:
+        result = await record_verified_payout_event(session, normalized_event)
+        await session.commit()
+    except IntegrityError as exc:
+        await session.rollback()
+        existing = await session.scalar(
+            select(IncomeLedgerEntry).where(
+                IncomeLedgerEntry.provider == provider,
+                IncomeLedgerEntry.provider_event_id == payload.event_id,
+            )
+        )
+        if existing is None:
+            raise HTTPException(status_code=409, detail="Conflicting payout event could not be recorded.") from exc
+        result = {
+            "entry_id": existing.id,
+            "duplicate": True,
+            "status": existing.status,
+            "actual_income_verified": existing.actual_income_verified,
+        }
+
+    return {
+        "accepted": True,
+        "duplicate": result["duplicate"],
+        "ledger_entry_id": result["entry_id"],
+        "ledger_status": result["status"],
+        "actual_income_verified": result["actual_income_verified"],
     }
 
 

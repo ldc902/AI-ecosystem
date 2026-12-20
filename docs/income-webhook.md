@@ -1,0 +1,40 @@
+# Normalized income payout webhook
+
+The API exposes a server-to-server relay contract at:
+
+    POST /api/v1/webhooks/income/{provider}
+
+This endpoint is disabled until INCOME_WEBHOOK_SECRET is configured. Use a cryptographically random secret of at least 32 characters and keep it out of source control. The relay signs the exact raw request body, provider slug, and a fresh delivery timestamp.
+
+## Signature
+
+Send the header:
+
+    X-Income-Signature: t=<unix-seconds>,v1=<hex HMAC-SHA256>
+
+The HMAC key is INCOME_WEBHOOK_SECRET. The signed bytes are the UTF-8 decimal timestamp, a period, the lowercase provider slug, a period, and the exact raw HTTP body. The provider slug must match the path. Sign each delivery attempt with a new current timestamp. Requests outside the five-minute freshness window are rejected.
+
+The webhook is exempt from the application's bearer-key middleware only because this HMAC signature is mandatory. All other API routes retain their existing authentication behavior. Requests must be application/json and are limited to 64 KiB.
+
+## Normalized event body
+
+    {
+      "event_id": "evt_123",
+      "transaction_id": "payout_123",
+      "event_type": "payout.settled",
+      "amount": "125.50",
+      "currency": "USD",
+      "occurred_at": "2026-12-20T08:59:00Z",
+      "destination_status": "settled",
+      "destination_reference": "bank-transfer-456"
+    }
+
+Amounts must be positive with at most six decimal places. Currency is a three-letter ISO-style code. occurred_at must include a timezone. Credited or settled events require a destination_reference. event_id is the source event identifier; transaction_id must identify one individual payout transfer, not an invoice or a batch containing unrelated receipts.
+
+Only destination_status values credited or settled, together with a destination reference, enter the cash-received total. Pending, processing, failed, and reversed events are retained as non-received events. Duplicate source event IDs are idempotent.
+
+## Provider adapter boundary
+
+This endpoint accepts a normalized relay payload; it is not a direct Stripe, PayPal, or bank webhook implementation. A provider adapter must first verify the provider's own signature using that provider's official verification method, confirm that the event represents funds actually credited or settled to the owner's destination, normalize the event, and then sign the forwarded request with INCOME_WEBHOOK_SECRET. Do not forward a merely authorized, captured, initiated, or expected payment as a settled payout.
+
+The code does not automatically reconcile a provider event to an invoice. Invoice allocation remains an explicit owner-reviewed action in the application.

@@ -1841,3 +1841,54 @@ class IncomeOpportunityLeadOut(BaseModel):
     updated_at: datetime
 
     model_config = ConfigDict(from_attributes=True)
+
+
+class IncomeWebhookEventIn(BaseModel):
+    """Normalized payout event accepted only after HMAC verification."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    event_id: str = Field(min_length=1, max_length=200)
+    transaction_id: str = Field(min_length=1, max_length=200)
+    event_type: str = Field(min_length=1, max_length=120)
+    amount: Decimal = Field(gt=Decimal("0"), max_digits=18, decimal_places=6)
+    currency: str = Field(pattern=r"^[A-Za-z]{3}$")
+    occurred_at: datetime
+    destination_status: Literal[
+        "pending", "processing", "credited", "settled", "failed", "reversed"
+    ]
+    destination_reference: str | None = Field(default=None, max_length=200)
+
+    @field_validator("event_id", "transaction_id", "event_type")
+    @classmethod
+    def identifiers_are_not_blank(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("Event identifiers and event type cannot be blank.")
+        return cleaned
+
+    @field_validator("currency")
+    @classmethod
+    def normalize_webhook_currency(cls, value: str) -> str:
+        return value.upper()
+
+    @field_validator("occurred_at")
+    @classmethod
+    def webhook_timestamp_has_timezone(cls, value: datetime) -> datetime:
+        if value.tzinfo is None or value.utcoffset() is None:
+            raise ValueError("Payout event timestamp must include a timezone.")
+        return value
+
+    @field_validator("destination_reference")
+    @classmethod
+    def normalize_destination_reference(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        return cleaned or None
+
+    @model_validator(mode="after")
+    def credited_payout_requires_destination_reference(self):
+        if self.destination_status in {"credited", "settled"} and not self.destination_reference:
+            raise ValueError("Credited payouts require a destination reference.")
+        return self
