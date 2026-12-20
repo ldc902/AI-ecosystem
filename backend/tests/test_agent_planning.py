@@ -1131,3 +1131,29 @@ def test_connected_tool_selection_covers_documentation_support_data_and_cloud():
     assert best("Review unresolved customer support tickets and service cases.") == "mcp_zendesk_search_tickets"
     assert best("Analyze structured sales datasets using SQL and build a reporting view.") == "mcp_bigquery_query_dataset"
     assert best("Inspect AWS cloud infrastructure and Kubernetes cluster health.") == "mcp_aws_inspect_cluster"
+
+
+
+def test_send_tool_ranking_recognizes_explicit_requests_without_promoting_drafts_or_negation():
+    from app.agent_planning import _rank_work_unit_tools
+
+    available = {"send_workspace_email", "send_email"}
+    explicit = _rank_work_unit_tools(
+        "Send the approved product launch newsletter by email to subscribers.",
+        available,
+    )
+    assert explicit
+    assert explicit[0]["tool_name"] in available
+    assert "explicit send intent" in explicit[0]["reason"]
+
+    draft = _rank_work_unit_tools(
+        "Draft an email newsletter for the product launch.",
+        available,
+    )
+    assert draft == []
+
+    negated = _rank_work_unit_tools(
+        "Prepare the newsletter, but do not send it to subscribers.",
+        available,
+    )
+    assert negated == []

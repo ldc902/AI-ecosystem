@@ -850,6 +850,23 @@ _TOOL_SELECTION_STOPWORDS = frozenset({
 })
 
 
+def _has_explicit_send_intent(task_text: str) -> bool:
+    """Recognize a clear send request without turning drafts or negation into sends."""
+    normalized = re.sub(r"[_/-]+", " ", str(task_text or "").casefold())
+    normalized = re.sub(r"\\s+", " ", normalized).strip()
+    if re.search(
+        r"\\b(?:do not|don't|dont|never|must not|without)\\s+"
+        r"(?:send|sending|email|emailing|deliver|distribute)\\b",
+        normalized,
+    ):
+        return False
+    return bool(re.search(
+        r"\\b(?:send|sending|deliver|distribute|email)\\b"
+        r".{0,120}\\b(?:e\\s?mail|newsletter|mail|message|recipient|recipients|subscriber|subscribers)\\b",
+        normalized,
+    ))
+
+
 def _rank_work_unit_tools(
     task_text: str,
     available_tool_names: set[str],
@@ -881,6 +898,12 @@ def _rank_work_unit_tools(
             intent for intent in profile
             if intent in normalized_task
         ]
+        if (
+            name in {"send_workspace_email", "send_email"}
+            and not matched_intents
+            and _has_explicit_send_intent(normalized_task)
+        ):
+            matched_intents.append("explicit send intent")
         # Some tools perform meaningful external side effects. A shared token
         # such as "email", "publish", or "budget" is not enough to recommend
         # them; require the explicit task intent represented by their profile.
