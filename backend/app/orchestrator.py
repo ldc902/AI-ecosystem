@@ -191,6 +191,92 @@ AGENT_BUDGET_TOOL_DESCRIPTION = (
 
 
 
+def _attach_delegation_revision_audit(
+    revision_history: list[dict] | None,
+    initial_assessment: dict | None,
+    final_assessment: dict | None,
+    *,
+    re_review_performed: bool,
+) -> list[dict]:
+    """Add a bounded before/after criterion audit without retaining deliverables or evidence text."""
+    initial_by_agent = {
+        str(item.get("agent_id") or "").strip(): item
+        for item in (initial_assessment or {}).get("items", [])
+        if isinstance(item, dict) and str(item.get("agent_id") or "").strip()
+    }
+    final_by_agent = {
+        str(item.get("agent_id") or "").strip(): item
+        for item in (final_assessment or {}).get("items", [])
+        if isinstance(item, dict) and str(item.get("agent_id") or "").strip()
+    }
+    audit_history = []
+    for raw_revision in (revision_history or [])[:5]:
+        if not isinstance(raw_revision, dict):
+            continue
+        revision = dict(raw_revision)
+        agent_id = str(revision.get("agent_id") or "").strip()
+        initial_item = initial_by_agent.get(agent_id) or {}
+        final_item = final_by_agent.get(agent_id) or {}
+        initial_criteria = initial_item.get("criteria")
+        final_criteria = final_item.get("criteria")
+        if not isinstance(initial_criteria, list):
+            initial_criteria = []
+        if not isinstance(final_criteria, list):
+            final_criteria = []
+
+        def criterion_statuses(entries: list[dict]) -> dict[str, str]:
+            grouped: dict[str, list[str]] = {}
+            for entry in entries:
+                if not isinstance(entry, dict):
+                    continue
+                criterion = " ".join(str(entry.get("criterion") or "").split())[:600]
+                if not criterion:
+                    continue
+                status = str(entry.get("status") or "").casefold()
+                if status not in {"met", "not_met", "unverifiable"}:
+                    status = "unverifiable"
+                grouped.setdefault(criterion, []).append(status)
+            return {
+                criterion: values[0] if len(values) == 1 else "unverifiable"
+                for criterion, values in grouped.items()
+            }
+
+        before_by_criterion = criterion_statuses(initial_criteria)
+        after_by_criterion = criterion_statuses(final_criteria)
+        revision_status = str(revision.get("status") or "partial").casefold()
+        can_re_review = re_review_performed and revision_status == "completed"
+        criterion_audit = []
+        for raw_criterion in (revision.get("criteria") or [])[:10]:
+            criterion = " ".join(str(raw_criterion or "").split())[:600]
+            if not criterion:
+                continue
+            before_status = before_by_criterion.get(criterion, "unverifiable")
+            after_status = (
+                after_by_criterion.get(criterion, "unverifiable")
+                if can_re_review else "not_run"
+            )
+            criterion_audit.append({
+                "criterion": criterion,
+                "before_status": before_status,
+                "after_status": after_status,
+                "changed": can_re_review and before_status != after_status,
+            })
+        final_overall = str(final_item.get("overall_status") or "unverifiable").casefold()
+        if not can_re_review:
+            re_review_status = "not_run"
+        elif final_overall in {"met", "not_met", "unverifiable"}:
+            re_review_status = final_overall
+        else:
+            re_review_status = "unverifiable"
+        revision["revision_audit"] = criterion_audit
+        revision["re_review_status"] = re_review_status
+        revision["changed_criteria_count"] = sum(
+            1 for item in criterion_audit if item["changed"]
+        )
+        audit_history.append(revision)
+    return audit_history
+
+
 def _attach_delegation_trace_to_execution_plan(
     execution_plan: dict | None,
     *,
@@ -268,8 +354,16 @@ def _attach_delegation_trace_to_execution_plan(
                     if isinstance(revision.get("criteria"), list) else 0
                 ),
                 "re_review_status": (
-                    str(assessment.get("overall_status") or "not_assessed").casefold()
+                    str(revision.get("re_review_status") or "not_run").casefold()
                     if revision_status == "completed" else "not_run"
+                ),
+                "revision_audit": (
+                    revision.get("revision_audit")
+                    if isinstance(revision.get("revision_audit"), list) else []
+                ),
+                "changed_criteria_count": (
+                    revision.get("changed_criteria_count")
+                    if type(revision.get("changed_criteria_count")) is int else 0
                 ),
             })
         unit["delegated_children"] = delegated_children
@@ -12718,6 +12812,7 @@ class AgentOrchestrator:
                         (run.execution_state or {}).get("delegation_revision_attempts") or {}
                     )
                     revision_history: list[dict] = []
+                    initial_acceptance_assessment = acceptance_assessment
                     revision_performed = False
                     if assessment_method == "parent_model":
                         assessment_items_by_agent = {
@@ -12987,6 +13082,13 @@ class AgentOrchestrator:
                         )
                         assessment_usage_events.extend(retry_assessment_usage)
                         assessment_method = acceptance_assessment.get("method", "unavailable")
+
+                    revision_history = _attach_delegation_revision_audit(
+                        revision_history,
+                        initial_acceptance_assessment,
+                        acceptance_assessment,
+                        re_review_performed=revision_performed,
+                    )
 
                     if assessment_targets:
                         synthesis_output = (
