@@ -1210,7 +1210,7 @@ def test_specialist_agent_inherits_runtime_and_is_linked_to_parent():
             assert child.max_tokens == 2048
             assert child.web_research_enabled is False
             assert linked is True
-            assert child.config["delegation_contract"]["version"] == 2
+            assert child.config["delegation_contract"]["version"] == 3
             assert child.config["delegation_contract"]["work_unit_id"] == "work-02"
             assert child.config["delegation_contract"]["work_unit_objective"] == (
                 "Research the official API documentation and summarize integration steps."

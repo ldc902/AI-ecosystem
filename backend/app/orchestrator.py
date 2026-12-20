@@ -12168,18 +12168,22 @@ class AgentOrchestrator:
                             raw_contract = {}
                         try:
                             child_contract = normalize_delegation_contract(
-                                raw_contract.get("acceptance_criteria") or [],
-                                str(raw_contract.get("deliverable_format") or ""),
-                                raw_contract.get("work_unit_id"),
-                                raw_contract.get("capability_domains") or [],
-                                str(raw_contract.get("work_unit_objective") or ""),
+                                acceptance_criteria=raw_contract.get("acceptance_criteria") or [],
+                                deliverable_format=str(raw_contract.get("deliverable_format") or ""),
+                                work_unit_id=raw_contract.get("work_unit_id"),
+                                capability_domains=raw_contract.get("capability_domains") or [],
+                                work_unit_objective=str(raw_contract.get("work_unit_objective") or ""),
+                                work_unit_dependencies=raw_contract.get("work_unit_dependencies"),
+                                parallel_wave=raw_contract.get("parallel_wave"),
                             )
                         except (AttributeError, TypeError, ValueError):
                             child_contract = {
-                                "version": 2,
+                                "version": 3,
                                 "work_unit_id": None,
                                 "work_unit_objective": "",
                                 "capability_domains": [],
+                                "work_unit_dependencies": None,
+                                "parallel_wave": None,
                                 "acceptance_criteria": [],
                                 "deliverable_format": "",
                             }
@@ -12196,6 +12200,17 @@ class AgentOrchestrator:
                             contract_lines.append(
                                 "Capability domains: "
                                 + ", ".join(child_contract["capability_domains"])
+                            )
+                        dependencies = child_contract.get("work_unit_dependencies")
+                        if isinstance(dependencies, list):
+                            contract_lines.append(
+                                "Parent-plan prerequisite work units: "
+                                + (", ".join(dependencies) if dependencies else "none")
+                            )
+                        if type(child_contract.get("parallel_wave")) is int:
+                            contract_lines.append(
+                                "Parent plan parallel-ready wave: "
+                                + str(child_contract["parallel_wave"])
                             )
                         if child_contract["acceptance_criteria"]:
                             contract_lines.append("Acceptance criteria:")

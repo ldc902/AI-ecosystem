@@ -7026,8 +7026,11 @@ def test_specialists_spawned_by_agents_execute_recursively_in_the_same_run():
             second = next(agent for agent in children if agent.name == "Second specialist")
             assert first.parent_agent_id == root.id
             assert second.parent_agent_id == first.id
+            assert first.config["delegation_contract"]["version"] == 3
             assert first.config["delegation_contract"]["work_unit_id"] == "work-02"
             assert first.config["delegation_contract"]["work_unit_objective"] == planned_unit["objective"]
+            assert first.config["delegation_contract"]["work_unit_dependencies"] == ["work-01"]
+            assert first.config["delegation_contract"]["parallel_wave"] == 2
             assert first.config["delegation_contract"]["capability_domains"] == planned_unit["capability_domains"]
             delegated_trace = root_work_step.execution_plan["work_units"][1]["delegated_children"]
             assert len(delegated_trace) == 1
@@ -7058,6 +7061,8 @@ def test_specialists_spawned_by_agents_execute_recursively_in_the_same_run():
             assert "expense-recording ceiling" in first.system_prompt
             assert "Parent-issued delegation contract" in first.system_prompt
             assert "Quantify at least three customer segments." in first.system_prompt
+            assert "Parent-plan prerequisite work units: work-01" in first.system_prompt
+            assert "parallel-ready wave (planning metadata only): 2" in first.system_prompt
 
             root_aggregation = next(
                 step.output for step in aggregation_steps
@@ -7067,6 +7072,8 @@ def test_specialists_spawned_by_agents_execute_recursively_in_the_same_run():
             assert "Parent plan work unit: work-02" in root_aggregation
             assert "Parent plan objective: " + planned_unit["objective"] in root_aggregation
             assert "Capability domains: " + ", ".join(planned_unit["capability_domains"]) in root_aggregation
+            assert "Parent-plan prerequisite work units: work-01" in root_aggregation
+            assert "Parent plan parallel-ready wave: 2" in root_aggregation
             assert "Provide dated sources for all market-size estimates." in root_aggregation
             assert "Markdown market brief with an evidence table" in root_aggregation
             assert "Maximum actual-expense ledger allocation: 30.000000 USD" in root_aggregation
