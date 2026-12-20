@@ -2,6 +2,7 @@ from app.agent_planning import (
     TASK_PLAN_REQUIRED_SECTIONS,
     _task_plan_has_required_sections,
     build_fallback_task_plan,
+    is_low_risk_text_only_request,
 )
 
 
@@ -1846,3 +1847,35 @@ def test_live_connected_operation_routes_cover_creation_infrastructure_data_and_
     assert set(routes["direct_tool_matches_by_domain"]) == {
         "creation", "infrastructure", "data", "customer_support",
     }
+
+
+def test_low_risk_text_only_classifier_accepts_general_short_text_requests():
+    for prompt in (
+        "Hello",
+        "What is an AI agent?",
+        "Explain the difference between a compiler and an interpreter.",
+        "Translate 'good morning' into Vietnamese.",
+        "Summarize this: the meeting is at noon and lunch follows.",
+        "Tell me a short story.",
+    ):
+        assert is_low_risk_text_only_request(prompt), prompt
+
+
+def test_low_risk_text_only_classifier_keeps_substantive_and_time_sensitive_tasks_on_full_path():
+    for prompt in (
+        "Build a website for my business.",
+        "Research the latest AI models.",
+        "What is the weather today?",
+        "Send an email to the customer.",
+        "Create and test a Python application.",
+        "Analyze this investment portfolio.",
+        "Connect my CRM integration.",
+        "Deploy the updated service.",
+    ):
+        assert not is_low_risk_text_only_request(prompt), prompt
+
+
+def test_low_risk_text_only_classifier_is_bounded_and_not_an_authorization_check():
+    assert not is_low_risk_text_only_request("")
+    assert not is_low_risk_text_only_request("Explain this. " * 80)
+    assert not is_low_risk_text_only_request("Can you do it? " * 5)
