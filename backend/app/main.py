@@ -116,6 +116,7 @@ from app.schemas import (
     BudgetTransactionOut,
     EcosystemUsageOut,
     IncomeOpportunityLeadOut,
+    IncomeOpportunityAssessmentIn,
 )
 from app.agent_core import (
     _get_or_create_locked_workflow_diagram,
@@ -124,7 +125,7 @@ from app.agent_core import (
     update_ecosystem_budget,
 )
 from app.agent_runtime_snapshot import build_agent_runtime_snapshot
-from app.income_discovery_runtime import INCOME_STATES
+from app.income_discovery_runtime import INCOME_STATES, build_income_opportunity_assessment
 from app.income_ledger import get_income_ledger_summary
 from app.security import constant_time_equal, decrypt_secret, encrypt_secret
 from app.google_workspace import (
@@ -1432,6 +1433,54 @@ async def list_income_opportunities(
         IncomeOpportunityLead.id.asc(),
     ).offset(offset).limit(limit)
     return list((await session.scalars(statement)).all())
+
+
+@app.post(
+    "/api/v1/income-opportunities/{lead_id}/assess",
+    response_model=IncomeOpportunityLeadOut,
+)
+async def assess_income_opportunity(
+    lead_id: str,
+    payload: IncomeOpportunityAssessmentIn,
+    session: AsyncSession = Depends(get_session),
+):
+    """Save an owner-reviewed opportunity assessment; never execute external actions."""
+    lead = await session.get(IncomeOpportunityLead, lead_id)
+    if lead is None:
+        raise HTTPException(status_code=404, detail="Income opportunity was not found.")
+    if lead.status not in {"discovered", "assessed"}:
+        raise HTTPException(
+            status_code=409,
+            detail="Only discovered or previously assessed opportunities can be reassessed.",
+        )
+    try:
+        assessment = build_income_opportunity_assessment({
+            **payload.model_dump(mode="python"),
+            "name": lead.name,
+            "category": lead.category,
+        })
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    lead.assessment = assessment
+    lead.assessment_evidence = payload.evidence_note
+    lead.assessed_at = datetime.now(timezone.utc)
+    lead.status = "assessed"
+    if payload.gross_payout is not None:
+        lead.gross_payout = payload.gross_payout
+    if payload.estimated_hours is not None:
+        lead.estimated_hours = payload.estimated_hours
+    if payload.payout_currency is not None:
+        lead.payout_currency = payload.payout_currency
+    lead.economics_complete = bool(
+        lead.gross_payout is not None
+        and lead.estimated_hours is not None
+        and lead.payout_currency
+    )
+    # Assessment is decision support, not proof of application, approval or cash.
+    await session.commit()
+    await session.refresh(lead)
+    return lead
 
 
 @app.get("/api/v1/income-opportunities/summary")
