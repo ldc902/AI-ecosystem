@@ -4608,3 +4608,143 @@ input:focus, textarea:focus, select:focus {
   margin: 0;
   padding-left: 22px;
 }
+
+
+/* Evidence-backed income opportunity and cash-receipt dashboard. */
+.income-truth-panel,
+.income-opportunities-panel { margin-bottom: 16px; }
+.income-truth-panel > .panel-heading { margin-bottom: 4px; }
+.income-truth-panel .panel-description { max-width: 900px; }
+.income-truth-meta {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr) max-content minmax(70px, .3fr);
+  gap: 8px 15px;
+  align-items: center;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 11px;
+}
+.income-truth-meta strong { color: #dce5f5; font-weight: 600; }
+.income-opportunities-panel > .panel-heading { margin-bottom: 16px; }
+.muted-count { color: var(--muted); font-size: 11px; }
+.income-lead-list { display: grid; gap: 11px; }
+.income-lead-card {
+  min-width: 0;
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: rgba(8, 15, 27, .4);
+}
+.income-lead-heading {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+.income-lead-heading h3 {
+  margin: 0;
+  color: #e8eefb;
+  font: 600 14px "Space Grotesk", sans-serif;
+  line-height: 1.45;
+}
+.income-lead-heading p {
+  margin: 4px 0 0;
+  color: var(--muted);
+  font-size: 10px;
+  text-transform: capitalize;
+}
+.income-status {
+  flex: 0 0 auto;
+  padding: 5px 8px;
+  border: 1px solid rgba(132,156,211,.25);
+  border-radius: 999px;
+  color: #c4d1eb;
+  background: rgba(110,135,188,.09);
+  font-size: 9px;
+  font-weight: 600;
+  text-transform: capitalize;
+}
+.income-status-eligible,
+.income-status-accepted,
+.income-status-completed,
+.income-status-reconciled,
+.income-status-received {
+  border-color: rgba(78, 179, 139, .3);
+  color: #a5dfc4;
+  background: rgba(44, 132, 98, .12);
+}
+.income-status-rejected,
+.income-status-expired,
+.income-status-withdrawn {
+  border-color: rgba(199, 119, 119, .25);
+  color: #d6a7a7;
+  background: rgba(140, 65, 65, .1);
+}
+.income-evidence-title {
+  display: block;
+  margin-top: 11px;
+  color: #b9c8e3;
+  font-size: 11px;
+  line-height: 1.5;
+}
+.income-evidence-excerpt {
+  margin: 6px 0 0;
+  color: #91a0b8;
+  font-size: 11px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.income-lead-facts {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  margin-top: 13px;
+  padding: 11px 0;
+  border-top: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+}
+.income-lead-facts span {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  color: #d8e1f1;
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+.income-lead-facts strong {
+  color: var(--muted);
+  font-size: 9px;
+  font-weight: 500;
+  text-transform: uppercase;
+  letter-spacing: .35px;
+}
+.income-lead-footer {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  margin-top: 11px;
+  color: var(--muted);
+  font-size: 10px;
+}
+.income-lead-footer a {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: #a9bbf5;
+  text-decoration: none;
+  font-weight: 600;
+}
+.income-lead-footer a:hover { color: #d6e0ff; }
+.income-loading { min-height: 120px; }
+@media (max-width: 900px) {
+  .income-stat-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .income-truth-meta { grid-template-columns: 1fr; gap: 5px; }
+  .income-truth-meta strong { margin-bottom: 7px; }
+}
+@media (max-width: 560px) {
+  .income-lead-heading { flex-direction: column; }
+  .income-lead-facts { grid-template-columns: 1fr; }
+  .income-lead-footer { align-items: flex-start; flex-direction: column; }
+}
