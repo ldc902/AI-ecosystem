@@ -329,8 +329,12 @@ def test_independent_agent_run_queues_a_fresh_query_without_editing_agent_defaul
             assert saved_request["agent_queries"] == {
                 "standalone-agent": invocation_query
             }
-            await session.refresh(agent)
-            assert agent.query == ""
+            # The orchestrator may detach the loaded agent while applying
+            # its immutable runtime snapshot. Reload persisted state instead of
+            # refreshing a possibly detached ORM instance.
+            persisted_agent = await session.get(Agent, "memory-agent")
+            assert persisted_agent is not None
+            assert persisted_agent.query == ""
 
             workflow_session = await session.get(WorkflowSession, "standalone-session")
             assert workflow_session is not None
