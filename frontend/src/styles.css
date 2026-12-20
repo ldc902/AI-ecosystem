@@ -4947,3 +4947,76 @@ input:focus, textarea:focus, select:focus {
   line-height: 1.5;
   overflow-wrap: anywhere;
 }
+
+
+.income-preparation-details {
+  margin-top: 12px;
+  border-top: 1px solid rgba(108, 140, 255, .22);
+  color: #b7c7e3;
+}
+.income-preparation-details > summary {
+  width: fit-content;
+  padding: 11px 0 2px;
+  color: #b9c9ff;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.income-preparation-details .income-assessment-fields {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.income-preparation-details .income-assessment-fields label:first-child {
+  grid-column: 1 / -1;
+}
+.income-draft-approval {
+  display: grid;
+  gap: 12px;
+  margin-top: 14px;
+  padding-top: 13px;
+  border-top: 1px solid var(--line);
+}
+.income-draft-hash {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+}
+.income-draft-hash > span {
+  color: #9cabc3;
+  font-size: 10px;
+}
+.income-draft-hash code {
+  color: #c3d1ff;
+  font: 10px "DM Mono", monospace;
+  overflow-wrap: anywhere;
+}
+.income-draft-hash small {
+  color: var(--muted);
+  font-size: 9px;
+}
+.income-approval-record {
+  display: grid;
+  gap: 6px;
+  padding: 12px;
+  border: 1px solid rgba(78, 179, 139, .22);
+  border-radius: 8px;
+  background: rgba(44, 132, 98, .06);
+  font-size: 10px;
+}
+.income-approval-record strong { color: #c4e5d2; }
+.income-approval-record > span,
+.income-approval-record > small { color: #91bba5; overflow-wrap: anywhere; }
+.income-approval-record p {
+  margin: 2px 0 0;
+  color: #c1d7ca;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.income-draft-dirty {
+  color: #e0c58f;
+  font-size: 10px;
+  line-height: 1.5;
+}
+@media (max-width: 560px) {
+  .income-preparation-details .income-assessment-fields { grid-template-columns: 1fr; }
+  .income-preparation-details .income-assessment-fields label:first-child { grid-column: auto; }
+}
