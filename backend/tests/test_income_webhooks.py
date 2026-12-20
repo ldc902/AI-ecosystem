@@ -12,6 +12,7 @@ from starlette.requests import Request
 from app import main
 from app.income_webhooks import verify_income_webhook_signature
 from app.schemas import IncomeWebhookEventIn
+from app.config import Settings
 
 
 SECRET = "test-income-webhook-secret-with-at-least-32-characters"
@@ -175,3 +176,58 @@ def test_ingest_income_webhook_is_disabled_without_secret(monkeypatch):
     with pytest.raises(HTTPException) as error:
         asyncio.run(main.ingest_income_webhook("stripe", request, FakeSession()))
     assert error.value.status_code == 503
+
+
+
+def test_provider_specific_webhook_secrets_are_isolated():
+    settings = Settings(
+        _env_file=None,
+        income_webhook_secret="legacy-shared-secret-that-is-at-least-32-characters",
+        income_webhook_secrets={
+            "stripe": SECRET,
+            "bank_feed": "bank-feed-secret-that-is-also-at-least-32-characters",
+        },
+    )
+    assert settings.income_webhook_secret_for("stripe") == SECRET
+    assert settings.income_webhook_secret_for("bank_feed") == (
+        "bank-feed-secret-that-is-also-at-least-32-characters"
+    )
+    assert settings.income_webhook_secret_for("paypal") is None
+
+
+def test_legacy_shared_webhook_secret_remains_a_fallback():
+    settings = Settings(
+        _env_file=None,
+        income_webhook_secret=SECRET,
+        income_webhook_secrets={},
+    )
+    assert settings.income_webhook_secret_for("stripe") == SECRET
+
+
+@pytest.mark.parametrize(
+    "provider_map",
+    [
+        {"Stripe": SECRET},
+        {"bad/provider": SECRET},
+        {"stripe": "too-short"},
+    ],
+)
+def test_provider_specific_webhook_secrets_reject_invalid_configuration(provider_map):
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None, income_webhook_secrets=provider_map)
+
+
+def test_configured_provider_map_blocks_unlisted_webhook_provider(monkeypatch):
+    request = _request(b"{}", "t=1,v1=" + ("0" * 64))
+
+    class FakeSession:
+        async def commit(self):
+            raise AssertionError("An unconfigured provider must not commit.")
+
+    monkeypatch.setattr(main.settings, "income_webhook_secret", SECRET)
+    monkeypatch.setattr(main.settings, "income_webhook_secrets", {"stripe": SECRET})
+    with pytest.raises(HTTPException) as error:
+        asyncio.run(main.ingest_income_webhook("paypal", request, FakeSession()))
+    assert error.value.status_code == 404

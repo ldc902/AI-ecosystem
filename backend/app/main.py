@@ -1448,8 +1448,10 @@ async def ingest_income_webhook(
     if not re.fullmatch(r"[a-z][a-z0-9_-]{1,49}", provider):
         raise HTTPException(status_code=404, detail="Unknown income webhook provider.")
 
-    secret = settings.income_webhook_secret
+    secret = settings.income_webhook_secret_for(provider)
     if not secret:
+        if settings.income_webhook_secrets:
+            raise HTTPException(status_code=404, detail="This income webhook provider is not configured.")
         raise HTTPException(status_code=503, detail="Income webhook ingress is not configured.")
 
     content_type = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()

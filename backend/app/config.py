@@ -1,3 +1,4 @@
+import re
 from urllib.parse import urlsplit
 
 from cryptography.fernet import Fernet
@@ -9,6 +10,7 @@ class Settings(BaseSettings):
     app_env: str = "development"
     app_api_key: str | None = None
     income_webhook_secret: str | None = None
+    income_webhook_secrets: dict[str, str] = Field(default_factory=dict)
     encryption_key: str | None = None
     tavily_api_key: str | None = None
     github_oauth_client_id: str | None = None
@@ -55,6 +57,29 @@ class Settings(BaseSettings):
         if len(cleaned) < 32:
             raise ValueError("INCOME_WEBHOOK_SECRET must contain at least 32 characters.")
         return cleaned
+
+    @field_validator("income_webhook_secrets")
+    @classmethod
+    def validate_income_webhook_secrets(cls, value: dict[str, str]) -> dict[str, str]:
+        if not isinstance(value, dict):
+            raise ValueError("INCOME_WEBHOOK_SECRETS must be a JSON object keyed by provider slug.")
+        validated: dict[str, str] = {}
+        for provider, secret in value.items():
+            provider_key = str(provider).strip().lower()
+            if not re.fullmatch(r"[a-z][a-z0-9_-]{1,49}", provider_key):
+                raise ValueError("INCOME_WEBHOOK_SECRETS contains an invalid provider slug.")
+            if not isinstance(secret, str) or len(secret.strip()) < 32:
+                raise ValueError("Each INCOME_WEBHOOK_SECRETS value must contain at least 32 characters.")
+            if provider_key in validated:
+                raise ValueError("INCOME_WEBHOOK_SECRETS contains duplicate provider slugs.")
+            validated[provider_key] = secret.strip()
+        return validated
+
+    def income_webhook_secret_for(self, provider: str) -> str | None:
+        """Prefer an explicit per-provider secret; use the legacy shared secret only without a map."""
+        if self.income_webhook_secrets:
+            return self.income_webhook_secrets.get(provider)
+        return self.income_webhook_secret
 
     @property
     def allowed_origins(self) -> list[str]:

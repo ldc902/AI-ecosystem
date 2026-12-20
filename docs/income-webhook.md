@@ -4,7 +4,7 @@ The API exposes a server-to-server relay contract at:
 
     POST /api/v1/webhooks/income/{provider}
 
-This endpoint is disabled until INCOME_WEBHOOK_SECRET is configured. Use a cryptographically random secret of at least 32 characters and keep it out of source control. The relay signs the exact raw request body, provider slug, and a fresh delivery timestamp.
+This endpoint is disabled until a webhook secret is configured. Prefer INCOME_WEBHOOK_SECRETS, a JSON object mapping each provider slug to its own cryptographically random secret of at least 32 characters. When this map is configured, only listed provider slugs are accepted and each is checked against its own key. The legacy INCOME_WEBHOOK_SECRET remains a backward-compatible shared-key fallback only when the provider map is empty. Keep all secrets out of source control. The relay signs the exact raw request body, provider slug, and a fresh delivery timestamp.
 
 ## Signature
 
@@ -12,9 +12,13 @@ Send the header:
 
     X-Income-Signature: t=<unix-seconds>,v1=<hex HMAC-SHA256>
 
-The HMAC key is INCOME_WEBHOOK_SECRET. The signed bytes are the UTF-8 decimal timestamp, a period, the lowercase provider slug, a period, and the exact raw HTTP body. The provider slug must match the path. Sign each delivery attempt with a new current timestamp. Requests outside the five-minute freshness window are rejected.
+The HMAC key is the secret selected for the provider slug in the path. The signed bytes are the UTF-8 decimal timestamp, a period, the lowercase provider slug, a period, and the exact raw HTTP body. The provider slug must match the path. Sign each delivery attempt with a new current timestamp. Requests outside the five-minute freshness window are rejected.
 
 The webhook is exempt from the application's bearer-key middleware only because this HMAC signature is mandatory. All other API routes retain their existing authentication behavior. Requests must be application/json and are limited to 64 KiB.
+
+Example provider-secret configuration (use generated secrets, not these labels as key values):
+
+    INCOME_WEBHOOK_SECRETS={"stripe":"<random-secret-1>","bank_feed":"<random-secret-2>"}
 
 ## Normalized event body
 
