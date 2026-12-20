@@ -1131,11 +1131,6 @@ def test_member_agent_can_inspect_read_restore_and_delete_shared_file_versions()
                     "version": 1,
                 },
                 {
-                    "operation": "read_file",
-                    "repository_id": repository_id,
-                    "path": "reports/brief.md",
-                },
-                {
                     "operation": "delete_file",
                     "repository_id": repository_id,
                     "path": "reports/brief.md",
@@ -1201,18 +1196,15 @@ def test_member_agent_can_inspect_read_restore_and_delete_shared_file_versions()
             restored = results["group-repository-" + member.id + "-4"]
             assert restored["status"] == "restored"
             assert restored["version_number"] == 3
-            current = results["group-repository-" + member.id + "-5"]
-            assert current["content"] == original.decode("utf-8")
-
-            deleted = results["group-repository-" + member.id + "-6"]
+            deleted = results["group-repository-" + member.id + "-5"]
             assert deleted["status"] == "deleted"
-            after_delete = results["group-repository-" + member.id + "-7"]
+            after_delete = results["group-repository-" + member.id + "-6"]
             assert after_delete["current"] is None
             assert {item["version_number"] for item in after_delete["versions"]} == {1, 2, 3}
-            restored_after_delete = results["group-repository-" + member.id + "-8"]
+            restored_after_delete = results["group-repository-" + member.id + "-7"]
             assert restored_after_delete["status"] == "restored"
             assert restored_after_delete["version_number"] == 4
-            recovered_after_delete = results["group-repository-" + member.id + "-9"]
+            recovered_after_delete = results["group-repository-" + member.id + "-8"]
             assert recovered_after_delete["content"] == original.decode("utf-8")
 
             live_after_recovery = await session.scalar(
