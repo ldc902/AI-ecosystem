@@ -1211,3 +1211,154 @@ def test_connected_email_sender_is_not_recommended_for_draft_only_work():
     assert "mcp_gmail_send_message" in {
         item["tool_name"] for item in explicit
     }
+
+
+
+def test_work_unit_progress_initializes_and_resumes_only_declared_units():
+    from app.agent_planning import build_work_unit_progress
+
+    plan = {
+        "work_units": [
+            {"unit_id": "work-01", "objective": "Research the market."},
+            {"unit_id": "work-02", "objective": "Build the service."},
+        ]
+    }
+    initial = build_work_unit_progress(plan)
+    assert initial["version"] == 1
+    assert initial["verification_status"] == "pending"
+    assert [unit["status"] for unit in initial["units"]] == ["pending", "pending"]
+
+    saved = {
+        "version": 1,
+        "verification_status": "incomplete",
+        "units": [{
+            "work_unit_id": "work-01",
+            "objective": "stale objective is not authoritative",
+            "status": "awaiting_verification",
+            "attempt_count": 2,
+            "last_tool": "browser_open_public_page",
+            "last_tool_call_id": "call-2",
+            "last_outcome": "succeeded",
+            "events": [{"sequence": 2, "tool_name": "browser_open_public_page",
+                        "tool_call_id": "call-2", "outcome": "succeeded"}],
+        }, {
+            "work_unit_id": "removed-unit",
+            "objective": "obsolete",
+            "status": "verified",
+            "attempt_count": 999,
+        }]
+    }
+    resumed = build_work_unit_progress(plan, saved)
+    assert resumed["verification_status"] == "incomplete"
+    assert len(resumed["units"]) == 2
+    assert resumed["units"][0]["objective"] == "Research the market."
+    assert resumed["units"][0]["status"] == "awaiting_verification"
+    assert resumed["units"][0]["attempt_count"] == 2
+    assert resumed["units"][1]["status"] == "pending"
+
+
+def test_work_unit_progress_records_only_the_best_routed_tool_match_without_raw_results():
+    from app.agent_planning import (
+        build_work_unit_progress,
+        record_work_unit_tool_result,
+        render_work_unit_progress,
+    )
+
+    plan = {
+        "work_units": [
+            {"unit_id": "work-01", "objective": "Research customers."},
+            {"unit_id": "work-02", "objective": "Build the software service."},
+        ],
+        "capability_routing": {
+            "work_units": [
+                {"work_unit_id": "work-01", "recommended_tools": [
+                    {"tool_name": "browser_open_public_page", "rank": 1}]},
+                {"work_unit_id": "work-02", "recommended_tools": [
+                    {"tool_name": "create_or_update_workspace_product", "rank": 1}]},
+            ]
+        }
+    }
+    progress = build_work_unit_progress(plan)
+    progress = record_work_unit_tool_result(
+        plan,
+        progress,
+        tool_name="create_or_update_workspace_product",
+        tool_call_id="call-build-1",
+        result={"status": "saved", "private_token": "MUST_NOT_BE_STORED"},
+        failed=False,
+    )
+    by_id = {unit["work_unit_id"]: unit for unit in progress["units"]}
+
+    assert by_id["work-01"]["status"] == "pending"
+    assert by_id["work-02"]["status"] == "awaiting_verification"
+    assert by_id["work-02"]["attempt_count"] == 1
+    assert by_id["work-02"]["last_tool_call_id"] == "call-build-1"
+    assert "private_token" not in str(progress)
+    assert "MUST_NOT_BE_STORED" not in render_work_unit_progress(progress)
+    assert "not proof that its deliverable is complete" in render_work_unit_progress(progress)
+
+
+def test_work_unit_progress_records_failures_retries_and_duplicate_suppression():
+    from app.agent_planning import build_work_unit_progress, record_work_unit_tool_result
+
+    plan = {
+        "work_units": [{"unit_id": "work-01", "objective": "Inspect the repository."}],
+        "capability_routing": {"work_units": [{
+            "work_unit_id": "work-01",
+            "recommended_tools": [{"tool_name": "github_repository_operation", "rank": 1}],
+        }]}
+    }
+    progress = build_work_unit_progress(plan)
+    progress = record_work_unit_tool_result(
+        plan, progress, tool_name="github_repository_operation",
+        tool_call_id="call-failed", result={"error": "service unavailable"}, failed=True,
+    )
+    assert progress["units"][0]["status"] == "needs_attention"
+    assert progress["units"][0]["attempt_count"] == 1
+
+    progress = record_work_unit_tool_result(
+        plan, progress, tool_name="github_repository_operation",
+        tool_call_id="call-duplicate",
+        result={"duplicate": True, "executed": False}, failed=False,
+    )
+    assert progress["units"][0]["status"] == "needs_attention"
+    assert progress["units"][0]["attempt_count"] == 1
+    assert progress["units"][0]["last_outcome"] == "duplicate_suppressed"
+
+    progress = record_work_unit_tool_result(
+        plan, progress, tool_name="github_repository_operation",
+        tool_call_id="call-retry", result={"status": "inspected"}, failed=False,
+    )
+    assert progress["units"][0]["status"] == "awaiting_verification"
+    assert progress["units"][0]["attempt_count"] == 2
+    assert len(progress["units"][0]["events"]) == 3
+
+
+def test_work_unit_progress_distinguishes_delegation_from_completion():
+    from app.agent_planning import (
+        build_work_unit_progress,
+        record_work_unit_tool_result,
+        finalize_work_unit_progress,
+    )
+
+    plan = {
+        "work_units": [{"unit_id": "work-01", "objective": "Delegate specialist research."}],
+        "capability_routing": {"work_units": [{
+            "work_unit_id": "work-01",
+            "recommended_tools": [{"tool_name": "delegate_to_existing_specialist", "rank": 1}],
+        }]}
+    }
+    progress = record_work_unit_tool_result(
+        plan,
+        build_work_unit_progress(plan),
+        tool_name="delegate_to_existing_specialist",
+        tool_call_id="call-delegate",
+        result={"status": "assigned", "agent_id": "child-1"},
+        failed=False,
+    )
+    assert progress["units"][0]["status"] == "delegated"
+    assert progress["units"][0]["delegated_agent_id"] == "child-1"
+
+    verified = finalize_work_unit_progress(progress, verification_status="verified")
+    assert verified["verification_status"] == "verified"
+    assert verified["units"][0]["status"] == "delegated"
