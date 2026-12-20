@@ -673,7 +673,13 @@ class IncomeLedgerEntry(Base):
         UniqueConstraint("provider", "provider_event_id", name="uq_income_ledger_provider_event"),
         Index("ix_income_ledger_status_occurred", "status", "occurred_at"),
         Index("ix_income_ledger_transaction_id", "provider", "provider_transaction_id"),
+        Index("ix_income_ledger_invoice_link", "income_opportunity_id", "invoice_id"),
         CheckConstraint("amount > 0", name="ck_income_ledger_positive_amount"),
+        CheckConstraint(
+            "(invoice_id IS NULL AND income_opportunity_id IS NULL) OR "
+            "(invoice_id IS NOT NULL AND income_opportunity_id IS NOT NULL)",
+            name="ck_income_ledger_invoice_link_pair",
+        ),
     )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
@@ -688,5 +694,11 @@ class IncomeLedgerEntry(Base):
     occurred_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     signature_verified: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=false())
     actual_income_verified: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=false())
+    # A verified receipt can be allocated to one opportunity invoice only.
+    invoice_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    income_opportunity_id: Mapped[str | None] = mapped_column(
+        ForeignKey("income_opportunity_leads.id", ondelete="RESTRICT"),
+        nullable=True,
+    )
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
 
