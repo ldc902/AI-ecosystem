@@ -53,6 +53,7 @@ from app.schemas import (
 from app.agent_planning import (
     TASK_PLAN_REQUIRED_SECTIONS,
     _task_plan_has_required_sections,
+    build_execution_capability_routes,
     build_fallback_task_plan,
     build_task_plan_record,
     enforce_verification_coverage,
@@ -6305,6 +6306,29 @@ class AgentOrchestrator:
                         available_tools,
                         tool_lookup,
                         task=actual_prompt,
+                    )
+                    available_tool_names = [
+                        str((definition.get("function") or {}).get("name") or "")
+                        for definition in available_tools
+                        if isinstance(definition, dict)
+                    ]
+                    capability_routing = build_execution_capability_routes(
+                        execution_plan,
+                        available_tool_names,
+                        capability_group_catalog={
+                            label: names for label, names in _AGENT_CAPABILITY_TOOL_GROUPS
+                        },
+                        capability_domain_tool_group_hints=_CAPABILITY_DOMAIN_TOOL_GROUP_HINTS,
+                        connected_tool_names=list(tool_lookup),
+                    )
+                    # Persist the live route map with the execution plan. It is
+                    # recomputed after a service is connected so later model turns
+                    # immediately see the new operations and the updated work-unit map.
+                    execution_plan["capability_routing"] = capability_routing
+                    inventory += (
+                        "\\n\\nTask-specific work-unit capability routing "
+                        "(live, permission-filtered; not authorization):\\n"
+                        + json.dumps(capability_routing, ensure_ascii=False, default=str)[:9000]
                     )
                     # Tool-call and text-only fallback adapters consume different
                     # context lists. Keep both synchronized so a no-tools run cannot

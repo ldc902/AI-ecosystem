@@ -461,3 +461,133 @@ def test_planner_evaluation_is_preserved_as_a_separate_structured_stage():
     )
     assert kernel_record is not None
     assert kernel_record["evaluation_source"] == "kernel_fallback"
+
+
+
+def test_execution_capability_routes_map_each_work_unit_to_live_agent_tools():
+    from app.agent_planning import (
+        build_execution_capability_routes,
+        build_fallback_task_plan,
+        build_task_plan_record,
+    )
+
+    plan = build_fallback_task_plan(
+        "Research the customer market, build the SaaS product, and create launch marketing assets."
+    )
+    record = build_task_plan_record(plan)
+    assert record is not None
+
+    groups = {
+        "Research, public browsing and service discovery": {"browser_open_public_page"},
+        "Software, code and digital-product engineering": {"create_or_update_workspace_product"},
+        "Image, animation and video creation": {"generate_workspace_image"},
+        "Communications and connected workspace applications": {"send_workspace_email"},
+    }
+    hints = {
+        "research": ["Research, public browsing and service discovery"],
+        "engineering": ["Software, code and digital-product engineering"],
+        "creation": ["Image, animation and video creation"],
+        "marketing": [
+            "Image, animation and video creation",
+            "Communications and connected workspace applications",
+        ],
+    }
+    routes = build_execution_capability_routes(
+        record,
+        {
+            "browser_open_public_page",
+            "create_or_update_workspace_product",
+            "generate_workspace_image",
+            "send_workspace_email",
+            "format_report",
+        },
+        capability_group_catalog=groups,
+        capability_domain_tool_group_hints=hints,
+    )
+
+    by_id = {item["work_unit_id"]: item for item in routes["work_units"]}
+    assert by_id["work-01"]["status"] == "mapped"
+    assert "browser_open_public_page" in by_id["work-01"]["mapped_tool_groups"][0]["tool_names"]
+    assert by_id["work-02"]["status"] == "mapped"
+    assert by_id["work-03"]["status"] == "mapped"
+    assert "generate_workspace_image" in {
+        name
+        for group in by_id["work-03"]["mapped_tool_groups"]
+        for name in group["tool_names"]
+    }
+    assert routes["other_available_tool_names"] == ["format_report"]
+    assert "permission filtering" in routes["inventory_scope"]
+
+
+def test_execution_capability_routes_identify_partial_and_missing_capabilities():
+    from app.agent_planning import build_execution_capability_routes
+
+    plan = {
+        "work_units": [
+            {
+                "unit_id": "work-01",
+                "sequence": 1,
+                "objective": "Model investment risk and returns.",
+                "capability_domains": ["finance", "analysis"],
+            }
+        ]
+    }
+    groups = {
+        "Research, public browsing and service discovery": {"browser_open_public_page"},
+        "Financial research and scenario modelling": {"analyze_investment_case"},
+        "Business development, sales and lawful monetization": {"analyze_business_unit_economics"},
+    }
+    hints = {
+        "finance": [
+            "Financial research and scenario modelling",
+            "Business development, sales and lawful monetization",
+        ],
+        "analysis": [
+            "Financial research and scenario modelling",
+        ],
+    }
+
+    unmapped = build_execution_capability_routes(
+        plan,
+        {"browser_open_public_page"},
+        capability_group_catalog=groups,
+        capability_domain_tool_group_hints=hints,
+    )["work_units"][0]
+    assert unmapped["status"] == "capability_gap"
+    assert unmapped["missing_domains"] == ["finance", "analysis"]
+    assert "Discover or connect" in unmapped["next_action"]
+
+    connected = build_execution_capability_routes(
+        plan,
+        {"browser_open_public_page", "mcp_123_analyze_financial_model"},
+        capability_group_catalog=groups,
+        capability_domain_tool_group_hints=hints,
+        connected_tool_names={"mcp_123_analyze_financial_model"},
+    )["work_units"][0]
+    assert connected["status"] == "inspect_connected_operations"
+    assert "Inspect connected operation schemas" in connected["next_action"]
+
+    partial = build_execution_capability_routes(
+        plan,
+        {"browser_open_public_page", "analyze_investment_case"},
+        capability_group_catalog=groups,
+        capability_domain_tool_group_hints=hints,
+    )["work_units"][0]
+    assert partial["status"] == "partially_mapped"
+    assert partial["mapped_domains"] == ["finance"]
+    assert partial["missing_domains"] == ["analysis"]
+
+
+def test_execution_capability_routes_do_not_mutate_the_saved_execution_plan():
+    from app.agent_planning import build_execution_capability_routes
+
+    plan = {"work_units": [{"unit_id": "work-01", "capability_domains": ["research"]}]}
+    routes = build_execution_capability_routes(
+        plan,
+        set(),
+        capability_group_catalog={},
+        capability_domain_tool_group_hints={},
+    )
+
+    assert "capability_routing" not in plan
+    assert routes["work_units"][0]["status"] == "capability_gap"

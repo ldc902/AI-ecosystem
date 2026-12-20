@@ -394,6 +394,144 @@ def build_task_plan_record(
     }
 
 
+
+
+def build_execution_capability_routes(
+    execution_plan: dict | None,
+    available_tool_names: list[str] | set[str] | tuple[str, ...],
+    *,
+    capability_group_catalog: dict[str, list[str] | set[str] | tuple[str, ...]],
+    capability_domain_tool_group_hints: dict[str, list[str] | tuple[str, ...]],
+    connected_tool_names: list[str] | set[str] | tuple[str, ...] = (),
+) -> dict:
+    """Map every planned work unit to this agent's live, permission-filtered tools.
+
+    Tool presence means that a schema is exposed to this execution. It does not
+    authorize an external write, bypass task-intent checks, or satisfy owner
+    approval requirements.
+    """
+    available = {
+        str(name).strip()
+        for name in available_tool_names
+        if isinstance(name, str) and str(name).strip()
+    }
+    connected = available.intersection({
+        str(name).strip()
+        for name in connected_tool_names
+        if isinstance(name, str) and str(name).strip()
+    })
+    catalog = {
+        str(label): {
+            str(name).strip()
+            for name in names
+            if isinstance(name, str) and str(name).strip()
+        }
+        for label, names in (capability_group_catalog or {}).items()
+    }
+    hints = {
+        str(domain): [
+            str(label).strip()
+            for label in labels
+            if isinstance(label, str) and str(label).strip()
+        ]
+        for domain, labels in (capability_domain_tool_group_hints or {}).items()
+    }
+    catalogued = set().union(*catalog.values()) if catalog else set()
+    unclassified_tools = sorted(available - catalogued - connected)
+
+    raw_units = execution_plan.get("work_units") if isinstance(execution_plan, dict) else []
+    if not isinstance(raw_units, list):
+        raw_units = []
+
+    routed_units: list[dict] = []
+    for raw_unit in raw_units[:5]:
+        if not isinstance(raw_unit, dict):
+            continue
+        unit_id = " ".join(str(raw_unit.get("unit_id") or "").split())[:48]
+        objective = " ".join(str(raw_unit.get("objective") or "").split())[:1200]
+        raw_domains = raw_unit.get("capability_domains")
+        domains = list(dict.fromkeys(
+            str(domain).strip().casefold()
+            for domain in raw_domains
+            if isinstance(domain, str) and str(domain).strip()
+        )) if isinstance(raw_domains, list) else []
+
+        mapped_groups: list[dict] = []
+        mapped_domains: list[str] = []
+        missing_domains: list[str] = []
+        seen_groups: set[str] = set()
+        for domain in domains:
+            domain_groups = hints.get(domain, [])
+            domain_has_tool = False
+            for label in domain_groups:
+                if label in seen_groups:
+                    if any(item["name"] == label and item["tool_names"] for item in mapped_groups):
+                        domain_has_tool = True
+                    continue
+                seen_groups.add(label)
+                matched_tools = sorted(available.intersection(catalog.get(label, set())))
+                if matched_tools:
+                    mapped_groups.append({
+                        "name": label,
+                        "tool_names": matched_tools[:20],
+                    })
+                    domain_has_tool = True
+            if domain_has_tool:
+                mapped_domains.append(domain)
+            else:
+                missing_domains.append(domain)
+
+        if not domains:
+            status = "no_domain_specific_route"
+            next_action = (
+                "Inspect the complete exposed tool inventory and select tools from the task's actual requirements."
+            )
+        elif not missing_domains:
+            status = "mapped"
+            next_action = (
+                "Execute this work unit with the mapped tools, then verify its deliverable against the acceptance criteria."
+            )
+        elif connected:
+            status = "inspect_connected_operations"
+            next_action = (
+                "Inspect connected operation schemas for the missing domains; discover or connect another capability only if no suitable authorized operation exists."
+            )
+        elif mapped_domains:
+            status = "partially_mapped"
+            next_action = (
+                "Execute the mapped portion and discover a fit-for-purpose capability for the missing domains; preserve and report any safe partial result."
+            )
+        else:
+            status = "capability_gap"
+            next_action = (
+                "Discover or connect a fit-for-purpose tool, API, or service; if none is available, provide the best safe partial deliverable and state the exact blocker."
+            )
+
+        routed_units.append({
+            "work_unit_id": unit_id,
+            "sequence": raw_unit.get("sequence"),
+            "objective": objective,
+            "capability_domains": domains,
+            "mapped_domains": mapped_domains,
+            "missing_domains": missing_domains,
+            "mapped_tool_groups": mapped_groups,
+            "status": status,
+            "next_action": next_action,
+        })
+
+    return {
+        "version": 1,
+        "inventory_scope": (
+            "The exact tools currently exposed to this agent after runtime permission filtering. "
+            "Tool presence is not write authorization or owner approval."
+        ),
+        "available_tool_count": len(available),
+        "connected_operation_names": sorted(connected)[:40],
+        "other_available_tool_names": unclassified_tools[:40],
+        "work_units": routed_units,
+    }
+
+
 def find_execution_work_unit(
     execution_plan: dict | None,
     work_unit_id: str | None,
