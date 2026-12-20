@@ -117,6 +117,7 @@ from app.schemas import (
     EcosystemUsageOut,
     IncomeOpportunityLeadOut,
     IncomeOpportunityAssessmentIn,
+    IncomeOpportunityQualificationIn,
 )
 from app.agent_core import (
     _get_or_create_locked_workflow_diagram,
@@ -125,7 +126,11 @@ from app.agent_core import (
     update_ecosystem_budget,
 )
 from app.agent_runtime_snapshot import build_agent_runtime_snapshot
-from app.income_discovery_runtime import INCOME_STATES, build_income_opportunity_assessment
+from app.income_discovery_runtime import (
+    INCOME_STATES,
+    build_income_opportunity_assessment,
+    transition_income_opportunity,
+)
 from app.income_ledger import get_income_ledger_summary
 from app.security import constant_time_equal, decrypt_secret, encrypt_secret
 from app.google_workspace import (
@@ -1478,6 +1483,75 @@ async def assess_income_opportunity(
         and lead.payout_currency
     )
     # Assessment is decision support, not proof of application, approval or cash.
+    await session.commit()
+    await session.refresh(lead)
+    return lead
+
+
+@app.post(
+    "/api/v1/income-opportunities/{lead_id}/qualify",
+    response_model=IncomeOpportunityLeadOut,
+)
+async def qualify_income_opportunity(
+    lead_id: str,
+    payload: IncomeOpportunityQualificationIn,
+    session: AsyncSession = Depends(get_session),
+):
+    """Record an explicit owner qualification decision; do not apply or contact anyone."""
+    lead = await session.get(IncomeOpportunityLead, lead_id)
+    if lead is None:
+        raise HTTPException(status_code=404, detail="Income opportunity was not found.")
+    if lead.status != "assessed":
+        raise HTTPException(
+            status_code=409,
+            detail="Only assessed opportunities can be qualified.",
+        )
+
+    assessment = lead.assessment if isinstance(lead.assessment, dict) else {}
+    score = assessment.get("score")
+    if (
+        assessment.get("assessment_status") != "scored"
+        or not isinstance(score, dict)
+        or score.get("eligible_for_consideration") is not True
+    ):
+        raise HTTPException(
+            status_code=409,
+            detail="Qualification requires a complete assessment that is eligible for further consideration.",
+        )
+    if payload.owner_confirmed is not True:
+        raise HTTPException(
+            status_code=422,
+            detail="Explicit owner confirmation is required before qualification.",
+        )
+
+    try:
+        transition = transition_income_opportunity(
+            {
+                "status": lead.status,
+                "actual_income_verified": lead.actual_income_verified is True,
+            },
+            "eligible",
+            evidence=payload.evidence_note,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    qualified_at = datetime.now(timezone.utc)
+    lead.status = transition["status"]
+    lead.assessment = {
+        **assessment,
+        "qualification": {
+            "owner_confirmed": True,
+            "evidence_note": payload.evidence_note,
+            "qualified_at": qualified_at.isoformat(),
+            "status_evidence": transition["status_evidence"],
+        },
+        "actual_income_verified": False,
+        "score_is_not_authorization": True,
+    }
+    # Qualification is a pipeline decision only. It does not submit an application,
+    # authorize an external write, or attest that any money has been earned.
+    lead.actual_income_verified = False
     await session.commit()
     await session.refresh(lead)
     return lead
