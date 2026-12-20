@@ -259,6 +259,7 @@ def test_planning_modes_remain_last_after_global_kernel_policies(monkeypatch):
         )
     )
     assert "Acceptance criteria" in plan
+    assert calls[0]["max_tokens"] == 1024
 
     decision = asyncio.run(
         service.plan_research(
@@ -277,6 +278,7 @@ def test_planning_modes_remain_last_after_global_kernel_policies(monkeypatch):
     assert "2-5 numbered, sequential steps" in task_input
     assert "observable acceptance checks" in task_input
     assert "each discrete acceptance criterion on its own Markdown bullet line" in task_input
+    assert "keep materially distinct deliverables in separate work units" in task_input
     research_input = calls[1]["messages"][1]["content"]
     for planning_input in (task_input, research_input):
         assert "Preserve the approved scope." in planning_input
