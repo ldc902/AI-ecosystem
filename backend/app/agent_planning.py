@@ -803,7 +803,7 @@ def build_task_plan_record(
             actionable_units = [
                 unit for unit in work_units
                 if re.search(
-                    r"\b(?:execute|implement|build|create|produce|deliver|construct)\b",
+                    r"\b(?:execute|implement|build|create|produce|deliver|construct|research|analy[sz]e|evaluate|assess|plan|design|connect|integrate|configure|deploy|prepare|send|write|draft|publish|inspect|search|test|validate|run|measure|compare|review|edit|generate|update|install|manage|compose)\b",
                     str(unit.get("objective") or ""),
                     flags=re.IGNORECASE,
                 )

@@ -714,6 +714,7 @@ Verification and completion criteria: Verify game files, connector schemas, scen
         "games": [software, source_control, media],
         "integrations": [discovery, software, source_control],
         "finance": [finance],
+        "creation": [media],
         "communications": [communications, repository],
     }
     available = {
@@ -742,6 +743,9 @@ Verification and completion criteria: Verify game files, connector schemas, scen
     assert "finance" in by_id["work-03"]["mapped_domains"]
     assert by_id["work-03"]["status"] == "mapped"
     assert "communications" in by_id["work-04"]["mapped_domains"]
+    assert "creation" in by_id["work-04"]["capability_domains"]
+    assert "creation" in by_id["work-04"]["mapped_domains"]
+    assert "creation" not in by_id["work-01"]["capability_domains"]
     assert by_id["work-04"]["status"] == "mapped"
 
 
