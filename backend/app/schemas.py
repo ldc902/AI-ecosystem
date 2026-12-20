@@ -1492,6 +1492,16 @@ class IncomeOpportunityAssessmentIn(BaseModel):
         return _clean_text(value, "Assessment evidence", 20)
 
 
+class IncomeOpportunityQualificationIn(BaseModel):
+    owner_confirmed: bool
+    evidence_note: str = Field(min_length=20, max_length=2000)
+
+    @field_validator("evidence_note")
+    @classmethod
+    def clean_qualification_evidence(cls, value: str) -> str:
+        return _clean_text(value, "Qualification evidence", 20)
+
+
 class IncomeOpportunityLeadOut(BaseModel):
     id: str
     name: str
