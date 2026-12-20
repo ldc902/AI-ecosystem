@@ -533,6 +533,7 @@ Verification and completion criteria: Verify the research sources, application f
         "research": ["Research, public browsing and service discovery"],
         "engineering": ["Software, code and digital-product engineering"],
         "creation": ["Image, animation and video creation"],
+        "product": ["Software, code and digital-product engineering"],
         "marketing": [
             "Image, animation and video creation",
             "Communications and connected workspace applications",
@@ -556,6 +557,7 @@ Verification and completion criteria: Verify the research sources, application f
     assert "browser_open_public_page" in by_id["work-01"]["mapped_tool_groups"][0]["tool_names"]
     assert by_id["work-02"]["status"] == "mapped"
     assert by_id["work-03"]["status"] == "mapped"
+    assert "product" in by_id["work-03"]["mapped_domains"]
     assert "generate_workspace_image" in {
         name
         for group in by_id["work-03"]["mapped_tool_groups"]

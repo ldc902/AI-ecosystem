@@ -19,7 +19,7 @@ CAPABILITY_DOMAINS = (
     ("integrations", ("plugin", "integration", "connector", "mcp", "openapi", "webhook", "oauth", "api integration", "api connection", "rest api", "rest apis", "external api", "external apis", "service connection")),
     ("creation", ("image", "video", "video editing", "film", "movie", "cinema", "cinematic", "post-production", "motion graphics", "animation", "audio", "soundtrack", "design", "content", "write", "document")),
     ("communications", ("email", "e-mail", "mail", "newsletter", "outreach", "messaging", "message", "communication", "correspondence")),
-    ("business", ("business", "monetiz", "revenue", "profit", "product", "service", "startup")),
+    ("business", ("business", "monetiz", "revenue", "profit", "service", "startup")),
     ("marketing", ("marketing", "advert", "campaign", "seo", "traffic", "audience", "brand")),
     ("sales", ("sales", "sell", "customer", "lead", "crm", "conversion", "order")),
     ("finance", ("finance", "financial", "budget", "cost", "revenue", "payment", "cash", "invoice", "profit", "invest", "portfolio", "equity", "equities", "stocks", "securities", "asset allocation", "capital allocation", "trading", "valuation", "financial model", "financial modelling", "venture capital")),

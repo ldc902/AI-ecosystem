@@ -51,6 +51,19 @@ def test_capability_classification_is_stable_and_not_a_role_allowlist():
     assert [name for name, _ in CAPABILITY_DOMAINS] != domains
 
 
+def test_product_deliverable_does_not_implicitly_mean_business_monetization():
+    domains = classify_capability_domains("Deliver a product launch package.")
+    assert "product" in domains
+    assert "business" not in domains
+
+    monetization_domains = classify_capability_domains(
+        "Evaluate product monetization and forecast revenue."
+    )
+    assert "product" in monetization_domains
+    assert "business" in monetization_domains
+    assert "finance" in monetization_domains
+
+
 def test_business_goal_contract_covers_full_monetization_lifecycle():
     contract = build_universal_agent_contract(
         "Find a profitable business opportunity and generate revenue.",
