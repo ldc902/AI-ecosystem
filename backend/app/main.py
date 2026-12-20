@@ -39,6 +39,7 @@ from app.models import (
     Base, BudgetTransaction, EcosystemBudget, IntegrationConnection, Provider, RunRecord,
     ServiceNotification, WorkflowDiagram, WorkflowSession, WorkspaceAgentConfiguration, WorkspaceAsset,
     WorkspaceProduct, WorkspaceRepository, WorkspaceRepositoryFile, WorkspaceOAuthAccount,
+    IncomeOpportunityLead,
 )
 from app.orchestrator import (
     AgentOrchestrator,
@@ -114,6 +115,7 @@ from app.schemas import (
     EcosystemBudgetOut,
     BudgetTransactionOut,
     EcosystemUsageOut,
+    IncomeOpportunityLeadOut,
 )
 from app.agent_core import (
     _get_or_create_locked_workflow_diagram,
@@ -122,6 +124,8 @@ from app.agent_core import (
     update_ecosystem_budget,
 )
 from app.agent_runtime_snapshot import build_agent_runtime_snapshot
+from app.income_discovery_runtime import INCOME_STATES
+from app.income_ledger import get_income_ledger_summary
 from app.security import constant_time_equal, decrypt_secret, encrypt_secret
 from app.google_workspace import (
     GOOGLE_OAUTH_SCOPES, GOOGLE_DATA_SCOPES, GOOGLE_DRIVE_READ_SCOPE, GOOGLE_PROVIDER,
@@ -1402,6 +1406,62 @@ async def health(session: AsyncSession = Depends(get_session)):
         "database": "ok",
         "service": "ai-ecosystem-api",
         "version": "0.2.0",
+    }
+
+
+@app.get(
+    "/api/v1/income-opportunities",
+    response_model=list[IncomeOpportunityLeadOut],
+)
+async def list_income_opportunities(
+    status: str | None = None,
+    limit: int = 50,
+    offset: int = 0,
+    session: AsyncSession = Depends(get_session),
+):
+    """List durable public-source income leads; these are not applications or earnings."""
+    if status is not None and status not in INCOME_STATES:
+        raise HTTPException(status_code=400, detail="Unknown income opportunity status.")
+    if not 1 <= limit <= 100 or not 0 <= offset <= 10000:
+        raise HTTPException(status_code=400, detail="Income opportunity pagination is outside supported bounds.")
+    statement = select(IncomeOpportunityLead)
+    if status is not None:
+        statement = statement.where(IncomeOpportunityLead.status == status)
+    statement = statement.order_by(
+        IncomeOpportunityLead.last_seen_at.desc(),
+        IncomeOpportunityLead.id.asc(),
+    ).offset(offset).limit(limit)
+    return list((await session.scalars(statement)).all())
+
+
+@app.get("/api/v1/income-opportunities/summary")
+async def income_opportunity_summary(
+    session: AsyncSession = Depends(get_session),
+):
+    """Summarize the lead queue separately from authenticated cash received."""
+    grouped = await session.execute(
+        select(IncomeOpportunityLead.status, func.count())
+        .group_by(IncomeOpportunityLead.status)
+    )
+    by_status = {status: int(count) for status, count in grouped.all()}
+    total = sum(by_status.values())
+    incomplete = await session.scalar(
+        select(func.count())
+        .select_from(IncomeOpportunityLead)
+        .where(IncomeOpportunityLead.economics_complete.is_(False))
+    )
+    last_seen = await session.scalar(
+        select(func.max(IncomeOpportunityLead.last_seen_at))
+    )
+    cash = await get_income_ledger_summary(session)
+    return {
+        "total_leads": total,
+        "leads_by_status": by_status,
+        "leads_with_incomplete_economics": int(incomplete or 0),
+        "last_discovery_at": last_seen,
+        "verified_cash_received_by_currency": cash["received_by_currency"],
+        "pending_payment_events": cash["pending_events"],
+        "cash_and_lead_totals_are_separate": True,
     }
 
 
