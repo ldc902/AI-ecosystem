@@ -1915,3 +1915,47 @@ Verification and completion criteria: Confirm every required result.
     assert result["verified"] is False
     assert result["decision"] == "INCOMPLETE"
     assert "500 characters" in result["blockers"][0]
+
+
+def test_qwen3_conversational_fast_path_uses_compact_prompt_and_disables_thinking(monkeypatch):
+    captured = {}
+
+    async def fake_acompletion(**kwargs):
+        captured.update(kwargs)
+        return SimpleNamespace(
+            choices=[
+                SimpleNamespace(
+                    message=SimpleNamespace(content="Hello! How can I help?"),
+                    finish_reason="stop",
+                )
+            ]
+        )
+
+    monkeypatch.setattr("app.llm.acompletion", fake_acompletion)
+    agent = Agent(
+        id="agent-conversational-fast-path",
+        name="General agent",
+        model="ollama/qwen3:1.7b",
+        system_prompt="Long role instructions are unnecessary for a greeting.",
+    )
+    provider = ProviderRuntime(
+        provider_type="ollama",
+        api_base="http://localhost:11434",
+        api_key=None,
+        enabled=True,
+    )
+
+    result = asyncio.run(
+        LLMService().complete_conversational(
+            agent=agent,
+            provider=provider,
+            prompt="Hello",
+        )
+    )
+
+    assert result == "Hello! How can I help?"
+    assert captured["think"] is False
+    assert captured["max_tokens"] == 96
+    assert captured["messages"][1]["content"] == "Hello"
+    assert len(captured["messages"][0]["content"]) < 500
+    assert "Agent kernel initialization directive" not in captured["messages"][0]["content"]
