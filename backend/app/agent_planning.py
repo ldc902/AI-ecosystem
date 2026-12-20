@@ -1130,7 +1130,10 @@ def build_execution_capability_routes(
             "recommended_tools": recommended_tools,
             "capability_discovery_tools": capability_discovery_tools,
             "tool_selection_status": (
-                "ranked" if recommended_tools else "inspect_inventory"
+                "ranked_and_discovery" if recommended_tools and capability_discovery_tools
+                else "discovery_available" if capability_discovery_tools
+                else "ranked" if recommended_tools
+                else "inspect_inventory"
             ),
             "status": status,
             "next_action": next_action,

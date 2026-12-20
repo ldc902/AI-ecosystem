@@ -587,6 +587,7 @@ def test_execution_capability_routes_identify_partial_and_missing_capabilities()
         "discover_mcp_servers", "discover_public_apis",
     ]
     assert all(item["connection_requires_candidate"] for item in discovery["capability_discovery_tools"])
+    assert discovery["tool_selection_status"] == "discovery_available"
     assert "connect_mcp_server" not in {
         item["tool_name"] for item in discovery["capability_discovery_tools"]
     }
