@@ -107,3 +107,25 @@ def test_multidomain_work_covers_evaluation_construction_film_and_communications
     )
     assert "do not collapse it into one generic response" in contract
     assert "genuinely independent units eligible for parallel execution" in contract
+
+def test_capability_classification_uses_word_boundaries_for_short_terms():
+    # Short catalogue terms such as "app", "api", "data", and "mail" must not
+    # accidentally match unrelated substrings like "happy", "rapid", or "metadata".
+    domains = classify_capability_domains(
+        "Keep the team happy, use rapid delivery, and inspect metadata quality."
+    )
+    assert "engineering" not in domains
+    assert "data" not in domains
+
+    operational = classify_capability_domains(
+        "Improve operational readiness and workflow automation."
+    )
+    assert operational == ["operations"]
+
+    real_capabilities = classify_capability_domains(
+        "Build an application with an API integration, store the dataset, and send email."
+    )
+    assert "engineering" in real_capabilities
+    assert "integrations" in real_capabilities
+    assert "data" in real_capabilities
+    assert "communications" in real_capabilities

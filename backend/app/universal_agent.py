@@ -84,7 +84,13 @@ def classify_capability_domains(task: str) -> list[str]:
         return []
     matches: list[str] = []
     for domain, terms in CAPABILITY_DOMAINS:
-        if any(term in text for term in terms):
+        if any(
+            re.search(
+                rf"(?<!\w){re.escape(str(term).casefold())}\w*(?!\w)",
+                text,
+            )
+            for term in terms
+        ):
             matches.append(domain)
     return matches
 
