@@ -963,8 +963,7 @@ def _planned_specialist_dependency_edges(
     return edges
 
 
-async def _attach_planned_specialist_dependencies(
-    session: AsyncSession,
+def _apply_planned_specialist_dependencies(
     *,
     execution_plan: dict | None,
     agents: list[Agent],
@@ -987,13 +986,8 @@ async def _attach_planned_specialist_dependencies(
         pair = (source_child_id, target_child_id)
         if pair in existing_edges:
             continue
-        await set_specialist_dependency(
-            session,
-            parent_agent_id=parent_agent_id,
-            source_child_agent_id=source_child_id,
-            target_child_agent_id=target_child_id,
-            connected=True,
-        )
+        # These prerequisites belong to this task's execution DAG, not the
+        # durable team diagram. Keep the saved specialist topology unchanged.
         edge_pairs.append(pair)
         existing_edges.add(pair)
         outgoing.setdefault(source_child_id, [])
@@ -7454,8 +7448,7 @@ class AgentOrchestrator:
                                             )
                                             edge_pairs.append((agent.id, child.id))
                                             agents.append(child)
-                                            await _attach_planned_specialist_dependencies(
-                                                session,
+                                            _apply_planned_specialist_dependencies(
                                                 execution_plan=execution_plan,
                                                 agents=agents,
                                                 specialist_assignments=specialist_assignments,
@@ -7731,8 +7724,7 @@ class AgentOrchestrator:
                                             )
                                             edge_pairs.append((agent.id, child.id))
                                             agents.append(child)
-                                            await _attach_planned_specialist_dependencies(
-                                                session,
+                                            _apply_planned_specialist_dependencies(
                                                 execution_plan=execution_plan,
                                                 agents=agents,
                                                 specialist_assignments=specialist_assignments,
