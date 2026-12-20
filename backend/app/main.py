@@ -120,6 +120,8 @@ from app.schemas import (
     IncomeOpportunityQualificationIn,
     IncomeOpportunityPreparationIn,
     IncomeOpportunityPreparationApprovalIn,
+    IncomeOpportunitySubmissionStartIn,
+    IncomeOpportunitySubmissionResultIn,
 )
 from app.agent_core import (
     _get_or_create_locked_workflow_diagram,
@@ -1631,6 +1633,15 @@ async def prepare_income_opportunity(
     draft_hash = _income_opportunity_preparation_hash(draft_content)
     previous = assessment.get("preparation")
     previous = previous if isinstance(previous, dict) else {}
+    previous_attempt = previous.get("submission_attempt")
+    if (
+        isinstance(previous_attempt, dict)
+        and previous_attempt.get("status") in {"ready_for_manual_submission", "outcome_unknown"}
+    ):
+        raise HTTPException(
+            status_code=409,
+            detail="Resolve the active or uncertain submission attempt before editing this proposal.",
+        )
     previous_approval = previous.get("approval")
     # An unchanged draft retains its approval; any content or destination change
     # invalidates it because the approval is bound to this exact SHA-256 digest.
@@ -1642,12 +1653,30 @@ async def prepare_income_opportunity(
         else None
     )
     prepared_at = datetime.now(timezone.utc)
+    approval_history = previous.get("approval_history")
+    if not isinstance(approval_history, list):
+        approval_history = []
+    if previous_approval and not retained_approval:
+        approval_history = [
+            *approval_history,
+            {
+                **previous_approval,
+                "status": "invalidated_by_draft_change",
+                "invalidated_at": prepared_at.isoformat(),
+            },
+        ]
+    submission_attempts = previous.get("submission_attempts")
+    if not isinstance(submission_attempts, list):
+        submission_attempts = []
     preparation = {
         **draft_content,
         "version": 1,
         "draft_hash": draft_hash,
         "prepared_at": prepared_at.isoformat(),
         "approval": retained_approval,
+        "approval_history": approval_history,
+        "submission_attempts": submission_attempts,
+        "submission_attempt": previous.get("submission_attempt"),
     }
 
     if lead.status == "eligible":
@@ -1708,9 +1737,39 @@ async def approve_income_opportunity_preparation(
     if payload.owner_confirmed is not True:
         raise HTTPException(status_code=422, detail="Explicit owner confirmation is required.")
 
+    previous_approval = preparation.get("approval")
+    attempts = preparation.get("submission_attempts")
+    attempts = attempts if isinstance(attempts, list) else []
+    current_attempt = preparation.get("submission_attempt")
+    can_reapprove_after_declined_handoff = (
+        isinstance(current_attempt, dict)
+        and current_attempt.get("status") == "owner_reported_not_submitted"
+        and isinstance(previous_approval, dict)
+        and previous_approval.get("status") == "consumed_for_handoff"
+    )
+    if isinstance(previous_approval, dict) and previous_approval.get("status") == "approved_for_submission":
+        raise HTTPException(
+            status_code=409,
+            detail="This exact draft already has an active approval. Start its one-time handoff first.",
+        )
+    if (
+        isinstance(previous_approval, dict)
+        and previous_approval.get("status") == "consumed_for_handoff"
+        and not can_reapprove_after_declined_handoff
+    ):
+        raise HTTPException(
+            status_code=409,
+            detail="The previous approval was consumed. Resolve its submission attempt before requesting another approval.",
+        )
+
     approved_at = datetime.now(timezone.utc)
+    approval_history = preparation.get("approval_history")
+    approval_history = approval_history if isinstance(approval_history, list) else []
+    if isinstance(previous_approval, dict):
+        approval_history = [*approval_history, previous_approval]
     preparation = {
         **preparation,
+        "approval_history": approval_history,
         "approval": {
             "status": "approved_for_submission",
             "owner_confirmed": True,
@@ -1718,10 +1777,185 @@ async def approve_income_opportunity_preparation(
             "destination_url": preparation["destination_url"],
             "evidence_note": payload.evidence_note,
             "approved_at": approved_at.isoformat(),
-            "scope": "Exact saved draft and destination only; one submission intent.",
+            "scope": "Exact saved draft and destination only; one manual submission handoff.",
             "submission_performed": False,
+            "consumed_at": None,
+            "attempt_id": None,
         },
     }
+    lead.assessment = {
+        **assessment,
+        "preparation": preparation,
+        "actual_income_verified": False,
+    }
+    lead.actual_income_verified = False
+    await session.commit()
+    await session.refresh(lead)
+    return lead
+
+
+@app.post(
+    "/api/v1/income-opportunities/{lead_id}/prepare/start-submission",
+    response_model=IncomeOpportunityLeadOut,
+)
+async def start_income_opportunity_submission(
+    lead_id: str,
+    payload: IncomeOpportunitySubmissionStartIn,
+    session: AsyncSession = Depends(get_session),
+):
+    """Consume one exact-draft approval for a manual handoff; never submit externally."""
+    lead = await session.get(IncomeOpportunityLead, lead_id, with_for_update=True)
+    if lead is None:
+        raise HTTPException(status_code=404, detail="Income opportunity was not found.")
+    if lead.status != "prepared":
+        raise HTTPException(status_code=409, detail="Only prepared opportunities can start a submission handoff.")
+
+    assessment = lead.assessment if isinstance(lead.assessment, dict) else {}
+    preparation = assessment.get("preparation")
+    if not isinstance(preparation, dict):
+        raise HTTPException(status_code=409, detail="No saved proposal draft is available.")
+    recomputed_hash = _income_opportunity_preparation_hash(preparation)
+    stored_hash = str(preparation.get("draft_hash") or "")
+    approval = preparation.get("approval")
+    if (
+        not hmac.compare_digest(recomputed_hash, stored_hash)
+        or not hmac.compare_digest(recomputed_hash, payload.draft_hash)
+    ):
+        raise HTTPException(status_code=409, detail="The proposal or destination changed. Save and approve the current draft first.")
+    if not isinstance(approval, dict) or approval.get("status") != "approved_for_submission":
+        raise HTTPException(status_code=409, detail="A current owner approval is required for this exact draft.")
+    if (
+        approval.get("owner_confirmed") is not True
+        or approval.get("draft_hash") != recomputed_hash
+        or approval.get("destination_url") != preparation.get("destination_url")
+        or approval.get("consumed_at") is not None
+    ):
+        raise HTTPException(status_code=409, detail="The approval is invalid, belongs to another destination, or has already been consumed.")
+    if payload.owner_confirmed is not True:
+        raise HTTPException(status_code=422, detail="Explicit owner confirmation is required to start a submission handoff.")
+
+    current_attempt = preparation.get("submission_attempt")
+    if (
+        isinstance(current_attempt, dict)
+        and current_attempt.get("status") in {"ready_for_manual_submission", "outcome_unknown"}
+    ):
+        raise HTTPException(
+            status_code=409,
+            detail="A submission handoff is already active or its outcome is uncertain. Resolve it before retrying.",
+        )
+
+    attempt_id = str(uuid4())
+    started_at = datetime.now(timezone.utc)
+    attempt = {
+        "attempt_id": attempt_id,
+        "draft_hash": recomputed_hash,
+        "destination_url": preparation["destination_url"],
+        "status": "ready_for_manual_submission",
+        "started_at": started_at.isoformat(),
+        "owner_confirmed": True,
+        "evidence_note": payload.evidence_note,
+        "external_submission_performed": False,
+        "outcome": None,
+        "reported_at": None,
+        "outcome_evidence": None,
+    }
+    approval_history = preparation.get("approval_history")
+    approval_history = approval_history if isinstance(approval_history, list) else []
+    attempts = preparation.get("submission_attempts")
+    attempts = attempts if isinstance(attempts, list) else []
+    consumed_approval = {
+        **approval,
+        "status": "consumed_for_handoff",
+        "consumed_at": started_at.isoformat(),
+        "attempt_id": attempt_id,
+        "submission_performed": False,
+    }
+    preparation = {
+        **preparation,
+        "approval": consumed_approval,
+        "approval_history": approval_history,
+        "submission_attempts": [*attempts, attempt],
+        "submission_attempt": attempt,
+    }
+    lead.assessment = {
+        **assessment,
+        "preparation": preparation,
+        "actual_income_verified": False,
+    }
+    lead.actual_income_verified = False
+    await session.commit()
+    await session.refresh(lead)
+    return lead
+
+
+@app.post(
+    "/api/v1/income-opportunities/{lead_id}/submission-result",
+    response_model=IncomeOpportunityLeadOut,
+)
+async def record_income_opportunity_submission_result(
+    lead_id: str,
+    payload: IncomeOpportunitySubmissionResultIn,
+    session: AsyncSession = Depends(get_session),
+):
+    """Record an owner-reported submission result; never infer external delivery."""
+    lead = await session.get(IncomeOpportunityLead, lead_id, with_for_update=True)
+    if lead is None:
+        raise HTTPException(status_code=404, detail="Income opportunity was not found.")
+    if lead.status not in {"prepared", "applied"}:
+        raise HTTPException(status_code=409, detail="This opportunity is not awaiting a submission result.")
+
+    assessment = lead.assessment if isinstance(lead.assessment, dict) else {}
+    preparation = assessment.get("preparation")
+    if not isinstance(preparation, dict):
+        raise HTTPException(status_code=409, detail="No prepared proposal is available.")
+    attempt = preparation.get("submission_attempt")
+    if not isinstance(attempt, dict) or attempt.get("attempt_id") != payload.attempt_id:
+        raise HTTPException(status_code=409, detail="Submission attempt ID does not match the active handoff.")
+    if attempt.get("status") not in {"ready_for_manual_submission", "outcome_unknown"}:
+        raise HTTPException(status_code=409, detail="This submission attempt has already been resolved.")
+    if payload.owner_confirmed is not True:
+        raise HTTPException(status_code=422, detail="Explicit owner confirmation is required to record a submission outcome.")
+    if attempt.get("draft_hash") != preparation.get("draft_hash"):
+        raise HTTPException(status_code=409, detail="The active submission attempt no longer matches the saved proposal.")
+
+    reported_at = datetime.now(timezone.utc)
+    updated_attempt = {
+        **attempt,
+        "status": {
+            "submitted": "owner_reported_submitted",
+            "not_submitted": "owner_reported_not_submitted",
+            "outcome_unknown": "outcome_unknown",
+        }[payload.outcome],
+        "outcome": payload.outcome,
+        "reported_at": reported_at.isoformat(),
+        "owner_confirmed": True,
+        "outcome_evidence": payload.evidence_note,
+        "external_submission_performed": payload.outcome == "submitted",
+        "outcome_source": "owner_attestation",
+    }
+    attempts = preparation.get("submission_attempts")
+    attempts = attempts if isinstance(attempts, list) else []
+    attempts = [
+        updated_attempt if isinstance(item, dict) and item.get("attempt_id") == payload.attempt_id else item
+        for item in attempts
+    ]
+    preparation = {
+        **preparation,
+        "submission_attempt": updated_attempt,
+        "submission_attempts": attempts,
+    }
+
+    if payload.outcome == "submitted" and lead.status == "prepared":
+        try:
+            transition = transition_income_opportunity(
+                {"status": lead.status, "actual_income_verified": lead.actual_income_verified is True},
+                "applied",
+                evidence=f"Owner reported external submission: {payload.evidence_note}",
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        lead.status = transition["status"]
+
     lead.assessment = {
         **assessment,
         "preparation": preparation,
