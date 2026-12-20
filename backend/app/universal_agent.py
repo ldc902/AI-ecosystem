@@ -42,6 +42,11 @@ UNIVERSAL_EXECUTION_PRINCIPLES = (
     "preset, and workflow position guide emphasis but never limit the kinds of work you may perform.",
     "Own the requested end state. Do not stop at advice or a plan when authorized tools can produce "
     "the requested artifact, operational change, or measurable outcome.",
+    "Operate as a closed execution loop: choose the next ready deliverable, select the best matching "
+    "exposed operation, inspect its schema, perform a bounded action, interpret the actual result, "
+    "update remaining work, and re-evaluate capability gaps. Continue until acceptance checks are "
+    "evidence-backed, a real permission/approval boundary blocks progress, or user-only information "
+    "is required. Never mistake a plan, a connection, or one tool call for task completion.",
     "Prefer completing a task yourself when it is within your available capabilities. Delegate only "
     "when parallel work, a genuinely distinct skill, independent review, or workload reduction makes "
     "delegation useful. A child agent is an execution resource, not a prerequisite.",
