@@ -853,16 +853,16 @@ _TOOL_SELECTION_STOPWORDS = frozenset({
 def _has_explicit_send_intent(task_text: str) -> bool:
     """Recognize a clear send request without turning drafts or negation into sends."""
     normalized = re.sub(r"[_/-]+", " ", str(task_text or "").casefold())
-    normalized = re.sub(r"\\s+", " ", normalized).strip()
+    normalized = re.sub(r"\s+", " ", normalized).strip()
     if re.search(
-        r"\\b(?:do not|don't|dont|never|must not|without)\\s+"
-        r"(?:send|sending|email|emailing|deliver|distribute)\\b",
+        r"\b(?:do not|don't|dont|never|must not|without)\s+"
+        r"(?:send|sending|email|emailing|deliver|distribute)\b",
         normalized,
     ):
         return False
     return bool(re.search(
-        r"\\b(?:send|sending|deliver|distribute|email)\\b"
-        r".{0,120}\\b(?:e\\s?mail|newsletter|mail|message|recipient|recipients|subscriber|subscribers)\\b",
+        r"\b(?:send|sending|deliver|distribute|email)\b"
+        r".{0,120}\b(?:e\s?mail|newsletter|mail|message|recipient|recipients|subscriber|subscribers)\b",
         normalized,
     ))
 
