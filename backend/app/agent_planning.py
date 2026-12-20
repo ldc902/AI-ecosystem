@@ -362,6 +362,59 @@ def _parse_work_unit_contracts(
     return contracts
 
 
+def _merge_work_unit_input_dependencies(
+    dependency_map: dict[int, list[int]] | None,
+    work_unit_contracts: dict[int, dict[str, str]],
+    work_unit_count: int,
+) -> tuple[dict[int, list[int]] | None, dict[int, dict[str, str]]]:
+    """Make explicit upstream artifact references real scheduler prerequisites.
+
+    A valid work-XX input reference must point to an earlier work unit.
+    Such references are merged into a complete declared dependency map. If an
+    input points forward or outside the plan, both the interface contract and
+    speculative parallel graph are rejected; execution falls back to the
+    conservative sequential chain.
+    """
+    if not work_unit_contracts:
+        return dependency_map, work_unit_contracts
+
+    inferred: dict[int, list[int]] = {}
+    for step_number, contract in work_unit_contracts.items():
+        input_text = str(contract.get("input_artifacts") or "")
+        references = sorted({
+            int(match)
+            for match in re.findall(
+                r"\bwork[-\s]0*(\d+)\b",
+                input_text,
+                flags=re.IGNORECASE,
+            )
+        })
+        if any(
+            reference < 1
+            or reference >= step_number
+            or reference > work_unit_count
+            for reference in references
+        ):
+            return None, {}
+        inferred[step_number] = references
+
+    if dependency_map is None:
+        # An absent or incomplete dependency section already forces sequential
+        # scheduling. Keep valid artifact descriptions; the sequential chain
+        # guarantees any preceding work-unit inputs are ready before use.
+        return None, work_unit_contracts
+
+    merged = {
+        step_number: list(dependencies)
+        for step_number, dependencies in dependency_map.items()
+    }
+    for step_number, references in inferred.items():
+        merged[step_number] = sorted(
+            set(merged.get(step_number, [])) | set(references)
+        )
+    return merged, work_unit_contracts
+
+
 def _parse_work_unit_dependency_map(
     section_lines: dict[str, list[str]],
     work_unit_count: int,
@@ -560,6 +613,15 @@ def build_task_plan_record(
         section_lines,
         len(work_units),
     )
+    dependency_map = _parse_work_unit_dependency_map(
+        section_lines,
+        len(work_units),
+    )
+    dependency_map, work_unit_contracts = _merge_work_unit_input_dependencies(
+        dependency_map,
+        work_unit_contracts,
+        len(work_units),
+    )
     for index, unit in enumerate(work_units, start=1):
         unit_contract = work_unit_contracts.get(index, {})
         unit.update(unit_contract)
@@ -569,10 +631,6 @@ def build_task_plan_record(
                 "output_deliverables": None,
                 "acceptance_checks": None,
             })
-    dependency_map = _parse_work_unit_dependency_map(
-        section_lines,
-        len(work_units),
-    )
     work_execution_graph = _build_work_execution_graph(
         work_units,
         dependency_map,

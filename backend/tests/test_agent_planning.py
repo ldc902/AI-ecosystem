@@ -866,3 +866,65 @@ Verification and completion criteria: Inspect source and build results.
         for unit in record["work_units"]
         for key in ("input_artifacts", "output_deliverables", "acceptance_checks")
     )
+
+
+
+def test_upstream_work_unit_input_references_become_scheduler_dependencies():
+    from app.agent_planning import build_task_plan_record
+
+    plan = """Goal: Build a market assessment from verified research inputs.
+Acceptance criteria:
+- Deliver a decision-ready market comparison.
+- Cite dated evidence and explicit assumptions.
+Known constraints and context: Use the supplied brief and verified sources.
+Unknowns and prerequisites: Confirm market size and customer segment definitions.
+Ordered strategy:
+1. Research customer demand and competitor positioning.
+2. Build the market comparison using the research brief.
+Work-unit dependencies:
+1: none
+2: none
+Work-unit contracts:
+1: inputs=User brief and supplied business context | outputs=Research brief with dated competitor and customer evidence | checks=Three dated sources and explicit facts versus assumptions
+2: inputs=work-01 research brief and owner constraints | outputs=Decision-ready market comparison | checks=Compare at least three viable options and quantify material trade-offs
+Risks, permissions and approval gates: No external commitments without authorization.
+Verification and completion criteria: Verify the research and final comparison.
+"""
+    record = build_task_plan_record(plan)
+    assert record is not None
+    assert record["work_execution_graph"]["dependency_status"] == "declared"
+    assert record["work_units"][1]["depends_on"] == ["work-01"]
+    assert record["work_execution_graph"]["parallel_waves"] == [
+        ["work-01"], ["work-02"],
+    ]
+
+
+def test_forward_or_unknown_work_unit_input_reference_invalidates_parallel_contract():
+    from app.agent_planning import build_task_plan_record
+
+    plan = """Goal: Build and verify a small application from a planned input.
+Acceptance criteria:
+- Save the source code and confirm the build succeeds.
+- Verify the requested functionality.
+Known constraints and context: Use the available runtime tools.
+Unknowns and prerequisites: Confirm the build environment.
+Ordered strategy:
+1. Prepare the source files.
+2. Build and verify the application.
+Work-unit dependencies:
+1: none
+2: none
+Work-unit contracts:
+1: inputs=work-02 future artifact | outputs=Source files | checks=All required files are present
+2: inputs=work-01 source files | outputs=Runnable application | checks=The application build passes
+Risks, permissions and approval gates: Do not publish without authorization.
+Verification and completion criteria: Inspect source and build results.
+"""
+    record = build_task_plan_record(plan)
+    assert record is not None
+    assert record["work_execution_graph"]["dependency_status"] == "unspecified"
+    assert record["work_units"][0]["input_artifacts"] is None
+    assert record["work_units"][1]["input_artifacts"] is None
+    assert [unit["depends_on"] for unit in record["work_units"]] == [
+        [], ["work-01"],
+    ]
