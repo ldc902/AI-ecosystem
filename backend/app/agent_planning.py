@@ -25,6 +25,24 @@ TASK_PLAN_OPTIONAL_SECTIONS = (
 )
 _TASK_PLAN_SECTIONS = TASK_PLAN_REQUIRED_SECTIONS + TASK_PLAN_OPTIONAL_SECTIONS
 
+# Greetings and brief social acknowledgements do not need the full autonomous
+# planning/verification cycle. Match the whole normalized message only: a greeting
+# followed by an actual request must stay on the substantive execution path.
+_LIGHTWEIGHT_CONVERSATION_MESSAGES = frozenset({
+    "hi", "hello", "hey", "hiya",
+    "hi there", "hello there", "hey there",
+    "good morning", "good afternoon", "good evening",
+    "how are you", "how are you doing", "whats up",
+    "thanks", "thank you", "many thanks",
+    "bye", "goodbye", "see you",
+})
+
+
+def is_lightweight_conversation(prompt: str | None) -> bool:
+    """Return true only for a standalone greeting or brief social acknowledgement."""
+    normalized = re.sub(r"[^a-z0-9]+", " ", str(prompt or "").casefold()).strip()
+    return bool(normalized and normalized in _LIGHTWEIGHT_CONVERSATION_MESSAGES)
+
 # Semantic routing is deliberately based on the descriptions of connected operations
 # that survived this agent's live permission filter. It lets new MCP/OpenAPI
 # integrations become useful without requiring a code change for every plugin.
@@ -2004,7 +2022,7 @@ def finalize_work_unit_progress(
         "units": [],
     }
     normalized = str(verification_status or "unavailable").strip().casefold()
-    if normalized not in {"verified", "incomplete", "unavailable"}:
+    if normalized not in {"verified", "incomplete", "unavailable", "not_required"}:
         normalized = "unavailable"
     current["verification_status"] = normalized
     return current
