@@ -11100,6 +11100,14 @@ def test_delegation_trace_is_attached_only_to_the_exact_parent_plan_work_unit():
         "criteria_count": 2,
         "met_criteria_count": 1,
     }]
+    progress_by_id = {
+        unit["work_unit_id"]: unit
+        for unit in traced["execution_progress"]["units"]
+    }
+    assert progress_by_id["work-01"]["status"] == "verified"
+    assert progress_by_id["work-01"]["delegation_review"]["accepted_child_count"] == 1
+    assert progress_by_id["work-02"]["status"] == "needs_attention"
+    assert traced["execution_progress"]["verification_status"] == "pending"
     assert execution_plan["work_units"][0].get("delegated_children") is None
     assert _attach_delegation_trace_to_execution_plan(
         None,
