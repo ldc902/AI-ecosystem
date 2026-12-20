@@ -454,3 +454,10 @@ def test_planner_evaluation_is_preserved_as_a_separate_structured_stage():
     assert record is not None
     assert record["evaluation_source"] == "planner"
     assert "measurable workflow-time savings" in record["evaluation_and_decision_rationale"]
+
+    kernel_record = build_task_plan_record(
+        build_fallback_task_plan("Prepare a verified project plan."),
+        source="kernel_fallback",
+    )
+    assert kernel_record is not None
+    assert kernel_record["evaluation_source"] == "kernel_fallback"

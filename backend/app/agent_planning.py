@@ -338,7 +338,11 @@ def build_task_plan_record(
     goal = section_text("Goal")
     acceptance_criteria = extract_acceptance_criteria(raw, max_items=24)
     evaluation = section_text("Evaluation and decision rationale")
-    evaluation_source = "planner"
+    evaluation_source = (
+        "kernel_fallback" if normalized_source == "kernel_fallback"
+        else "checkpoint" if normalized_source == "checkpoint"
+        else "planner"
+    )
     if not evaluation:
         evaluation_source = "kernel_derived"
         criteria_summary = "; ".join(acceptance_criteria[:3]) or goal or "the stated task outcome"
