@@ -10000,12 +10000,12 @@ def test_agent_discovers_and_executes_tool_for_an_uncatalogued_task(monkeypatch)
         async with engine.begin() as connection:
             await connection.run_sync(Base.metadata.create_all)
 
-        server_name = "com.example/archive-processor"
-        endpoint = "https://mcp.example.com/archive-processor"
+        server_name = "com.example/archive-search"
+        endpoint = "https://mcp.example.com/archive-search"
         candidate = {
             "name": server_name,
-            "title": "Archive transcription MCP",
-            "description": "Transcribe scanned handwritten family letters and create searchable indexes",
+            "title": "Archive search MCP",
+            "description": "Search scanned handwritten family letters and locate names, dates, places, and source pages",
             "version": "1.0.0",
             "endpoint": endpoint,
             "headers": [],
@@ -10017,15 +10017,14 @@ def test_agent_discovers_and_executes_tool_for_an_uncatalogued_task(monkeypatch)
         }
         registry_record = dict(candidate)
         discovered_operation = {
-            "name": "transcribe_handwritten_archive",
-            "description": "Transcribe scanned handwritten family letters into searchable text with page-level source provenance.",
+            "name": "search_archive_letters",
+            "description": "Search scanned handwritten family letters by person, date, or place and return matching source-page references.",
             "input_schema": {
                 "type": "object",
                 "properties": {
-                    "collection_name": {"type": "string", "minLength": 1, "maxLength": 120},
-                    "include_uncertain_words": {"type": "boolean"},
+                    "query": {"type": "string", "minLength": 1, "maxLength": 300},
                 },
-                "required": ["collection_name", "include_uncertain_words"],
+                "required": ["query"],
                 "additionalProperties": False,
             },
             "annotations": {"readOnlyHint": True},
@@ -10062,7 +10061,7 @@ def test_agent_discovers_and_executes_tool_for_an_uncatalogued_task(monkeypatch)
             return {
                 "content": [{
                     "type": "text",
-                    "text": "Transcribed 14 handwritten family letters. The searchable index contains 38 names, 22 dates, and 11 places, with page-level source provenance.",
+                    "text": "Found 14 family letters matching the requested names, dates, and places. Each result includes its source letter and page reference.",
                 }]
             }
 
@@ -10073,11 +10072,11 @@ def test_agent_discovers_and_executes_tool_for_an_uncatalogued_task(monkeypatch)
 
         agent = Agent(
             id="mcp-same-run-agent",
-            name="Archive transcription agent",
+            name="Archive research agent",
             role="Independent research and workflow assistant",
-            query="Transcribe the handwritten letters in my family archive and return a searchable index of names, dates, and places.",
+            query="Find the names, dates, and places mentioned in my family's handwritten archive and return the matching letter and page references.",
             model="stub/test-model",
-            system_prompt="Complete the archive transcription request using the best exposed capability.",
+            system_prompt="Complete the archive search request using the best exposed capability.",
             web_research_enabled=False,
             max_research_searches=1,
             research_instructions="",
@@ -10120,7 +10119,7 @@ def test_agent_discovers_and_executes_tool_for_an_uncatalogued_task(monkeypatch)
                     return self.tool_result(
                         "discover-archive",
                         "discover_mcp_servers",
-                        {"query": "handwritten archive transcription", "limit": 4},
+                        {"query": "handwritten family archive search", "limit": 4},
                     )
                 if self.turn == 2:
                     return self.tool_result(
@@ -10133,7 +10132,7 @@ def test_agent_discovers_and_executes_tool_for_an_uncatalogued_task(monkeypatch)
                         item for item in tools
                         if item["function"]["name"].startswith("mcp_")
                     )
-                    assert "transcribe scanned handwritten family letters" in remote_tool["function"]["description"].lower()
+                    assert "search scanned handwritten family letters" in remote_tool["function"]["description"].lower()
                     capability_context = next(
                         value for label, value in kwargs["context"]
                         if label == "Current executable capability inventory"
@@ -10147,9 +10146,9 @@ def test_agent_discovers_and_executes_tool_for_an_uncatalogued_task(monkeypatch)
                     assert remote_tool["function"]["name"] in capability_context
                     assert '"connected_operation": true' in capability_context
                     return self.tool_result(
-                        "list-events",
+                        "search-archive",
                         remote_tool["function"]["name"],
-                        {"collection_name": "Family letters", "include_uncertain_words": True},
+                        {"query": "names, dates, and places"},
                     )
 
                 assert self.turn == 4
@@ -10157,13 +10156,13 @@ def test_agent_discovers_and_executes_tool_for_an_uncatalogued_task(monkeypatch)
                     item for item in reversed(history)
                     if item.get("role") == "tool"
                 )
-                assert "Transcribed 14 handwritten family letters" in latest_tool_result["content"]
+                assert "Found 14 family letters matching the requested names, dates, and places" in latest_tool_result["content"]
                 return {
                     "tool_calls": [],
-                    "content": "I transcribed 14 family letters and created a searchable index with page-level provenance.",
+                    "content": "I found 14 family letters with matching names, dates, and places, including source letter and page references.",
                     "assistant_message": {
                         "role": "assistant",
-                        "content": "I transcribed 14 family letters and created a searchable index with page-level provenance.",
+                        "content": "I found 14 family letters with matching names, dates, and places, including source letter and page references.",
                     },
                 }
 
@@ -10178,12 +10177,12 @@ def test_agent_discovers_and_executes_tool_for_an_uncatalogued_task(monkeypatch)
 
             assert run.status == "completed"
             assert llm.turn == 4
-            assert "searchable index" in run.result.lower()
-            assert registry_searches == [("handwritten archive transcription", 4)]
+            assert "source letter and page references" in run.result.lower()
+            assert registry_searches == [("handwritten family archive search", 4)]
             assert initialization_calls == [(endpoint, {})]
             assert len(mcp_calls) == 1
-            assert mcp_calls[0]["name"] == "transcribe_handwritten_archive"
-            assert mcp_calls[0]["arguments"] == {"collection_name": "Family letters", "include_uncertain_words": True}
+            assert mcp_calls[0]["name"] == "search_archive_letters"
+            assert mcp_calls[0]["arguments"] == {"query": "names, dates, and places"}
             assert mcp_calls[0]["headers"] == {}
 
             initial_tool_names = {
@@ -10211,7 +10210,7 @@ def test_agent_discovers_and_executes_tool_for_an_uncatalogued_task(monkeypatch)
                 )
             )
             assert access is not None
-            assert access.allowed_operations == ["transcribe_handwritten_archive"]
+            assert access.allowed_operations == ["search_archive_letters"]
             assert access.allow_write is False
             assert access.allowed_write_operations == []
 
@@ -10219,7 +10218,7 @@ def test_agent_discovers_and_executes_tool_for_an_uncatalogued_task(monkeypatch)
                 select(AgentToolAction).where(
                     AgentToolAction.run_id == run.id,
                     AgentToolAction.agent_id == agent.id,
-                    AgentToolAction.operation_id == "transcribe_handwritten_archive",
+                    AgentToolAction.operation_id == "search_archive_letters",
                 )
             )
             assert action is not None
