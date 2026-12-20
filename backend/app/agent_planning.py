@@ -1403,7 +1403,7 @@ def build_work_unit_progress(
 
     previous_units = {}
     if isinstance(existing_progress, dict):
-        saved_units = existing_progress.get("work_units")
+        saved_units = existing_progress.get("units")
         if isinstance(saved_units, list):
             previous_units = {
                 str(item.get("work_unit_id") or "").strip(): item
