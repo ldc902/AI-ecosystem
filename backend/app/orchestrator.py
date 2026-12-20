@@ -4083,6 +4083,7 @@ class AgentOrchestrator:
                 and not isinstance(assignment, dict)
                 and not resume_state
                 and not feedback_applies_to_agent
+                and request.operating_mode == "unsupervised"
                 and local_provider is not None
                 and local_provider.provider_type.strip().lower() == "ollama"
                 and is_low_risk_text_only_request(actual_prompt)
