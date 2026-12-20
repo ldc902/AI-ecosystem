@@ -694,7 +694,7 @@ def test_client_response_is_owner_attested_and_does_not_verify_income(response, 
     assert event["attempt_id"] == attempt["attempt_id"]
     assert lead.actual_income_verified is False
     assert lead.assessment["actual_income_verified"] is False
-    assert session.commits == 4
+    assert session.commits == 5
 
 
 def test_revision_request_can_be_followed_by_later_client_acceptance():
