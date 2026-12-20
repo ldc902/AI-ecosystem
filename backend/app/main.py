@@ -1911,6 +1911,16 @@ async def record_income_opportunity_submission_result(
     attempt = preparation.get("submission_attempt")
     if not isinstance(attempt, dict) or attempt.get("attempt_id") != payload.attempt_id:
         raise HTTPException(status_code=409, detail="Submission attempt ID does not match the active handoff.")
+    approval = preparation.get("approval")
+    if (
+        not isinstance(approval, dict)
+        or approval.get("status") != "consumed_for_handoff"
+        or approval.get("attempt_id") != payload.attempt_id
+    ):
+        raise HTTPException(status_code=409, detail="The active attempt does not have a matching consumed approval.")
+    current_hash = _income_opportunity_preparation_hash(preparation)
+    if not hmac.compare_digest(current_hash, str(preparation.get("draft_hash") or "")):
+        raise HTTPException(status_code=409, detail="The saved proposal changed after its submission handoff.")
     if attempt.get("status") not in {"ready_for_manual_submission", "outcome_unknown"}:
         raise HTTPException(status_code=409, detail="This submission attempt has already been resolved.")
     if payload.owner_confirmed is not True:
