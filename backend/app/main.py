@@ -1505,12 +1505,13 @@ async def ingest_income_webhook(
         )
         if existing is None:
             raise HTTPException(status_code=409, detail="Conflicting payout event could not be recorded.") from exc
-        result = {
-            "entry_id": existing.id,
-            "duplicate": True,
-            "status": existing.status,
-            "actual_income_verified": existing.actual_income_verified,
-        }
+        # A concurrent insert may have won the unique event-ID race. Recheck
+        # the complete payload rather than treating every collision as a retry.
+        try:
+            result = await record_verified_payout_event(session, normalized_event)
+        except IncomeLedgerEventConflict as conflict:
+            await session.rollback()
+            raise HTTPException(status_code=409, detail=str(conflict)) from conflict
 
     return {
         "accepted": True,

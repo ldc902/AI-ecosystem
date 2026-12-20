@@ -1,7 +1,7 @@
 """Persistence helpers for authenticated inbound income events."""
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timezone
 from decimal import Decimal
 from typing import Any, Mapping
 
@@ -48,6 +48,8 @@ async def record_verified_payout_event(
         and bool(str(event.get("destination_reference") or "").strip())
     )
 
+    occurred_at = occurred_at.astimezone(timezone.utc)
+
     existing = await session.scalar(
         select(IncomeLedgerEntry).where(
             IncomeLedgerEntry.provider == provider,
@@ -60,7 +62,7 @@ async def record_verified_payout_event(
             and existing.event_type == event_type
             and Decimal(str(existing.amount)) == amount
             and existing.currency == currency
-            and existing.occurred_at == occurred_at
+            and (existing.occurred_at.replace(tzinfo=timezone.utc) if existing.occurred_at.tzinfo is None else existing.occurred_at) == occurred_at
             and existing.actual_income_verified is received
             and (
                 not event.get("destination_reference")
