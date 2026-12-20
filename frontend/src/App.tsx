@@ -2752,6 +2752,12 @@ function IncomePage ({
           icon={<Wallet size={17} />}
         />
         <StatCard
+          label='Pending payment events'
+          value={summary?.pending_payment_events ?? (loading ? '—' : 0)}
+          helper='Not counted as cash received until credited or settled'
+          icon={<Clock3 size={17} />}
+        />
+        <StatCard
           label='Incomplete economics'
           value={summary?.leads_with_incomplete_economics ?? (loading ? '—' : 0)}
           helper='Payout, hours or currency not fully known'
