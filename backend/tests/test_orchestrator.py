@@ -11957,3 +11957,134 @@ def test_planned_child_dependencies_update_only_the_active_run_graph():
     ]
 
 
+
+
+
+def test_work_unit_specialist_dispatch_matches_each_unit_to_a_distinct_best_fit_child():
+    from types import SimpleNamespace
+    from app.orchestrator import _build_work_unit_specialist_dispatch
+
+    specialists = [
+        SimpleNamespace(
+            id="dispatch-researcher",
+            name="Research Specialist",
+            description="Public research, market research and documentation specialist.",
+            config={},
+        ),
+        SimpleNamespace(
+            id="dispatch-engineer",
+            name="Software Engineer",
+            description="Software engineering, source code and API development specialist.",
+            config={},
+        ),
+        SimpleNamespace(
+            id="dispatch-finance",
+            name="Investment Analyst",
+            description="Investment analysis, portfolio modelling and financial evaluation.",
+            config={},
+        ),
+    ]
+    plan = {
+        "work_units": [
+            {
+                "unit_id": "work-01",
+                "objective": "Research customer demand and competitor positioning.",
+                "capability_domains": ["research"],
+                "depends_on": [],
+                "parallel_wave": 1,
+            },
+            {
+                "unit_id": "work-02",
+                "objective": "Build the software service and API.",
+                "capability_domains": ["engineering", "integrations"],
+                "depends_on": ["work-01"],
+                "parallel_wave": 2,
+            },
+            {
+                "unit_id": "work-03",
+                "objective": "Evaluate the investment case and portfolio scenarios.",
+                "capability_domains": ["finance", "analysis"],
+                "depends_on": [],
+                "parallel_wave": 1,
+            },
+        ]
+    }
+
+    dispatch = _build_work_unit_specialist_dispatch(
+        plan,
+        specialists,
+        allow_auto_spawn=True,
+    )
+    by_unit = {item["work_unit_id"]: item for item in dispatch["work_units"]}
+
+    assert by_unit["work-01"]["recommended_specialist"]["agent_id"] == "dispatch-researcher"
+    assert by_unit["work-02"]["recommended_specialist"]["agent_id"] == "dispatch-engineer"
+    assert by_unit["work-03"]["recommended_specialist"]["agent_id"] == "dispatch-finance"
+    assert dispatch["recommended_existing_specialist_count"] == 3
+    assert len({
+        item["recommended_specialist"]["agent_id"]
+        for item in dispatch["work_units"]
+    }) == 3
+    assert by_unit["work-02"]["depends_on"] == ["work-01"]
+    assert by_unit["work-02"]["parallel_wave"] == 2
+
+
+def test_work_unit_specialist_dispatch_respects_existing_assignments_and_spawn_mode():
+    from types import SimpleNamespace
+    from app.orchestrator import _build_work_unit_specialist_dispatch
+
+    specialist = SimpleNamespace(
+        id="already-busy",
+        name="Research Specialist",
+        description="Market research and customer analysis.",
+        config={},
+    )
+    plan = {
+        "work_units": [
+            {
+                "unit_id": "work-01",
+                "objective": "Research the market.",
+                "capability_domains": ["research"],
+            },
+            {
+                "unit_id": "work-02",
+                "objective": "Research customer segments.",
+                "capability_domains": ["research"],
+            },
+        ]
+    }
+
+    dispatch = _build_work_unit_specialist_dispatch(
+        plan,
+        [specialist],
+        already_assigned_work_unit_ids={"work-01"},
+        allow_auto_spawn=False,
+    )
+    by_unit = {item["work_unit_id"]: item for item in dispatch["work_units"]}
+
+    assert by_unit["work-01"]["dispatch_status"] == "already_assigned"
+    assert by_unit["work-02"]["dispatch_status"] == "recommended_existing_specialist"
+    assert by_unit["work-02"]["recommended_specialist"]["agent_id"] == "already-busy"
+    assert dispatch["policy"].find("do not assign") >= 0
+
+    no_spawn = _build_work_unit_specialist_dispatch(
+        plan,
+        [],
+        allow_auto_spawn=False,
+    )
+    assert all(
+        item["dispatch_status"] == "parent_or_workflow_execution"
+        for item in no_spawn["work_units"]
+    )
+
+    spawn_allowed = _build_work_unit_specialist_dispatch(
+        plan,
+        [],
+        allow_auto_spawn=True,
+    )
+    assert all(
+        item["dispatch_status"] == "consider_new_specialist"
+        for item in spawn_allowed["work_units"]
+    )
+
+
