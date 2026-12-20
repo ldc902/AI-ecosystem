@@ -669,6 +669,9 @@ export const api = {
     workflow_request: {
       agent_ids: string[];
       connections: WorkflowConnection[];
+      operating_mode?: "supervised" | "unsupervised";
+      allow_auto_spawn?: boolean;
+      max_tokens?: number;
     };
     interval_seconds: number;
     max_runs: number;
