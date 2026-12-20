@@ -396,7 +396,7 @@ async def search_shared_repository_files(
     query_text = " ".join(str(query or "").split())
     if len(query_text) < 2 or len(query_text) > 200:
         raise ValueError("Shared repository search query must contain 2 to 200 characters.")
-    terms = list(dict.fromkeys(re.findall(r"[\\w-]+", query_text.casefold())))
+    terms = list(dict.fromkeys(re.findall(r"[\w-]+", query_text.casefold())))
     if not terms:
         raise ValueError("Shared repository search query must contain searchable words.")
     if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 20:
@@ -441,7 +441,7 @@ async def search_shared_repository_files(
         except UnicodeDecodeError:
             skipped_binary_files += 1
             continue
-        if "\\x00" in text_value:
+        if "\x00" in text_value:
             skipped_binary_files += 1
             continue
 

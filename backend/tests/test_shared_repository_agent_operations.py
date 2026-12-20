@@ -1018,12 +1018,12 @@ def test_member_agent_can_search_shared_group_repository_text_with_attribution()
         member, teammate, excluded = agents
         repository_id = "group-search-repository"
         text_content = (
-            "# Project notes\\n"
-            "The first trial measured retention only.\\n"
-            "The conversion model improved after the onboarding experiment.\\n"
-            "A later note discusses unrelated infrastructure.\\n"
+            "# Project notes\n"
+            "The first trial measured retention only.\n"
+            "The conversion model improved after the onboarding experiment.\n"
+            "A later note discusses unrelated infrastructure.\n"
         )
-        binary_content = b"\\x00\\x01\\x02private binary bytes"
+        binary_content = b"\x00\x01\x02private binary bytes"
         llm = GroupRepositoryToolLLM({
             member.id: [{
                 "operation": "search",
