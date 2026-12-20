@@ -430,3 +430,26 @@ def test_editing_preparation_invalidates_previous_approval():
     assert preparation["approval"] is None
     assert lead.status == "prepared"
     assert lead.actual_income_verified is False
+
+
+def test_changing_preparation_destination_invalidates_previous_approval():
+    lead = _lead(status="prepared", assessment=_qualified_assessment())
+    session = FakeSession(lead)
+    initial = _preparation_payload()
+    asyncio.run(main.prepare_income_opportunity(lead.id, initial, session))
+    old_hash = lead.assessment["preparation"]["draft_hash"]
+    approval = main.IncomeOpportunityPreparationApprovalIn(
+        draft_hash=old_hash,
+        owner_confirmed=True,
+        evidence_note="Reviewed the exact proposal content and original application destination.",
+    )
+    asyncio.run(main.approve_income_opportunity_preparation(lead.id, approval, session))
+
+    revised = _preparation_payload(destination_url="https://example.org/alternate-application")
+    asyncio.run(main.prepare_income_opportunity(lead.id, revised, session))
+
+    preparation = lead.assessment["preparation"]
+    assert preparation["destination_url"] == revised.destination_url
+    assert preparation["draft_hash"] != old_hash
+    assert preparation["approval"] is None
+    assert preparation["approval"] != approval.model_dump()
