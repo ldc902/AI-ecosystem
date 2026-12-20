@@ -12377,6 +12377,7 @@ def test_workflow_agents_accept_independent_invocation_queries_and_keep_saved_de
             ]
             assert "Answer from Market brief" in llm.calls[1]["context"][0][1]
             assert run.workflow_handoffs[source.id]["query"] == source_task
+            assert run.workflow_handoffs[downstream.id]["query"] == downstream_task
             await session.refresh(source)
             await session.refresh(downstream)
             assert source.query == source_saved_query

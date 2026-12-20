@@ -1222,6 +1222,7 @@ export const api = {
     allow_auto_spawn?: boolean;
     session_id?: string;
   }) => request<Run>("/runs/start", { method: "POST", body: JSON.stringify(body) }),
+  /** Queue a task for one agent without changing its saved default query. */
   runAgent: (agentId: string, body: IndependentAgentRunRequest) => request<Run>(
     "/agents/" + encodeURIComponent(agentId) + "/run",
     { method: "POST", body: JSON.stringify(body) }
