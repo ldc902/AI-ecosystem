@@ -1090,3 +1090,44 @@ def test_work_unit_tool_recommendations_refresh_with_newly_connected_operations(
     assert before["work_units"][0]["recommended_tools"] == []
     assert after["work_units"][0]["recommended_tools"][0]["tool_name"] == "mcp_linear_search_issues"
     assert after["work_units"][0]["tool_selection_status"] == "ranked"
+
+
+
+def test_connected_tool_selection_covers_documentation_support_data_and_cloud():
+    from app.agent_planning import _rank_work_unit_tools
+
+    available = {
+        "mcp_notion_search_pages",
+        "mcp_zendesk_search_tickets",
+        "mcp_bigquery_query_dataset",
+        "mcp_aws_inspect_cluster",
+        "mcp_linear_search_issues",
+    }
+    descriptions = {
+        "mcp_notion_search_pages": (
+            "Search technical documentation, product guides, knowledge pages and API references."
+        ),
+        "mcp_zendesk_search_tickets": (
+            "Search customer support tickets, conversations, service cases and unresolved issues."
+        ),
+        "mcp_bigquery_query_dataset": (
+            "Query SQL datasets, analyze structured data and retrieve reporting aggregates."
+        ),
+        "mcp_aws_inspect_cluster": (
+            "Inspect cloud infrastructure, AWS resources, Kubernetes cluster health and deployment state."
+        ),
+        "mcp_linear_search_issues": (
+            "Search project issues and software delivery backlog items."
+        ),
+    }
+
+    def best(task):
+        ranked = _rank_work_unit_tools(task, available, descriptions)
+        assert ranked
+        assert ranked[0]["connected_operation"] is True
+        return ranked[0]["tool_name"]
+
+    assert best("Research the official technical documentation and SDK reference.") == "mcp_notion_search_pages"
+    assert best("Review unresolved customer support tickets and service cases.") == "mcp_zendesk_search_tickets"
+    assert best("Analyze structured sales datasets using SQL and build a reporting view.") == "mcp_bigquery_query_dataset"
+    assert best("Inspect AWS cloud infrastructure and Kubernetes cluster health.") == "mcp_aws_inspect_cluster"

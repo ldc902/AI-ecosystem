@@ -669,6 +669,8 @@ _WORK_UNIT_TOOL_INTENT_PROFILES = {
         "research", "documentation", "market research", "competitor research",
         "web search", "browse the web", "find sources", "public sources",
         "current information", "latest information", "search documentation",
+        "official documentation", "technical documentation", "api reference",
+        "sdk reference", "developer guide", "product manual", "how-to guide",
     ),
     "discover_mcp_servers": (
         "plugin", "mcp", "connector", "discover integration",
@@ -687,7 +689,9 @@ _WORK_UNIT_TOOL_INTENT_PROFILES = {
         "build", "create", "develop", "implement", "website", "web app",
         "mobile app", "game", "software", "api", "digital service",
         "dashboard", "workflow automation", "script", "documentation",
-        "prototype", "saas", "application", "product",
+        "prototype", "saas", "application", "product", "game development",
+        "build a game", "web development", "mobile development", "microservice",
+        "backend service", "frontend application", "integration adapter",
     ),
     "run_workspace_product_check": (
         "test", "verify", "validate", "run tests", "unit test",
@@ -695,11 +699,13 @@ _WORK_UNIT_TOOL_INTENT_PROFILES = {
     ),
     "run_workspace_powershell": (
         "powershell", "terminal", "shell command", "run script",
-        "filesystem operation", "execute command",
+        "filesystem operation", "execute command", "run local command",
+        "inspect local files", "run build command",
     ),
     "read_workspace_product_file": (
         "read source file", "inspect project file", "read project file",
-        "inspect source code", "review existing code",
+        "inspect source code", "review existing code", "read project documentation",
+        "inspect configuration file", "review package manifest",
     ),
     "list_workspace_products": (
         "list projects", "existing products", "project inventory",
@@ -777,14 +783,25 @@ _WORK_UNIT_TOOL_INTENT_PROFILES = {
     "google_workspace_operation": (
         "google drive", "google docs", "google sheets", "spreadsheet",
         "calendar event", "google calendar", "workspace document",
+        "create a document", "edit a document", "create a spreadsheet",
+        "update spreadsheet", "manage calendar", "calendar invitation",
+        "google slides", "presentation deck", "drive file",
+    ),
+    "create_or_update_product": (
+        "build", "create", "develop", "implement", "website", "web app",
+        "mobile app", "game", "software", "api", "digital service",
+        "dashboard", "workflow automation", "script", "documentation",
+        "prototype", "saas", "application", "product",
     ),
     "agent_private_repository_operation": (
         "private repository", "agent repository", "save private file",
-        "read private file", "store agent notes",
+        "read private file", "store agent notes", "persist working artifact",
+        "save research notes", "store generated source code",
     ),
     "workspace_group_repository_operation": (
         "shared repository", "group repository", "share workflow file",
-        "shared project data",
+        "shared project data", "share team document", "publish shared artifact",
+        "team knowledge base", "shared working files",
     ),
     "search_workflow_memory": (
         "search workflow memory", "previous workflow context",
@@ -792,6 +809,7 @@ _WORK_UNIT_TOOL_INTENT_PROFILES = {
     ),
     "list_workspace_assets": (
         "list generated assets", "workspace asset inventory",
+        "find generated image", "find video asset", "asset library",
     ),
     "create_specialist_agent": (
         "delegate parallel work", "create specialist", "independent review",
