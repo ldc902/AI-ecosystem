@@ -766,7 +766,10 @@ def build_task_plan_record(
         if step:
             strategy_steps.append(step[:1200])
 
-    allowed_sources = {"model", "kernel_fallback", "checkpoint", "reviewer_model"}
+    allowed_sources = {
+        "model", "kernel_fallback", "checkpoint", "reviewer_model",
+        "kernel_adaptive_text",
+    }
     normalized_source = str(source or "model").strip().casefold()
     if normalized_source not in allowed_sources:
         normalized_source = "model"
@@ -775,7 +778,8 @@ def build_task_plan_record(
     acceptance_criteria = extract_acceptance_criteria(raw, max_items=24)
     evaluation = section_text("Evaluation and decision rationale")
     evaluation_source = (
-        "kernel_fallback" if normalized_source == "kernel_fallback"
+        "kernel_fallback"
+        if normalized_source in {"kernel_fallback", "kernel_adaptive_text"}
         else "checkpoint" if normalized_source == "checkpoint"
         else "planner"
     )
