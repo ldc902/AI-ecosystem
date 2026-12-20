@@ -2,6 +2,7 @@ from app.agent_planning import (
     TASK_PLAN_REQUIRED_SECTIONS,
     _task_plan_has_required_sections,
     build_fallback_task_plan,
+    is_lightweight_conversation,
 )
 
 
@@ -1846,3 +1847,18 @@ def test_live_connected_operation_routes_cover_creation_infrastructure_data_and_
     assert set(routes["direct_tool_matches_by_domain"]) == {
         "creation", "infrastructure", "data", "customer_support",
     }
+
+
+
+def test_lightweight_conversation_matches_only_standalone_social_messages():
+    for message in (
+        "Hello", "hello!", "  HI  ", "Hey there", "Good morning",
+        "How are you?", "What's up?", "Thank you.", "Goodbye",
+    ):
+        assert is_lightweight_conversation(message), message
+
+    for message in (
+        "", "Hello, can you build an app?", "Thanks, please review this code.",
+        "Hi and welcome to the meeting", "I said hello yesterday",
+    ):
+        assert not is_lightweight_conversation(message), message
