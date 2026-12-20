@@ -1791,6 +1791,28 @@ def test_live_operation_capability_routing_requires_agent_visible_connected_tool
     assert route["missing_domains"] == ["finance"]
     assert route["direct_tool_matches_by_domain"] == {}
 
+    # MCP is a transport/protocol marker, not evidence that this operation
+    # manages integrations. Only its actual operation description is scored.
+    integration_route = build_execution_capability_routes(
+        {
+            "work_units": [{
+                "unit_id": "work-02",
+                "sequence": 2,
+                "objective": "Connect another integration.",
+                "capability_domains": ["integrations"],
+            }]
+        },
+        {"mcp_calendar_list_events"},
+        capability_group_catalog={},
+        capability_domain_tool_group_hints={},
+        connected_tool_names={"mcp_calendar_list_events"},
+        available_tool_descriptions={
+            "mcp_calendar_list_events": "List calendar events for the current user."
+        },
+    )["work_units"][0]
+    assert integration_route["mapped_domains"] == []
+    assert integration_route["missing_domains"] == ["integrations"]
+
 
 def test_live_connected_operation_routes_cover_creation_infrastructure_data_and_support():
     from app.agent_planning import build_execution_capability_routes
