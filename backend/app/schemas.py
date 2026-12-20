@@ -1459,3 +1459,35 @@ class BudgetTransactionOut(BaseModel):
     idempotency_key: str | None
     created_at: datetime
     model_config = ConfigDict(from_attributes=True)
+
+
+class IncomeOpportunityLeadOut(BaseModel):
+    id: str
+    name: str
+    category: str
+    source_name: str
+    source_url: str
+    evidence_id: str | None = None
+    evidence_title: str
+    evidence_excerpt: str
+    published_at: str | None = None
+    expires_at: str | None = None
+    gross_payout: Decimal | None = None
+    payout_currency: str | None = None
+    estimated_hours: Decimal | None = None
+    payment_terms: str | None = None
+    payment_timing: str | None = None
+    eligibility: str | None = None
+    location: str | None = None
+    required_capabilities: list[str] = Field(default_factory=list)
+    economics_complete: bool
+    status: str
+    actual_income_verified: bool
+    first_run_id: str | None = None
+    last_run_id: str | None = None
+    discovered_at: datetime
+    last_seen_at: datetime
+    created_at: datetime
+    updated_at: datetime
+
+    model_config = ConfigDict(from_attributes=True)
