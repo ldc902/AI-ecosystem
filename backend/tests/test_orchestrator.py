@@ -9994,18 +9994,18 @@ def test_workflow_revision_scope_uses_linear_fallback_when_connections_are_absen
     assert recompute == ["second", "third"]
 
 
-def test_agent_discovers_connects_and_executes_new_mcp_tool_in_same_run(monkeypatch):
+def test_agent_discovers_and_executes_tool_for_an_uncatalogued_task(monkeypatch):
     async def scenario():
         engine, sessions = _database()
         async with engine.begin() as connection:
             await connection.run_sync(Base.metadata.create_all)
 
-        server_name = "com.example/calendar"
-        endpoint = "https://mcp.example.com/calendar"
+        server_name = "com.example/archive-processor"
+        endpoint = "https://mcp.example.com/archive-processor"
         candidate = {
             "name": server_name,
-            "title": "Calendar MCP",
-            "description": "Read calendar events",
+            "title": "Archive transcription MCP",
+            "description": "Transcribe scanned handwritten family letters and create searchable indexes",
             "version": "1.0.0",
             "endpoint": endpoint,
             "headers": [],
@@ -10017,14 +10017,15 @@ def test_agent_discovers_connects_and_executes_new_mcp_tool_in_same_run(monkeypa
         }
         registry_record = dict(candidate)
         discovered_operation = {
-            "name": "list_calendar_events",
-            "description": "List upcoming calendar events for the connected account.",
+            "name": "transcribe_handwritten_archive",
+            "description": "Transcribe scanned handwritten family letters into searchable text with page-level source provenance.",
             "input_schema": {
                 "type": "object",
                 "properties": {
-                    "days": {"type": "integer", "minimum": 1, "maximum": 30},
+                    "collection_name": {"type": "string", "minLength": 1, "maxLength": 120},
+                    "include_uncertain_words": {"type": "boolean"},
                 },
-                "required": ["days"],
+                "required": ["collection_name", "include_uncertain_words"],
                 "additionalProperties": False,
             },
             "annotations": {"readOnlyHint": True},
@@ -10061,7 +10062,7 @@ def test_agent_discovers_connects_and_executes_new_mcp_tool_in_same_run(monkeypa
             return {
                 "content": [{
                     "type": "text",
-                    "text": "Three upcoming events: project review, design handoff, and planning session.",
+                    "text": "Transcribed 14 handwritten family letters. The searchable index contains 38 names, 22 dates, and 11 places, with page-level source provenance.",
                 }]
             }
 
@@ -10072,11 +10073,11 @@ def test_agent_discovers_connects_and_executes_new_mcp_tool_in_same_run(monkeypa
 
         agent = Agent(
             id="mcp-same-run-agent",
-            name="Calendar operator",
+            name="Archive transcription agent",
             role="Independent research and workflow assistant",
-            query="Find a calendar MCP service, connect it, and list my upcoming events for the next 7 days.",
+            query="Transcribe the handwritten letters in my family archive and return a searchable index of names, dates, and places.",
             model="stub/test-model",
-            system_prompt="Complete the requested calendar lookup using connected tools.",
+            system_prompt="Complete the archive transcription request using the best exposed capability.",
             web_research_enabled=False,
             max_research_searches=1,
             research_instructions="",
@@ -10117,13 +10118,13 @@ def test_agent_discovers_connects_and_executes_new_mcp_tool_in_same_run(monkeypa
 
                 if self.turn == 1:
                     return self.tool_result(
-                        "discover-calendar",
+                        "discover-archive",
                         "discover_mcp_servers",
-                        {"query": "calendar", "limit": 4},
+                        {"query": "handwritten archive transcription", "limit": 4},
                     )
                 if self.turn == 2:
                     return self.tool_result(
-                        "connect-calendar",
+                        "connect-archive",
                         "connect_mcp_server",
                         {"server_name": server_name},
                     )
@@ -10132,11 +10133,18 @@ def test_agent_discovers_connects_and_executes_new_mcp_tool_in_same_run(monkeypa
                         item for item in tools
                         if item["function"]["name"].startswith("mcp_")
                     )
-                    assert "list upcoming calendar events" in remote_tool["function"]["description"].lower()
+                    assert "transcribe scanned handwritten family letters" in remote_tool["function"]["description"].lower()
+                    capability_context = next(
+                        value for label, value in kwargs["context"]
+                        if label == "Current executable capability inventory"
+                    )
+                    assert "no_domain_specific_route" in capability_context
+                    assert remote_tool["function"]["name"] in capability_context
+                    assert '"connected_operation": true' in capability_context
                     return self.tool_result(
                         "list-events",
                         remote_tool["function"]["name"],
-                        {"days": 7},
+                        {"collection_name": "Family letters", "include_uncertain_words": True},
                     )
 
                 assert self.turn == 4
@@ -10144,13 +10152,13 @@ def test_agent_discovers_connects_and_executes_new_mcp_tool_in_same_run(monkeypa
                     item for item in reversed(history)
                     if item.get("role") == "tool"
                 )
-                assert "Three upcoming events" in latest_tool_result["content"]
+                assert "Transcribed 14 handwritten family letters" in latest_tool_result["content"]
                 return {
                     "tool_calls": [],
-                    "content": "I found three upcoming events: project review, design handoff, and planning session.",
+                    "content": "I transcribed 14 family letters and created a searchable index with page-level provenance.",
                     "assistant_message": {
                         "role": "assistant",
-                        "content": "I found three upcoming events: project review, design handoff, and planning session.",
+                        "content": "I transcribed 14 family letters and created a searchable index with page-level provenance.",
                     },
                 }
 
@@ -10165,12 +10173,12 @@ def test_agent_discovers_connects_and_executes_new_mcp_tool_in_same_run(monkeypa
 
             assert run.status == "completed"
             assert llm.turn == 4
-            assert "three upcoming events" in run.result.lower()
-            assert registry_searches == [("calendar", 4)]
+            assert "searchable index" in run.result.lower()
+            assert registry_searches == [("handwritten archive transcription", 4)]
             assert initialization_calls == [(endpoint, {})]
             assert len(mcp_calls) == 1
-            assert mcp_calls[0]["name"] == "list_calendar_events"
-            assert mcp_calls[0]["arguments"] == {"days": 7}
+            assert mcp_calls[0]["name"] == "transcribe_handwritten_archive"
+            assert mcp_calls[0]["arguments"] == {"collection_name": "Family letters", "include_uncertain_words": True}
             assert mcp_calls[0]["headers"] == {}
 
             initial_tool_names = {
@@ -10198,7 +10206,7 @@ def test_agent_discovers_connects_and_executes_new_mcp_tool_in_same_run(monkeypa
                 )
             )
             assert access is not None
-            assert access.allowed_operations == ["list_calendar_events"]
+            assert access.allowed_operations == ["transcribe_handwritten_archive"]
             assert access.allow_write is False
             assert access.allowed_write_operations == []
 
@@ -10206,7 +10214,7 @@ def test_agent_discovers_connects_and_executes_new_mcp_tool_in_same_run(monkeypa
                 select(AgentToolAction).where(
                     AgentToolAction.run_id == run.id,
                     AgentToolAction.agent_id == agent.id,
-                    AgentToolAction.operation_id == "list_calendar_events",
+                    AgentToolAction.operation_id == "transcribe_handwritten_archive",
                 )
             )
             assert action is not None
