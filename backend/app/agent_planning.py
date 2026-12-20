@@ -39,7 +39,7 @@ _TEXT_ONLY_EXECUTION_BLOCKERS = re.compile(
     r"investment|financial|tax|portfolio|bank account|payment|business plan|revenue|"
     r"customer data|personal data|code|program|software|application|website|web app|"
     r"image|video|audio|file|document|report|presentation|spreadsheet|repository|"
-    r"database|server|cloud|api|plugin|integration|mcp|agent|specialist|workflow)\b",
+    r"database|server|cloud|api|plugin|integration|mcp)\b",
     re.IGNORECASE,
 )
 
