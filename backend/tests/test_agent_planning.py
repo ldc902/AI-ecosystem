@@ -1433,3 +1433,130 @@ def test_new_tool_action_invalidates_previous_task_verification_marker():
         failed=False,
     )
     assert updated["verification_status"] == "pending"
+
+
+
+def test_delegation_acceptance_updates_matching_work_units_and_survives_resume():
+    from app.agent_planning import (
+        apply_delegation_acceptance_to_work_unit_progress,
+        build_work_unit_progress,
+        render_work_unit_progress,
+    )
+
+    plan = {
+        "work_units": [
+            {
+                "unit_id": "work-01",
+                "objective": "Produce the market evidence.",
+                "delegated_children": [
+                    {
+                        "agent_id": "research-a",
+                        "agent_name": "Research A",
+                        "execution_status": "completed",
+                        "review_status": "met",
+                        "criteria_count": 2,
+                        "met_criteria_count": 2,
+                        "evidence": "PRIVATE_REVIEW_DETAIL",
+                    },
+                    {
+                        "agent_id": "research-b",
+                        "agent_name": "Research B",
+                        "execution_status": "completed",
+                        "review_status": "met",
+                        "criteria_count": 1,
+                        "met_criteria_count": 1,
+                    },
+                ],
+            },
+            {
+                "unit_id": "work-02",
+                "objective": "Build and test the prototype.",
+                "delegated_children": [{
+                    "agent_id": "builder",
+                    "agent_name": "Builder",
+                    "execution_status": "partial",
+                    "review_status": "not_met",
+                    "criteria_count": 2,
+                    "met_criteria_count": 1,
+                }],
+            },
+            {
+                "unit_id": "work-03",
+                "objective": "Prepare deployment configuration.",
+                "delegated_children": [{
+                    "agent_id": "deployer",
+                    "agent_name": "Deployer",
+                    "execution_status": "running",
+                    "review_status": "not_assessed",
+                    "criteria_count": 0,
+                    "met_criteria_count": 0,
+                }],
+            },
+            {
+                "unit_id": "work-04",
+                "objective": "Document the operating model.",
+                "delegated_children": [{
+                    "agent_id": "writer",
+                    "agent_name": "Writer",
+                    "execution_status": "completed",
+                    "review_status": "not_assessed",
+                    "criteria_count": 0,
+                    "met_criteria_count": 0,
+                }],
+            },
+        ],
+    }
+
+    initial = build_work_unit_progress(plan)
+    reviewed = apply_delegation_acceptance_to_work_unit_progress(plan, initial)
+    by_id = {unit["work_unit_id"]: unit for unit in reviewed["units"]}
+
+    assert by_id["work-01"]["status"] == "verified"
+    assert by_id["work-01"]["delegation_review"]["accepted_child_count"] == 2
+    assert by_id["work-01"]["delegation_review"]["criteria_count"] == 3
+    assert by_id["work-01"]["delegation_review"]["met_criteria_count"] == 3
+    assert by_id["work-02"]["status"] == "needs_attention"
+    assert by_id["work-03"]["status"] == "delegated"
+    assert by_id["work-04"]["status"] == "awaiting_verification"
+    assert reviewed["verification_status"] == "pending"
+    assert "PRIVATE_REVIEW_DETAIL" not in str(reviewed)
+
+    event_count = len(by_id["work-01"]["events"])
+    repeated = apply_delegation_acceptance_to_work_unit_progress(plan, reviewed)
+    repeated_by_id = {unit["work_unit_id"]: unit for unit in repeated["units"]}
+    assert len(repeated_by_id["work-01"]["events"]) == event_count
+
+    resumed = build_work_unit_progress(plan, reviewed)
+    resumed_by_id = {unit["work_unit_id"]: unit for unit in resumed["units"]}
+    assert resumed_by_id["work-01"]["status"] == "verified"
+    assert resumed_by_id["work-01"]["delegation_review"]["accepted_child_count"] == 2
+    rendered = render_work_unit_progress(resumed)
+    assert "delegation acceptance review: verified" in rendered.casefold()
+    assert "PRIVATE_REVIEW_DETAIL" not in rendered
+
+
+def test_delegation_acceptance_never_verifies_without_explicit_met_criteria():
+    from app.agent_planning import (
+        apply_delegation_acceptance_to_work_unit_progress,
+        build_work_unit_progress,
+    )
+
+    plan = {
+        "work_units": [{
+            "unit_id": "work-01",
+            "objective": "Deliver the assigned feature.",
+            "delegated_children": [{
+                "agent_id": "specialist",
+                "execution_status": "completed",
+                "review_status": "met",
+                "criteria_count": 2,
+                "met_criteria_count": 1,
+            }],
+        }],
+    }
+    progress = apply_delegation_acceptance_to_work_unit_progress(
+        plan, build_work_unit_progress(plan)
+    )
+    assert progress["units"][0]["status"] == "awaiting_verification"
+    assert progress["units"][0]["delegation_review"]["accepted_child_count"] == 0
+    assert progress["verification_status"] == "pending"
