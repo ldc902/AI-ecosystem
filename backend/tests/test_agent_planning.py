@@ -407,6 +407,34 @@ Verification and completion criteria: Confirm the software, game, media, and inv
     assert "do not restrict agent scope" in coverage["policy"]
 
 
+def test_kernel_supplements_missing_domains_to_the_last_actionable_preparation_step():
+    from app.agent_planning import build_task_plan_record
+
+    plan = """Goal: Build a multiplayer game, deliver a launch video, and evaluate the investment case.
+Acceptance criteria:
+- The game prototype is playable.
+- A launch video asset is delivered.
+- The investment case is supported by an evidence-based assessment.
+Known constraints and context: Use only capabilities actually exposed to the agent.
+Unknowns and prerequisites: Confirm source material and connected-service permissions.
+Ordered strategy:
+1. Build the multiplayer game prototype.
+2. Prepare the final delivery package.
+3. Verify the acceptance criteria and evidence.
+Risks, permissions and approval gates: External writes require explicit task intent and approval.
+Verification and completion criteria: Verify the game, video asset, and investment assessment.
+"""
+
+    record = build_task_plan_record(plan)
+    assert record is not None
+    coverage = record["capability_coverage"]
+    assert coverage["supplemented_work_unit_id"] == "work-02"
+    units = {item["unit_id"]: item for item in record["work_units"]}
+    assert {"creation", "finance"} <= set(units["work-02"]["capability_domains"])
+    assert "creation" not in units["work-01"]["capability_domains"]
+    assert "finance" not in units["work-01"]["capability_domains"]
+
+
 def test_execution_plan_builds_capability_tagged_work_units_and_delegation_guidance():
     from app.agent_planning import (
         build_task_plan_record,
@@ -714,7 +742,6 @@ Verification and completion criteria: Verify game files, connector schemas, scen
         "games": [software, source_control, media],
         "integrations": [discovery, software, source_control],
         "finance": [finance],
-        "creation": [media],
         "communications": [communications, repository],
     }
     available = {
@@ -743,9 +770,6 @@ Verification and completion criteria: Verify game files, connector schemas, scen
     assert "finance" in by_id["work-03"]["mapped_domains"]
     assert by_id["work-03"]["status"] == "mapped"
     assert "communications" in by_id["work-04"]["mapped_domains"]
-    assert "creation" in by_id["work-04"]["capability_domains"]
-    assert "creation" in by_id["work-04"]["mapped_domains"]
-    assert "creation" not in by_id["work-01"]["capability_domains"]
     assert by_id["work-04"]["status"] == "mapped"
 
 

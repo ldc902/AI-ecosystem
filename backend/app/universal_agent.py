@@ -17,7 +17,7 @@ CAPABILITY_DOMAINS = (
     ("engineering", ("code", "source code", "programming", "software", "software development", "website", "app", "apps", "application", "web app", "mobile app", "app development", "api", "apis", "debug", "build", "construct", "construction", "architecture", "deploy", "deployment")),
     ("games", ("game", "gameplay", "game engine", "multiplayer", "level design", "game mechanic", "sprite", "unity", "unreal", "godot")),
     ("integrations", ("plugin", "integration", "connector", "mcp", "openapi", "webhook", "oauth", "api integration", "api connection", "rest api", "rest apis", "external api", "external apis", "service connection")),
-    ("creation", ("image", "video", "video editing", "film", "movie", "cinema", "cinematic", "post-production", "motion graphics", "animation", "audio", "soundtrack", "design", "content", "write", "document")),
+    ("creation", ("image", "video", "video editing", "film", "movie", "cinema", "cinematic", "post-production", "motion graphics", "animation", "audio", "soundtrack", "design", "content creation", "content production", "creative content", "create content", "produce content", "write content", "copywriting", "write", "document")),
     ("communications", ("email", "e-mail", "mail", "newsletter", "outreach", "messaging", "message", "communication", "correspondence")),
     ("business", ("business", "monetiz", "revenue", "profit", "service", "startup")),
     ("marketing", ("marketing", "advert", "campaign", "seo", "traffic", "audience", "brand")),

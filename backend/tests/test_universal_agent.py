@@ -64,6 +64,20 @@ def test_product_deliverable_does_not_implicitly_mean_business_monetization():
     assert "finance" in monetization_domains
 
 
+def test_email_content_is_not_automatically_media_creation():
+    email_domains = classify_capability_domains(
+        "Prepare the launch email content for the authorized recipients."
+    )
+    assert "communications" in email_domains
+    assert "creation" not in email_domains
+
+    authored_content_domains = classify_capability_domains(
+        "Write content and create a video for the launch campaign."
+    )
+    assert "creation" in authored_content_domains
+    assert "marketing" in authored_content_domains
+
+
 def test_business_goal_contract_covers_full_monetization_lifecycle():
     contract = build_universal_agent_contract(
         "Find a profitable business opportunity and generate revenue.",
