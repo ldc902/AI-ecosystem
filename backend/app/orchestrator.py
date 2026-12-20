@@ -354,18 +354,21 @@ def _attach_delegation_trace_to_execution_plan(
                     if isinstance(revision.get("criteria"), list) else 0
                 ),
                 "re_review_status": (
-                    str(revision.get("re_review_status") or "not_run").casefold()
+                    str(
+                        revision.get("re_review_status")
+                        or assessment.get("overall_status")
+                        or "not_assessed"
+                    ).casefold()
                     if revision_status == "completed" else "not_run"
                 ),
-                "revision_audit": (
-                    revision.get("revision_audit")
-                    if isinstance(revision.get("revision_audit"), list) else []
-                ),
-                "changed_criteria_count": (
+            }
+            if isinstance(revision.get("revision_audit"), list):
+                delegated_child["revision_audit"] = revision["revision_audit"]
+                delegated_child["changed_criteria_count"] = (
                     revision.get("changed_criteria_count")
                     if type(revision.get("changed_criteria_count")) is int else 0
-                ),
-            })
+                )
+            delegated_children.append(delegated_child)
         unit["delegated_children"] = delegated_children
         traced_units.append(unit)
 
@@ -13083,7 +13086,7 @@ class AgentOrchestrator:
                         assessment_usage_events.extend(retry_assessment_usage)
                         assessment_method = acceptance_assessment.get("method", "unavailable")
 
-                    revision_history = _attach_delegation_revision_audit(
+                    revision_audit_history = _attach_delegation_revision_audit(
                         revision_history,
                         initial_acceptance_assessment,
                         acceptance_assessment,
@@ -13140,7 +13143,7 @@ class AgentOrchestrator:
                                 for child_id, assignment in specialist_assignments.items()
                                 if isinstance(assignment, dict)
                             },
-                            revision_history=revision_history,
+                            revision_history=revision_audit_history,
                         )
                         if traced_execution_plan is not None:
                             parent_step.execution_plan = traced_execution_plan
@@ -13217,6 +13220,7 @@ class AgentOrchestrator:
                             **acceptance_assessment,
                             "revision_attempt_limit_per_specialist": MAX_SPECIALIST_REVISION_ATTEMPTS,
                             "revision_history": revision_history,
+                            "revision_audit": revision_audit_history,
                         },
                         output=synthesis_output[:40000],
                         error=aggregate_error,
