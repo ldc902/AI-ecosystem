@@ -29,7 +29,7 @@ _TASK_PLAN_SECTIONS = TASK_PLAN_REQUIRED_SECTIONS + TASK_PLAN_OPTIONAL_SECTIONS
 # not a greeting detector and never an authorization decision. It applies only to
 # short, text-only requests that need no current research, tools, artifact, or side effect.
 _TEXT_ONLY_EXECUTION_BLOCKERS = re.compile(
-    r"\b(?:build|make|create|generate|render|produce|execute|run|test|debug|fix|modify|update|"
+    r"\b(?:build|create|generate|render|produce|execute|run|test|debug|fix|modify|update|"
     r"delete|remove|install|deploy|publish|commit|push|pull|merge|send|schedule|book|buy|"
     r"purchase|pay|transfer|trade|invest|investigate|research|search|browse|fetch|retrieve|"
     r"download|upload|connect|integrate|automate|analy[sz]e|assess|evaluate|forecast|compare|"
