@@ -402,6 +402,11 @@ def test_non_member_agent_cannot_discover_read_or_write_a_group_repository():
                     "path": "injected.txt",
                     "content": "This must not be saved.",
                 },
+                {
+                    "operation": "search",
+                    "repository_id": repository_id,
+                    "query": "member-only content",
+                },
             ],
         })
 
@@ -443,6 +448,7 @@ def test_non_member_agent_cannot_discover_read_or_write_a_group_repository():
             assert not any(item["repository_id"] == repository_id for item in listed_repositories)
             assert "not a member" in results["group-repository-" + non_member.id + "-2"]["error"].lower()
             assert "not a member" in results["group-repository-" + non_member.id + "-3"]["error"].lower()
+            assert "not a member" in results["group-repository-" + non_member.id + "-4"]["error"].lower()
 
             rows = list((await session.scalars(
                 select(WorkspaceRepositoryFile).where(
@@ -996,6 +1002,93 @@ def test_group_repository_authorization_refreshes_cached_membership_before_read(
                     },
                 )
             assert member.id not in cached.agent_ids
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_member_agent_can_search_shared_group_repository_text_with_attribution():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        agents = _workflow_agents(3)
+        member, teammate, excluded = agents
+        repository_id = "group-search-repository"
+        text_content = (
+            "# Project notes\\n"
+            "The first trial measured retention only.\\n"
+            "The conversion model improved after the onboarding experiment.\\n"
+            "A later note discusses unrelated infrastructure.\\n"
+        )
+        binary_content = b"\\x00\\x01\\x02private binary bytes"
+        llm = GroupRepositoryToolLLM({
+            member.id: [{
+                "operation": "search",
+                "repository_id": repository_id,
+                "query": "conversion model",
+                "result_limit": 5,
+            }],
+        })
+
+        async with sessions() as session:
+            session.add_all([
+                *agents,
+                _saved_workflow(agents),
+                WorkspaceRepository(
+                    id=repository_id,
+                    name="Product research group",
+                    description="Shared notes for two agents.",
+                    scope="group",
+                    agent_ids=[member.id, teammate.id],
+                ),
+                WorkspaceRepositoryFile(
+                    id="search-text-file",
+                    repository_id=repository_id,
+                    path="research/experiments.md",
+                    mime_type="text/markdown",
+                    data=text_content.encode("utf-8"),
+                    size_bytes=len(text_content.encode("utf-8")),
+                    source_type="agent-generated",
+                    agent_id=teammate.id,
+                    agent_name=teammate.name,
+                    uploader_name=teammate.name,
+                ),
+                WorkspaceRepositoryFile(
+                    id="search-binary-file",
+                    repository_id=repository_id,
+                    path="research/dump.bin",
+                    mime_type="application/octet-stream",
+                    data=binary_content,
+                    size_bytes=len(binary_content),
+                    source_type="upload",
+                    uploader_name="Workspace user",
+                ),
+            ])
+            await session.commit()
+
+            run = await AgentOrchestrator(llm).execute(
+                session,
+                RunCreate(agent_ids=[agent.id for agent in agents], connections=[]),
+            )
+            assert run.status == "completed"
+            results = _tool_results(llm, member.id)
+            result = results["group-repository-" + member.id + "-1"]
+
+            assert result["status"] == "searched"
+            assert result["repository_id"] == repository_id
+            assert result["searched_files"] == 2
+            assert result["searched_text_files"] == 1
+            assert result["skipped_binary_files"] == 1
+            assert result["total_matches"] == 1
+            assert result["matches"][0]["path"] == "research/experiments.md"
+            assert result["matches"][0]["match_type"] == "content"
+            assert result["matches"][0]["line_number"] == 3
+            assert "conversion model improved" in result["matches"][0]["snippet"]
+            assert result["matches"][0]["agent_name"] == teammate.name
+            assert "binary files" in result["message"]
 
         await engine.dispose()
 

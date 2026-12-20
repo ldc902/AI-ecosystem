@@ -22,6 +22,7 @@ from app.agent_repository import (
     agent_private_repository_operation,
     get_or_create_agent_private_repository,
     read_repository_file_chunk,
+    search_shared_repository_files,
     workspace_repository_lock_statement,
 )
 from app.browser import (
@@ -4826,7 +4827,7 @@ class AgentOrchestrator:
                                 "Work only with the app's in-workspace shared repository and subset group repositories; never use this for GitHub.com URLs, git remotes, or externally hosted repositories. For any remote GitHub repository, use github_repository_operation instead. "
                                 "The workspace repository is shared with every enabled agent in the saved workflow; group repositories are visible only to their selected member agents. "
                                 "Use list to discover repositories available to you. Listing is paginated (limit defaults to 25, maximum 100); continue with next_offset while has_more is true so older group repositories are not missed. Use create only to establish a new subset group repository, with at least two members and at least one workflow agent excluded. "
-                                "Shared read_file calls return bounded chunks. For text, offset is a UTF-8 byte offset; binary chunks are Base64 encoded. Continue with next_offset until complete is true. Use read_file to read text or binary files, write_file to create or replace shared text, share_product_file to copy a file from your own private workspace product, "
+                                "Use search with a 2-200 character query to find matching text lines or file paths inside one repository you are authorized to access; results contain short snippets and contributor attribution, and binary files are skipped. Use read_file when you need a full bounded file chunk. Shared read_file calls return bounded chunks. For text, offset is a UTF-8 byte offset; binary chunks are Base64 encoded. Continue with next_offset until complete is true. Use read_file to read text or binary files, write_file to create or replace shared text, share_product_file to copy a file from your own private workspace product, "
                                 "or share_asset to copy generated media produced by an agent in the repository's permitted workflow. "
                                 "Only use repositories returned by list or explicitly identified by the user. Never access another agent's private product warehouse."
                             ),
@@ -4835,7 +4836,7 @@ class AgentOrchestrator:
                                 "properties": {
                                     "operation": {
                                         "type": "string",
-                                        "enum": ["list", "create", "read_file", "write_file", "share_product_file", "share_asset"],
+                                        "enum": ["list", "create", "search", "read_file", "write_file", "share_product_file", "share_asset"],
                                     },
                                     "repository_id": {"type": "string", "maxLength": 36},
                                     "name": {"type": "string", "minLength": 1, "maxLength": 160},
@@ -4846,6 +4847,18 @@ class AgentOrchestrator:
                                         "items": {"type": "string", "minLength": 1, "maxLength": 36},
                                     },
                                     "path": {"type": "string", "minLength": 1, "maxLength": 240},
+                                    "query": {
+                                        "type": "string",
+                                        "minLength": 2,
+                                        "maxLength": 200,
+                                        "description": "Search terms; all terms must occur on one line or in the relative file path.",
+                                    },
+                                    "result_limit": {
+                                        "type": "integer",
+                                        "minimum": 1,
+                                        "maximum": 20,
+                                        "description": "Optional maximum number of search results; defaults to 10.",
+                                    },
                                     "content": {
                                         "type": "string",
                                         "maxLength": 420000,
@@ -7842,7 +7855,7 @@ class AgentOrchestrator:
                                         elif tool_name == "workspace_group_repository_operation":
                                             operation = str(arguments.get("operation") or "").strip().lower()
                                             supported = {
-                                                "list", "create", "read_file", "write_file",
+                                                "list", "create", "search", "read_file", "write_file",
                                                 "share_product_file", "share_asset",
                                             }
                                             if operation not in supported:
@@ -7986,7 +7999,14 @@ class AgentOrchestrator:
                                                     current_workflow_agent_ids=set(request.agent_ids or []),
                                                 )
 
-                                                if operation == "read_file":
+                                                if operation == "search":
+                                                    tool_result = await search_shared_repository_files(
+                                                        session,
+                                                        repository_id=repository.id,
+                                                        query=arguments.get("query"),
+                                                        limit=arguments.get("result_limit", 10),
+                                                    )
+                                                elif operation == "read_file":
                                                     path = str(arguments.get("path") or "").strip()
                                                     if not path:
                                                         raise ValueError("Provide a relative path to a shared file.")
