@@ -1499,6 +1499,7 @@ function IncomePreparationForm ({
   const [confirmed, setConfirmed] = useState(false)
   const [approvalEvidence, setApprovalEvidence] = useState('')
   const [busy, setBusy] = useState(false)
+  const [copied, setCopied] = useState(false)
   const [error, setError] = useState('')
   const draftDirty = Boolean(saved && (
     destination.trim() !== saved.destination_url ||
@@ -1530,6 +1531,31 @@ function IncomePreparationForm ({
       setError(issue instanceof Error ? issue.message : 'Could not save the proposal draft.')
     } finally {
       setBusy(false)
+    }
+  }
+
+  const copyDraft = async () => {
+    setError('')
+    const text = [
+      subject.trim(),
+      recipient.trim() ? 'To: ' + recipient.trim() : '',
+      'Destination: ' + destination.trim(),
+      '',
+      opening.trim(),
+      proposal.trim(),
+      'Delivery plan',
+      delivery.trim(),
+      'Milestones',
+      ...milestones.split('\n').map(item => item.trim()).filter(Boolean).map(item => '• ' + item),
+      'Risks and assumptions',
+      risks.trim()
+    ].filter(Boolean).join('\n\n')
+    try {
+      if (!navigator.clipboard?.writeText) throw new Error('Clipboard access is unavailable in this browser.')
+      await navigator.clipboard.writeText(text)
+      setCopied(true)
+    } catch (issue) {
+      setError(issue instanceof Error ? issue.message : 'Could not copy the proposal draft.')
     }
   }
 
@@ -1601,6 +1627,9 @@ function IncomePreparationForm ({
           <button className='button button-primary button-small' type='submit' disabled={busy}>
             {busy ? <LoaderCircle className='spin' size={13} /> : <CheckCircle2 size={13} />}
             Save proposal draft
+          </button>
+          <button className='button button-secondary button-small' type='button' onClick={() => void copyDraft()} disabled={!proposal.trim()}>
+            <Copy size={13} /> {copied ? 'Copied' : 'Copy draft'}
           </button>
         </div>
       </form>
