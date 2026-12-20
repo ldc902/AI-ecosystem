@@ -1896,19 +1896,34 @@ def test_unclassified_long_tail_work_still_exposes_proactive_capability_discover
             "capability_domains": [],
         }]
     }
-    available = {"discover_mcp_servers", "discover_public_apis"}
+    connected_tool = "mcp_archive_transcription"
+    available = {
+        "discover_mcp_servers",
+        "discover_public_apis",
+        connected_tool,
+    }
     routes = build_execution_capability_routes(
         plan,
         available,
         capability_group_catalog={},
         capability_domain_tool_group_hints={},
+        connected_tool_names={connected_tool},
+        available_tool_descriptions={
+            connected_tool: (
+                "Search scanned handwritten family letters, transcribe them, "
+                "and build searchable indexes."
+            )
+        },
     )
 
     unit = routes["work_units"][0]
     assert unit["status"] == "no_domain_specific_route"
+    assert unit["missing_domains"] == []
+    assert unit["recommended_tools"][0]["tool_name"] == connected_tool
+    assert unit["recommended_tools"][0]["connected_operation"] is True
     assert {
         item["tool_name"] for item in unit["capability_discovery_tools"]
-    } == available
+    } == {"discover_mcp_servers", "discover_public_apis"}
     assert all(
         item["connection_requires_candidate"]
         for item in unit["capability_discovery_tools"]
