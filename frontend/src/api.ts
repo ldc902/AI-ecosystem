@@ -420,6 +420,13 @@ export type Run = {
   steps: AgentExecution[];
 };
 
+export type IndependentAgentRunRequest = {
+  query: string;
+  session_id?: string;
+  operating_mode?: "supervised" | "unsupervised";
+  allow_auto_spawn?: boolean;
+};
+
 export type RunDecision = {
   approved: boolean;
   feedback?: string;
@@ -1215,12 +1222,7 @@ export const api = {
     allow_auto_spawn?: boolean;
     session_id?: string;
   }) => request<Run>("/runs/start", { method: "POST", body: JSON.stringify(body) }),
-  runAgent: (agentId: string, body: {
-    query: string;
-    session_id?: string;
-    operating_mode?: "supervised" | "unsupervised";
-    allow_auto_spawn?: boolean;
-  }) => request<Run>(
+  runAgent: (agentId: string, body: IndependentAgentRunRequest) => request<Run>(
     "/agents/" + encodeURIComponent(agentId) + "/run",
     { method: "POST", body: JSON.stringify(body) }
   ),
