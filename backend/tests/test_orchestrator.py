@@ -12227,3 +12227,60 @@ def test_delegation_revision_audit_marks_missing_re_review_and_attempt_limit():
         "after_status": "not_run",
         "changed": False,
     }
+
+
+
+def test_delegation_trace_carries_explicit_criterion_revision_audit_into_parent_ledger():
+    from types import SimpleNamespace
+
+    from app.orchestrator import _attach_delegation_trace_to_execution_plan
+
+    plan = {
+        "work_units": [{
+            "unit_id": "work-audit",
+            "objective": "Deliver the audited research summary.",
+        }],
+    }
+    specialist = SimpleNamespace(
+        id="audit-specialist",
+        name="Audit specialist",
+        config={"delegation_contract": {"work_unit_id": "work-audit"}},
+    )
+    revision_audit = [{
+        "criterion": "Provide three current sources.",
+        "before_status": "not_met",
+        "after_status": "met",
+        "changed": True,
+    }]
+    traced = _attach_delegation_trace_to_execution_plan(
+        plan,
+        specialists=[specialist],
+        execution_statuses={"audit-specialist": "completed"},
+        acceptance_assessment={
+            "items": [{
+                "agent_id": "audit-specialist",
+                "overall_status": "met",
+                "criteria": [{
+                    "criterion": "Provide three current sources.",
+                    "status": "met",
+                }],
+            }],
+        },
+        revision_history=[{
+            "agent_id": "audit-specialist",
+            "attempts": 1,
+            "status": "completed",
+            "criteria": ["Provide three current sources."],
+            "re_review_status": "met",
+            "revision_audit": revision_audit,
+            "changed_criteria_count": 1,
+        }],
+    )
+
+    child = traced["work_units"][0]["delegated_children"][0]
+    assert child["revision_audit"] == revision_audit
+    assert child["changed_criteria_count"] == 1
+    assert child["re_review_status"] == "met"
+    ledger_child = traced["execution_progress"]["units"][0]["delegation_review"]["children"][0]
+    assert ledger_child["revision_audit"] == revision_audit
+    assert traced["execution_progress"]["units"][0]["delegation_review"]["changed_criteria_count"] == 1
