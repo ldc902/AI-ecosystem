@@ -59,6 +59,10 @@ from app.agent_planning import (
     enforce_verification_coverage,
     find_execution_work_unit,
     render_execution_work_breakdown,
+    build_work_unit_progress,
+    record_work_unit_tool_result,
+    finalize_work_unit_progress,
+    render_work_unit_progress,
 )
 from app.agent_runtime_snapshot import (
     apply_agent_runtime_snapshot,
@@ -6694,6 +6698,16 @@ class AgentOrchestrator:
                         )
 
                 refresh_agent_capability_context()
+                work_unit_progress = build_work_unit_progress(
+                    execution_plan,
+                    (resume_state or {}).get("work_unit_progress"),
+                )
+                progress_context_label = "Live work-unit execution progress"
+                _upsert_agent_context_section(
+                    tool_context,
+                    label=progress_context_label,
+                    value=render_work_unit_progress(work_unit_progress),
+                )
                 # Every agent receives its own isolated persistent repository.
                 # Ensure it exists before the model is called and expose only that
                 # agent's file manifest in its private context; neither file bytes
@@ -6853,6 +6867,7 @@ class AgentOrchestrator:
                         "discovery_cache": dict(discovery_cache),
                         "public_api_discovery_cache": dict(public_api_discovery_cache),
                         "tool_history": list(tool_history),
+                        "work_unit_progress": work_unit_progress,
                         "task_plan": task_plan,
                         "task_plan_source": task_plan_source,
                         "pending_tool_calls": list(pending_calls),
@@ -11344,6 +11359,21 @@ class AgentOrchestrator:
                                         + failure_detail[:200]
                                     )
 
+                                work_unit_progress = record_work_unit_tool_result(
+                                    execution_plan,
+                                    work_unit_progress,
+                                    tool_name=tool_name,
+                                    tool_call_id=str(call.get("id") or ""),
+                                    result=tool_result,
+                                    failed=result_failed,
+                                )
+                                execution_plan["execution_progress"] = work_unit_progress
+                                _upsert_agent_context_section(
+                                    tool_context,
+                                    label=progress_context_label,
+                                    value=render_work_unit_progress(work_unit_progress),
+                                )
+
                                 tool_result_content = json.dumps(
                                     tool_result, ensure_ascii=False, default=str
                                 )
@@ -11651,6 +11681,16 @@ class AgentOrchestrator:
                         + "\n\n## Kernel verification\n"
                         + verification_report
                     )
+                progress_verification_status = (
+                    "verified" if not verification_failed and verification_report
+                    else "incomplete" if verification_report
+                    else "unavailable"
+                )
+                work_unit_progress = finalize_work_unit_progress(
+                    work_unit_progress,
+                    verification_status=progress_verification_status,
+                )
+                execution_plan["execution_progress"] = work_unit_progress
                 await persist_usage_events()
                 step = AgentExecution(
                     run_id=run.id,
