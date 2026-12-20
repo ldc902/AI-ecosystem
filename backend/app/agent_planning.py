@@ -581,7 +581,7 @@ def _parse_work_unit_dependency_map(
     work_unit_count: int,
 ) -> dict[int, list[int]] | None:
     """Parse complete, conservative dependencies for numbered strategy steps."""
-    if not 1 <= work_unit_count <= 5:
+    if not 1 <= work_unit_count <= MAX_TASK_PLAN_WORK_UNITS:
         return None
     raw_lines = section_lines.get("Work-unit dependencies", [])
     if not raw_lines:
@@ -890,7 +890,7 @@ def build_task_plan_record(
         "evaluation_source": evaluation_source,
         "known_constraints_and_context": section_text("Known constraints and context"),
         "unknowns_and_prerequisites": section_text("Unknowns and prerequisites"),
-        "ordered_strategy": strategy_steps[:5],
+        "ordered_strategy": strategy_steps[:MAX_TASK_PLAN_WORK_UNITS],
         "required_capability_domains": required_domains,
         "capability_coverage": capability_coverage,
         "work_units": work_units,
@@ -1814,7 +1814,7 @@ def build_work_unit_progress(
             }
 
     units: list[dict] = []
-    for raw_unit in raw_units[:5]:
+    for raw_unit in raw_units[:MAX_TASK_PLAN_WORK_UNITS]:
         if not isinstance(raw_unit, dict):
             continue
         unit_id = " ".join(str(raw_unit.get("unit_id") or "").split())[:48]
