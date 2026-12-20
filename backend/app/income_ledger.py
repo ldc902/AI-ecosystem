@@ -48,6 +48,8 @@ async def record_verified_payout_event(
     destination_reference = str(event.get("destination_reference") or "").strip()
     if destination_status in {"credited", "settled"} and not destination_reference:
         raise ValueError("Credited payouts require a destination reference.")
+    if destination_status in {"credited", "settled"} and event.get("actual_income_verified") is not True:
+        raise ValueError("Credited or settled payout events must be verified before receipt.")
     received = destination_status in {"credited", "settled"} and event.get("actual_income_verified") is True
     if event.get("actual_income_verified") is True and not received:
         raise ValueError("Only credited or settled payout events can be verified as received.")
