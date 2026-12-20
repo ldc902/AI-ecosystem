@@ -769,6 +769,27 @@ def build_task_plan_record(
         }
         for index, step in enumerate(strategy_steps[:5], start=1)
     ]
+    task_domains = classify_capability_domains(goal)
+    if normalized_source == "kernel_fallback" and work_units and task_domains:
+        # The deterministic fallback uses a generic five-step strategy when no
+        # model planner is available. Preserve the task's actual capability
+        # domains on its execution work unit so tool routing still sees the
+        # user's requested engineering, finance, media, communications, etc.
+        execution_unit = next(
+            (
+                unit for unit in work_units
+                if re.search(
+                    r"\\b(?:execute|implement|build|create|produce|deliver)\\b",
+                    str(unit.get("objective") or ""),
+                    flags=re.IGNORECASE,
+                )
+            ),
+            work_units[-1],
+        )
+        execution_unit["capability_domains"] = list(dict.fromkeys([
+            *execution_unit.get("capability_domains", []),
+            *task_domains,
+        ]))
     work_unit_contracts = _parse_work_unit_contracts(
         section_lines,
         len(work_units),

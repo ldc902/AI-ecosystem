@@ -1926,3 +1926,24 @@ def test_connected_operations_are_routed_alongside_builtin_domain_tools():
         for group in route["mapped_tool_groups"]
     )
     assert "inspect each exact schema" in route["next_action"]
+
+
+def test_kernel_fallback_routes_task_specific_domains_to_its_execution_work_unit():
+    from app.agent_planning import build_task_plan_record
+
+    task = (
+        "Build a website and multiplayer game, connect an email service, "
+        "create launch videos, and evaluate the investment."
+    )
+    plan = build_fallback_task_plan(task)
+    record = build_task_plan_record(plan, source="kernel_fallback")
+
+    assert record is not None
+    execution_units = [
+        unit for unit in record["work_units"]
+        if "Execute the smallest authorized sequence" in unit["objective"]
+    ]
+    assert len(execution_units) == 1
+    domains = set(execution_units[0]["capability_domains"])
+    assert {"engineering", "games", "integrations", "communications", "creation", "finance"} <= domains
+    assert "games" not in record["work_units"][0]["capability_domains"]
