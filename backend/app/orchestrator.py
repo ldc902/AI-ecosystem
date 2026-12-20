@@ -4265,18 +4265,18 @@ class AgentOrchestrator:
             if not lightweight_text_only:
                 model_context.append((
                     "Independent execution capability assessment",
-                "Plan toward the user's requested end state, not merely a conversational answer. "
-                "Do not treat this agent's display name or specialty as a capability ceiling; "
-                "plan to use any relevant permitted capability exposed in the execution phase. "
-                "Consider research, evaluation, software and product building, design and media "
-                "creation, writing and documentation (including complete email drafts), code "
-                "integration, connected services, verification, and durable artifact delivery where "
-                "relevant. Distinguish a requested draft from an explicitly requested external send. "
-                "This is a no-tools planning phase: do not assume that a "
-                "specific tool, credential, service, budget, or permission is available. Identify "
-                "dependencies and verification criteria, and specify a safe fallback for any "
-                "capability that may be unavailable. The execution phase will expose the exact "
-                "tools and permissions that this agent can actually use."
+                    "Plan toward the user's requested end state, not merely a conversational answer. "
+                    "Do not treat this agent's display name or specialty as a capability ceiling; "
+                    "plan to use any relevant permitted capability exposed in the execution phase. "
+                    "Consider research, evaluation, software and product building, design and media "
+                    "creation, writing and documentation (including complete email drafts), code "
+                    "integration, connected services, verification, and durable artifact delivery where "
+                    "relevant. Distinguish a requested draft from an explicitly requested external send. "
+                    "This is a no-tools planning phase: do not assume that a "
+                    "specific tool, credential, service, budget, or permission is available. Identify "
+                    "dependencies and verification criteria, and specify a safe fallback for any "
+                    "capability that may be unavailable. The execution phase will expose the exact "
+                    "tools and permissions that this agent can actually use."
                 ))
                 model_context.append((
                     "Universal general-purpose execution contract",
@@ -6905,23 +6905,23 @@ class AgentOrchestrator:
                 )
                 if not lightweight_text_only:
                     private_repository_context = [
-                    "Your own private file repository (single-agent scope):",
-                    f"- Repository: {private_repository['name']}",
-                    f"- Existing files: {len(private_repository['files'])}",
-                ]
-                private_repository_context.extend(
-                    f"- {item['path']} ({item['size_bytes']} bytes, {item['source_type']})"
-                    for item in private_repository["files"][:100]
-                )
-                private_repository_context.append(
-                    "Use agent_private_repository_operation to create, list, read, write, or delete your own files. "
-                    "This private repository is not the shared workspace repository or a subgroup repository; "
-                    "never include its private file content in a workflow handoff unless the user explicitly asks to share it."
-                )
-                tool_context.append((
-                    "Your private agent repository",
-                    "\n".join(private_repository_context)[:7000],
-                ))
+                        "Your own private file repository (single-agent scope):",
+                        f"- Repository: {private_repository['name']}",
+                        f"- Existing files: {len(private_repository['files'])}",
+                    ]
+                    private_repository_context.extend(
+                        f"- {item['path']} ({item['size_bytes']} bytes, {item['source_type']})"
+                        for item in private_repository["files"][:100]
+                    )
+                    private_repository_context.append(
+                        "Use agent_private_repository_operation to create, list, read, write, or delete your own files. "
+                        "This private repository is not the shared workspace repository or a subgroup repository; "
+                        "never include its private file content in a workflow handoff unless the user explicitly asks to share it."
+                    )
+                    tool_context.append((
+                        "Your private agent repository",
+                        "\n".join(private_repository_context)[:7000],
+                    ))
                 if not local_only_powershell_task and not lightweight_text_only:
                     # Build context from the same live, locked membership
                     # snapshot used by repository tool authorization. A cached
