@@ -8478,6 +8478,29 @@ def test_mandatory_pre_action_plan_is_passed_into_agent_execution():
                 and "Ordered strategy" in value
                 for name, value in llm.calls[0]["kernel_context"]
             )
+            # Verify that the universal executor contract is injected into the
+            # actual model context for both the independent source and the
+            # connected downstream agent, not merely constructed in isolation.
+            assert len(llm.calls) >= 2
+            for agent_call in llm.calls:
+                universal_contracts = [
+                    value
+                    for name, value in agent_call["kernel_context"]
+                    if name == "Universal general-purpose execution contract"
+                ]
+                assert len(universal_contracts) == 1
+                universal_contract = universal_contracts[0]
+                assert "applies to every agent" in universal_contract
+                assert "any kind of user task" in universal_contract
+                assert "not a task allowlist" in universal_contract
+                assert "inspect the full exposed tool inventory" in universal_contract
+                assert "closed execution loop" in universal_contract
+                capability_inventory = [
+                    value
+                    for name, value in agent_call["kernel_context"]
+                    if name == "Current executable capability inventory"
+                ]
+                assert len(capability_inventory) == 1
             assert "mandatory pre-action analysis" in run.steps[0].input_summary.lower()
             assert "workflow automatic child-agent creation mode" in run.steps[0].input_summary.lower()
             assert "FULL_WORK_PLAN_TRACE_SENTINEL" in run.steps[0].input_summary
