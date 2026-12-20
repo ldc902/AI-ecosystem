@@ -11081,6 +11081,12 @@ def test_delegation_trace_is_attached_only_to_the_exact_parent_plan_work_unit():
             "child-unlinked": "completed",
         },
         acceptance_assessment=assessment,
+        revision_history=[{
+            "agent_id": "child-research",
+            "attempts": 1,
+            "status": "completed",
+            "criteria": ["Provide market evidence.", "Quantify three segments."],
+        }],
     )
 
     assert traced is not None
@@ -11091,6 +11097,10 @@ def test_delegation_trace_is_attached_only_to_the_exact_parent_plan_work_unit():
         "review_status": "met",
         "criteria_count": 2,
         "met_criteria_count": 2,
+        "revision_attempts": 1,
+        "revision_status": "completed",
+        "revision_criteria_count": 2,
+        "re_review_status": "met",
     }]
     assert traced["work_units"][1]["delegated_children"] == [{
         "agent_id": "child-builder",
@@ -11099,6 +11109,10 @@ def test_delegation_trace_is_attached_only_to_the_exact_parent_plan_work_unit():
         "review_status": "unverifiable",
         "criteria_count": 2,
         "met_criteria_count": 1,
+        "revision_attempts": 0,
+        "revision_status": "not_requested",
+        "revision_criteria_count": 0,
+        "re_review_status": "not_run",
     }]
     progress_by_id = {
         unit["work_unit_id"]: unit
