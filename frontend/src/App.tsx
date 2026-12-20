@@ -71,6 +71,8 @@ import {
   type IncomeOpportunitySummary,
   type IncomeOpportunityAssessmentInput,
   type IncomeOpportunityQualificationInput,
+  type IncomeOpportunityPreparationInput,
+  type IncomeOpportunityPreparationApprovalInput,
   type AgentRunHistoryDeleteResult,
   type IntegrationConnection,
   type IntegrationAccess,
@@ -1475,6 +1477,162 @@ function IncomeQualificationForm ({
   )
 }
 
+
+function IncomePreparationForm ({
+  lead,
+  onSave,
+  onApprove
+}: {
+  lead: IncomeOpportunityLead
+  onSave: (payload: IncomeOpportunityPreparationInput) => Promise<void>
+  onApprove: (payload: IncomeOpportunityPreparationApprovalInput) => Promise<void>
+}) {
+  const saved = lead.assessment?.preparation
+  const [destination, setDestination] = useState(saved?.destination_url ?? lead.source_url)
+  const [recipient, setRecipient] = useState(saved?.recipient_name ?? '')
+  const [subject, setSubject] = useState(saved?.subject ?? (lead.name + ' — proposal'))
+  const [opening, setOpening] = useState(saved?.opening ?? '')
+  const [proposal, setProposal] = useState(saved?.proposal_body ?? '')
+  const [delivery, setDelivery] = useState(saved?.delivery_plan ?? '')
+  const [milestones, setMilestones] = useState(saved?.milestones.join('\n') ?? '')
+  const [risks, setRisks] = useState(saved?.risks_and_assumptions ?? '')
+  const [confirmed, setConfirmed] = useState(false)
+  const [approvalEvidence, setApprovalEvidence] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+
+  const saveDraft = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    setError('')
+    setBusy(true)
+    try {
+      await onSave({
+        destination_url: destination.trim(),
+        recipient_name: recipient.trim(),
+        subject: subject.trim(),
+        opening: opening.trim(),
+        proposal_body: proposal.trim(),
+        delivery_plan: delivery.trim(),
+        milestones: milestones.split('\n').map(item => item.trim()).filter(Boolean),
+        risks_and_assumptions: risks.trim()
+      })
+    } catch (issue) {
+      setError(issue instanceof Error ? issue.message : 'Could not save the proposal draft.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const approveDraft = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    setError('')
+    if (!saved?.draft_hash) {
+      setError('Save the proposal before approving it.')
+      return
+    }
+    if (!confirmed) {
+      setError('Confirm that you reviewed the exact saved proposal and destination.')
+      return
+    }
+    if (approvalEvidence.trim().length < 20) {
+      setError('Record at least 20 characters describing what you reviewed.')
+      return
+    }
+    setBusy(true)
+    try {
+      await onApprove({
+        draft_hash: saved.draft_hash,
+        owner_confirmed: confirmed,
+        evidence_note: approvalEvidence.trim()
+      })
+    } catch (issue) {
+      setError(issue instanceof Error ? issue.message : 'Could not approve this proposal draft.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <details className='income-preparation-details'>
+      <summary>{saved ? 'Review or revise proposal draft' : 'Prepare proposal draft'}</summary>
+      <form className='income-assessment-form' onSubmit={event => void saveDraft(event)}>
+        <p>
+          Build a tailored draft using only claims you can support. Review the exact destination
+          page before saving. Saving does not send, submit, or publish anything.
+        </p>
+        <div className='income-assessment-fields'>
+          <label>Submission destination URL
+            <input type='url' required maxLength={2000} value={destination} onChange={event => setDestination(event.target.value)} />
+          </label>
+          <label>Recipient / team
+            <input type='text' maxLength={160} value={recipient} onChange={event => setRecipient(event.target.value)} placeholder='Hiring team or client' />
+          </label>
+          <label className='span-two'>Subject / proposal title
+            <input type='text' required minLength={3} maxLength={240} value={subject} onChange={event => setSubject(event.target.value)} />
+          </label>
+        </div>
+        <label className='income-assessment-evidence'>Opening
+          <textarea rows={3} required minLength={20} maxLength={2000} value={opening} onChange={event => setOpening(event.target.value)} placeholder='A specific opening that reflects the offer and your relevant strengths.' />
+        </label>
+        <label className='income-assessment-evidence'>Tailored proposal / application body
+          <textarea rows={7} required minLength={80} maxLength={12000} value={proposal} onChange={event => setProposal(event.target.value)} placeholder='Describe the concrete outcome, relevant capabilities, approach, and why the offer is a fit. Do not invent experience, credentials, or results.' />
+        </label>
+        <label className='income-assessment-evidence'>Delivery plan
+          <textarea rows={4} required minLength={20} maxLength={5000} value={delivery} onChange={event => setDelivery(event.target.value)} placeholder='Explain the steps from kickoff to deliverable and review.' />
+        </label>
+        <label className='income-assessment-evidence'>Milestones (one per line)
+          <textarea rows={3} maxLength={3000} value={milestones} onChange={event => setMilestones(event.target.value)} placeholder={'Scope confirmation\nFirst deliverable\nFinal handoff'} />
+        </label>
+        <label className='income-assessment-evidence'>Risks and assumptions
+          <textarea rows={3} required minLength={20} maxLength={4000} value={risks} onChange={event => setRisks(event.target.value)} placeholder='State dependencies, assumptions, exclusions, unresolved risks and acceptance criteria.' />
+        </label>
+        {error && <div className='inline-error'>{error}</div>}
+        <div className='income-schedule-actions'>
+          <button className='button button-primary button-small' type='submit' disabled={busy}>
+            {busy ? <LoaderCircle className='spin' size={13} /> : <CheckCircle2 size={13} />}
+            Save proposal draft
+          </button>
+        </div>
+      </form>
+      {saved?.draft_hash && (
+        <div className='income-draft-approval'>
+          <div className='income-draft-hash'>
+            <span>Current draft fingerprint</span>
+            <code>{saved.draft_hash}</code>
+            <small>Prepared {new Date(saved.prepared_at).toLocaleString()}</small>
+          </div>
+          {saved.approval?.status === 'approved_for_submission' ? (
+            <div className='income-approval-record'>
+              <strong>Approved for this exact destination and draft</strong>
+              <span>{saved.approval.destination_url}</span>
+              <small>Approved {new Date(saved.approval.approved_at).toLocaleString()} · Submission has not been performed.</small>
+              <p>{saved.approval.evidence_note}</p>
+            </div>
+          ) : (
+            <form className='income-assessment-form' onSubmit={event => void approveDraft(event)}>
+              <p>Approval is bound to the complete draft and destination fingerprint above. Editing either one invalidates this approval. This records permission only; it does not perform a submission.</p>
+              <label className='income-assessment-evidence'>Approval review evidence
+                <textarea rows={3} maxLength={2000} value={approvalEvidence} onChange={event => setApprovalEvidence(event.target.value)} placeholder='Confirm the proposal, claims, terms, recipient, destination and requested commitment have been reviewed.' />
+              </label>
+              <label className='income-assessment-confirm'>
+                <input type='checkbox' checked={confirmed} onChange={event => setConfirmed(event.target.checked)} />
+                I approve this exact saved draft for the exact destination shown above.
+              </label>
+              {error && <div className='inline-error'>{error}</div>}
+              <div className='income-schedule-actions'>
+                <button className='button button-primary button-small' type='submit' disabled={busy}>
+                  {busy ? <LoaderCircle className='spin' size={13} /> : <ShieldCheck size={13} />}
+                  Approve exact draft
+                </button>
+              </div>
+            </form>
+          )}
+        </div>
+      )}
+    </details>
+  )
+}
+
 function IncomePage ({
   agents,
   schedules,
@@ -1883,6 +2041,20 @@ function IncomePage ({
                     <p>{lead.assessment.qualification.evidence_note}</p>
                     <small>This does not mean an application was submitted or income was earned.</small>
                   </div>
+                )}
+                {(lead.status === 'eligible' || lead.status === 'prepared') && (
+                  <IncomePreparationForm
+                    key={lead.id + ':' + (lead.assessment?.preparation?.draft_hash ?? 'new')}
+                    lead={lead}
+                    onSave={async payload => {
+                      await api.prepareIncomeOpportunity(lead.id, payload)
+                      await refresh()
+                    }}
+                    onApprove={async payload => {
+                      await api.approveIncomeOpportunityPreparation(lead.id, payload)
+                      await refresh()
+                    }}
+                  />
                 )}
                 <div className='income-lead-footer'>
                   <span>Last seen {new Date(lead.last_seen_at).toLocaleDateString()}</span>
