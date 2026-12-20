@@ -1215,6 +1215,15 @@ export const api = {
     allow_auto_spawn?: boolean;
     session_id?: string;
   }) => request<Run>("/runs/start", { method: "POST", body: JSON.stringify(body) }),
+  runAgent: (agentId: string, body: {
+    query: string;
+    session_id?: string;
+    operating_mode?: "supervised" | "unsupervised";
+    allow_auto_spawn?: boolean;
+  }) => request<Run>(
+    "/agents/" + encodeURIComponent(agentId) + "/run",
+    { method: "POST", body: JSON.stringify(body) }
+  ),
   decideRun: (id: string, body: RunDecision) =>
     request<Run>("/runs/" + encodeURIComponent(id) + "/decision", {
       method: "POST",
