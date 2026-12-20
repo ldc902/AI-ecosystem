@@ -3497,6 +3497,11 @@ class AgentOrchestrator:
             agent for agent in selected_agents if not incoming[agent.id]
         ]
         def _agent_task_prompt(item: Agent, fallback_prompt: str = "") -> str:
+            # A run-scoped query is the task for this invocation only. Keep the
+            # agent's durable saved query and supplemental question untouched.
+            invocation_query = str((request.agent_queries or {}).get(item.id) or "").strip()
+            if invocation_query:
+                return invocation_query
             query = str(item.query or "").strip()
             user_question = str(item.user_question or "").strip()
             effective_task = query or user_question or str(fallback_prompt or "").strip()
@@ -4216,7 +4221,7 @@ class AgentOrchestrator:
                 ))
             agent_task_text = (
                 actual_prompt
-                if isinstance(assignment, dict)
+                if isinstance(assignment, dict) or agent.id in (request.agent_queries or {})
                 else "\n".join(
                     part for part in (
                         str(agent.query or ""),
