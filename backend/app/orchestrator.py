@@ -6326,11 +6326,10 @@ class AgentOrchestrator:
                     # immediately see the new operations and the updated work-unit map.
                     execution_plan["capability_routing"] = capability_routing
                     inventory += (
-                        "\\n\\nTask-specific work-unit capability routing "
-                        "(live, permission-filtered; not authorization):\\n"
+                        "\n\nTask-specific work-unit capability routing "
+                        "(live, permission-filtered; not authorization):\n"
                         + json.dumps(capability_routing, ensure_ascii=False, default=str)[:9000]
-                    )
-                    # Tool-call and text-only fallback adapters consume different
+                    )                    # Tool-call and text-only fallback adapters consume different
                     # context lists. Keep both synchronized so a no-tools run cannot
                     # accidentally imply that external execution was available.
                     for target_context in (model_context, tool_context):

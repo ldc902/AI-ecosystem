@@ -464,16 +464,25 @@ def test_planner_evaluation_is_preserved_as_a_separate_structured_stage():
 
 
 
-def test_execution_capability_routes_map_each_work_unit_to_live_agent_tools():
-    from app.agent_planning import (
-        build_execution_capability_routes,
-        build_fallback_task_plan,
-        build_task_plan_record,
-    )
 
-    plan = build_fallback_task_plan(
-        "Research the customer market, build the SaaS product, and create launch marketing assets."
-    )
+def test_execution_capability_routes_map_each_work_unit_to_live_agent_tools():
+    from app.agent_planning import build_execution_capability_routes, build_task_plan_record
+
+    plan = """Goal: Deliver a product launch package.
+Acceptance criteria:
+- Research the relevant SaaS documentation.
+- Build an application with working API interfaces.
+- Create visual launch assets.
+Evaluation and decision rationale: Use the existing product workflow where it provides the requested outputs; validate each capability before execution.
+Known constraints and context: Use only tools exposed to this agent at runtime.
+Unknowns and prerequisites: Confirm the connected services and their current permissions.
+Ordered strategy:
+1. Research SaaS documentation and compare specifications.
+2. Build the application software and validate API interfaces.
+3. Create image brand assets for the launch campaign.
+Risks, permissions and approval gates: Connected writes remain subject to task intent and owner approval.
+Verification and completion criteria: Verify the research sources, application files, and generated image assets.
+"""
     record = build_task_plan_record(plan)
     assert record is not None
 
@@ -528,7 +537,7 @@ def test_execution_capability_routes_identify_partial_and_missing_capabilities()
                 "unit_id": "work-01",
                 "sequence": 1,
                 "objective": "Model investment risk and returns.",
-                "capability_domains": ["finance", "analysis"],
+                "capability_domains": ["finance", "marketing"],
             }
         ]
     }
@@ -536,14 +545,18 @@ def test_execution_capability_routes_identify_partial_and_missing_capabilities()
         "Research, public browsing and service discovery": {"browser_open_public_page"},
         "Financial research and scenario modelling": {"analyze_investment_case"},
         "Business development, sales and lawful monetization": {"analyze_business_unit_economics"},
+        "Image, animation and video creation": {"generate_workspace_image"},
+        "Communications and connected workspace applications": {"send_workspace_email"},
     }
     hints = {
         "finance": [
             "Financial research and scenario modelling",
             "Business development, sales and lawful monetization",
         ],
-        "analysis": [
-            "Financial research and scenario modelling",
+        "marketing": [
+            "Business development, sales and lawful monetization",
+            "Image, animation and video creation",
+            "Communications and connected workspace applications",
         ],
     }
 
@@ -554,7 +567,7 @@ def test_execution_capability_routes_identify_partial_and_missing_capabilities()
         capability_domain_tool_group_hints=hints,
     )["work_units"][0]
     assert unmapped["status"] == "capability_gap"
-    assert unmapped["missing_domains"] == ["finance", "analysis"]
+    assert unmapped["missing_domains"] == ["finance", "marketing"]
     assert "Discover or connect" in unmapped["next_action"]
 
     connected = build_execution_capability_routes(
@@ -575,7 +588,7 @@ def test_execution_capability_routes_identify_partial_and_missing_capabilities()
     )["work_units"][0]
     assert partial["status"] == "partially_mapped"
     assert partial["mapped_domains"] == ["finance"]
-    assert partial["missing_domains"] == ["analysis"]
+    assert partial["missing_domains"] == ["marketing"]
 
 
 def test_execution_capability_routes_do_not_mutate_the_saved_execution_plan():
