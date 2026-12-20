@@ -38,6 +38,7 @@ import {
   Sparkles,
   Trash2,
   Workflow,
+  Wallet,
   X,
   Zap,
   Eye,
@@ -66,6 +67,8 @@ import {
   saveAppKey,
   type Agent,
   type AgentAutonomySchedule,
+  type IncomeOpportunityLead,
+  type IncomeOpportunitySummary,
   type AgentRunHistoryDeleteResult,
   type IntegrationConnection,
   type IntegrationAccess,
@@ -89,7 +92,7 @@ import {
   type WorkflowDiagramUpdate
 } from './api'
 
-type Tab = 'overview' | 'providers' | 'integrations' | 'products' | 'assets' | 'workflow' | 'autonomy' | 'runs'
+type Tab = 'overview' | 'providers' | 'integrations' | 'products' | 'assets' | 'workflow' | 'autonomy' | 'income' | 'runs'
 type DiagramPosition = { x: number; y: number }
 const SERVICE_ONLY_PROVIDER_TYPES = new Set([
   'github',
@@ -830,6 +833,7 @@ function App () {
       count: agents.length
     },
     { id: 'autonomy' as const, label: 'Autonomy', icon: Zap, count: autonomySchedules.filter(item => item.enabled).length },
+    { id: 'income' as const, label: 'Income', icon: Wallet },
     { id: 'runs' as const, label: 'Run history', icon: Activity }
   ]
   const repositoryNavigation = [
@@ -1164,6 +1168,7 @@ function App () {
                   }}
                 />
               )}
+              {tab === 'income' && <IncomePage onNavigate={setTab} />}
               {tab === 'autonomy' && (
                 <AutonomyPage
                   schedules={autonomySchedules}
@@ -1236,6 +1241,189 @@ function App () {
         }}
       />
     </div>
+  )
+}
+
+function IncomePage ({
+  onNavigate
+}: {
+  onNavigate: (tab: Tab) => void
+}) {
+  const [leads, setLeads] = useState<IncomeOpportunityLead[]>([])
+  const [summary, setSummary] = useState<IncomeOpportunitySummary | null>(null)
+  const [loading, setLoading] = useState(true)
+  const [refreshing, setRefreshing] = useState(false)
+  const [error, setError] = useState('')
+
+  const refresh = useCallback(async () => {
+    setRefreshing(true)
+    setError('')
+    try {
+      const [leadResult, summaryResult] = await Promise.all([
+        api.incomeOpportunities(),
+        api.incomeOpportunitySummary()
+      ])
+      setLeads(leadResult)
+      setSummary(summaryResult)
+    } catch (issue) {
+      setError(issue instanceof Error ? issue.message : 'Could not load income opportunities.')
+    } finally {
+      setLoading(false)
+      setRefreshing(false)
+    }
+  }, [])
+
+  useEffect(() => {
+    void refresh()
+  }, [refresh])
+
+  const statuses = summary?.leads_by_status ?? {}
+  const assessedCount = (statuses.assessed ?? 0) + (statuses.eligible ?? 0)
+  const cashEntries = Object.entries(summary?.verified_cash_received_by_currency ?? {})
+  const cashLabel = cashEntries.length
+    ? cashEntries.map(([currency, amount]) => amount + ' ' + currency).join(' · ')
+    : '0'
+  const lastDiscovery = summary?.last_discovery_at
+    ? new Date(summary.last_discovery_at).toLocaleString()
+    : 'No discovery run yet'
+
+  const amountLabel = (lead: IncomeOpportunityLead) => {
+    if (lead.gross_payout === null || !lead.payout_currency) return 'Compensation not disclosed'
+    const amount = Number(lead.gross_payout)
+    if (!Number.isFinite(amount)) return 'Compensation needs review'
+    try {
+      return new Intl.NumberFormat(undefined, {
+        style: 'currency',
+        currency: lead.payout_currency
+      }).format(amount)
+    } catch {
+      return amount.toLocaleString() + ' ' + lead.payout_currency
+    }
+  }
+
+  const statusLabel = (status: string) =>
+    status.replaceAll('_', ' ').replace(/\b\w/g, character => character.toUpperCase())
+
+  return (
+    <>
+      <PageTitle
+        eyebrow='REVENUE PIPELINE'
+        title='Income opportunities'
+        description='Evidence-backed leads discovered by your agents, tracked separately from money actually received.'
+        action={
+          <div className='button-row'>
+            <button className='button button-secondary' onClick={() => onNavigate('workflow')}>
+              <Sparkles size={15} /> Run discovery
+            </button>
+            <button className='button button-primary' onClick={() => void refresh()} disabled={refreshing}>
+              {refreshing ? <LoaderCircle className='spin' size={15} /> : <RefreshCw size={15} />}
+              Refresh
+            </button>
+          </div>
+        }
+      />
+      {error && <div className='inline-error'>{error}</div>}
+      <div className='stat-grid income-stat-grid'>
+        <StatCard
+          label='Discovered leads'
+          value={summary?.total_leads ?? (loading ? '—' : 0)}
+          helper='Unique public-source opportunities'
+          icon={<Search size={17} />}
+        />
+        <StatCard
+          label='Assessed or eligible'
+          value={summary ? assessedCount : '—'}
+          helper='Leads moved beyond initial discovery'
+          icon={<CheckCircle2 size={17} />}
+        />
+        <StatCard
+          label='Verified cash received'
+          value={summary ? cashLabel : '—'}
+          helper='Authenticated payment events only; currencies are not converted'
+          icon={<Wallet size={17} />}
+        />
+        <StatCard
+          label='Incomplete economics'
+          value={summary?.leads_with_incomplete_economics ?? (loading ? '—' : 0)}
+          helper='Payout, hours or currency not fully known'
+          icon={<CircleHelp size={17} />}
+        />
+      </div>
+      <div className='panel income-truth-panel'>
+        <div className='panel-heading'>
+          <div>
+            <div className='eyebrow'>ACCOUNTING BOUNDARY</div>
+            <h2>Leads are not revenue</h2>
+          </div>
+          <ShieldCheck size={18} />
+        </div>
+        <p className='panel-description'>
+          Finding an opportunity does not mean we applied, were accepted, completed the work,
+          or got paid. Only authenticated inbound payment records appear in verified cash received.
+        </p>
+        <div className='income-truth-meta'>
+          <span>Last opportunity discovery</span>
+          <strong>{lastDiscovery}</strong>
+          <span>Pending payment events</span>
+          <strong>{summary?.pending_payment_events ?? '—'}</strong>
+        </div>
+      </div>
+      <div className='panel income-opportunities-panel'>
+        <div className='panel-heading'>
+          <div>
+            <div className='eyebrow'>DISCOVERY QUEUE</div>
+            <h2>Latest opportunities</h2>
+          </div>
+          <span className='muted-count'>{leads.length} shown</span>
+        </div>
+        {loading ? (
+          <div className='loading-state income-loading'>
+            <LoaderCircle className='spin' size={22} />
+            <span>Loading the income pipeline…</span>
+          </div>
+        ) : leads.length === 0 ? (
+          <Empty
+            icon={<Wallet size={22} />}
+            title='No opportunities saved yet'
+            detail='Run an income-discovery workflow with enabled research agents. Public evidence will be saved here for assessment.'
+            action={
+              <button className='button button-primary button-small' onClick={() => onNavigate('workflow')}>
+                Open agent workflow
+              </button>
+            }
+          />
+        ) : (
+          <div className='income-lead-list'>
+            {leads.map(lead => (
+              <article className='income-lead-card' key={lead.id}>
+                <div className='income-lead-heading'>
+                  <div>
+                    <h3>{lead.name}</h3>
+                    <p>{lead.category.replaceAll('_', ' ')} · {lead.source_name}</p>
+                  </div>
+                  <span className={'income-status income-status-' + lead.status}>
+                    {statusLabel(lead.status)}
+                  </span>
+                </div>
+                {lead.evidence_title && <strong className='income-evidence-title'>{lead.evidence_title}</strong>}
+                {lead.evidence_excerpt && <p className='income-evidence-excerpt'>{lead.evidence_excerpt}</p>}
+                <div className='income-lead-facts'>
+                  <span><strong>Potential payout</strong>{amountLabel(lead)}</span>
+                  <span><strong>Estimated hours</strong>{lead.estimated_hours ?? 'Unknown'}</span>
+                  <span><strong>Eligibility</strong>{lead.eligibility || 'Not verified'}</span>
+                </div>
+                <div className='income-lead-footer'>
+                  <span>Last seen {new Date(lead.last_seen_at).toLocaleDateString()}</span>
+                  <a href={lead.source_url} target='_blank' rel='noopener noreferrer'>
+                    View original source <ArrowRight size={13} />
+                  </a>
+                </div>
+              </article>
+            ))}
+          </div>
+        )}
+      </div>
+    </>
   )
 }
 
