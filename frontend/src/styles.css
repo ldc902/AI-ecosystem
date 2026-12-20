@@ -5020,3 +5020,46 @@ input:focus, textarea:focus, select:focus {
   .income-preparation-details .income-assessment-fields { grid-template-columns: 1fr; }
   .income-preparation-details .income-assessment-fields label:first-child { grid-column: auto; }
 }
+
+
+.income-preparation-fieldset {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.income-handoff-panel {
+  display: grid;
+  gap: 12px;
+}
+.income-handoff-panel .income-approval-record {
+  border-color: rgba(107, 151, 213, .28);
+  background: rgba(69, 105, 159, .08);
+}
+.income-handoff-panel .income-approval-record strong {
+  color: #c5d8ff;
+}
+.income-handoff-panel .income-approval-record > span,
+.income-handoff-panel .income-approval-record > small {
+  color: #a5badd;
+}
+.income-submission-record {
+  display: grid;
+  gap: 6px;
+  margin-top: 12px;
+  padding: 12px;
+  border: 1px solid rgba(107, 151, 213, .24);
+  border-radius: 8px;
+  background: rgba(69, 105, 159, .06);
+  color: #afc3e3;
+  font-size: 10px;
+  line-height: 1.5;
+}
+.income-submission-record strong { color: #c5d8ff; }
+.income-submission-record span,
+.income-submission-record small { color: #9db2d4; }
+.income-submission-record p {
+  margin: 0;
+  color: #c1d1e8;
+  overflow-wrap: anywhere;
+}
