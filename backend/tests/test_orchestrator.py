@@ -12284,3 +12284,50 @@ def test_delegation_trace_carries_explicit_criterion_revision_audit_into_parent_
     ledger_child = traced["execution_progress"]["units"][0]["delegation_review"]["children"][0]
     assert ledger_child["revision_audit"] == revision_audit
     assert traced["execution_progress"]["units"][0]["delegation_review"]["changed_criteria_count"] == 1
+
+def test_independent_agent_invocation_uses_fresh_query_without_mutating_saved_defaults():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        agent = _create_agents()[0]
+        saved_query = agent.query
+        invocation_query = (
+            "Design a small multiplayer game, assess its market, and prepare "
+            "a realistic monetization strategy with explicit assumptions."
+        )
+        llm = StubLLM()
+        async with sessions() as session:
+            session.add(agent)
+            await session.commit()
+            run = await AgentOrchestrator(llm).execute(
+                session,
+                RunCreate(
+                    agent_ids=[agent.id],
+                    connections=[],
+                    agent_queries={agent.id: invocation_query},
+                    operating_mode="unsupervised",
+                ),
+            )
+
+            assert run.status == "completed"
+            assert run.prompt == invocation_query
+            assert llm.calls[0]["prompt"] == invocation_query
+            assert run.workflow_handoffs[agent.id]["query"] == invocation_query
+            await session.refresh(agent)
+            assert agent.query == saved_query
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_invocation_queries_cannot_target_agents_outside_the_run():
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError, match="only target agents included"):
+        RunCreate(
+            agent_ids=["question-1"],
+            agent_queries={"agent-2": "Run a separate task."},
+        )
