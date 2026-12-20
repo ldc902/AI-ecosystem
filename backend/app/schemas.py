@@ -1577,6 +1577,45 @@ class IncomeOpportunityPreparationApprovalIn(BaseModel):
         return _clean_text(value, "Approval evidence", 20)
 
 
+class IncomeOpportunitySubmissionStartIn(BaseModel):
+    draft_hash: str = Field(pattern=r"^[a-fA-F0-9]{64}$")
+    owner_confirmed: bool
+    evidence_note: str = Field(min_length=20, max_length=2000)
+
+    @field_validator("draft_hash")
+    @classmethod
+    def normalize_submission_draft_hash(cls, value: str) -> str:
+        return value.lower()
+
+    @field_validator("evidence_note")
+    @classmethod
+    def clean_submission_start_evidence(cls, value: str) -> str:
+        return _clean_text(value, "Submission handoff evidence", 20)
+
+
+class IncomeOpportunitySubmissionResultIn(BaseModel):
+    attempt_id: str = Field(min_length=36, max_length=36)
+    outcome: Literal["submitted", "not_submitted", "outcome_unknown"]
+    owner_confirmed: bool
+    evidence_note: str = Field(min_length=20, max_length=2000)
+
+    @field_validator("attempt_id")
+    @classmethod
+    def validate_submission_attempt_id(cls, value: str) -> str:
+        cleaned = value.strip().lower()
+        try:
+            from uuid import UUID
+            UUID(cleaned)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("Submission attempt ID must be a valid UUID.") from exc
+        return cleaned
+
+    @field_validator("evidence_note")
+    @classmethod
+    def clean_submission_result_evidence(cls, value: str) -> str:
+        return _clean_text(value, "Submission outcome evidence", 20)
+
+
 class IncomeOpportunityLeadOut(BaseModel):
     id: str
     name: str
