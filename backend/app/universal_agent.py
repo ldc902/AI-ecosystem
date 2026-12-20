@@ -13,11 +13,11 @@ from app.income_opportunities import build_income_discovery_contract, is_income_
 
 CAPABILITY_DOMAINS = (
     ("research", ("research", "market", "competitor", "customer", "documentation", "search")),
-    ("analysis", ("analy", "evaluate", "forecast", "compare", "model", "strategy")),
-    ("engineering", ("code", "software", "website", "app", "api", "debug", "build", "deploy")),
+    ("analysis", ("analy", "evaluate", "evaluation", "assess", "assessment", "feasibility", "due diligence", "planning", "forecast", "compare", "model", "strateg")),
+    ("engineering", ("code", "source code", "programming", "software", "software development", "website", "app", "api", "debug", "build", "construct", "construction", "architecture", "deploy", "deployment")),
     ("games", ("game", "gameplay", "game engine", "multiplayer", "level design", "game mechanic", "sprite", "unity", "unreal", "godot")),
     ("integrations", ("plugin", "integration", "connector", "mcp", "openapi", "webhook", "oauth", "api connection", "service connection")),
-    ("creation", ("image", "video", "animation", "design", "content", "write", "document")),
+    ("creation", ("image", "video", "video editing", "film", "movie", "cinema", "cinematic", "post-production", "motion graphics", "animation", "audio", "soundtrack", "design", "content", "write", "document")),
     ("communications", ("email", "e-mail", "mail", "newsletter", "outreach", "messaging", "message", "communication", "correspondence")),
     ("business", ("business", "monetiz", "revenue", "profit", "product", "service", "startup")),
     ("marketing", ("marketing", "advert", "campaign", "seo", "traffic", "audience", "brand")),
@@ -63,6 +63,11 @@ UNIVERSAL_EXECUTION_PRINCIPLES = (
     "expected value, effort or cost, alternatives, dependencies, trade-offs, and risk, then create an ordered "
     "plan and strategy with observable acceptance checks. Treat this evaluation as provisional until its "
     "assumptions and prerequisites are verified.",
+    "When a request spans multiple capability domains, do not collapse it into one generic response. " 
+    "Plan distinct, reviewable work units for material deliverables, define their inputs, outputs, and " 
+    "acceptance checks, declare prerequisites only when required, and keep genuinely independent units " 
+    "eligible for parallel execution. Re-evaluate routes after tools or services are connected; continue " 
+    "safe work even when another unit has a capability gap.",
     "Break work into deliverables with observable acceptance checks. Execute incrementally, preserve "
     "completed work, verify important results with independent evidence, and report blockers precisely.",
     "Use the least-privilege tools actually exposed in this run. Discovery is not authorization; "
