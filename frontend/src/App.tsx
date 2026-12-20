@@ -69,6 +69,7 @@ import {
   type AgentAutonomySchedule,
   type IncomeOpportunityLead,
   type IncomeOpportunitySummary,
+  type IncomeOpportunityAssessmentInput,
   type AgentRunHistoryDeleteResult,
   type IntegrationConnection,
   type IntegrationAccess,
@@ -1251,6 +1252,162 @@ function App () {
   )
 }
 
+function IncomeAssessmentForm ({
+  lead,
+  onSave
+}: {
+  lead: IncomeOpportunityLead
+  onSave: (payload: IncomeOpportunityAssessmentInput) => Promise<void>
+}) {
+  const previous = lead.assessment?.inputs ?? {}
+  const previousValue = (name: string) => {
+    const value = previous[name]
+    return value === null || value === undefined ? '' : String(value)
+  }
+  const [currency, setCurrency] = useState(lead.payout_currency ?? previousValue('payout_currency'))
+  const [gross, setGross] = useState(lead.gross_payout === null ? previousValue('gross_payout') : String(lead.gross_payout))
+  const [hours, setHours] = useState(lead.estimated_hours === null ? previousValue('estimated_hours') : String(lead.estimated_hours))
+  const [directCost, setDirectCost] = useState(previousValue('direct_cost'))
+  const [fees, setFees] = useState(previousValue('platform_fees'))
+  const [success, setSuccess] = useState(previousValue('success_probability') === '' ? '' : String(Number(previousValue('success_probability')) * 100))
+  const [reliability, setReliability] = useState(previousValue('payment_reliability') === '' ? '' : String(Number(previousValue('payment_reliability')) * 100))
+  const [feasibility, setFeasibility] = useState(previousValue('execution_feasibility') === '' ? '' : String(Number(previousValue('execution_feasibility')) * 100))
+  const [downside, setDownside] = useState(previousValue('downside_risk') === '' ? '' : String(Number(previousValue('downside_risk')) * 100))
+  const [lawful, setLawful] = useState(previous.lawful === true ? 'yes' : previous.lawful === false ? 'no' : '')
+  const [compliant, setCompliant] = useState(previous.platform_compliant === true ? 'yes' : previous.platform_compliant === false ? 'no' : '')
+  const [evidence, setEvidence] = useState(lead.assessment_evidence ?? '')
+  const [sourceVerified, setSourceVerified] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const numeric = (value: string) => value.trim() === '' ? null : Number(value)
+  const probability = (value: string) => {
+    const parsed = numeric(value)
+    return parsed === null ? null : parsed / 100
+  }
+
+  const submit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    setError('')
+    const numericValues = [gross, hours, directCost, fees, success, reliability, feasibility, downside]
+      .filter(value => value.trim() !== '')
+      .map(Number)
+    if (numericValues.some(value => !Number.isFinite(value) || value < 0)) {
+      setError('Enter non-negative numeric values, and use percentages from 0 to 100.')
+      return
+    }
+    if ([success, reliability, feasibility, downside].some(value => value.trim() !== '' && Number(value) > 100)) {
+      setError('Probability, reliability, feasibility and downside percentages must be between 0 and 100.')
+      return
+    }
+    if (hours.trim() !== '' && Number(hours) <= 0) {
+      setError('Estimated hours must be greater than zero.')
+      return
+    }
+    if (!sourceVerified) {
+      setError('Confirm that the figures and terms have been checked against the original source.')
+      return
+    }
+    if (evidence.trim().length < 20) {
+      setError('Describe the source evidence in at least 20 characters.')
+      return
+    }
+    if (!currency.trim() && gross.trim() !== '') {
+      setError('Add the original payout currency; do not convert or guess it.')
+      return
+    }
+    setBusy(true)
+    try {
+      await onSave({
+        payout_currency: currency.trim() || null,
+        gross_payout: numeric(gross),
+        estimated_hours: numeric(hours),
+        direct_cost: numeric(directCost),
+        platform_fees: numeric(fees),
+        success_probability: probability(success),
+        payment_reliability: probability(reliability),
+        execution_feasibility: probability(feasibility),
+        downside_risk: probability(downside),
+        lawful: lawful === '' ? null : lawful === 'yes',
+        platform_compliant: compliant === '' ? null : compliant === 'yes',
+        source_verified: sourceVerified,
+        evidence_note: evidence.trim()
+      })
+    } catch (issue) {
+      setError(issue instanceof Error ? issue.message : 'Could not save this assessment.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <details className='income-assessment-details'>
+      <summary>{lead.assessment ? 'Review or update assessment' : 'Assess this opportunity'}</summary>
+      <form className='income-assessment-form' onSubmit={event => void submit(event)}>
+        <p>Enter values exactly as supported by the original listing or provider terms. Leave unknown values blank. No currency conversion is applied.</p>
+        <div className='income-assessment-fields'>
+          <label>Gross advertised payout
+            <input type='number' min='0' step='any' value={gross} onChange={event => setGross(event.target.value)} placeholder='Unknown' />
+          </label>
+          <label>Currency
+            <input type='text' maxLength={3} value={currency} onChange={event => setCurrency(event.target.value.toUpperCase())} placeholder='USD' />
+          </label>
+          <label>Estimated hours
+            <input type='number' min='0.01' step='any' value={hours} onChange={event => setHours(event.target.value)} placeholder='Unknown' />
+          </label>
+          <label>Direct costs
+            <input type='number' min='0' step='any' value={directCost} onChange={event => setDirectCost(event.target.value)} placeholder='Unknown' />
+          </label>
+          <label>Platform and payment fees
+            <input type='number' min='0' step='any' value={fees} onChange={event => setFees(event.target.value)} placeholder='Unknown' />
+          </label>
+          <label>Probability of success (%)
+            <input type='number' min='0' max='100' step='1' value={success} onChange={event => setSuccess(event.target.value)} placeholder='Unknown' />
+          </label>
+          <label>Payment reliability (%)
+            <input type='number' min='0' max='100' step='1' value={reliability} onChange={event => setReliability(event.target.value)} placeholder='Unknown' />
+          </label>
+          <label>Execution feasibility (%)
+            <input type='number' min='0' max='100' step='1' value={feasibility} onChange={event => setFeasibility(event.target.value)} placeholder='Unknown' />
+          </label>
+          <label>Downside risk (%)
+            <input type='number' min='0' max='100' step='1' value={downside} onChange={event => setDownside(event.target.value)} placeholder='Unknown' />
+          </label>
+          <label>Lawful
+            <select value={lawful} onChange={event => setLawful(event.target.value)}>
+              <option value=''>Unknown</option><option value='yes'>Confirmed</option><option value='no'>Not lawful</option>
+            </select>
+          </label>
+          <label>Platform terms compliant
+            <select value={compliant} onChange={event => setCompliant(event.target.value)}>
+              <option value=''>Unknown</option><option value='yes'>Confirmed</option><option value='no'>Not compliant</option>
+            </select>
+          </label>
+        </div>
+        <label className='income-assessment-evidence'>Evidence checked
+          <textarea
+            rows={3}
+            maxLength={2000}
+            value={evidence}
+            onChange={event => setEvidence(event.target.value)}
+            placeholder='Describe which source sections confirmed the payout, work, hours, terms, eligibility, costs and risks.'
+          />
+        </label>
+        <label className='income-assessment-confirm'>
+          <input type='checkbox' checked={sourceVerified} onChange={event => setSourceVerified(event.target.checked)} />
+          I checked every entered figure and claim against the original source.
+        </label>
+        {error && <div className='inline-error'>{error}</div>}
+        <div className='income-schedule-actions'>
+          <button className='button button-primary button-small' type='submit' disabled={busy}>
+            {busy ? <LoaderCircle className='spin' size={13} /> : <CheckCircle2 size={13} />}
+            Save assessment
+          </button>
+        </div>
+      </form>
+    </details>
+  )
+}
+
 function IncomePage ({
   agents,
   schedules,
@@ -1619,6 +1776,29 @@ function IncomePage ({
                   <span><strong>Estimated hours</strong>{lead.estimated_hours ?? 'Unknown'}</span>
                   <span><strong>Eligibility</strong>{lead.eligibility || 'Not verified'}</span>
                 </div>
+                {lead.assessment?.assessment_status === 'scored' && lead.assessment.score && (
+                  <div className='income-assessment-result'>
+                    <strong>Risk-adjusted estimate</strong>
+                    <span>{amountLabel({
+                      ...lead,
+                      gross_payout: lead.assessment.score.risk_adjusted_net_estimate
+                    })} net before tax</span>
+                    <span>{lead.assessment.score.risk_adjusted_hourly_estimate.toFixed(2)} {lead.payout_currency || ''} / hour</span>
+                    <small>{lead.assessment.score.eligible_for_consideration ? 'Eligible for further consideration' : 'Not currently eligible for consideration'}</small>
+                  </div>
+                )}
+                {lead.assessment?.assessment_status === 'incomplete' && (
+                  <div className='income-assessment-incomplete'>
+                    Assessment incomplete: {lead.assessment.missing_fields.join(', ')}.
+                  </div>
+                )}
+                <IncomeAssessmentForm
+                  lead={lead}
+                  onSave={async payload => {
+                    await api.assessIncomeOpportunity(lead.id, payload)
+                    await refresh()
+                  }}
+                />
                 <div className='income-lead-footer'>
                   <span>Last seen {new Date(lead.last_seen_at).toLocaleDateString()}</span>
                   <a href={lead.source_url} target='_blank' rel='noopener noreferrer'>
