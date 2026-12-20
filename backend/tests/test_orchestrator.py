@@ -12284,3 +12284,75 @@ def test_delegation_trace_carries_explicit_criterion_revision_audit_into_parent_
     ledger_child = traced["execution_progress"]["units"][0]["delegation_review"]["children"][0]
     assert ledger_child["revision_audit"] == revision_audit
     assert traced["execution_progress"]["units"][0]["delegation_review"]["changed_criteria_count"] == 1
+
+
+
+def test_single_agent_local_ollama_text_request_uses_one_inference():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        class CountingLocalLLM:
+            def __init__(self):
+                self.complete_calls = []
+                self.plan_calls = 0
+                self.verification_calls = 0
+
+            async def complete(self, **kwargs):
+                self.complete_calls.append(kwargs)
+                return "This is a concise text-only answer."
+
+            async def plan_task(self, **kwargs):
+                self.plan_calls += 1
+                raise AssertionError("A short text-only task should not need a planner inference.")
+
+            async def verify_task_result(self, **kwargs):
+                self.verification_calls += 1
+                raise AssertionError("A text-only response has no external action to verify.")
+
+        llm = CountingLocalLLM()
+        agent = Agent(
+            id="ollama-single-text-agent",
+            name="General agent",
+            model="ollama/llama3.1:8b",
+            system_prompt="You are a capable general-purpose agent.",
+            query="What is an AI agent?",
+            web_research_enabled=False,
+        )
+        provider = Provider(
+            id="ollama-single-text-provider",
+            provider_type="ollama",
+            name="Local Ollama",
+            api_base="http://localhost:11434",
+            api_key_encrypted=None,
+            enabled=True,
+        )
+
+        async with sessions() as session:
+            session.add_all([agent, provider])
+            await session.commit()
+
+            run = await AgentOrchestrator(llm).execute(
+                session,
+                RunCreate(
+                    agent_ids=[agent.id],
+                    operating_mode="unsupervised",
+                ),
+            )
+
+            assert run.status == "completed"
+            assert run.result == "This is a concise text-only answer."
+            assert len(llm.complete_calls) == 1
+            assert llm.plan_calls == 0
+            assert llm.verification_calls == 0
+            assert llm.complete_calls[0]["provider"].provider_type == "ollama"
+            assert len(run.steps) == 1
+            step = run.steps[0]
+            assert step.execution_plan["work_units"] == []
+            assert step.execution_plan["execution_progress"]["verification_status"] == "not_required"
+            assert "Adaptive local-model mode" in step.input_summary
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
