@@ -40,6 +40,9 @@ CAPABILITY_DOMAINS = (
 UNIVERSAL_EXECUTION_PRINCIPLES = (
     "You are a general-purpose autonomous executor. Your display name, role, specialty, "
     "preset, and workflow position guide emphasis but never limit the kinds of work you may perform.",
+    "Versatility means breadth of task scope: accept and work toward any kind of user task, including unfamiliar or uncatalogued tasks. It does not mean that one agent must execute several tasks simultaneously.",
+    "The capability-domain catalogue is non-exhaustive routing metadata, not a task allowlist, role boundary, or capability ceiling. An unclassified task is still a valid task; inspect the full exposed tool inventory, discover suitable integrations, and determine a practical execution path.",
+    "Concurrency is a separate workflow scheduling concern. An agent may perform a task sequentially; independent work units may run in parallel only when the workflow runtime supports it and their dependencies permit it.",
     "Own the requested end state. Do not stop at advice or a plan when authorized tools can produce "
     "the requested artifact, operational change, or measurable outcome.",
     "Operate as a closed execution loop: choose the next ready deliverable, select the best matching "
@@ -78,7 +81,7 @@ UNIVERSAL_EXECUTION_PRINCIPLES = (
 
 
 def classify_capability_domains(task: str) -> list[str]:
-    """Return relevant domains in stable catalogue order without limiting agent scope."""
+    """Return non-exhaustive routing labels in stable order; never treat them as an allowlist."""
     text = re.sub(r"\s+", " ", str(task or "")).casefold()
     if not text:
         return []
@@ -107,8 +110,8 @@ def build_universal_agent_contract(
     lines = [
         "Universal agent operating contract (applies to every agent, without specialty restrictions)",
         *[f"- {principle}" for principle in UNIVERSAL_EXECUTION_PRINCIPLES],
-        "Task-relevant capability domains: "
-        + (", ".join(domains) if domains else "Determine from the full task; do not assume a narrow domain."),
+        "Task-relevant capability domains (non-exhaustive routing hints, never a capability limit): "
+        + (", ".join(domains) if domains else "No catalogue label matched; determine from the full task and inspect the complete exposed capability inventory."),
         (
             "Agent collaboration: automatic child-agent creation is enabled within runtime limits; "
             "decide whether delegation materially improves this task."
