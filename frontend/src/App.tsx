@@ -2759,6 +2759,12 @@ function IncomePage ({
           icon={<Clock3 size={17} />}
         />
         <StatCard
+          label='Payment exceptions'
+          value={summary ? summary.failed_payment_events + summary.reversed_payment_events : '—'}
+          helper={summary ? summary.failed_payment_events + ' failed · ' + summary.reversed_payment_events + ' reversed; review required' : 'Failed or reversed payment notifications'}
+          icon={<CircleHelp size={17} />}
+        />
+        <StatCard
           label='Incomplete economics'
           value={summary?.leads_with_incomplete_economics ?? (loading ? '—' : 0)}
           helper='Payout, hours or currency not fully known'

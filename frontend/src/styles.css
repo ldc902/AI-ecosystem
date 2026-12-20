@@ -73,7 +73,7 @@ button:disabled { opacity: .6; cursor: not-allowed; }
 .icon-button:hover { color: #dbe5fa; border-color: var(--line); background: rgba(122,145,190,.1); }
 .icon-button.danger:hover { color: var(--red); }
 .stat-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; margin-bottom: 18px; }
-.income-stat-grid { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+.income-stat-grid { grid-template-columns: repeat(6, minmax(0, 1fr)); }
 .stat-card, .panel, .provider-card, .agent-card { border: 1px solid var(--line); border-radius: 12px; background: linear-gradient(145deg, rgba(19,30,48,.98), rgba(14,23,37,.98)); box-shadow: 0 12px 35px rgba(0,0,0,.08); }
 .stat-card { min-height: 126px; padding: 16px 17px; }
 .stat-top { display: flex; align-items: center; justify-content: space-between; color: #9ba9bf; font-size: 11px; }

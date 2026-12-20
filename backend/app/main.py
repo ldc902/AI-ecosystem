@@ -2896,6 +2896,8 @@ async def income_opportunity_summary(
         "last_discovery_at": last_seen,
         "verified_cash_received_by_currency": cash["received_by_currency"],
         "pending_payment_events": cash["pending_events"],
+        "failed_payment_events": cash["failed_events"],
+        "reversed_payment_events": cash["reversed_events"],
         "cash_and_lead_totals_are_separate": True,
     }
 

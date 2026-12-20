@@ -747,6 +747,8 @@ export type IncomeOpportunitySummary = {
   last_discovery_at: string | null;
   verified_cash_received_by_currency: Record<string, string>;
   pending_payment_events: number;
+  failed_payment_events: number;
+  reversed_payment_events: number;
   cash_and_lead_totals_are_separate: boolean;
 };
 

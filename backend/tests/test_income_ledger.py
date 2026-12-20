@@ -63,6 +63,7 @@ def test_records_unsettled_payout_as_pending():
     ))
     assert result["status"] == "pending"
     assert result["actual_income_verified"] is False
+    assert session.added.destination_status == "processing"
 
 
 def test_duplicate_provider_event_is_not_inserted_twice():
@@ -162,3 +163,60 @@ def test_rejects_events_without_verified_signature():
 def test_rejects_invalid_ledger_events(overrides):
     with pytest.raises(ValueError):
         asyncio.run(record_verified_payout_event(FakeSession(), payout_event(**overrides)))
+
+
+@pytest.mark.parametrize("destination_status", ["failed", "reversed"])
+def test_non_received_payout_states_are_preserved_for_review(destination_status):
+    session = FakeSession()
+    result = asyncio.run(record_verified_payout_event(
+        session,
+        payout_event(destination_status=destination_status, actual_income_verified=False),
+    ))
+    assert result["status"] == "pending"
+    assert result["actual_income_verified"] is False
+    assert session.added.destination_status == destination_status
+
+
+def test_credited_event_cannot_be_persisted_without_verified_income():
+    with pytest.raises(ValueError, match="credited or settled"):
+        asyncio.run(record_verified_payout_event(
+            FakeSession(),
+            payout_event(actual_income_verified=False),
+        ))
+
+
+@pytest.mark.parametrize("destination_status", ["unknown", "authorized", "initiated"])
+def test_rejects_unsupported_destination_states(destination_status):
+    with pytest.raises(ValueError, match="Unsupported payout destination status"):
+        asyncio.run(record_verified_payout_event(
+            FakeSession(),
+            payout_event(destination_status=destination_status, actual_income_verified=False),
+        ))
+
+
+def test_income_ledger_summary_separates_pending_failed_and_reversed_events():
+    from decimal import Decimal
+    from app.income_ledger import get_income_ledger_summary
+
+    class Result:
+        def all(self):
+            return [("USD", Decimal("42.50"))]
+
+    class SummarySession:
+        def __init__(self):
+            self.counts = iter([3, 2, 1])
+
+        async def execute(self, statement):
+            return Result()
+
+        async def scalar(self, statement):
+            return next(self.counts)
+
+    result = asyncio.run(get_income_ledger_summary(SummarySession()))
+    assert result == {
+        "received_by_currency": {"USD": "42.50"},
+        "pending_events": 3,
+        "failed_events": 2,
+        "reversed_events": 1,
+        "totals_are_not_converted": True,
+    }

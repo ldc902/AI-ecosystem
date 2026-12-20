@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 from decimal import Decimal
 from typing import Any, Mapping
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import IncomeLedgerEntry
@@ -42,11 +42,15 @@ async def record_verified_payout_event(
     if occurred_at.tzinfo is None:
         raise ValueError("Payout event timestamp must include a timezone.")
 
-    received = (
-        event.get("actual_income_verified") is True
-        and str(event.get("destination_status") or "").casefold() in {"credited", "settled"}
-        and bool(str(event.get("destination_reference") or "").strip())
-    )
+    destination_status = str(event.get("destination_status") or "pending").strip().casefold()
+    if destination_status not in {"pending", "processing", "credited", "settled", "failed", "reversed"}:
+        raise ValueError("Unsupported payout destination status.")
+    destination_reference = str(event.get("destination_reference") or "").strip()
+    if destination_status in {"credited", "settled"} and not destination_reference:
+        raise ValueError("Credited payouts require a destination reference.")
+    received = destination_status in {"credited", "settled"} and event.get("actual_income_verified") is True
+    if event.get("actual_income_verified") is True and not received:
+        raise ValueError("Only credited or settled payout events can be verified as received.")
 
     occurred_at = occurred_at.astimezone(timezone.utc)
 
@@ -65,8 +69,12 @@ async def record_verified_payout_event(
             and (existing.occurred_at.replace(tzinfo=timezone.utc) if existing.occurred_at.tzinfo is None else existing.occurred_at) == occurred_at
             and existing.actual_income_verified is received
             and (
-                not event.get("destination_reference")
-                or existing.destination_reference == str(event.get("destination_reference")).strip()[:200]
+                getattr(existing, "destination_status", None) is None
+                or existing.destination_status == destination_status
+            )
+            and (
+                not destination_reference
+                or existing.destination_reference == destination_reference[:200]
             )
         )
         if not same_event:
@@ -119,10 +127,8 @@ async def record_verified_payout_event(
         amount=amount,
         currency=currency,
         status="received" if received else "pending",
-        destination_reference=(
-            str(event.get("destination_reference")).strip()[:200]
-            if event.get("destination_reference") else None
-        ),
+        destination_reference=destination_reference[:200] if destination_reference else None,
+        destination_status=destination_status,
         occurred_at=occurred_at,
         signature_verified=True,
         actual_income_verified=received,
@@ -154,10 +160,34 @@ async def get_income_ledger_summary(session: AsyncSession) -> dict[str, Any]:
     pending_count = await session.scalar(
         select(func.count())
         .select_from(IncomeLedgerEntry)
-        .where(IncomeLedgerEntry.status == "pending")
+        .where(
+            IncomeLedgerEntry.status == "pending",
+            or_(
+                IncomeLedgerEntry.destination_status.is_(None),
+                IncomeLedgerEntry.destination_status.in_(["pending", "processing"]),
+            ),
+        )
+    )
+    failed_count = await session.scalar(
+        select(func.count())
+        .select_from(IncomeLedgerEntry)
+        .where(
+            IncomeLedgerEntry.status == "pending",
+            IncomeLedgerEntry.destination_status == "failed",
+        )
+    )
+    reversed_count = await session.scalar(
+        select(func.count())
+        .select_from(IncomeLedgerEntry)
+        .where(
+            IncomeLedgerEntry.status == "pending",
+            IncomeLedgerEntry.destination_status == "reversed",
+        )
     )
     return {
         "received_by_currency": received_by_currency,
         "pending_events": int(pending_count or 0),
+        "failed_events": int(failed_count or 0),
+        "reversed_events": int(reversed_count or 0),
         "totals_are_not_converted": True,
     }

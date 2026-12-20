@@ -691,6 +691,7 @@ class IncomeLedgerEntry(Base):
     currency: Mapped[str] = mapped_column(String(3), nullable=False)
     status: Mapped[str] = mapped_column(String(24), nullable=False, default="pending", server_default="pending")
     destination_reference: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    destination_status: Mapped[str | None] = mapped_column(String(24), nullable=True)
     occurred_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     signature_verified: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=false())
     actual_income_verified: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=false())
