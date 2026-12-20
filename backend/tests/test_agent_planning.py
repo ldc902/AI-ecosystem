@@ -1953,7 +1953,8 @@ def test_generic_work_unit_uses_original_unknown_task_to_rank_connected_tool():
     assert route["missing_domains"] == []
     assert route["recommended_tools"][0]["tool_name"] == connected_tool
     assert route["recommended_tools"][0]["connected_operation"] is True
-    assert "transcribe" in route["recommended_tools"][0]["reason"]
+    assert "archive" in route["recommended_tools"][0]["reason"]
+    assert "handwritten" in route["recommended_tools"][0]["reason"]
 
 
 def test_unclassified_long_tail_work_still_exposes_proactive_capability_discovery():
