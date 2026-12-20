@@ -18,7 +18,10 @@ TASK_PLAN_REQUIRED_SECTIONS = (
     "Risks, permissions and approval gates",
     "Verification and completion criteria",
 )
-TASK_PLAN_OPTIONAL_SECTIONS = ("Evaluation and decision rationale",)
+TASK_PLAN_OPTIONAL_SECTIONS = (
+    "Evaluation and decision rationale",
+    "Work-unit dependencies",
+)
 _TASK_PLAN_SECTIONS = TASK_PLAN_REQUIRED_SECTIONS + TASK_PLAN_OPTIONAL_SECTIONS
 
 
@@ -306,6 +309,133 @@ def enforce_verification_coverage(
     }
 
 
+def _parse_work_unit_dependency_map(
+    section_lines: dict[str, list[str]],
+    work_unit_count: int,
+) -> dict[int, list[int]] | None:
+    """Parse complete, conservative dependencies for numbered strategy steps."""
+    if not 1 <= work_unit_count <= 5:
+        return None
+    raw_lines = section_lines.get("Work-unit dependencies", [])
+    if not raw_lines:
+        return None
+
+    dependencies: dict[int, list[int]] = {}
+    for raw_line in raw_lines:
+        for raw_entry in str(raw_line or "").split(";"):
+            entry = re.sub(r"^\s*[-*+]\s+", "", raw_entry).strip()
+            if not entry:
+                continue
+            match = re.fullmatch(
+                r"(?:work[-\s]?)?0*(\d+)\s*:\s*(.+)",
+                entry,
+                re.IGNORECASE,
+            )
+            if match is None:
+                return None
+            step_number = int(match.group(1))
+            expression = match.group(2).strip()
+            if not 1 <= step_number <= work_unit_count or step_number in dependencies:
+                return None
+
+            if expression.casefold() in {
+                "none", "independent", "no dependencies", "no dependency",
+            }:
+                dependencies[step_number] = []
+                continue
+
+            normalized = re.sub(
+                r"\b(?:depends?|dependent)\s+on\b|\bafter\b",
+                "",
+                expression,
+                flags=re.IGNORECASE,
+            )
+            references = re.findall(
+                r"(?:work[-\s]?)?0*(\d+)",
+                normalized,
+                flags=re.IGNORECASE,
+            )
+            residue = re.sub(
+                r"(?:work[-\s]?)?0*\d+",
+                "",
+                normalized,
+                flags=re.IGNORECASE,
+            )
+            residue = re.sub(r"[,;&\s]+", "", residue)
+            if not references or residue:
+                return None
+            referenced_steps = [int(value) for value in references]
+            if (
+                len(set(referenced_steps)) != len(referenced_steps)
+                or any(reference < 1 or reference >= step_number for reference in referenced_steps)
+            ):
+                return None
+            dependencies[step_number] = sorted(referenced_steps)
+
+    if set(dependencies) != set(range(1, work_unit_count + 1)):
+        return None
+    return dependencies
+
+
+def _build_work_execution_graph(
+    work_units: list[dict],
+    dependency_map: dict[int, list[int]] | None,
+) -> dict:
+    """Attach dependency metadata and derive safe topological execution waves."""
+    if not work_units:
+        return {
+            "dependency_status": "unspecified",
+            "parallelism_policy": "sequential_when_unspecified",
+            "parallel_waves": [],
+        }
+
+    if dependency_map is None:
+        for unit in work_units:
+            unit["depends_on"] = None
+            unit["parallel_wave"] = None
+        return {
+            "dependency_status": "unspecified",
+            "parallelism_policy": "sequential_when_unspecified",
+            "parallel_waves": [
+                [str(unit.get("unit_id") or "")]
+                for unit in work_units
+            ],
+        }
+
+    remaining = set(range(1, len(work_units) + 1))
+    completed: set[int] = set()
+    waves: list[list[str]] = []
+    wave_by_step: dict[int, int] = {}
+    while remaining:
+        ready = sorted(
+            step for step in remaining
+            if set(dependency_map.get(step, [])) <= completed
+        )
+        if not ready:
+            return _build_work_execution_graph(work_units, None)
+        wave_number = len(waves) + 1
+        wave = []
+        for step in ready:
+            wave.append(str(work_units[step - 1].get("unit_id") or ""))
+            wave_by_step[step] = wave_number
+        waves.append(wave)
+        completed.update(ready)
+        remaining.difference_update(ready)
+
+    for step, unit in enumerate(work_units, start=1):
+        unit["depends_on"] = [
+            f"work-{dependency:02d}"
+            for dependency in dependency_map.get(step, [])
+        ]
+        unit["parallel_wave"] = wave_by_step.get(step)
+
+    return {
+        "dependency_status": "declared",
+        "parallelism_policy": "declared_dependencies_only",
+        "parallel_waves": waves,
+    }
+
+
 def build_task_plan_record(
     plan: str | None,
     *,
@@ -368,6 +498,14 @@ def build_task_plan_record(
         }
         for index, step in enumerate(strategy_steps[:5], start=1)
     ]
+    dependency_map = _parse_work_unit_dependency_map(
+        section_lines,
+        len(work_units),
+    )
+    work_execution_graph = _build_work_execution_graph(
+        work_units,
+        dependency_map,
+    )
     required_domains = classify_capability_domains(" ".join([goal, *strategy_steps]))
 
     return {
@@ -384,6 +522,7 @@ def build_task_plan_record(
         "ordered_strategy": strategy_steps[:5],
         "required_capability_domains": required_domains,
         "work_units": work_units,
+        "work_execution_graph": work_execution_graph,
         "risks_permissions_and_approval_gates": section_text(
             "Risks, permissions and approval gates"
         ),
@@ -449,6 +588,14 @@ def build_execution_capability_routes(
             continue
         unit_id = " ".join(str(raw_unit.get("unit_id") or "").split())[:48]
         objective = " ".join(str(raw_unit.get("objective") or "").split())[:1200]
+        raw_dependencies = raw_unit.get("depends_on")
+        dependencies = (
+            [str(item).strip() for item in raw_dependencies if str(item).strip()]
+            if isinstance(raw_dependencies, list) else None
+        )
+        parallel_wave = raw_unit.get("parallel_wave")
+        if type(parallel_wave) is not int or parallel_wave < 1:
+            parallel_wave = None
         raw_domains = raw_unit.get("capability_domains")
         domains = list(dict.fromkeys(
             str(domain).strip().casefold()
@@ -511,6 +658,8 @@ def build_execution_capability_routes(
             "work_unit_id": unit_id,
             "sequence": raw_unit.get("sequence"),
             "objective": objective,
+            "depends_on": dependencies,
+            "parallel_wave": parallel_wave,
             "capability_domains": domains,
             "mapped_domains": mapped_domains,
             "missing_domains": missing_domains,
@@ -581,6 +730,28 @@ def render_execution_work_breakdown(
         lines.append("Overall capability domains: " + ", ".join(
             str(item) for item in overall_domains if str(item).strip()
         ))
+    graph = execution_plan.get("work_execution_graph")
+    if isinstance(graph, dict):
+        dependency_status = str(graph.get("dependency_status") or "unspecified")
+        waves = graph.get("parallel_waves")
+        if dependency_status == "declared" and isinstance(waves, list):
+            lines.append(
+                "Dependency graph: explicit, kernel-validated dependencies; work units in one "
+                "parallel-ready wave may proceed concurrently when runtime limits, resources, "
+                "permissions, and task semantics allow. Never start a later wave before its prerequisites."
+            )
+            for wave_index, wave in enumerate(waves, start=1):
+                if isinstance(wave, list) and wave:
+                    lines.append(
+                        f"Parallel-ready wave {wave_index}: "
+                        + ", ".join(str(unit_id) for unit_id in wave)
+                    )
+        else:
+            lines.append(
+                "Dependency graph: unspecified or incomplete. Independence has not been established; "
+                "preserve strategy order and resolve prerequisites before parallelizing work units."
+            )
+
     for item in units[:5]:
         if not isinstance(item, dict):
             continue
@@ -591,9 +762,15 @@ def render_execution_work_breakdown(
             str(domain) for domain in domains
             if isinstance(domain, str) and domain.strip()
         ) if isinstance(domains, list) else ""
+        dependencies = item.get("depends_on")
+        dependency_text = (
+            ", ".join(str(value) for value in dependencies)
+            if isinstance(dependencies, list) else "unspecified; preserve strategy order"
+        )
         lines.append(
-            f"{unit_id} (sequence {item.get('sequence', '?')}): {objective}"
+            f"{unit_id} (sequence {item.get('sequence', '?')}, wave {item.get('parallel_wave', '?')}): {objective}"
             + (f" | capability domains: {domain_text}" if domain_text else " | capability domains: determine from the objective")
+            + f" | depends on: {dependency_text}"
         )
 
     lines.extend((

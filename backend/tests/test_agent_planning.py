@@ -680,3 +680,111 @@ Verification and completion criteria: Verify game files, connector schemas, scen
     assert by_id["work-03"]["status"] == "mapped"
     assert "communications" in by_id["work-04"]["mapped_domains"]
     assert by_id["work-04"]["status"] == "mapped"
+
+
+
+def test_execution_plan_derives_parallel_waves_only_from_complete_dependencies():
+    from app.agent_planning import build_task_plan_record, render_execution_work_breakdown
+
+    plan = """Goal: Launch a software service with research, design, implementation, and release.
+Acceptance criteria:
+- Research and design can progress independently.
+- Implementation integrates both research and design outputs.
+- Release occurs after implementation is verified.
+Known constraints and context: Work only with available tools and confirmed evidence.
+Unknowns and prerequisites: Confirm environment and release permissions before publishing.
+Ordered strategy:
+1. Research target users and technical requirements.
+2. Create the service design and interface specification.
+3. Build the service using the research and design outputs.
+4. Verify and prepare the release package.
+Work-unit dependencies:
+1: none
+2: none
+3: 1, 2
+4: 3
+Risks, permissions and approval gates: External release actions require explicit task authorization.
+Verification and completion criteria: Verify research evidence, design artifacts, integrated implementation, and release checks.
+"""
+    record = build_task_plan_record(plan)
+    assert record is not None
+    graph = record["work_execution_graph"]
+    assert graph["dependency_status"] == "declared"
+    assert graph["parallelism_policy"] == "declared_dependencies_only"
+    assert graph["parallel_waves"] == [
+        ["work-01", "work-02"],
+        ["work-03"],
+        ["work-04"],
+    ]
+    assert record["work_units"][0]["depends_on"] == []
+    assert record["work_units"][2]["depends_on"] == ["work-01", "work-02"]
+    assert record["work_units"][2]["parallel_wave"] == 2
+
+    breakdown = render_execution_work_breakdown(record, allow_auto_spawn=True)
+    assert "Parallel-ready wave 1: work-01, work-02" in breakdown
+    assert "Never start a later wave before its prerequisites" in breakdown
+    assert "depends on: work-01, work-02" in breakdown
+
+
+def test_incomplete_or_forward_dependency_declarations_fail_closed_to_sequential():
+    from app.agent_planning import build_task_plan_record
+
+    base = """Goal: Produce and verify a small software deliverable.
+Acceptance criteria:
+- Deliver the implementation and verification evidence.
+Known constraints and context: Use only available tools.
+Unknowns and prerequisites: Confirm required inputs.
+Ordered strategy:
+1. Research the required implementation.
+2. Build the implementation.
+3. Verify the implementation.
+{dependency_section}
+Risks, permissions and approval gates: Do not bypass tool permissions.
+Verification and completion criteria: Confirm the implementation and checks.
+"""
+    incomplete = build_task_plan_record(base.format(
+        dependency_section="Work-unit dependencies:\n1: none\n2: 1"
+    ))
+    assert incomplete is not None
+    assert incomplete["work_execution_graph"]["dependency_status"] == "unspecified"
+    assert all(unit["depends_on"] is None for unit in incomplete["work_units"])
+    assert incomplete["work_execution_graph"]["parallel_waves"] == [
+        ["work-01"], ["work-02"], ["work-03"],
+    ]
+
+    forward = build_task_plan_record(base.format(
+        dependency_section="Work-unit dependencies:\n1: 2\n2: none\n3: 2"
+    ))
+    assert forward is not None
+    assert forward["work_execution_graph"]["dependency_status"] == "unspecified"
+
+
+def test_capability_routes_preserve_work_unit_dependency_metadata():
+    from app.agent_planning import build_execution_capability_routes
+
+    plan = {
+        "work_units": [{
+            "unit_id": "work-02",
+            "sequence": 2,
+            "objective": "Build the application.",
+            "capability_domains": ["engineering"],
+            "depends_on": ["work-01"],
+            "parallel_wave": 2,
+        }]
+    }
+    routes = build_execution_capability_routes(
+        plan,
+        {"create_or_update_workspace_product"},
+        capability_group_catalog={
+            "Software, code and digital-product engineering": {
+                "create_or_update_workspace_product",
+            }
+        },
+        capability_domain_tool_group_hints={
+            "engineering": ["Software, code and digital-product engineering"],
+        },
+    )
+
+    unit = routes["work_units"][0]
+    assert unit["depends_on"] == ["work-01"]
+    assert unit["parallel_wave"] == 2
