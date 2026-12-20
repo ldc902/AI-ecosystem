@@ -6859,11 +6859,20 @@ class AgentOrchestrator:
                 # Ensure it exists before the model is called and expose only that
                 # agent's file manifest in its private context; neither file bytes
                 # nor another agent's repository metadata enter the shared handoff.
-                private_repository = await agent_private_repository_operation(
-                    session,
-                    agent_id=agent.id,
-                    operation="list",
-                )
+                # Complete read-only setup before entering the run's write
+                # gate. In parallel SQLite workflows, an idle read transaction
+                # can otherwise block a sibling's first-use repository insert or
+                # durable execution checkpoint.
+                await session.commit()
+                async with workflow_checkpoint_lock:
+                    private_repository = await agent_private_repository_operation(
+                        session,
+                        agent_id=agent.id,
+                        operation="list",
+                    )
+                    # First-use provisioning is durable and idempotent. Commit
+                    # it while holding the same gate used by checkpoint writers.
+                    await session.commit()
                 private_repository_context = [
                     "Your own private file repository (single-agent scope):",
                     f"- Repository: {private_repository['name']}",
@@ -6894,36 +6903,44 @@ class AgentOrchestrator:
                         WorkspaceRepository, "workspace-shared-repo"
                     )
                     if workspace_shared_repository is None and agent.id in saved_workflow_ids:
-                        candidate_repository = WorkspaceRepository(
-                            id="workspace-shared-repo",
-                            name="Workspace shared repository",
-                            description=(
-                                "Shared data repository available to every enabled agent in the saved workflow "
-                                "and the workspace user."
-                            ),
-                            scope="workspace",
-                            agent_ids=[],
-                        )
-                        # Newly spawned siblings may start their first run in
-                        # the same readiness wave. Initialize the workspace
-                        # singleton in a savepoint so a concurrent winner does
-                        # not poison this agent's independent transaction.
-                        try:
-                            async with session.begin_nested():
-                                session.add(candidate_repository)
-                                await session.flush()
-                            workspace_shared_repository = candidate_repository
-                        except IntegrityError:
+                        # Release this agent's setup reads before the shared
+                        # singleton insert. Recheck under the run-level write
+                        # gate so parallel roots cannot race the first creation.
+                        await session.commit()
+                        async with workflow_checkpoint_lock:
                             workspace_shared_repository = await session.scalar(
                                 select(WorkspaceRepository)
                                 .where(WorkspaceRepository.id == "workspace-shared-repo")
                                 .execution_options(populate_existing=True)
                             )
-                            if (
-                                workspace_shared_repository is None
-                                or workspace_shared_repository.scope != "workspace"
-                            ):
-                                raise
+                            if workspace_shared_repository is None:
+                                candidate_repository = WorkspaceRepository(
+                                    id="workspace-shared-repo",
+                                    name="Workspace shared repository",
+                                    description=(
+                                        "Shared data repository available to every enabled agent in the saved workflow "
+                                        "and the workspace user."
+                                    ),
+                                    scope="workspace",
+                                    agent_ids=[],
+                                )
+                                try:
+                                    async with session.begin_nested():
+                                        session.add(candidate_repository)
+                                        await session.flush()
+                                    workspace_shared_repository = candidate_repository
+                                except IntegrityError:
+                                    workspace_shared_repository = await session.scalar(
+                                        select(WorkspaceRepository)
+                                        .where(WorkspaceRepository.id == "workspace-shared-repo")
+                                        .execution_options(populate_existing=True)
+                                    )
+                                    if (
+                                        workspace_shared_repository is None
+                                        or workspace_shared_repository.scope != "workspace"
+                                    ):
+                                        raise
+                                await session.commit()
 
                     all_shared_repositories, more_shared_repositories = (
                         await _list_shared_repositories_for_agent(
@@ -12018,12 +12035,14 @@ class AgentOrchestrator:
                 except ServiceAuthPause:
                     # Preserve partial usage/action records and resumable state for
                     # a branch that pauses while the rest of its readiness wave runs.
-                    await agent_session.commit()
+                    async with workflow_checkpoint_lock:
+                        await agent_session.commit()
                     raise
-                # Parallel work uses an isolated transaction. Commit memory, usage,
-                # and any explicitly enabled in-run graph changes before successors
-                # or newly spawned specialists can be scheduled.
-                await agent_session.commit()
+                # Checkpoint updates, first-use repositories, and terminal agent
+                # memory all write shared workflow tables. Serialize the commit
+                # phase while leaving LLM/tool execution itself parallel.
+                async with workflow_checkpoint_lock:
+                    await agent_session.commit()
                 return result
 
         steps = list((await session.scalars(
@@ -12127,6 +12146,10 @@ class AgentOrchestrator:
             )
 
             if parallel_execution_enabled:
+                # The coordinator has finished collecting the readiness snapshot.
+                # Release its read transaction before isolated workers begin
+                # checkpoint writes (especially important for SQLite file stores).
+                await session.commit()
                 # Execute independent DAG branches and auto-spawned specialist teams
                 # in readiness waves, including workflows with multiple coordinators.
                 # External write-enabled configurations remain sequential so approval
