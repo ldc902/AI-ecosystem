@@ -275,3 +275,158 @@ def test_qualify_income_opportunity_rejects_score_without_source_verification():
     assert error.value.status_code == 409
     assert session.commits == 0
     assert lead.status == "assessed"
+
+
+
+def _qualified_assessment():
+    assessment = _scored_eligible_assessment()
+    assessment["inputs"] = {"source_verified": True}
+    assessment["qualification"] = {
+        "owner_confirmed": True,
+        "evidence_note": "Owner verified eligibility and payout access against the source.",
+        "qualified_at": "2026-12-20T00:00:00+00:00",
+    }
+    return assessment
+
+
+def _preparation_payload(**overrides):
+    values = {
+        "destination_url": "https://example.com/apply/remote-research",
+        "recipient_name": "Hiring team",
+        "subject": "Research analysis support proposal",
+        "opening": "I reviewed your project brief and can support the requested research workflow.",
+        "proposal_body": (
+            "I will deliver a documented research dataset, a quality-checked analysis, "
+            "and a concise findings report. I will validate source quality, record methodology, "
+            "and flag any uncertainty rather than filling evidence gaps with assumptions."
+        ),
+        "delivery_plan": (
+            "First I will confirm scope and acceptance criteria, then produce a sample, "
+            "complete the agreed research, and deliver the final files for review."
+        ),
+        "milestones": ["Scope confirmation", "Sample delivery", "Final handoff"],
+        "risks_and_assumptions": (
+            "The proposed schedule assumes timely access to source materials and written "
+            "acceptance criteria. No exclusivity or unpaid extended trial is assumed."
+        ),
+    }
+    values.update(overrides)
+    return main.IncomeOpportunityPreparationIn(**values)
+
+
+def test_prepare_income_opportunity_saves_hash_bound_draft_and_transitions_status():
+    lead = _lead(status="eligible", assessment=_qualified_assessment())
+    session = FakeSession(lead)
+    payload = _preparation_payload()
+
+    result = asyncio.run(main.prepare_income_opportunity(lead.id, payload, session))
+
+    preparation = lead.assessment["preparation"]
+    assert result is lead
+    assert lead.status == "prepared"
+    assert preparation["destination_url"] == payload.destination_url
+    assert preparation["proposal_body"] == payload.proposal_body
+    assert len(preparation["draft_hash"]) == 64
+    assert preparation["draft_hash"] == main._income_opportunity_preparation_hash(preparation)
+    assert preparation["approval"] is None
+    assert lead.actual_income_verified is False
+    assert session.commits == 1
+
+
+def test_prepare_income_opportunity_requires_owner_qualified_eligible_assessment():
+    lead = _lead(status="eligible", assessment=_scored_eligible_assessment())
+    session = FakeSession(lead)
+
+    with pytest.raises(HTTPException) as error:
+        asyncio.run(main.prepare_income_opportunity(lead.id, _preparation_payload(), session))
+
+    assert error.value.status_code == 409
+    assert session.commits == 0
+    assert lead.status == "eligible"
+
+
+def test_preparation_schema_rejects_local_destination():
+    with pytest.raises(ValueError):
+        _preparation_payload(destination_url="http://127.0.0.1/admin")
+
+
+def test_approve_preparation_binds_approval_to_exact_hash_and_destination():
+    lead = _lead(status="prepared", assessment=_qualified_assessment())
+    session = FakeSession(lead)
+    payload = _preparation_payload()
+    asyncio.run(main.prepare_income_opportunity(lead.id, payload, session))
+    preparation = lead.assessment["preparation"]
+    approval_payload = main.IncomeOpportunityPreparationApprovalIn(
+        draft_hash=preparation["draft_hash"],
+        owner_confirmed=True,
+        evidence_note="Reviewed the exact proposal text, named recipient and destination URL.",
+    )
+
+    result = asyncio.run(
+        main.approve_income_opportunity_preparation(lead.id, approval_payload, session)
+    )
+
+    approval = lead.assessment["preparation"]["approval"]
+    assert result is lead
+    assert approval["status"] == "approved_for_submission"
+    assert approval["draft_hash"] == preparation["draft_hash"]
+    assert approval["destination_url"] == payload.destination_url
+    assert approval["submission_performed"] is False
+    assert lead.status == "prepared"
+    assert lead.actual_income_verified is False
+
+
+def test_approve_preparation_rejects_stale_hash_and_missing_owner_confirmation():
+    lead = _lead(status="prepared", assessment=_qualified_assessment())
+    session = FakeSession(lead)
+    asyncio.run(main.prepare_income_opportunity(lead.id, _preparation_payload(), session))
+
+    stale = main.IncomeOpportunityPreparationApprovalIn(
+        draft_hash="0" * 64,
+        owner_confirmed=True,
+        evidence_note="Reviewed the exact proposal text and destination.",
+    )
+    with pytest.raises(HTTPException) as stale_error:
+        asyncio.run(main.approve_income_opportunity_preparation(lead.id, stale, session))
+    assert stale_error.value.status_code == 409
+
+    current_hash = lead.assessment["preparation"]["draft_hash"]
+    unconfirmed = main.IncomeOpportunityPreparationApprovalIn(
+        draft_hash=current_hash,
+        owner_confirmed=False,
+        evidence_note="Reviewed the exact proposal text and destination.",
+    )
+    with pytest.raises(HTTPException) as confirmation_error:
+        asyncio.run(main.approve_income_opportunity_preparation(lead.id, unconfirmed, session))
+    assert confirmation_error.value.status_code == 422
+    assert session.commits == 1  # only the initial draft save
+
+
+def test_editing_preparation_invalidates_previous_approval():
+    lead = _lead(status="prepared", assessment=_qualified_assessment())
+    session = FakeSession(lead)
+    initial = _preparation_payload()
+    asyncio.run(main.prepare_income_opportunity(lead.id, initial, session))
+    old_hash = lead.assessment["preparation"]["draft_hash"]
+    approval = main.IncomeOpportunityPreparationApprovalIn(
+        draft_hash=old_hash,
+        owner_confirmed=True,
+        evidence_note="Reviewed the exact proposal text and destination.",
+    )
+    asyncio.run(main.approve_income_opportunity_preparation(lead.id, approval, session))
+    assert lead.assessment["preparation"]["approval"]["status"] == "approved_for_submission"
+
+    revised = _preparation_payload(
+        proposal_body=(
+            "I will deliver a revised, source-audited research dataset, a checked analysis, "
+            "and a clear findings report. I will document each source, record methodology, "
+            "and state all material limitations openly."
+        )
+    )
+    asyncio.run(main.prepare_income_opportunity(lead.id, revised, session))
+
+    preparation = lead.assessment["preparation"]
+    assert preparation["draft_hash"] != old_hash
+    assert preparation["approval"] is None
+    assert lead.status == "prepared"
+    assert lead.actual_income_verified is False
