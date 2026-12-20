@@ -332,7 +332,7 @@ def test_independent_agent_run_queues_a_fresh_query_without_editing_agent_defaul
             # The orchestrator may detach the loaded agent while applying
             # its immutable runtime snapshot. Reload persisted state instead of
             # refreshing a possibly detached ORM instance.
-            persisted_agent = await session.get(Agent, "memory-agent")
+            persisted_agent = await session.get(Agent, "standalone-agent")
             assert persisted_agent is not None
             assert persisted_agent.query == ""
 
@@ -434,8 +434,11 @@ def test_standalone_agent_run_carries_private_session_memory_into_the_next_invoc
             assert "Persisted first result: validated monetization baseline is 0.8." in second_context
             assert "Mandatory pre-action analysis and execution plan" in second_context
 
-            await session.refresh(agent)
-            assert agent.query == ""
+            # Runtime snapshot application may detach the original ORM
+            # object, so assert the durable saved query from a fresh lookup.
+            persisted_agent = await session.get(Agent, "memory-agent")
+            assert persisted_agent is not None
+            assert persisted_agent.query == ""
             workflow_session = await session.get(
                 WorkflowSession, "continuity-session"
             )
