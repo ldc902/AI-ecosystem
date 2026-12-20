@@ -10138,6 +10138,11 @@ def test_agent_discovers_and_executes_tool_for_an_uncatalogued_task(monkeypatch)
                         value for label, value in kwargs["context"]
                         if label == "Current executable capability inventory"
                     )
+                    universal_contract = next(
+                        value for label, value in kwargs["context"]
+                        if label == "Universal general-purpose execution contract"
+                    )
+                    assert "No catalogue label matched" in universal_contract
                     assert "no_domain_specific_route" in capability_context
                     assert remote_tool["function"]["name"] in capability_context
                     assert '"connected_operation": true' in capability_context
