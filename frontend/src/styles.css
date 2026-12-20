@@ -229,6 +229,8 @@ input::placeholder, textarea::placeholder { color: #586881; }
 .run-prompt p { margin: 7px 0 0; color: #d4deef; font-size: 11px; line-height: 1.55; white-space: pre-wrap; }
 .run-detail-meta { display: flex; flex-wrap: wrap; gap: 13px; margin: 12px 0 18px; color: #75859e; font-size: 9px; }
 .run-handoff-panel { display: flex; flex-direction: column; gap: 9px; margin: 0 0 20px; }
+.run-session-handoff-panel { padding-bottom: 14px; border-bottom: 1px solid rgba(143,164,201,.12); }
+.run-session-source { flex: 1 1 100%; color: #778ba9 !important; font: 9px "DM Mono", monospace; }
 .run-handoff-panel-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .run-handoff-panel-heading > span { color: #71819a; font: 9px "DM Mono", monospace; }
 .run-handoff-list { display: flex; flex-direction: column; gap: 7px; }

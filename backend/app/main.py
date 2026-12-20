@@ -86,6 +86,7 @@ from app.schemas import (
     WorkflowExecutionSnapshot,
     WorkflowHandoffEnvelope,
     WorkflowHandoffOut,
+    WorkflowSessionHandoffOut,
     WorkflowDiagramOut,
     WorkflowDiagramUpdate,
     WorkspaceAgentConfigurationOut,
@@ -3297,34 +3298,19 @@ async def get_run(run_id: str, session: AsyncSession = Depends(get_session)):
     return run
 
 
-@app.get(
-    "/api/v1/runs/{run_id}/handoffs",
-    response_model=list[WorkflowHandoffOut],
-)
-async def list_run_workflow_handoffs(
-    run_id: str,
-    session: AsyncSession = Depends(get_session),
-):
-    """Return validated workflow-shared handoffs for one run, excluding private data and duplicate rendered prompts."""
-    run = await session.get(RunRecord, run_id)
-    if run is None:
-        raise HTTPException(status_code=404, detail="Run not found.")
-
+def _validated_run_workflow_handoffs(run: RunRecord) -> list[WorkflowHandoffOut]:
+    """Validate provenance and the privacy contract before exposing archived handoffs."""
     raw_envelopes = run.workflow_handoffs or {}
     if not isinstance(raw_envelopes, dict):
-        raise HTTPException(
-            status_code=409,
-            detail="The saved workflow handoff archive is malformed.",
-        )
+        raise ValueError("The saved workflow handoff archive is malformed.")
 
     handoffs: list[WorkflowHandoffOut] = []
     for source_agent_id, raw_envelope in raw_envelopes.items():
         try:
             envelope = WorkflowHandoffEnvelope.model_validate(raw_envelope)
         except (TypeError, ValueError) as exc:
-            raise HTTPException(
-                status_code=409,
-                detail="A saved workflow handoff failed schema or privacy validation.",
+            raise ValueError(
+                "A saved workflow handoff failed schema or privacy validation."
             ) from exc
 
         if (
@@ -3333,9 +3319,8 @@ async def list_run_workflow_handoffs(
             or envelope.run_id != run.id
             or envelope.handoff_id != f"{run.id}:{source_agent_id}:v1"
         ):
-            raise HTTPException(
-                status_code=409,
-                detail="A saved workflow handoff failed run or source provenance validation.",
+            raise ValueError(
+                "A saved workflow handoff failed run or source provenance validation."
             )
 
         handoffs.append(
@@ -3344,8 +3329,84 @@ async def list_run_workflow_handoffs(
             )
         )
 
-    handoffs.sort(key=lambda item: (item.created_at, item.source_agent_id))
-    return handoffs
+    return sorted(handoffs, key=lambda item: (item.created_at, item.source_agent_id))
+
+
+@app.get(
+    "/api/v1/runs/{run_id}/handoffs",
+    response_model=list[WorkflowHandoffOut],
+)
+async def list_run_workflow_handoffs(
+    run_id: str,
+    session: AsyncSession = Depends(get_session),
+):
+    """Return the validated, privacy-filtered handoff archive for one run."""
+    run = await session.get(RunRecord, run_id)
+    if run is None:
+        raise HTTPException(status_code=404, detail="Run not found.")
+    try:
+        return _validated_run_workflow_handoffs(run)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@app.get(
+    "/api/v1/workflow-sessions/{session_id}/handoffs",
+    response_model=list[WorkflowSessionHandoffOut],
+)
+async def list_workflow_session_handoffs(
+    session_id: str,
+    limit: int = 100,
+    session: AsyncSession = Depends(get_session),
+):
+    """Return recent handoffs across runs in one session, newest run first.
+
+    At most the newest 100 runs are inspected and at most 200 handoffs are
+    returned. The session ID is applied in the database query before any
+    archive is read, so another session's context cannot enter the response.
+    """
+    workflow_session = await session.get(WorkflowSession, session_id)
+    if workflow_session is None:
+        raise HTTPException(status_code=404, detail="Workflow session not found.")
+
+    safe_limit = max(1, min(int(limit), 200))
+    runs = list((await session.scalars(
+        select(RunRecord)
+        .where(RunRecord.session_id == session_id)
+        .order_by(RunRecord.created_at.desc(), RunRecord.id.desc())
+        .limit(100)
+    )).all())
+
+    records: list[WorkflowSessionHandoffOut] = []
+    for run in runs:
+        try:
+            handoffs = _validated_run_workflow_handoffs(run)
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=409,
+                detail=str(exc),
+            ) from exc
+
+        for handoff in handoffs:
+            records.append(
+                WorkflowSessionHandoffOut(
+                    run_id=run.id,
+                    run_prompt=str(run.prompt or "")[:2000],
+                    run_created_at=run.created_at,
+                    handoff=handoff,
+                )
+            )
+
+    records.sort(
+        key=lambda item: (
+            item.run_created_at,
+            item.handoff.created_at,
+            item.run_id,
+            item.handoff.source_agent_id,
+        ),
+        reverse=True,
+    )
+    return records[:safe_limit]
 
 
 

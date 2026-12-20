@@ -164,3 +164,114 @@ def test_workflow_session_run_history_is_scoped_ordered_and_bounded():
         await engine.dispose()
 
     asyncio.run(scenario())
+
+
+def _session_handoff(run_id: str, source_agent_id: str, response: str) -> dict:
+    now = datetime.now(timezone.utc)
+    return {
+        "version": 1,
+        "handoff_id": f"{run_id}:{source_agent_id}:v1",
+        "run_id": run_id,
+        "source_agent_id": source_agent_id,
+        "source_agent_name": f"{source_agent_id} researcher",
+        "recipient_agent_ids": ["agent-next"],
+        "query": "Investigate the next milestone.",
+        "context": [
+            {"kind": "execution_plan", "content": "Validate the milestone assumptions."}
+        ],
+        "response": response,
+        "memory": "Retain the verified milestone evidence.",
+        "rendered": "Prompt-only rendering is intentionally omitted.",
+        "created_at": now.isoformat(),
+    }
+
+
+def test_workflow_session_handoff_history_is_scoped_ordered_and_bounded():
+    async def scenario():
+        engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+        sessions = async_sessionmaker(engine, expire_on_commit=False)
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        async with sessions() as session:
+            await main.create_workflow_session(
+                WorkflowSessionCreate(id="handoff-session-a", name="Research project"),
+                session,
+            )
+            await main.create_workflow_session(
+                WorkflowSessionCreate(id="handoff-session-b", name="Separate project"),
+                session,
+            )
+            now = datetime.now(timezone.utc)
+            session.add_all([
+                RunRecord(
+                    id="handoff-run-old",
+                    session_id="handoff-session-a",
+                    prompt="Earlier milestone research",
+                    strategy="workflow",
+                    status="completed",
+                    workflow_handoffs={
+                        "agent-old": _session_handoff(
+                            "handoff-run-old", "agent-old", "Earlier verified finding."
+                        )
+                    },
+                    created_at=now - timedelta(minutes=2),
+                ),
+                RunRecord(
+                    id="handoff-run-new",
+                    session_id="handoff-session-a",
+                    prompt="Latest milestone research",
+                    strategy="workflow",
+                    status="completed",
+                    workflow_handoffs={
+                        "agent-new": _session_handoff(
+                            "handoff-run-new", "agent-new", "Latest verified finding."
+                        )
+                    },
+                    created_at=now - timedelta(minutes=1),
+                ),
+                RunRecord(
+                    id="handoff-run-other",
+                    session_id="handoff-session-b",
+                    prompt="A different project's work",
+                    strategy="workflow",
+                    status="completed",
+                    workflow_handoffs={
+                        "agent-other": _session_handoff(
+                            "handoff-run-other", "agent-other", "Private to another session."
+                        )
+                    },
+                    created_at=now,
+                ),
+            ])
+            await session.commit()
+
+            history = await main.list_workflow_session_handoffs(
+                "handoff-session-a", limit=10, session=session
+            )
+            assert [item.run_id for item in history] == [
+                "handoff-run-new", "handoff-run-old"
+            ]
+            assert all(item.handoff.run_id == item.run_id for item in history)
+            assert all(
+                item.handoff.source_agent_id != "agent-other"
+                for item in history
+            )
+            assert "Latest verified finding." in history[0].handoff.response
+            assert not hasattr(history[0].handoff, "rendered")
+
+            bounded = await main.list_workflow_session_handoffs(
+                "handoff-session-a", limit=1, session=session
+            )
+            assert len(bounded) == 1
+            assert bounded[0].run_id == "handoff-run-new"
+
+            with pytest.raises(HTTPException) as missing:
+                await main.list_workflow_session_handoffs(
+                    "unknown-session", limit=10, session=session
+                )
+            assert missing.value.status_code == 404
+
+        await engine.dispose()
+
+    asyncio.run(scenario())

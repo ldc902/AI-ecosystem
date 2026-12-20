@@ -83,6 +83,7 @@ import {
   type GoogleDriveFile,
   type Run,
   type WorkflowHandoffEnvelope,
+  type WorkflowSessionHandoff,
   type WorkflowConnection,
   type WorkflowSession,
   type WorkflowDiagramUpdate
@@ -7662,6 +7663,8 @@ function RunsPage ({
   const [toolActionError, setToolActionError] = useState('')
   const [workflowHandoffs, setWorkflowHandoffs] = useState<WorkflowHandoffEnvelope[]>([])
   const [handoffError, setHandoffError] = useState('')
+  const [sessionHandoffs, setSessionHandoffs] = useState<WorkflowSessionHandoff[]>([])
+  const [sessionHandoffError, setSessionHandoffError] = useState('')
   const [resolutionNotes, setResolutionNotes] = useState<Record<string, string>>({})
   const [resolvingActionId, setResolvingActionId] = useState<string | null>(null)
   const [deleteError, setDeleteError] = useState('')
@@ -7694,6 +7697,13 @@ function RunsPage ({
         handoff.recipient_agent_ids.includes(selectedAgent.id)
       )
     : workflowHandoffs
+  const visibleSessionHandoffs = selectedAgent
+    ? sessionHandoffs.filter(item =>
+        item.run_id !== current?.id &&
+        (item.handoff.source_agent_id === selectedAgent.id ||
+          item.handoff.recipient_agent_ids.includes(selectedAgent.id))
+      )
+    : sessionHandoffs.filter(item => item.run_id !== current?.id)
 
   useEffect(() => {
     if (!filteredRuns.some(run => run.id === selectedId))
@@ -7737,6 +7747,25 @@ function RunsPage ({
     }
     return () => { active = false }
   }, [current?.id])
+
+  useEffect(() => {
+    let active = true
+    setSessionHandoffs([])
+    setSessionHandoffError('')
+    if (current?.session_id) {
+      api.workflowSessionHandoffs(current.session_id)
+        .then(handoffs => {
+          if (active) setSessionHandoffs(handoffs)
+        })
+        .catch(issue => {
+          if (active)
+            setSessionHandoffError(
+              issue instanceof Error ? issue.message : 'Could not load session handoff history.'
+            )
+        })
+    }
+    return () => { active = false }
+  }, [current?.session_id])
 
   const clearAllHistory = async () => {
     if (deletingHistory) return
@@ -8087,6 +8116,65 @@ function RunsPage ({
                   {new Date(current.created_at).toLocaleString()}
                 </span>
               </div>
+              {(visibleSessionHandoffs.length > 0 || sessionHandoffError) && (
+                <section className='run-handoff-panel run-session-handoff-panel' aria-label='Earlier workflow session handoffs'>
+                  <div className='run-handoff-panel-heading'>
+                    <div className='trace-heading'>EARLIER SESSION HANDOFFS · {visibleSessionHandoffs.length}</div>
+                    <span>Context carried across runs</span>
+                  </div>
+                  {sessionHandoffError && <div className='inline-error'>{sessionHandoffError}</div>}
+                  <div className='run-handoff-list'>
+                    {visibleSessionHandoffs.map(item => {
+                      const handoff = item.handoff
+                      const recipientNames = handoff.recipient_agent_ids.map(id =>
+                        agents.find(agent => agent.id === id)?.name ?? id
+                      )
+                      return (
+                        <details className='run-handoff-item' key={handoff.handoff_id}>
+                          <summary>
+                            <span className='run-session-source'>
+                              {new Date(item.run_created_at).toLocaleString()} · {item.run_prompt}
+                            </span>
+                            <strong>{handoff.source_agent_name}</strong>
+                            <span>→ {recipientNames.length ? recipientNames.join(', ') : 'No downstream agent'}</span>
+                          </summary>
+                          <div className='run-handoff-body'>
+                            <div>
+                              <strong>Task query</strong>
+                              <p>{handoff.query}</p>
+                            </div>
+                            <div>
+                              <strong>Agent response</strong>
+                              <p>{handoff.response}</p>
+                            </div>
+                            {handoff.context.length > 0 && (
+                              <div className='run-handoff-context'>
+                                <strong>Structured context</strong>
+                                {handoff.context.map((contextItem, index) => (
+                                  <div className='run-handoff-context-item' key={index}>
+                                    <small>{contextItem.kind.replace(/_/g, ' ')}</small>
+                                    {contextItem.source_agent_name && <small>from {contextItem.source_agent_name}</small>}
+                                    <p>{contextItem.content}</p>
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+                            {handoff.memory && (
+                              <div>
+                                <strong>Shared workflow memory</strong>
+                                <p>{handoff.memory}</p>
+                              </div>
+                            )}
+                            <small className='run-handoff-privacy'>
+                              Earlier run: {item.run_id}. This archive excludes private agent configuration, system prompts, private repositories, working memory, raw tool transcripts, and credentials.
+                            </small>
+                          </div>
+                        </details>
+                      )
+                    })}
+                  </div>
+                </section>
+              )}
               {visibleHandoffs.length > 0 && (
                 <section className='run-handoff-panel' aria-label='Agent-to-agent workflow handoffs'>
                   <div className='run-handoff-panel-heading'>

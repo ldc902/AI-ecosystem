@@ -400,6 +400,13 @@ export type WorkflowHandoffEnvelope = {
   created_at: string;
 };
 
+export type WorkflowSessionHandoff = {
+  run_id: string;
+  run_prompt: string;
+  run_created_at: string;
+  handoff: WorkflowHandoffEnvelope;
+};
+
 export type Run = {
   id: string;
   session_id: string | null;
@@ -643,6 +650,9 @@ export const api = {
     request<void>("/autonomy/schedules/" + encodeURIComponent(id), { method: "DELETE" }),
   runToolActions: (runId: string) => request<ToolAction[]>("/runs/" + runId + "/tool-actions"),
   runHandoffs: (runId: string) => request<WorkflowHandoffEnvelope[]>("/runs/" + encodeURIComponent(runId) + "/handoffs"),
+  workflowSessionHandoffs: (sessionId: string, limit = 100) => request<WorkflowSessionHandoff[]>(
+    "/workflow-sessions/" + encodeURIComponent(sessionId) + "/handoffs?limit=" + encodeURIComponent(String(limit))
+  ),
   assets: () => request<WorkspaceAssetSummary[]>("/assets?limit=200"),
   assetContent: async (id: string): Promise<Blob> => {
     const headers = new Headers();

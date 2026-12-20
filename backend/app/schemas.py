@@ -532,6 +532,15 @@ class WorkflowHandoffOut(BaseModel):
     created_at: datetime
 
 
+class WorkflowSessionHandoffOut(BaseModel):
+    """A structured handoff attributed to its originating run in a session."""
+
+    run_id: str = Field(min_length=1, max_length=36)
+    run_prompt: str = Field(max_length=2000)
+    run_created_at: datetime
+    handoff: WorkflowHandoffOut
+
+
 class RunCreate(BaseModel):
     agent_ids: list[str] = Field(min_length=1, max_length=MAX_WORKFLOW_AGENTS)
     # None preserves compatibility with older clients that sent an ordered chain.
