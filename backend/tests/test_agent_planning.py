@@ -1871,6 +1871,8 @@ def test_low_risk_text_only_classifier_keeps_substantive_and_time_sensitive_task
         "Analyze this investment portfolio.",
         "Connect my CRM integration.",
         "Deploy the updated service.",
+        "Make money online with an AI assistant.",
+        "Find a profitable affiliate marketing niche.",
     ):
         assert not is_low_risk_text_only_request(prompt), prompt
 
