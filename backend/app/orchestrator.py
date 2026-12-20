@@ -6985,6 +6985,17 @@ class AgentOrchestrator:
                 tool_execution_error = str(
                     (resume_state or {}).get("tool_execution_error") or ""
                 )
+                # build_pause_state is used by the mandatory pre-action checkpoint
+                # before direct-tool routing runs. Define these closure values first
+                # so ordinary model-selected tool calls can checkpoint safely.
+                direct_tool_call = (
+                    dict((resume_state or {}).get("direct_tool_call") or {})
+                    or None
+                )
+                direct_tool_result_as_final = bool(
+                    (resume_state or {}).get("direct_tool_result_as_final", False)
+                )
+                direct_tool_result_content = None
 
                 def build_pause_state(
                     pending_calls: list[dict],
@@ -7437,14 +7448,6 @@ class AgentOrchestrator:
                             "no LLM tool-selection or web-research turn was needed."
                         )
 
-                direct_tool_call = (
-                    dict((resume_state or {}).get("direct_tool_call") or {})
-                    or None
-                )
-                direct_tool_result_as_final = bool(
-                    (resume_state or {}).get("direct_tool_result_as_final", False)
-                )
-                direct_tool_result_content = None
                 if resume_state is None and not pending_tool_calls:
                     explicit_tool_request_text = " ".join(dict.fromkeys(
                         part.strip()
