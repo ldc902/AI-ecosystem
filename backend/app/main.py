@@ -29,6 +29,10 @@ from app.agent_repository import (
     lock_agent_private_repository,
     workspace_repository_lock_statement,
 )
+from app.repository_versions import (
+    archive_and_advance_repository_file,
+    next_repository_file_version,
+)
 from app.database import SessionLocal, engine, get_session
 from app.models import (
     Agent, AgentAutonomySchedule, AgentBudgetAllocation, AgentExecution, AgentIntegrationAccess, AgentToolAction,
@@ -4136,6 +4140,11 @@ async def _upsert_workspace_repository_file(
     )
     if existing is None:
         session.add(row)
+        row.version_number = await next_repository_file_version(
+            session, repository_id=repository.id, path=safe_path
+        )
+    else:
+        await archive_and_advance_repository_file(session, row)
     row.mime_type = mimetypes.guess_type(safe_path)[0] or "application/octet-stream"
     row.data = data
     row.size_bytes = len(data)
@@ -4213,6 +4222,11 @@ async def upload_workspace_shared_repository_files(
                 created_at=now,
             )
             session.add(row)
+            row.version_number = await next_repository_file_version(
+                session, repository_id=repository.id, path=path
+            )
+        else:
+            await archive_and_advance_repository_file(session, row)
         row.mime_type = mimetypes.guess_type(path)[0] or "application/octet-stream"
         row.data = data
         row.size_bytes = len(data)
@@ -4720,6 +4734,11 @@ async def upload_shared_group_repository_files(
                 created_at=now,
             )
             session.add(row)
+            row.version_number = await next_repository_file_version(
+                session, repository_id=repository.id, path=path
+            )
+        else:
+            await archive_and_advance_repository_file(session, row)
         row.mime_type = mimetypes.guess_type(path)[0] or "application/octet-stream"
         row.data = data
         row.size_bytes = len(data)

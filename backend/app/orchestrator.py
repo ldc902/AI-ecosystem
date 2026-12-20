@@ -25,6 +25,13 @@ from app.agent_repository import (
     search_shared_repository_files,
     workspace_repository_lock_statement,
 )
+from app.repository_versions import (
+    archive_and_advance_repository_file,
+    get_repository_file_version,
+    list_repository_file_versions,
+    next_repository_file_version,
+    restore_repository_file_version,
+)
 from app.browser import (
     browser_audit_url, browser_operation_matches_task, open_public_browser_page,
 )
@@ -4827,7 +4834,9 @@ class AgentOrchestrator:
                                 "Work only with the app's in-workspace shared repository and subset group repositories; never use this for GitHub.com URLs, git remotes, or externally hosted repositories. For any remote GitHub repository, use github_repository_operation instead. "
                                 "The workspace repository is shared with every enabled agent in the saved workflow; group repositories are visible only to their selected member agents. "
                                 "Use list to discover repositories available to you. Listing is paginated (limit defaults to 25, maximum 100); continue with next_offset while has_more is true so older group repositories are not missed. Use create only to establish a new subset group repository, with at least two members and at least one workflow agent excluded. "
-                                "Use search with a 2-200 character query to find matching text lines or file paths inside one repository you are authorized to access; results contain short snippets and contributor attribution, and binary files are skipped. Use read_file when you need a full bounded file chunk. Shared read_file calls return bounded chunks. For text, offset is a UTF-8 byte offset; binary chunks are Base64 encoded. Continue with next_offset until complete is true. Use read_file to read text or binary files, write_file to create or replace shared text, share_product_file to copy a file from your own private workspace product, "
+                                "Use search with a 2-200 character query to find matching text lines or file paths inside one repository you are authorized to access; results contain short snippets and contributor attribution, and binary files are skipped. Use read_file when you need a full bounded file chunk. Shared read_file calls return bounded chunks. For text, offset is a UTF-8 byte offset; binary chunks are Base64 encoded. Continue with next_offset until complete is true. "
+                                "Use list_versions to inspect the current version and retained archived versions for a path, read_version to read an archived version, restore_version to recover one as a new current version, and delete_file to archive then remove the current file. History retention is bounded by repository count and byte limits. "
+                                "Use write_file to create or replace shared text, share_product_file to copy a file from your own private workspace product, "
                                 "or share_asset to copy generated media produced by an agent in the repository's permitted workflow. "
                                 "Only use repositories returned by list or explicitly identified by the user. Never access another agent's private product warehouse."
                             ),
@@ -4836,7 +4845,7 @@ class AgentOrchestrator:
                                 "properties": {
                                     "operation": {
                                         "type": "string",
-                                        "enum": ["list", "create", "search", "read_file", "write_file", "share_product_file", "share_asset"],
+                                        "enum": ["list", "create", "search", "read_file", "write_file", "list_versions", "read_version", "restore_version", "delete_file", "share_product_file", "share_asset"],
                                     },
                                     "repository_id": {"type": "string", "maxLength": 36},
                                     "name": {"type": "string", "minLength": 1, "maxLength": 160},
@@ -4847,6 +4856,17 @@ class AgentOrchestrator:
                                         "items": {"type": "string", "minLength": 1, "maxLength": 36},
                                     },
                                     "path": {"type": "string", "minLength": 1, "maxLength": 240},
+                                    "version": {
+                                        "type": "integer",
+                                        "minimum": 1,
+                                        "description": "Archived version number for read_version or restore_version.",
+                                    },
+                                    "version_limit": {
+                                        "type": "integer",
+                                        "minimum": 1,
+                                        "maximum": 50,
+                                        "description": "Maximum archived versions to list; defaults to 20.",
+                                    },
                                     "query": {
                                         "type": "string",
                                         "minLength": 2,
@@ -7856,6 +7876,7 @@ class AgentOrchestrator:
                                             operation = str(arguments.get("operation") or "").strip().lower()
                                             supported = {
                                                 "list", "create", "search", "read_file", "write_file",
+                                                "list_versions", "read_version", "restore_version", "delete_file",
                                                 "share_product_file", "share_asset",
                                             }
                                             if operation not in supported:
@@ -7999,7 +8020,79 @@ class AgentOrchestrator:
                                                     current_workflow_agent_ids=set(request.agent_ids or []),
                                                 )
 
-                                                if operation == "search":
+                                                if operation == "list_versions":
+                                                    path = str(arguments.get("path") or "").strip()
+                                                    if not path:
+                                                        raise ValueError("Provide a relative path to a shared file.")
+                                                    tool_result = await list_repository_file_versions(
+                                                        session,
+                                                        repository_id=repository.id,
+                                                        path=path,
+                                                        limit=arguments.get("version_limit", 20),
+                                                    )
+                                                elif operation == "read_version":
+                                                    path = str(arguments.get("path") or "").strip()
+                                                    archived = await get_repository_file_version(
+                                                        session,
+                                                        repository_id=repository.id,
+                                                        path=path,
+                                                        version_number=arguments.get("version"),
+                                                    )
+                                                    if archived is None:
+                                                        raise ValueError("The requested archived repository file version was not found.")
+                                                    tool_result = read_repository_file_chunk(
+                                                        archived,
+                                                        offset=arguments.get("offset", 0),
+                                                        max_bytes=arguments.get("max_bytes", 12000),
+                                                    )
+                                                    tool_result["repository_id"] = repository.id
+                                                    tool_result["version_number"] = archived.version_number
+                                                    tool_result["agent_name"] = archived.agent_name
+                                                elif operation == "restore_version":
+                                                    path = str(arguments.get("path") or "").strip()
+                                                    file_item = await restore_repository_file_version(
+                                                        session,
+                                                        repository=repository,
+                                                        path=path,
+                                                        version_number=arguments.get("version"),
+                                                        agent_id=agent.id,
+                                                        agent_name=agent.name,
+                                                    )
+                                                    tool_result = {
+                                                        "status": "restored",
+                                                        "repository_id": repository.id,
+                                                        "path": file_item.path,
+                                                        "version_number": file_item.version_number,
+                                                        "size_bytes": file_item.size_bytes,
+                                                        "source_type": file_item.source_type,
+                                                    }
+                                                elif operation == "delete_file":
+                                                    path = str(arguments.get("path") or "").strip()
+                                                    if not path:
+                                                        raise ValueError("Provide a relative path to a shared file.")
+                                                    file_item = await session.scalar(
+                                                        select(WorkspaceRepositoryFile).where(
+                                                            WorkspaceRepositoryFile.repository_id == repository.id,
+                                                            WorkspaceRepositoryFile.path == path,
+                                                        )
+                                                    )
+                                                    if file_item is None:
+                                                        tool_result = {"status": "not_found", "path": path}
+                                                    else:
+                                                        archived_version = int(file_item.version_number or 1)
+                                                        await archive_and_advance_repository_file(
+                                                            session, file_item
+                                                        )
+                                                        await session.delete(file_item)
+                                                        repository.updated_at = datetime.now(timezone.utc)
+                                                        await session.flush()
+                                                        tool_result = {
+                                                            "status": "deleted",
+                                                            "repository_id": repository.id,
+                                                            "path": path,
+                                                            "archived_version": archived_version,
+                                                        }
+                                                elif operation == "search":
                                                     tool_result = await search_shared_repository_files(
                                                         session,
                                                         repository_id=repository.id,
@@ -8066,6 +8159,11 @@ class AgentOrchestrator:
                                                     )
                                                     if previous is None:
                                                         session.add(file_item)
+                                                        file_item.version_number = await next_repository_file_version(
+                                                            session, repository_id=repository.id, path=path
+                                                        )
+                                                    else:
+                                                        await archive_and_advance_repository_file(session, file_item)
                                                     file_item.mime_type = mimetypes.guess_type(path)[0] or "application/octet-stream"
                                                     file_item.data = data
                                                     file_item.size_bytes = len(data)
@@ -8129,6 +8227,11 @@ class AgentOrchestrator:
                                                     )
                                                     if previous is None:
                                                         session.add(file_item)
+                                                        file_item.version_number = await next_repository_file_version(
+                                                            session, repository_id=repository.id, path=path
+                                                        )
+                                                    else:
+                                                        await archive_and_advance_repository_file(session, file_item)
                                                     file_item.mime_type = mimetypes.guess_type(path)[0] or "application/octet-stream"
                                                     file_item.data = data
                                                     file_item.size_bytes = len(data)
@@ -8192,6 +8295,11 @@ class AgentOrchestrator:
                                                     )
                                                     if previous is None:
                                                         session.add(file_item)
+                                                        file_item.version_number = await next_repository_file_version(
+                                                            session, repository_id=repository.id, path=path
+                                                        )
+                                                    else:
+                                                        await archive_and_advance_repository_file(session, file_item)
                                                     file_item.mime_type = asset.mime_type or "application/octet-stream"
                                                     file_item.data = asset.data
                                                     file_item.size_bytes = len(asset.data)

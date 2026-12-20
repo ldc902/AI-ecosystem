@@ -15,6 +15,7 @@ from app.models import (
     WorkspaceProduct,
     WorkspaceRepository,
     WorkspaceRepositoryFile,
+    WorkspaceRepositoryFileVersion,
 )
 from app.orchestrator import AgentOrchestrator
 from app.products import BINARY_PRODUCT_FILE_PREFIX
@@ -1089,6 +1090,230 @@ def test_member_agent_can_search_shared_group_repository_text_with_attribution()
             assert "conversion model improved" in result["matches"][0]["snippet"]
             assert result["matches"][0]["agent_name"] == teammate.name
             assert "binary files" in result["message"].casefold()
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_member_agent_can_inspect_read_restore_and_delete_shared_file_versions():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        agents = _workflow_agents(3)
+        member, teammate, excluded = agents
+        repository_id = "group-version-repository"
+        llm = GroupRepositoryToolLLM({
+            member.id: [
+                {
+                    "operation": "write_file",
+                    "repository_id": repository_id,
+                    "path": "reports/brief.md",
+                    "content": "# Version two\nUpdated by the agent.",
+                },
+                {
+                    "operation": "list_versions",
+                    "repository_id": repository_id,
+                    "path": "reports/brief.md",
+                },
+                {
+                    "operation": "read_version",
+                    "repository_id": repository_id,
+                    "path": "reports/brief.md",
+                    "version": 1,
+                },
+                {
+                    "operation": "restore_version",
+                    "repository_id": repository_id,
+                    "path": "reports/brief.md",
+                    "version": 1,
+                },
+                {
+                    "operation": "read_file",
+                    "repository_id": repository_id,
+                    "path": "reports/brief.md",
+                },
+                {
+                    "operation": "delete_file",
+                    "repository_id": repository_id,
+                    "path": "reports/brief.md",
+                },
+                {
+                    "operation": "list_versions",
+                    "repository_id": repository_id,
+                    "path": "reports/brief.md",
+                },
+            ],
+        })
+        original = b"# Version one\nOriginal owner-approved brief."
+        async with sessions() as session:
+            session.add_all([
+                *agents,
+                _saved_workflow(agents),
+                WorkspaceRepository(
+                    id=repository_id,
+                    name="Versioned research group",
+                    description="A shared repository with retained file history.",
+                    scope="group",
+                    agent_ids=[member.id, teammate.id],
+                ),
+                WorkspaceRepositoryFile(
+                    id="versioned-brief",
+                    repository_id=repository_id,
+                    path="reports/brief.md",
+                    mime_type="text/markdown",
+                    data=original,
+                    size_bytes=len(original),
+                    version_number=1,
+                    source_type="upload",
+                    uploader_name="Workspace user",
+                ),
+            ])
+            await session.commit()
+
+            run = await AgentOrchestrator(llm).execute(
+                session,
+                RunCreate(agent_ids=[agent.id for agent in agents], connections=[]),
+            )
+            assert run.status == "completed"
+            results = _tool_results(llm, member.id)
+            listed = results["group-repository-" + member.id + "-2"]
+            assert listed["current"]["version_number"] == 2
+            assert [item["version_number"] for item in listed["versions"]] == [1]
+            assert listed["versions"][0]["uploader_name"] == "Workspace user"
+
+            historical = results["group-repository-" + member.id + "-3"]
+            assert historical["version_number"] == 1
+            assert historical["content"] == original.decode("utf-8")
+            restored = results["group-repository-" + member.id + "-4"]
+            assert restored["status"] == "restored"
+            assert restored["version_number"] == 3
+            current = results["group-repository-" + member.id + "-5"]
+            assert current["content"] == original.decode("utf-8")
+
+            deleted = results["group-repository-" + member.id + "-6"]
+            assert deleted["status"] == "deleted"
+            after_delete = results["group-repository-" + member.id + "-7"]
+            assert after_delete["current"] is None
+            assert {item["version_number"] for item in after_delete["versions"]} == {1, 2, 3}
+
+            assert await session.scalar(
+                select(WorkspaceRepositoryFile).where(
+                    WorkspaceRepositoryFile.repository_id == repository_id,
+                    WorkspaceRepositoryFile.path == "reports/brief.md",
+                )
+            ) is None
+            archived = list((await session.scalars(
+                select(WorkspaceRepositoryFileVersion).where(
+                    WorkspaceRepositoryFileVersion.repository_id == repository_id,
+                    WorkspaceRepositoryFileVersion.path == "reports/brief.md",
+                ).order_by(WorkspaceRepositoryFileVersion.version_number.asc())
+            )).all())
+            assert [(item.version_number, item.data) for item in archived] == [
+                (1, original),
+                (2, b"# Version two\nUpdated by the agent."),
+                (3, original),
+            ]
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_non_member_agent_cannot_inspect_read_restore_or_delete_group_file_versions():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        agents = _workflow_agents(3)
+        non_member = agents[2]
+        repository_id = "restricted-version-repository"
+        original_bytes = b"member-only content"
+        llm = GroupRepositoryToolLLM({
+            non_member.id: [
+                {
+                    "operation": "list_versions",
+                    "repository_id": repository_id,
+                    "path": "private.txt",
+                },
+                {
+                    "operation": "read_version",
+                    "repository_id": repository_id,
+                    "path": "private.txt",
+                    "version": 1,
+                },
+                {
+                    "operation": "restore_version",
+                    "repository_id": repository_id,
+                    "path": "private.txt",
+                    "version": 1,
+                },
+                {
+                    "operation": "delete_file",
+                    "repository_id": repository_id,
+                    "path": "private.txt",
+                },
+            ],
+        })
+
+        async with sessions() as session:
+            session.add_all([
+                *agents,
+                _saved_workflow(agents),
+                WorkspaceRepository(
+                    id=repository_id,
+                    name="Restricted group",
+                    description="History is restricted with the current file.",
+                    scope="group",
+                    agent_ids=[agents[0].id, agents[1].id],
+                ),
+                WorkspaceRepositoryFile(
+                    id="restricted-version-file",
+                    repository_id=repository_id,
+                    path="private.txt",
+                    mime_type="text/plain",
+                    data=original_bytes,
+                    size_bytes=len(original_bytes),
+                    version_number=2,
+                    source_type="agent-generated",
+                    agent_id=agents[0].id,
+                    agent_name=agents[0].name,
+                    uploader_name=agents[0].name,
+                ),
+                WorkspaceRepositoryFileVersion(
+                    id="restricted-version-1",
+                    repository_id=repository_id,
+                    path="private.txt",
+                    version_number=1,
+                    mime_type="text/plain",
+                    data=b"older member-only content",
+                    size_bytes=len(b"older member-only content"),
+                    source_type="upload",
+                    uploader_name="Workspace user",
+                ),
+            ])
+            await session.commit()
+
+            run = await AgentOrchestrator(llm).execute(
+                session,
+                RunCreate(agent_ids=[non_member.id], connections=[]),
+            )
+            assert run.status == "partial"
+            results = _tool_results(llm, non_member.id)
+            for index in range(1, 5):
+                error = results[f"group-repository-{non_member.id}-{index}"]["error"]
+                assert "not a member" in error.lower()
+
+            file_item = await session.get(WorkspaceRepositoryFile, "restricted-version-file")
+            assert file_item is not None
+            assert file_item.data == original_bytes
+            assert file_item.version_number == 2
+            archived = await session.get(WorkspaceRepositoryFileVersion, "restricted-version-1")
+            assert archived is not None
+            assert archived.data == b"older member-only content"
 
         await engine.dispose()
 

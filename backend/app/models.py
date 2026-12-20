@@ -412,6 +412,7 @@ class WorkspaceRepositoryFile(Base):
     mime_type: Mapped[str] = mapped_column(String(160), default="application/octet-stream", nullable=False)
     data: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
     size_bytes: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    version_number: Mapped[int] = mapped_column(Integer, default=1, server_default="1", nullable=False)
     source_type: Mapped[str] = mapped_column(String(32), default="upload", nullable=False)
     source_url: Mapped[str | None] = mapped_column(Text, nullable=True)
     uploader_name: Mapped[str] = mapped_column(String(180), default="Workspace user", nullable=False)
@@ -420,6 +421,43 @@ class WorkspaceRepositoryFile(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
 
+
+class WorkspaceRepositoryFileVersion(Base):
+    """Immutable snapshot of a prior shared-repository file version."""
+
+    __tablename__ = "workspace_repository_file_versions"
+    __table_args__ = (
+        UniqueConstraint(
+            "repository_id", "path", "version_number",
+            name="uq_workspace_repository_file_version",
+        ),
+        CheckConstraint("version_number >= 1", name="ck_workspace_repository_file_version_positive"),
+        Index(
+            "ix_workspace_repository_file_versions_repository_created",
+            "repository_id", "created_at",
+        ),
+        Index(
+            "ix_workspace_repository_file_versions_repository_path",
+            "repository_id", "path", "version_number",
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
+    repository_id: Mapped[str] = mapped_column(
+        ForeignKey("workspace_repositories.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    path: Mapped[str] = mapped_column(String(500), nullable=False)
+    version_number: Mapped[int] = mapped_column(Integer, nullable=False)
+    mime_type: Mapped[str] = mapped_column(String(160), default="application/octet-stream", nullable=False)
+    data: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    size_bytes: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    source_type: Mapped[str] = mapped_column(String(32), default="upload", nullable=False)
+    source_url: Mapped[str | None] = mapped_column(Text, nullable=True)
+    uploader_name: Mapped[str] = mapped_column(String(180), default="Workspace user", nullable=False)
+    agent_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    agent_name: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
 class AgentMemoryEntry(Base):
