@@ -13,11 +13,11 @@ from app.income_opportunities import build_income_discovery_contract, is_income_
 
 CAPABILITY_DOMAINS = (
     ("research", ("research", "market", "competitor", "customer", "documentation", "search")),
-    ("analysis", ("analy", "evaluate", "forecast", "compare", "model", "strategy")),
-    ("engineering", ("code", "software", "website", "app", "api", "debug", "build", "deploy")),
+    ("analysis", ("analy", "evaluate", "evaluation", "assess", "assessment", "feasibility", "due diligence", "planning", "forecast", "compare", "model", "strateg")),
+    ("engineering", ("code", "source code", "programming", "software", "software development", "website", "app", "apps", "application", "web app", "mobile app", "app development", "api", "apis", "debug", "build", "construct", "construction", "architecture", "deploy", "deployment")),
     ("games", ("game", "gameplay", "game engine", "multiplayer", "level design", "game mechanic", "sprite", "unity", "unreal", "godot")),
-    ("integrations", ("plugin", "integration", "connector", "mcp", "openapi", "webhook", "oauth", "api connection", "service connection")),
-    ("creation", ("image", "video", "animation", "design", "content", "write", "document")),
+    ("integrations", ("plugin", "integration", "connector", "mcp", "openapi", "webhook", "oauth", "api integration", "api connection", "rest api", "rest apis", "external api", "external apis", "service connection")),
+    ("creation", ("image", "video", "video editing", "film", "movie", "cinema", "cinematic", "post-production", "motion graphics", "animation", "audio", "soundtrack", "design", "content", "write", "document")),
     ("communications", ("email", "e-mail", "mail", "newsletter", "outreach", "messaging", "message", "communication", "correspondence")),
     ("business", ("business", "monetiz", "revenue", "profit", "product", "service", "startup")),
     ("marketing", ("marketing", "advert", "campaign", "seo", "traffic", "audience", "brand")),
@@ -26,7 +26,7 @@ CAPABILITY_DOMAINS = (
     ("operations", ("operat", "workflow", "autom", "monitor", "support", "inventory", "fulfil")),
     ("coordination", ("agent", "delegate", "team", "coordinate", "ecosystem", "specialist")),
     ("data", ("data", "dataset", "analytics", "database", "sql", "etl", "dashboard")),
-    ("product", ("product", "roadmap", "requirements", "user experience", "ux", "product management")),
+    ("product", ("product", "roadmap", "requirements", "user experience", "user interface", "ui", "ux", "ui design", "product management")),
     ("security", ("security", "secure", "cybersecurity", "vulnerability", "threat", "penetration", "incident response", "encryption")),
     ("legal_compliance", ("legal", "compliance", "regulatory", "regulation", "contract", "privacy", "governance")),
     ("education", ("education", "teaching", "course", "curriculum", "tutoring", "learning", "training")),
@@ -42,6 +42,11 @@ UNIVERSAL_EXECUTION_PRINCIPLES = (
     "preset, and workflow position guide emphasis but never limit the kinds of work you may perform.",
     "Own the requested end state. Do not stop at advice or a plan when authorized tools can produce "
     "the requested artifact, operational change, or measurable outcome.",
+    "Operate as a closed execution loop: choose the next ready deliverable, select the best matching "
+    "exposed operation, inspect its schema, perform a bounded action, interpret the actual result, "
+    "update remaining work, and re-evaluate capability gaps. Continue until acceptance checks are "
+    "evidence-backed, a real permission/approval boundary blocks progress, or user-only information "
+    "is required. Never mistake a plan, a connection, or one tool call for task completion.",
     "Prefer completing a task yourself when it is within your available capabilities. Delegate only "
     "when parallel work, a genuinely distinct skill, independent review, or workload reduction makes "
     "delegation useful. A child agent is an execution resource, not a prerequisite.",
@@ -58,6 +63,11 @@ UNIVERSAL_EXECUTION_PRINCIPLES = (
     "expected value, effort or cost, alternatives, dependencies, trade-offs, and risk, then create an ordered "
     "plan and strategy with observable acceptance checks. Treat this evaluation as provisional until its "
     "assumptions and prerequisites are verified.",
+    "When a request spans multiple capability domains, do not collapse it into one generic response. " 
+    "Plan distinct, reviewable work units for material deliverables, define their inputs, outputs, and " 
+    "acceptance checks, declare prerequisites only when required, and keep genuinely independent units " 
+    "eligible for parallel execution. Re-evaluate routes after tools or services are connected; continue " 
+    "safe work even when another unit has a capability gap.",
     "Break work into deliverables with observable acceptance checks. Execute incrementally, preserve "
     "completed work, verify important results with independent evidence, and report blockers precisely.",
     "Use the least-privilege tools actually exposed in this run. Discovery is not authorization; "
@@ -74,8 +84,15 @@ def classify_capability_domains(task: str) -> list[str]:
         return []
     matches: list[str] = []
     for domain, terms in CAPABILITY_DOMAINS:
-        if any(term in text for term in terms):
-            matches.append(domain)
+        for term in terms:
+            normalized_term = str(term).casefold()
+            suffix = r"\w*" if len(normalized_term) > 3 else ""
+            if re.search(
+                rf"(?<!\w){re.escape(normalized_term)}{suffix}(?!\w)",
+                text,
+            ):
+                matches.append(domain)
+                break
     return matches
 
 

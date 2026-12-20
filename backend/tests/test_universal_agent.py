@@ -13,6 +13,9 @@ def test_every_agent_gets_the_same_general_purpose_capability_contract():
     )
     assert "applies to every agent" in contract
     assert "never limit the kinds of work" in contract
+    assert "closed execution loop" in contract
+    assert "interpret the actual result" in contract
+    assert "Never mistake a plan, a connection, or one tool call for task completion." in contract
     assert "research" in contract
     assert "engineering" in contract
     assert "marketing" in contract
@@ -86,3 +89,69 @@ def test_capability_catalog_recognizes_games_integrations_communications_and_inv
 
     for expected in ("engineering", "games", "integrations", "communications", "finance"):
         assert expected in domains
+
+
+
+def test_multidomain_work_covers_evaluation_construction_film_and_communications():
+    domains = classify_capability_domains(
+        "Evaluate the feasibility of constructing a film-production service, "
+        "including cinematic video editing and email outreach."
+    )
+
+    for expected in ("analysis", "engineering", "creation", "communications"):
+        assert expected in domains
+
+    contract = build_universal_agent_contract(
+        "Evaluate and construct a film-production service with email outreach.",
+        allow_auto_spawn=True,
+    )
+    assert "do not collapse it into one generic response" in contract
+    assert "genuinely independent units eligible for parallel execution" in contract
+
+def test_capability_classification_uses_word_boundaries_for_short_terms():
+    # Short catalogue terms such as "app", "api", "data", and "mail" must not
+    # accidentally match unrelated substrings like "happy", "rapid", or "metadata".
+    domains = classify_capability_domains(
+        "Keep the team happy, use rapid delivery, and inspect metadata quality."
+    )
+    assert "engineering" not in domains
+    assert "data" not in domains
+
+    operational = classify_capability_domains(
+        "Improve operational readiness and workflow automation."
+    )
+    assert operational == ["operations"]
+
+    real_capabilities = classify_capability_domains(
+        "Build an application with an API integration, store the dataset, and send email."
+    )
+    assert "engineering" in real_capabilities
+    assert "integrations" in real_capabilities
+    assert "data" in real_capabilities
+    assert "communications" in real_capabilities
+
+
+
+def test_short_capability_terms_do_not_match_common_proper_nouns():
+    apple_task = classify_capability_domains(
+        "Research Apple stock and analyze its revenue before making a recommendation."
+    )
+    assert "engineering" not in apple_task
+    assert "finance" in apple_task
+
+    application_task = classify_capability_domains(
+        "Build a mobile application for the Apple platform."
+    )
+    assert "engineering" in application_task
+
+    api_implementation = classify_capability_domains(
+        "Build an application with working API interfaces."
+    )
+    assert "engineering" in api_implementation
+    assert "integrations" not in api_implementation
+
+    api_connection = classify_capability_domains(
+        "Connect the product to multiple external APIs."
+    )
+    assert "integrations" in api_connection
+    assert "engineering" in api_connection

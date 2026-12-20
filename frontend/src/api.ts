@@ -420,6 +420,13 @@ export type Run = {
   steps: AgentExecution[];
 };
 
+export type IndependentAgentRunRequest = {
+  query: string;
+  session_id?: string;
+  operating_mode?: "supervised" | "unsupervised";
+  allow_auto_spawn?: boolean;
+};
+
 export type RunDecision = {
   approved: boolean;
   feedback?: string;
@@ -435,6 +442,323 @@ export type Metrics = {
   configured_providers: number;
   agents: number;
   runs: number;
+};
+
+export type IncomeOpportunityAssessmentInput = {
+  payout_currency: string | null;
+  gross_payout: number | null;
+  estimated_hours: number | null;
+  direct_cost: number | null;
+  platform_fees: number | null;
+  success_probability: number | null;
+  payment_reliability: number | null;
+  execution_feasibility: number | null;
+  downside_risk: number | null;
+  lawful: boolean | null;
+  platform_compliant: boolean | null;
+  source_verified: boolean;
+  evidence_note: string;
+};
+
+export type IncomeOpportunityQualificationInput = {
+  owner_confirmed: boolean;
+  evidence_note: string;
+};
+
+export type IncomeOpportunityPreparationInput = {
+  destination_url: string;
+  recipient_name: string;
+  subject: string;
+  proposed_compensation: string;
+  payment_terms: string;
+  opening: string;
+  proposal_body: string;
+  delivery_plan: string;
+  milestones: string[];
+  risks_and_assumptions: string;
+};
+
+export type IncomeOpportunityPreparationApprovalInput = {
+  draft_hash: string;
+  owner_confirmed: boolean;
+  evidence_note: string;
+};
+
+export type IncomeOpportunitySubmissionStartInput = {
+  draft_hash: string;
+  owner_confirmed: boolean;
+  evidence_note: string;
+};
+
+export type IncomeOpportunitySubmissionResultInput = {
+  attempt_id: string;
+  outcome: "submitted" | "not_submitted" | "outcome_unknown";
+  owner_confirmed: boolean;
+  evidence_note: string;
+};
+
+export type IncomeOpportunityClientResponseInput = {
+  attempt_id: string;
+  response: "accepted" | "declined" | "revision_requested" | "no_response";
+  owner_confirmed: boolean;
+  evidence_note: string;
+};
+
+export type IncomeOpportunityClientResponse = {
+  response_id: string;
+  attempt_id: string;
+  response: "accepted" | "declined" | "revision_requested" | "no_response";
+  owner_confirmed: true;
+  evidence_note: string;
+  recorded_at: string;
+  response_source: "owner_attestation";
+};
+
+export type IncomeOpportunitySubmissionAttempt = {
+  attempt_id: string;
+  draft_hash: string;
+  destination_url: string;
+  status: "ready_for_manual_submission" | "owner_reported_submitted" | "owner_reported_not_submitted" | "outcome_unknown";
+  started_at: string;
+  owner_confirmed: true;
+  evidence_note: string;
+  external_submission_performed: boolean;
+  outcome: "submitted" | "not_submitted" | "outcome_unknown" | null;
+  reported_at: string | null;
+  outcome_evidence: string | null;
+  outcome_source?: "owner_attestation";
+};
+
+export type IncomeOpportunityPreparation = IncomeOpportunityPreparationInput & {
+  version: number;
+  draft_hash: string;
+  prepared_at: string;
+  approval: {
+    status: "approved_for_submission" | "consumed_for_handoff";
+    owner_confirmed: true;
+    draft_hash: string;
+    destination_url: string;
+    evidence_note: string;
+    approved_at: string;
+    scope: string;
+    submission_performed: false;
+    consumed_at?: string | null;
+    attempt_id?: string | null;
+  } | null;
+  approval_history?: Array<Record<string, unknown>>;
+  submission_attempt?: IncomeOpportunitySubmissionAttempt | null;
+  submission_attempts?: IncomeOpportunitySubmissionAttempt[];
+};
+
+export type IncomeOpportunityDeliveryStartInput = {
+  attempt_id: string;
+  owner_confirmed: boolean;
+  evidence_note: string;
+};
+
+export type IncomeOpportunityMilestoneUpdateInput = {
+  delivery_id: string;
+  milestone_id: string;
+  action: "started" | "completed" | "blocked";
+  owner_confirmed: boolean;
+  evidence_note: string;
+};
+
+export type IncomeOpportunityDeliveryCompleteInput = {
+  delivery_id: string;
+  owner_confirmed: boolean;
+  evidence_note: string;
+};
+
+export type IncomeOpportunityDeliveryMilestone = {
+  milestone_id: string;
+  title: string;
+  status: "pending" | "in_progress" | "blocked" | "completed";
+  started_at: string | null;
+  completed_at: string | null;
+  evidence_note: string | null;
+  history: Array<{
+    event_id: string;
+    action: "started" | "completed" | "blocked";
+    recorded_at: string;
+    owner_confirmed: true;
+    evidence_note: string;
+    event_source: "owner_attestation";
+  }>;
+};
+
+export type IncomeOpportunityDelivery = {
+  delivery_id: string;
+  submission_attempt_id: string;
+  proposal_hash: string;
+  status: "in_progress" | "owner_reported_completed";
+  started_at: string;
+  owner_confirmed: true;
+  start_evidence: string;
+  milestones: IncomeOpportunityDeliveryMilestone[];
+  history: Array<Record<string, unknown>>;
+  completed_at: string | null;
+  completion_evidence: string | null;
+};
+
+export type IncomeOpportunityInvoicePrepareInput = {
+  invoice_number: string;
+  client_name: string;
+  billing_contact: string;
+  description: string;
+  currency: string;
+  subtotal: number;
+  tax_amount: number;
+  due_date: string;
+  payment_terms: string;
+};
+
+export type IncomeOpportunityInvoiceApprovalInput = {
+  invoice_hash: string;
+  owner_confirmed: boolean;
+  evidence_note: string;
+};
+
+export type IncomeOpportunityInvoiceIssueInput = {
+  invoice_hash: string;
+  owner_confirmed: boolean;
+  external_reference: string;
+  evidence_note: string;
+};
+
+export type IncomeOpportunityInvoiceReconcileInput = {
+  invoice_hash: string;
+  ledger_entry_id: string;
+  owner_confirmed: boolean;
+  evidence_note: string;
+};
+
+export type IncomeOpportunityInvoice = IncomeOpportunityInvoicePrepareInput & {
+  invoice_id: string;
+  version: number;
+  subtotal: string;
+  tax_amount: string;
+  total_amount: string;
+  due_date: string;
+  status: "draft" | "approved_for_issuance" | "issued" | "partially_paid" | "paid";
+  prepared_at: string;
+  invoice_hash: string;
+  approval: {
+    status: "approved_for_issuance" | "consumed_for_manual_issuance";
+    owner_confirmed: true;
+    invoice_hash: string;
+    evidence_note: string;
+    approved_at: string;
+    scope: string;
+    external_issue_performed: false;
+    consumed_at?: string;
+  } | null;
+  approval_history: Array<Record<string, unknown>>;
+  issued_at: string | null;
+  issue_evidence: string | null;
+  external_reference: string | null;
+  reconciliations: Array<{
+    reconciliation_id: string;
+    ledger_entry_id: string;
+    provider: string;
+    provider_transaction_id: string;
+    amount: string;
+    currency: string;
+    occurred_at: string;
+    reconciled_at: string;
+    owner_confirmed: true;
+    evidence_note: string;
+    receipt_signature_verified: true;
+    receipt_destination_credited: true;
+  }>;
+  amount_paid: string;
+  balance_due: string;
+  paid_at: string | null;
+  history: Array<Record<string, unknown>>;
+};
+
+export type IncomeOpportunityAvailablePayment = {
+  ledger_entry_id: string;
+  provider: string;
+  provider_transaction_id: string;
+  amount: string;
+  currency: string;
+  occurred_at: string;
+  destination_reference: string | null;
+};
+
+export type IncomeOpportunityAssessment = {
+  version: number;
+  assessment_status: "incomplete" | "scored";
+  missing_fields: string[];
+  inputs: Record<string, unknown>;
+  score: {
+    expected_gross: number;
+    estimated_net_before_tax: number;
+    risk_adjusted_net_estimate: number;
+    risk_adjusted_hourly_estimate: number;
+    eligible_for_consideration: boolean;
+    actual_income_verified: false;
+    score_is_not_authorization: true;
+  } | null;
+  actual_income_verified: false;
+  score_is_not_authorization: true;
+  qualification?: {
+    owner_confirmed: true;
+    evidence_note: string;
+    qualified_at: string;
+    status_evidence: string;
+  };
+  preparation?: IncomeOpportunityPreparation;
+  client_response?: IncomeOpportunityClientResponse;
+  client_response_history?: IncomeOpportunityClientResponse[];
+  delivery?: IncomeOpportunityDelivery;
+  invoice?: IncomeOpportunityInvoice;
+};
+
+export type IncomeOpportunityLead = {
+  id: string;
+  name: string;
+  category: string;
+  source_name: string;
+  source_url: string;
+  evidence_id: string | null;
+  evidence_title: string;
+  evidence_excerpt: string;
+  published_at: string | null;
+  expires_at: string | null;
+  gross_payout: number | string | null;
+  payout_currency: string | null;
+  estimated_hours: number | string | null;
+  payment_terms: string | null;
+  payment_timing: string | null;
+  eligibility: string | null;
+  location: string | null;
+  required_capabilities: string[];
+  economics_complete: boolean;
+  status: string;
+  actual_income_verified: boolean;
+  assessment: IncomeOpportunityAssessment | null;
+  assessment_evidence: string | null;
+  assessed_at: string | null;
+  first_run_id: string | null;
+  last_run_id: string | null;
+  discovered_at: string;
+  last_seen_at: string;
+  created_at: string;
+  updated_at: string;
+};
+
+export type IncomeOpportunitySummary = {
+  total_leads: number;
+  leads_by_status: Record<string, number>;
+  leads_with_incomplete_economics: number;
+  last_discovery_at: string | null;
+  verified_cash_received_by_currency: Record<string, string>;
+  pending_payment_events: number;
+  failed_payment_events: number;
+  reversed_payment_events: number;
+  cash_and_lead_totals_are_separate: boolean;
 };
 
 const TOKEN_KEY = "ai-ecosystem-app-key";
@@ -502,6 +826,80 @@ export const api = {
   checkApplicationKey: () => request<{ authenticated: boolean }>("/auth/check"),
   capabilities: () => request<Capabilities>("/capabilities"),
   metrics: () => request<Metrics>("/metrics"),
+  incomeOpportunities: () => request<IncomeOpportunityLead[]>("/income-opportunities?limit=100"),
+  incomeOpportunitySummary: () => request<IncomeOpportunitySummary>("/income-opportunities/summary"),
+  assessIncomeOpportunity: (id: string, body: IncomeOpportunityAssessmentInput) =>
+    request<IncomeOpportunityLead>("/income-opportunities/" + encodeURIComponent(id) + "/assess", {
+      method: "POST",
+      body: JSON.stringify(body)
+    }),
+  qualifyIncomeOpportunity: (id: string, body: IncomeOpportunityQualificationInput) =>
+    request<IncomeOpportunityLead>("/income-opportunities/" + encodeURIComponent(id) + "/qualify", {
+      method: "POST",
+      body: JSON.stringify(body)
+    }),
+  prepareIncomeOpportunity: (id: string, body: IncomeOpportunityPreparationInput) =>
+    request<IncomeOpportunityLead>("/income-opportunities/" + encodeURIComponent(id) + "/prepare", {
+      method: "POST",
+      body: JSON.stringify(body)
+    }),
+  approveIncomeOpportunityPreparation: (id: string, body: IncomeOpportunityPreparationApprovalInput) =>
+    request<IncomeOpportunityLead>("/income-opportunities/" + encodeURIComponent(id) + "/prepare/approve", {
+      method: "POST",
+      body: JSON.stringify(body)
+    }),
+  startIncomeOpportunitySubmission: (id: string, body: IncomeOpportunitySubmissionStartInput) =>
+    request<IncomeOpportunityLead>("/income-opportunities/" + encodeURIComponent(id) + "/prepare/start-submission", {
+      method: "POST",
+      body: JSON.stringify(body)
+    }),
+  recordIncomeOpportunitySubmissionResult: (id: string, body: IncomeOpportunitySubmissionResultInput) =>
+    request<IncomeOpportunityLead>("/income-opportunities/" + encodeURIComponent(id) + "/submission-result", {
+      method: "POST",
+      body: JSON.stringify(body)
+    }),
+  recordIncomeOpportunityClientResponse: (id: string, body: IncomeOpportunityClientResponseInput) =>
+    request<IncomeOpportunityLead>("/income-opportunities/" + encodeURIComponent(id) + "/client-response", {
+      method: "POST",
+      body: JSON.stringify(body)
+    }),
+  startIncomeOpportunityDelivery: (id: string, body: IncomeOpportunityDeliveryStartInput) =>
+    request<IncomeOpportunityLead>("/income-opportunities/" + encodeURIComponent(id) + "/delivery/start", {
+      method: "POST",
+      body: JSON.stringify(body)
+    }),
+  updateIncomeOpportunityDeliveryMilestone: (id: string, body: IncomeOpportunityMilestoneUpdateInput) =>
+    request<IncomeOpportunityLead>("/income-opportunities/" + encodeURIComponent(id) + "/delivery/milestone", {
+      method: "POST",
+      body: JSON.stringify(body)
+    }),
+  completeIncomeOpportunityDelivery: (id: string, body: IncomeOpportunityDeliveryCompleteInput) =>
+    request<IncomeOpportunityLead>("/income-opportunities/" + encodeURIComponent(id) + "/delivery/complete", {
+      method: "POST",
+      body: JSON.stringify(body)
+    }),
+  prepareIncomeOpportunityInvoice: (id: string, body: IncomeOpportunityInvoicePrepareInput) =>
+    request<IncomeOpportunityLead>("/income-opportunities/" + encodeURIComponent(id) + "/invoice/prepare", {
+      method: "POST",
+      body: JSON.stringify(body)
+    }),
+  approveIncomeOpportunityInvoice: (id: string, body: IncomeOpportunityInvoiceApprovalInput) =>
+    request<IncomeOpportunityLead>("/income-opportunities/" + encodeURIComponent(id) + "/invoice/approve", {
+      method: "POST",
+      body: JSON.stringify(body)
+    }),
+  markIncomeOpportunityInvoiceIssued: (id: string, body: IncomeOpportunityInvoiceIssueInput) =>
+    request<IncomeOpportunityLead>("/income-opportunities/" + encodeURIComponent(id) + "/invoice/mark-issued", {
+      method: "POST",
+      body: JSON.stringify(body)
+    }),
+  availableIncomeOpportunityInvoicePayments: (id: string) =>
+    request<IncomeOpportunityAvailablePayment[]>("/income-opportunities/" + encodeURIComponent(id) + "/invoice/available-payments"),
+  reconcileIncomeOpportunityInvoicePayment: (id: string, body: IncomeOpportunityInvoiceReconcileInput) =>
+    request<IncomeOpportunityLead>("/income-opportunities/" + encodeURIComponent(id) + "/invoice/reconcile", {
+      method: "POST",
+      body: JSON.stringify(body)
+    }),
   agentConfiguration: () => request<WorkspaceAgentConfiguration>("/agent-configuration"),
   updateAgentConfiguration: (body: { common_context: string }) =>
     request<WorkspaceAgentConfiguration>("/agent-configuration", {
@@ -627,6 +1025,9 @@ export const api = {
     workflow_request: {
       agent_ids: string[];
       connections: WorkflowConnection[];
+      operating_mode?: "supervised" | "unsupervised";
+      allow_auto_spawn?: boolean;
+      max_tokens?: number;
     };
     interval_seconds: number;
     max_runs: number;
@@ -817,10 +1218,16 @@ export const api = {
   run: (body: {
     agent_ids: string[];
     connections: WorkflowConnection[];
+    agent_queries?: Record<string, string>;
     operating_mode?: "supervised" | "unsupervised";
     allow_auto_spawn?: boolean;
     session_id?: string;
   }) => request<Run>("/runs/start", { method: "POST", body: JSON.stringify(body) }),
+  /** Queue a task for one agent without changing its saved default query. */
+  runAgent: (agentId: string, body: IndependentAgentRunRequest) => request<Run>(
+    "/agents/" + encodeURIComponent(agentId) + "/run",
+    { method: "POST", body: JSON.stringify(body) }
+  ),
   decideRun: (id: string, body: RunDecision) =>
     request<Run>("/runs/" + encodeURIComponent(id) + "/decision", {
       method: "POST",

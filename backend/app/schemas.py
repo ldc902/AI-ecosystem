@@ -1,7 +1,8 @@
 import hashlib
+import ipaddress
 import json
 import re
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from decimal import Decimal
 from typing import Any, Literal
 from urllib.parse import urlsplit
@@ -543,6 +544,8 @@ class WorkflowSessionHandoffOut(BaseModel):
 
 class RunCreate(BaseModel):
     agent_ids: list[str] = Field(min_length=1, max_length=MAX_WORKFLOW_AGENTS)
+    # Invocation-scoped task inputs override saved defaults without mutating agent configuration.
+    agent_queries: dict[str, str] = Field(default_factory=dict, max_length=MAX_WORKFLOW_AGENTS)
     # None preserves compatibility with older clients that sent an ordered chain.
     # New diagram clients always send the explicit list, including an empty list.
     connections: list[WorkflowConnection] | None = Field(default=None, max_length=MAX_WORKFLOW_CONNECTIONS)
@@ -568,6 +571,22 @@ class RunCreate(BaseModel):
             raise ValueError("Session ID may contain only letters, numbers, periods, underscores, colons, and hyphens.")
         return normalized
 
+    @field_validator("agent_queries")
+    @classmethod
+    def agent_queries_are_nonblank_and_bounded(cls, value: dict[str, str]) -> dict[str, str]:
+        cleaned: dict[str, str] = {}
+        for agent_id, query in value.items():
+            normalized_id = str(agent_id).strip()
+            if not normalized_id or len(normalized_id) > 36:
+                raise ValueError("Invocation query keys must be valid agent IDs.")
+            if not isinstance(query, str):
+                raise ValueError("Every invocation query must be text.")
+            normalized_query = query.strip()
+            if not normalized_query or len(normalized_query) > 20000:
+                raise ValueError("Every invocation query must contain 1-20000 characters.")
+            cleaned[normalized_id] = normalized_query
+        return cleaned
+
     @field_validator("agent_ids")
     @classmethod
     def agent_ids_are_unique_and_nonblank(cls, value: list[str]) -> list[str]:
@@ -582,6 +601,8 @@ class RunCreate(BaseModel):
     @model_validator(mode="after")
     def validate_workflow_connections(self):
         allowed = set(self.agent_ids)
+        if not set(self.agent_queries).issubset(allowed):
+            raise ValueError("Invocation queries can only target agents included in this run.")
         targets = self.user_feedback_target_agent_ids
         if any(not str(item).strip() for item in targets):
             raise ValueError("Revision feedback target agent IDs cannot be blank.")
@@ -603,6 +624,30 @@ class RunCreate(BaseModel):
             seen.add(pair)
         _require_acyclic_workflow_connections(self.agent_ids, self.connections)
         return self
+
+
+class IndependentAgentRunCreate(BaseModel):
+    """One agent's fresh task input, independent of its saved default query."""
+
+    query: str = Field(min_length=1, max_length=20000)
+    session_id: str | None = Field(default=None, min_length=1, max_length=128)
+    operating_mode: Literal["supervised", "unsupervised"] = "unsupervised"
+    allow_auto_spawn: bool = True
+
+    @field_validator("query")
+    @classmethod
+    def independent_query_is_clean(cls, value: str) -> str:
+        return _clean_text(value, "Agent task query")
+
+    @field_validator("session_id")
+    @classmethod
+    def independent_session_id_is_safe(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        normalized = _clean_text(value, "Session ID")
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}", normalized):
+            raise ValueError("Session ID may contain only letters, numbers, periods, underscores, colons, and hyphens.")
+        return normalized
 
 
 class WorkflowExecutionSnapshot(BaseModel):
@@ -1459,3 +1504,437 @@ class BudgetTransactionOut(BaseModel):
     idempotency_key: str | None
     created_at: datetime
     model_config = ConfigDict(from_attributes=True)
+
+
+class IncomeOpportunityAssessmentIn(BaseModel):
+    payout_currency: str | None = Field(default=None, min_length=3, max_length=3)
+    gross_payout: Decimal | None = Field(default=None, ge=0, le=1000000000000000)
+    estimated_hours: Decimal | None = Field(default=None, gt=0, le=1000000000)
+    direct_cost: Decimal | None = Field(default=None, ge=0, le=1000000000000000)
+    platform_fees: Decimal | None = Field(default=None, ge=0, le=1000000000000000)
+    success_probability: Decimal | None = Field(default=None, ge=0, le=1)
+    payment_reliability: Decimal | None = Field(default=None, ge=0, le=1)
+    execution_feasibility: Decimal | None = Field(default=None, ge=0, le=1)
+    downside_risk: Decimal | None = Field(default=None, ge=0, le=1)
+    lawful: bool | None = None
+    platform_compliant: bool | None = None
+    source_verified: bool
+    evidence_note: str = Field(min_length=20, max_length=2000)
+
+    @field_validator("payout_currency")
+    @classmethod
+    def normalize_assessment_currency(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip().upper()
+        if not cleaned.isalpha():
+            raise ValueError("Payout currency must contain three letters.")
+        return cleaned
+
+    @field_validator("evidence_note")
+    @classmethod
+    def clean_assessment_evidence(cls, value: str) -> str:
+        return _clean_text(value, "Assessment evidence", 20)
+
+
+class IncomeOpportunityQualificationIn(BaseModel):
+    owner_confirmed: bool
+    evidence_note: str = Field(min_length=20, max_length=2000)
+
+    @field_validator("evidence_note")
+    @classmethod
+    def clean_qualification_evidence(cls, value: str) -> str:
+        return _clean_text(value, "Qualification evidence", 20)
+
+
+class IncomeOpportunityPreparationIn(BaseModel):
+    destination_url: str = Field(min_length=8, max_length=2000)
+    recipient_name: str = Field(default="", max_length=160)
+    subject: str = Field(min_length=3, max_length=240)
+    proposed_compensation: str = Field(min_length=5, max_length=240)
+    payment_terms: str = Field(min_length=20, max_length=1000)
+    opening: str = Field(min_length=20, max_length=2000)
+    proposal_body: str = Field(min_length=80, max_length=12000)
+    delivery_plan: str = Field(min_length=20, max_length=5000)
+    milestones: list[str] = Field(default_factory=list, max_length=12)
+    risks_and_assumptions: str = Field(min_length=20, max_length=4000)
+
+    @field_validator("destination_url")
+    @classmethod
+    def validate_public_destination(cls, value: str) -> str:
+        cleaned = value.strip()
+        try:
+            parsed = urlsplit(cleaned)
+            hostname = (parsed.hostname or "").rstrip(".").casefold()
+            _ = parsed.port
+        except ValueError as exc:
+            raise ValueError("Destination must be a valid public HTTP(S) URL.") from exc
+        if (
+            parsed.scheme not in {"http", "https"}
+            or not hostname
+            or parsed.username
+            or parsed.password
+        ):
+            raise ValueError("Destination must be a public HTTP(S) URL without embedded credentials.")
+        if hostname == "localhost" or hostname.endswith((".localhost", ".local", ".internal")):
+            raise ValueError("Private or local destinations are not accepted.")
+        try:
+            address = ipaddress.ip_address(hostname)
+        except ValueError:
+            address = None
+        if address is not None and (
+            address.is_private or address.is_loopback or address.is_link_local
+            or address.is_multicast or address.is_reserved or address.is_unspecified
+        ):
+            raise ValueError("Private or non-public destination IP addresses are not accepted.")
+        return cleaned
+
+    @field_validator("recipient_name", "subject", "proposed_compensation", "payment_terms", "opening", "proposal_body", "delivery_plan", "risks_and_assumptions")
+    @classmethod
+    def trim_preparation_text(cls, value: str, info) -> str:
+        cleaned = value.strip()
+        minimums = {"subject": 3, "proposed_compensation": 5, "payment_terms": 20, "opening": 20, "proposal_body": 80, "delivery_plan": 20, "risks_and_assumptions": 20}
+        if len(cleaned) < minimums.get(info.field_name, 0):
+            raise ValueError(f"{info.field_name} must contain at least {minimums[info.field_name]} non-space characters.")
+        return cleaned
+
+    @field_validator("milestones")
+    @classmethod
+    def clean_milestones(cls, value: list[str]) -> list[str]:
+        cleaned = [" ".join(item.split()) for item in value if isinstance(item, str) and item.strip()]
+        if len(cleaned) > 12 or any(len(item) > 240 for item in cleaned):
+            raise ValueError("Provide at most 12 milestones, each no longer than 240 characters.")
+        return cleaned
+
+
+class IncomeOpportunityPreparationApprovalIn(BaseModel):
+    draft_hash: str = Field(pattern=r"^[a-fA-F0-9]{64}$")
+    owner_confirmed: bool
+    evidence_note: str = Field(min_length=20, max_length=2000)
+
+    @field_validator("draft_hash")
+    @classmethod
+    def normalize_draft_hash(cls, value: str) -> str:
+        return value.lower()
+
+    @field_validator("evidence_note")
+    @classmethod
+    def clean_preparation_approval_evidence(cls, value: str) -> str:
+        return _clean_text(value, "Approval evidence", 20)
+
+
+class IncomeOpportunitySubmissionStartIn(BaseModel):
+    draft_hash: str = Field(pattern=r"^[a-fA-F0-9]{64}$")
+    owner_confirmed: bool
+    evidence_note: str = Field(min_length=20, max_length=2000)
+
+    @field_validator("draft_hash")
+    @classmethod
+    def normalize_submission_draft_hash(cls, value: str) -> str:
+        return value.lower()
+
+    @field_validator("evidence_note")
+    @classmethod
+    def clean_submission_start_evidence(cls, value: str) -> str:
+        return _clean_text(value, "Submission handoff evidence", 20)
+
+
+class IncomeOpportunitySubmissionResultIn(BaseModel):
+    attempt_id: str = Field(min_length=36, max_length=36)
+    outcome: Literal["submitted", "not_submitted", "outcome_unknown"]
+    owner_confirmed: bool
+    evidence_note: str = Field(min_length=20, max_length=2000)
+
+    @field_validator("attempt_id")
+    @classmethod
+    def validate_submission_attempt_id(cls, value: str) -> str:
+        cleaned = value.strip().lower()
+        try:
+            from uuid import UUID
+            UUID(cleaned)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("Submission attempt ID must be a valid UUID.") from exc
+        return cleaned
+
+    @field_validator("evidence_note")
+    @classmethod
+    def clean_submission_result_evidence(cls, value: str) -> str:
+        return _clean_text(value, "Submission outcome evidence", 20)
+
+
+class IncomeOpportunityClientResponseIn(BaseModel):
+    attempt_id: str = Field(min_length=36, max_length=36)
+    response: Literal["accepted", "declined", "revision_requested", "no_response"]
+    owner_confirmed: bool
+    evidence_note: str = Field(min_length=20, max_length=2000)
+
+    @field_validator("attempt_id")
+    @classmethod
+    def validate_client_response_attempt_id(cls, value: str) -> str:
+        cleaned = value.strip().lower()
+        try:
+            from uuid import UUID
+            UUID(cleaned)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("Submission attempt ID must be a valid UUID.") from exc
+        return cleaned
+
+    @field_validator("evidence_note")
+    @classmethod
+    def clean_client_response_evidence(cls, value: str) -> str:
+        return _clean_text(value, "Client response evidence", 20)
+
+
+class IncomeOpportunityDeliveryStartIn(BaseModel):
+    attempt_id: str = Field(min_length=36, max_length=36)
+    owner_confirmed: bool
+    evidence_note: str = Field(min_length=20, max_length=2000)
+
+    @field_validator("attempt_id")
+    @classmethod
+    def validate_delivery_attempt_id(cls, value: str) -> str:
+        cleaned = value.strip().lower()
+        try:
+            from uuid import UUID
+            UUID(cleaned)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("Submission attempt ID must be a valid UUID.") from exc
+        return cleaned
+
+    @field_validator("evidence_note")
+    @classmethod
+    def clean_delivery_start_evidence(cls, value: str) -> str:
+        return _clean_text(value, "Delivery start evidence", 20)
+
+
+class IncomeOpportunityMilestoneUpdateIn(BaseModel):
+    delivery_id: str = Field(min_length=36, max_length=36)
+    milestone_id: str = Field(pattern=r"^[a-fA-F0-9]{32}$")
+    action: Literal["started", "completed", "blocked"]
+    owner_confirmed: bool
+    evidence_note: str = Field(min_length=20, max_length=2000)
+
+    @field_validator("delivery_id")
+    @classmethod
+    def validate_delivery_id(cls, value: str) -> str:
+        cleaned = value.strip().lower()
+        try:
+            from uuid import UUID
+            UUID(cleaned)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("Delivery ID must be a valid UUID.") from exc
+        return cleaned
+
+    @field_validator("milestone_id")
+    @classmethod
+    def normalize_milestone_id(cls, value: str) -> str:
+        return value.lower()
+
+    @field_validator("evidence_note")
+    @classmethod
+    def clean_milestone_evidence(cls, value: str) -> str:
+        return _clean_text(value, "Milestone evidence", 20)
+
+
+class IncomeOpportunityDeliveryCompleteIn(BaseModel):
+    delivery_id: str = Field(min_length=36, max_length=36)
+    owner_confirmed: bool
+    evidence_note: str = Field(min_length=20, max_length=2000)
+
+    @field_validator("delivery_id")
+    @classmethod
+    def validate_delivery_completion_id(cls, value: str) -> str:
+        cleaned = value.strip().lower()
+        try:
+            from uuid import UUID
+            UUID(cleaned)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("Delivery ID must be a valid UUID.") from exc
+        return cleaned
+
+    @field_validator("evidence_note")
+    @classmethod
+    def clean_delivery_completion_evidence(cls, value: str) -> str:
+        return _clean_text(value, "Delivery completion evidence", 20)
+
+
+class IncomeOpportunityInvoicePrepareIn(BaseModel):
+    invoice_number: str = Field(min_length=1, max_length=80)
+    client_name: str = Field(min_length=2, max_length=240)
+    billing_contact: str = Field(min_length=3, max_length=240)
+    description: str = Field(min_length=20, max_length=2000)
+    currency: str = Field(min_length=3, max_length=3)
+    subtotal: Decimal = Field(gt=0, le=1000000000000000)
+    tax_amount: Decimal = Field(default=Decimal("0"), ge=0, le=1000000000000000)
+    due_date: date
+    payment_terms: str = Field(min_length=5, max_length=1000)
+
+    @field_validator("invoice_number", "client_name", "billing_contact", "description", "payment_terms")
+    @classmethod
+    def clean_invoice_text(cls, value: str) -> str:
+        return _clean_text(value, 2000)
+
+    @field_validator("currency")
+    @classmethod
+    def normalize_invoice_currency(cls, value: str) -> str:
+        cleaned = value.strip().upper()
+        if len(cleaned) != 3 or not cleaned.isalpha():
+            raise ValueError("Invoice currency must be a three-letter currency code.")
+        return cleaned
+
+    @model_validator(mode="after")
+    def validate_invoice_amount_precision(self):
+        for value in (self.subtotal, self.tax_amount):
+            if not value.is_finite() or value.as_tuple().exponent < -6:
+                raise ValueError("Invoice amounts must be finite and use at most six decimal places.")
+        total = self.subtotal + self.tax_amount
+        if not total.is_finite() or total <= 0 or total > Decimal("1000000000000000"):
+            raise ValueError("Invoice total is outside the supported range.")
+        return self
+
+
+class IncomeOpportunityInvoiceApprovalIn(BaseModel):
+    invoice_hash: str = Field(pattern=r"^[a-fA-F0-9]{64}$")
+    owner_confirmed: bool
+    evidence_note: str = Field(min_length=20, max_length=2000)
+
+    @field_validator("invoice_hash")
+    @classmethod
+    def normalize_invoice_hash(cls, value: str) -> str:
+        return value.lower()
+
+    @field_validator("evidence_note")
+    @classmethod
+    def clean_invoice_approval_evidence(cls, value: str) -> str:
+        return _clean_text(value, 2000)
+
+
+class IncomeOpportunityInvoiceIssueIn(BaseModel):
+    invoice_hash: str = Field(pattern=r"^[a-fA-F0-9]{64}$")
+    owner_confirmed: bool
+    external_reference: str = Field(default="", max_length=200)
+    evidence_note: str = Field(min_length=20, max_length=2000)
+
+    @field_validator("invoice_hash")
+    @classmethod
+    def normalize_issue_invoice_hash(cls, value: str) -> str:
+        return value.lower()
+
+    @field_validator("external_reference", "evidence_note")
+    @classmethod
+    def clean_issue_invoice_text(cls, value: str) -> str:
+        return _clean_text(value, 2000)
+
+
+class IncomeOpportunityInvoiceReconcileIn(BaseModel):
+    invoice_hash: str = Field(pattern=r"^[a-fA-F0-9]{64}$")
+    ledger_entry_id: str = Field(min_length=36, max_length=36)
+    owner_confirmed: bool
+    evidence_note: str = Field(min_length=20, max_length=2000)
+
+    @field_validator("invoice_hash")
+    @classmethod
+    def normalize_reconcile_invoice_hash(cls, value: str) -> str:
+        return value.lower()
+
+    @field_validator("ledger_entry_id")
+    @classmethod
+    def validate_reconcile_ledger_entry_id(cls, value: str) -> str:
+        cleaned = value.strip().lower()
+        try:
+            from uuid import UUID
+            UUID(cleaned)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("Ledger entry ID must be a valid UUID.") from exc
+        return cleaned
+
+    @field_validator("evidence_note")
+    @classmethod
+    def clean_reconciliation_evidence(cls, value: str) -> str:
+        return _clean_text(value, 2000)
+
+
+class IncomeOpportunityLeadOut(BaseModel):
+    id: str
+    name: str
+    category: str
+    source_name: str
+    source_url: str
+    evidence_id: str | None = None
+    evidence_title: str
+    evidence_excerpt: str
+    published_at: str | None = None
+    expires_at: str | None = None
+    gross_payout: Decimal | None = None
+    payout_currency: str | None = None
+    estimated_hours: Decimal | None = None
+    payment_terms: str | None = None
+    payment_timing: str | None = None
+    eligibility: str | None = None
+    location: str | None = None
+    required_capabilities: list[str] = Field(default_factory=list)
+    economics_complete: bool
+    status: str
+    actual_income_verified: bool
+    assessment: dict[str, Any] | None = None
+    assessment_evidence: str | None = None
+    assessed_at: datetime | None = None
+    first_run_id: str | None = None
+    last_run_id: str | None = None
+    discovered_at: datetime
+    last_seen_at: datetime
+    created_at: datetime
+    updated_at: datetime
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class IncomeWebhookEventIn(BaseModel):
+    """Normalized payout event accepted only after HMAC verification."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    event_id: str = Field(min_length=1, max_length=200)
+    transaction_id: str = Field(min_length=1, max_length=200)
+    event_type: str = Field(min_length=1, max_length=40)
+    amount: Decimal = Field(gt=Decimal("0"), max_digits=18, decimal_places=6)
+    currency: str = Field(pattern=r"^[A-Za-z]{3}$")
+    occurred_at: datetime
+    destination_status: Literal[
+        "pending", "processing", "credited", "settled", "failed", "reversed"
+    ]
+    destination_reference: str | None = Field(default=None, max_length=200)
+
+    @field_validator("event_id", "transaction_id", "event_type")
+    @classmethod
+    def identifiers_are_not_blank(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("Event identifiers and event type cannot be blank.")
+        return cleaned
+
+    @field_validator("currency")
+    @classmethod
+    def normalize_webhook_currency(cls, value: str) -> str:
+        return value.upper()
+
+    @field_validator("occurred_at")
+    @classmethod
+    def webhook_timestamp_has_timezone(cls, value: datetime) -> datetime:
+        if value.tzinfo is None or value.utcoffset() is None:
+            raise ValueError("Payout event timestamp must include a timezone.")
+        return value
+
+    @field_validator("destination_reference")
+    @classmethod
+    def normalize_destination_reference(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        return cleaned or None
+
+    @model_validator(mode="after")
+    def credited_payout_requires_destination_reference(self):
+        if self.destination_status in {"credited", "settled"} and not self.destination_reference:
+            raise ValueError("Credited payouts require a destination reference.")
+        return self

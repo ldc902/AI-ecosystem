@@ -52,6 +52,7 @@ from app.schemas import (
 )
 from app.agent_planning import (
     TASK_PLAN_REQUIRED_SECTIONS,
+    apply_delegation_acceptance_to_work_unit_progress,
     _task_plan_has_required_sections,
     build_execution_capability_routes,
     build_fallback_task_plan,
@@ -59,6 +60,10 @@ from app.agent_planning import (
     enforce_verification_coverage,
     find_execution_work_unit,
     render_execution_work_breakdown,
+    build_work_unit_progress,
+    record_work_unit_tool_result,
+    finalize_work_unit_progress,
+    render_work_unit_progress,
 )
 from app.agent_runtime_snapshot import (
     apply_agent_runtime_snapshot,
@@ -75,6 +80,7 @@ from app.income_discovery_runtime import (
     build_income_evidence_context,
     normalize_income_leads_from_evidence,
 )
+from app.income_opportunity_store import persist_income_discovery_leads
 from app.agent_core import (
     allocate_agent_budget, create_specialist_agent, ecosystem_budget_snapshot,
     load_agent_memory, load_workflow_memory, search_workflow_memory,
@@ -186,6 +192,92 @@ AGENT_BUDGET_TOOL_DESCRIPTION = (
 
 
 
+def _attach_delegation_revision_audit(
+    revision_history: list[dict] | None,
+    initial_assessment: dict | None,
+    final_assessment: dict | None,
+    *,
+    re_review_performed: bool,
+) -> list[dict]:
+    """Add a bounded before/after criterion audit without retaining deliverables or evidence text."""
+    initial_by_agent = {
+        str(item.get("agent_id") or "").strip(): item
+        for item in (initial_assessment or {}).get("items", [])
+        if isinstance(item, dict) and str(item.get("agent_id") or "").strip()
+    }
+    final_by_agent = {
+        str(item.get("agent_id") or "").strip(): item
+        for item in (final_assessment or {}).get("items", [])
+        if isinstance(item, dict) and str(item.get("agent_id") or "").strip()
+    }
+    audit_history = []
+    for raw_revision in (revision_history or [])[:5]:
+        if not isinstance(raw_revision, dict):
+            continue
+        revision = dict(raw_revision)
+        agent_id = str(revision.get("agent_id") or "").strip()
+        initial_item = initial_by_agent.get(agent_id) or {}
+        final_item = final_by_agent.get(agent_id) or {}
+        initial_criteria = initial_item.get("criteria")
+        final_criteria = final_item.get("criteria")
+        if not isinstance(initial_criteria, list):
+            initial_criteria = []
+        if not isinstance(final_criteria, list):
+            final_criteria = []
+
+        def criterion_statuses(entries: list[dict]) -> dict[str, str]:
+            grouped: dict[str, list[str]] = {}
+            for entry in entries:
+                if not isinstance(entry, dict):
+                    continue
+                criterion = " ".join(str(entry.get("criterion") or "").split())[:600]
+                if not criterion:
+                    continue
+                status = str(entry.get("status") or "").casefold()
+                if status not in {"met", "not_met", "unverifiable"}:
+                    status = "unverifiable"
+                grouped.setdefault(criterion, []).append(status)
+            return {
+                criterion: values[0] if len(values) == 1 else "unverifiable"
+                for criterion, values in grouped.items()
+            }
+
+        before_by_criterion = criterion_statuses(initial_criteria)
+        after_by_criterion = criterion_statuses(final_criteria)
+        revision_status = str(revision.get("status") or "partial").casefold()
+        can_re_review = re_review_performed and revision_status == "completed"
+        criterion_audit = []
+        for raw_criterion in (revision.get("criteria") or [])[:10]:
+            criterion = " ".join(str(raw_criterion or "").split())[:600]
+            if not criterion:
+                continue
+            before_status = before_by_criterion.get(criterion, "unverifiable")
+            after_status = (
+                after_by_criterion.get(criterion, "unverifiable")
+                if can_re_review else "not_run"
+            )
+            criterion_audit.append({
+                "criterion": criterion,
+                "before_status": before_status,
+                "after_status": after_status,
+                "changed": can_re_review and before_status != after_status,
+            })
+        final_overall = str(final_item.get("overall_status") or "unverifiable").casefold()
+        if not can_re_review:
+            re_review_status = "not_run"
+        elif final_overall in {"met", "not_met", "unverifiable"}:
+            re_review_status = final_overall
+        else:
+            re_review_status = "unverifiable"
+        revision["revision_audit"] = criterion_audit
+        revision["re_review_status"] = re_review_status
+        revision["changed_criteria_count"] = sum(
+            1 for item in criterion_audit if item["changed"]
+        )
+        audit_history.append(revision)
+    return audit_history
+
+
 def _attach_delegation_trace_to_execution_plan(
     execution_plan: dict | None,
     *,
@@ -193,6 +285,7 @@ def _attach_delegation_trace_to_execution_plan(
     execution_statuses: dict[str, str],
     acceptance_assessment: dict | None,
     delegation_contracts_by_agent_id: dict[str, dict] | None = None,
+    revision_history: list[dict] | None = None,
 ) -> dict | None:
     """Attach each child's execution and review summary to its exact parent work unit."""
     if not isinstance(execution_plan, dict):
@@ -204,6 +297,11 @@ def _attach_delegation_trace_to_execution_plan(
     assessed_by_agent_id = {
         str(item.get("agent_id") or ""): item
         for item in (acceptance_assessment or {}).get("items", [])
+        if isinstance(item, dict) and str(item.get("agent_id") or "").strip()
+    }
+    revisions_by_agent_id = {
+        str(item.get("agent_id") or "").strip(): item
+        for item in (revision_history or [])
         if isinstance(item, dict) and str(item.get("agent_id") or "").strip()
     }
     traced_units: list[dict] = []
@@ -228,7 +326,18 @@ def _attach_delegation_trace_to_execution_plan(
             criteria = assessment.get("criteria") if isinstance(assessment, dict) else []
             if not isinstance(criteria, list):
                 criteria = []
-            delegated_children.append({
+            revision = revisions_by_agent_id.get(child_id) or {}
+            revision_attempts = revision.get("attempts")
+            revision_attempts = (
+                max(0, min(MAX_SPECIALIST_REVISION_ATTEMPTS, revision_attempts))
+                if type(revision_attempts) is int else 0
+            )
+            revision_status = str(revision.get("status") or "not_requested").casefold()
+            if revision_status not in {
+                "completed", "partial", "attempt_limit_reached", "not_requested"
+            }:
+                revision_status = "not_requested"
+            delegated_child = {
                 "agent_id": child_id,
                 "agent_name": str(getattr(specialist, "name", "") or "Specialist")[:120],
                 "execution_status": str(execution_statuses.get(child_id) or "unknown")[:30],
@@ -239,12 +348,38 @@ def _attach_delegation_trace_to_execution_plan(
                     if isinstance(criterion, dict)
                     and str(criterion.get("status") or "").casefold() == "met"
                 ),
-            })
+                "revision_attempts": revision_attempts,
+                "revision_status": revision_status,
+                "revision_criteria_count": (
+                    len(revision.get("criteria") or [])
+                    if isinstance(revision.get("criteria"), list) else 0
+                ),
+                "re_review_status": (
+                    str(
+                        revision.get("re_review_status")
+                        or assessment.get("overall_status")
+                        or "not_assessed"
+                    ).casefold()
+                    if revision_status == "completed" else "not_run"
+                ),
+            }
+            if isinstance(revision.get("revision_audit"), list):
+                delegated_child["revision_audit"] = revision["revision_audit"]
+                delegated_child["changed_criteria_count"] = (
+                    revision.get("changed_criteria_count")
+                    if type(revision.get("changed_criteria_count")) is int else 0
+                )
+            delegated_children.append(delegated_child)
         unit["delegated_children"] = delegated_children
         traced_units.append(unit)
 
     result = dict(execution_plan)
     result["work_units"] = traced_units
+    result["execution_progress"] = apply_delegation_acceptance_to_work_unit_progress(
+        result,
+        result.get("execution_progress")
+        if isinstance(result.get("execution_progress"), dict) else None,
+    )
     return result
 
 
@@ -2805,6 +2940,174 @@ def _rank_reusable_specialists(
     return ranked
 
 
+def _build_work_unit_specialist_dispatch(
+    execution_plan: dict | None,
+    specialists: list[Agent],
+    *,
+    recent_workload_by_agent_id: dict[str, int] | None = None,
+    last_worked_at_by_agent_id: dict[str, datetime | None] | None = None,
+    performance_by_agent_id: dict[str, dict] | None = None,
+    already_assigned_work_unit_ids: set[str] | None = None,
+    allow_auto_spawn: bool,
+    max_assignments: int = 4,
+) -> dict:
+    """Recommend one available direct specialist for each suitable planned work unit.
+
+    This is a dispatch hint, not an automatic assignment or permission grant.
+    The parent agent retains control of delegation and must invoke the normal
+    run-scoped delegation tool before a specialist enters the workflow graph.
+    """
+    raw_units = execution_plan.get("work_units") if isinstance(execution_plan, dict) else []
+    if not isinstance(raw_units, list):
+        raw_units = []
+    bounded_limit = max(1, min(5, int(max_assignments or 4)))
+    existing_assignments = {
+        str(item).strip()
+        for item in (already_assigned_work_unit_ids or set())
+        if str(item).strip()
+    }
+    candidate_specialists = [
+        item for item in (specialists or [])
+        if str(getattr(item, "id", "") or "").strip()
+    ]
+    used_specialist_ids: set[str] = set()
+    recommendations: list[dict] = []
+
+    for raw_unit in raw_units[:5]:
+        if not isinstance(raw_unit, dict):
+            continue
+        unit_id = " ".join(str(raw_unit.get("unit_id") or "").split())[:48]
+        objective = " ".join(str(raw_unit.get("objective") or "").split())[:1200]
+        if not unit_id or not objective:
+            continue
+
+        raw_domains = raw_unit.get("capability_domains")
+        domains = list(dict.fromkeys(
+            str(value).strip().casefold()
+            for value in raw_domains
+            if isinstance(value, str) and str(value).strip()
+        )) if isinstance(raw_domains, list) else []
+        if not domains:
+            domains = classify_capability_domains(objective)
+        raw_dependencies = raw_unit.get("depends_on")
+        dependencies = [
+            str(value).strip()
+            for value in raw_dependencies
+            if isinstance(value, str) and str(value).strip()
+        ] if isinstance(raw_dependencies, list) else []
+        parallel_wave = raw_unit.get("parallel_wave")
+        if type(parallel_wave) is not int or parallel_wave < 1:
+            parallel_wave = None
+
+        common = {
+            "work_unit_id": unit_id,
+            "objective": objective,
+            "capability_domains": domains,
+            "depends_on": dependencies,
+            "parallel_wave": parallel_wave,
+        }
+        if unit_id in existing_assignments:
+            recommendations.append({
+                **common,
+                "dispatch_status": "already_assigned",
+                "recommended_specialist": None,
+                "reason": "A direct child already has this work unit assigned in the active run.",
+            })
+            continue
+
+        if not domains or not candidate_specialists or len(used_specialist_ids) >= bounded_limit:
+            can_spawn = bool(
+                allow_auto_spawn
+                and len(raw_units) > 1
+                and len(used_specialist_ids) < bounded_limit
+            )
+            recommendations.append({
+                **common,
+                "dispatch_status": (
+                    "consider_new_specialist" if can_spawn else "parent_or_workflow_execution"
+                ),
+                "recommended_specialist": None,
+                "reason": (
+                    "No available direct specialist has a declared or inferred capability match; "
+                    "consider a new bounded specialist only when the distinct task justifies it."
+                    if can_spawn else
+                    "Keep this unit with the parent or existing workflow participants; no eligible direct specialist was matched."
+                ),
+            })
+            continue
+
+        remaining_specialists = [
+            item for item in candidate_specialists
+            if str(getattr(item, "id", "") or "") not in used_specialist_ids
+        ]
+        ranked = _rank_reusable_specialists(
+            remaining_specialists,
+            requested_domains=domains,
+            recent_workload_by_agent_id=recent_workload_by_agent_id,
+            last_worked_at_by_agent_id=last_worked_at_by_agent_id,
+            performance_by_agent_id=performance_by_agent_id,
+        )
+        best = next(
+            (item for item in ranked if int(item.get("capability_fit_percent") or 0) > 0),
+            None,
+        )
+        if best is None:
+            can_spawn = bool(
+                allow_auto_spawn
+                and len(raw_units) > 1
+                and len(used_specialist_ids) < bounded_limit
+            )
+            recommendations.append({
+                **common,
+                "dispatch_status": (
+                    "consider_new_specialist" if can_spawn else "parent_or_workflow_execution"
+                ),
+                "recommended_specialist": None,
+                "reason": (
+                    "No existing direct specialist matches this unit's capability domains."
+                    if can_spawn else
+                    "No eligible existing specialist matches; keep the unit with the parent or existing workflow participants."
+                ),
+            })
+            continue
+
+        specialist = best["agent"]
+        specialist_id = str(specialist.id)
+        used_specialist_ids.add(specialist_id)
+        recommendations.append({
+            **common,
+            "dispatch_status": "recommended_existing_specialist",
+            "recommended_specialist": {
+                "agent_id": specialist_id,
+                "name": str(specialist.name or "")[:120],
+                "capability_domains": list(best.get("capability_domains") or []),
+                "matched_capability_domains": list(best.get("matched_capability_domains") or []),
+                "capability_fit_percent": int(best.get("capability_fit_percent") or 0),
+                "completion_reliability_percent": int(best.get("completion_reliability_percent") or 0),
+                "review_acceptance_percent": int(best.get("review_acceptance_percent") or 0),
+                "recent_workload_30d": int(best.get("recent_workload_30d") or 0),
+            },
+            "reason": (
+                "Best currently available direct specialist by capability fit, parent-reviewed outcomes, "
+                "completed-work reliability, execution duration, workload and recency."
+            ),
+        })
+
+    return {
+        "version": 1,
+        "policy": (
+            "Advisory work-unit dispatch. Recommendations do not assign agents, start work, "
+            "change saved topology, bypass the workflow child-agent mode, grant tools or authorize side effects. "
+            "Use the existing run-scoped delegation operations to assign selected units."
+        ),
+        "assignment_limit": bounded_limit,
+        "recommended_existing_specialist_count": len(used_specialist_ids),
+        "work_units": recommendations,
+    }
+
+
+
+
 def _filter_child_agent_creation_tool(tool_definitions: list[dict], enabled: bool) -> list[dict]:
     """Remove specialist creation, reuse, and dependency controls when child mode is off."""
     if enabled:
@@ -3194,6 +3497,11 @@ class AgentOrchestrator:
             agent for agent in selected_agents if not incoming[agent.id]
         ]
         def _agent_task_prompt(item: Agent, fallback_prompt: str = "") -> str:
+            # A run-scoped query is the task for this invocation only. Keep the
+            # agent's durable saved query and supplemental question untouched.
+            invocation_query = str((request.agent_queries or {}).get(item.id) or "").strip()
+            if invocation_query:
+                return invocation_query
             query = str(item.query or "").strip()
             user_question = str(item.user_question or "").strip()
             effective_task = query or user_question or str(fallback_prompt or "").strip()
@@ -3913,7 +4221,7 @@ class AgentOrchestrator:
                 ))
             agent_task_text = (
                 actual_prompt
-                if isinstance(assignment, dict)
+                if isinstance(assignment, dict) or agent.id in (request.agent_queries or {})
                 else "\n".join(
                     part for part in (
                         str(agent.query or ""),
@@ -3973,7 +4281,7 @@ class AgentOrchestrator:
                                 provider=provider_for(agent),
                                 prompt=actual_prompt,
                                 context=model_context,
-                                max_tokens=min(768, max(256, int(agent.max_tokens or 512))),
+                                max_tokens=min(1536, max(1024, int(agent.max_tokens or 1024))),
                                 usage_callback=usage_events.append,
                             )
                     except Exception as planning_error:
@@ -4021,6 +4329,49 @@ class AgentOrchestrator:
                 research_notes.append(
                     f"Prepared {len(execution_plan.get('work_units') or [])} structured work units "
                     "with capability-domain mapping and workflow-aware delegation guidance."
+                )
+            if request.allow_auto_spawn and len(execution_plan.get("work_units") or []) > 1:
+                assigned_work_unit_ids = set()
+                for saved_assignment in specialist_assignments.values():
+                    if not isinstance(saved_assignment, dict):
+                        continue
+                    if str(saved_assignment.get("parent_agent_id") or "") != str(agent.id):
+                        continue
+                    saved_contract = saved_assignment.get("delegation_contract")
+                    if isinstance(saved_contract, dict):
+                        saved_unit_id = str(saved_contract.get("work_unit_id") or "").strip()
+                        if saved_unit_id:
+                            assigned_work_unit_ids.add(saved_unit_id)
+                specialist_dispatch = _build_work_unit_specialist_dispatch(
+                    execution_plan,
+                    available_specialists,
+                    recent_workload_by_agent_id=recent_workload_by_agent_id,
+                    last_worked_at_by_agent_id=last_worked_at_by_agent_id,
+                    performance_by_agent_id=performance_by_agent_id,
+                    already_assigned_work_unit_ids=assigned_work_unit_ids,
+                    allow_auto_spawn=request.allow_auto_spawn,
+                )
+                execution_plan["specialist_dispatch"] = specialist_dispatch
+                dispatch_context = (
+                    "Kernel-generated recommendations for proactive work-unit delegation. "
+                    "These are suggestions, not assignments. When a recommended specialist is a good fit "
+                    "and delegation materially improves parallelism or task quality, proactively call "
+                    "delegate_to_existing_specialist with the exact work_unit_id, recommended child_agent_id, "
+                    "and a concrete run-specific query. The kernel will carry the planned interface and "
+                    "dependency contract into the child's run. A unit with an existing assignment must not "
+                    "be assigned again. For a unit marked consider_new_specialist, create a child only when "
+                    "a distinct skill or genuinely independent workload justifies it and the bounded workflow "
+                    "capacity permits it. Keep other units with yourself or the current workflow participants. "
+                    "Do not delegate merely to increase the agent count.\n"
+                    + json.dumps(specialist_dispatch, ensure_ascii=False, default=str)[:9000]
+                )
+                execution_context_plan += (
+                    "\n\nProactive work-unit specialist dispatch recommendations:\n"
+                    + dispatch_context
+                )
+                research_notes.append(
+                    "Generated work-unit-specific specialist recommendations for "
+                    f"{specialist_dispatch['recommended_existing_specialist_count']} existing direct child agent(s)."
                 )
             # The deterministic fallback is still the kernel's mandatory analysis
             # when an LLM adapter does not expose plan_task or planning is unavailable.
@@ -4198,6 +4549,17 @@ class AgentOrchestrator:
                             web_evidence,
                         )
                         income_leads = normalize_income_leads_from_evidence(web_evidence)
+                        if income_leads:
+                            persistence = await persist_income_discovery_leads(
+                                session,
+                                run_id=str(run.id),
+                                leads=income_leads,
+                            )
+                            research_notes.append(
+                                f"Persisted {persistence['created']} new and "
+                                f"{persistence['refreshed']} refreshed income lead(s); "
+                                f"{persistence['rejected']} invalid source record(s) were excluded."
+                            )
                         if income_evidence_context:
                             model_context.append((
                                 "Evidence-backed income opportunity discovery",
@@ -6441,6 +6803,13 @@ class AgentOrchestrator:
                         for definition in available_tools
                         if isinstance(definition, dict)
                     ]
+                    available_tool_descriptions = {
+                        str((definition.get("function") or {}).get("name") or ""):
+                        str((definition.get("function") or {}).get("description") or "")
+                        for definition in available_tools
+                        if isinstance(definition, dict)
+                        and str((definition.get("function") or {}).get("name") or "").strip()
+                    }
                     capability_routing = build_execution_capability_routes(
                         execution_plan,
                         available_tool_names,
@@ -6449,12 +6818,18 @@ class AgentOrchestrator:
                         },
                         capability_domain_tool_group_hints=_CAPABILITY_DOMAIN_TOOL_GROUP_HINTS,
                         connected_tool_names=list(tool_lookup),
+                        available_tool_descriptions=available_tool_descriptions,
                     )
                     # Persist the live route map with the execution plan. It is
                     # recomputed after a service is connected so later model turns
                     # immediately see the new operations and the updated work-unit map.
                     execution_plan["capability_routing"] = capability_routing
                     inventory += (
+                        "\n\nProactive tool selection: use the ranked per-unit candidates as starting points, "
+                        "inspect each exact schema, and choose the best tool for the requested outcome. "
+                        "Recommendations never narrow the full inventory or authorize a side effect. "
+                        "For a missing fit, inspect connected operations, discover a suitable MCP server or public API, "
+                        "or produce a safe local/text deliverable.\n"
                         "\n\nTask-specific work-unit capability routing "
                         "(live, permission-filtered; not authorization):\n"
                         + json.dumps(capability_routing, ensure_ascii=False, default=str)[:9000]
@@ -6470,15 +6845,34 @@ class AgentOrchestrator:
                         )
 
                 refresh_agent_capability_context()
+                work_unit_progress = build_work_unit_progress(
+                    execution_plan,
+                    (resume_state or {}).get("work_unit_progress"),
+                )
+                progress_context_label = "Live work-unit execution progress"
+                _upsert_agent_context_section(
+                    tool_context,
+                    label=progress_context_label,
+                    value=render_work_unit_progress(work_unit_progress),
+                )
                 # Every agent receives its own isolated persistent repository.
                 # Ensure it exists before the model is called and expose only that
                 # agent's file manifest in its private context; neither file bytes
                 # nor another agent's repository metadata enter the shared handoff.
-                private_repository = await agent_private_repository_operation(
-                    session,
-                    agent_id=agent.id,
-                    operation="list",
-                )
+                # Complete read-only setup before entering the run's write
+                # gate. In parallel SQLite workflows, an idle read transaction
+                # can otherwise block a sibling's first-use repository insert or
+                # durable execution checkpoint.
+                await session.commit()
+                async with workflow_checkpoint_lock:
+                    private_repository = await agent_private_repository_operation(
+                        session,
+                        agent_id=agent.id,
+                        operation="list",
+                    )
+                    # First-use provisioning is durable and idempotent. Commit
+                    # it while holding the same gate used by checkpoint writers.
+                    await session.commit()
                 private_repository_context = [
                     "Your own private file repository (single-agent scope):",
                     f"- Repository: {private_repository['name']}",
@@ -6509,36 +6903,44 @@ class AgentOrchestrator:
                         WorkspaceRepository, "workspace-shared-repo"
                     )
                     if workspace_shared_repository is None and agent.id in saved_workflow_ids:
-                        candidate_repository = WorkspaceRepository(
-                            id="workspace-shared-repo",
-                            name="Workspace shared repository",
-                            description=(
-                                "Shared data repository available to every enabled agent in the saved workflow "
-                                "and the workspace user."
-                            ),
-                            scope="workspace",
-                            agent_ids=[],
-                        )
-                        # Newly spawned siblings may start their first run in
-                        # the same readiness wave. Initialize the workspace
-                        # singleton in a savepoint so a concurrent winner does
-                        # not poison this agent's independent transaction.
-                        try:
-                            async with session.begin_nested():
-                                session.add(candidate_repository)
-                                await session.flush()
-                            workspace_shared_repository = candidate_repository
-                        except IntegrityError:
+                        # Release this agent's setup reads before the shared
+                        # singleton insert. Recheck under the run-level write
+                        # gate so parallel roots cannot race the first creation.
+                        await session.commit()
+                        async with workflow_checkpoint_lock:
                             workspace_shared_repository = await session.scalar(
                                 select(WorkspaceRepository)
                                 .where(WorkspaceRepository.id == "workspace-shared-repo")
                                 .execution_options(populate_existing=True)
                             )
-                            if (
-                                workspace_shared_repository is None
-                                or workspace_shared_repository.scope != "workspace"
-                            ):
-                                raise
+                            if workspace_shared_repository is None:
+                                candidate_repository = WorkspaceRepository(
+                                    id="workspace-shared-repo",
+                                    name="Workspace shared repository",
+                                    description=(
+                                        "Shared data repository available to every enabled agent in the saved workflow "
+                                        "and the workspace user."
+                                    ),
+                                    scope="workspace",
+                                    agent_ids=[],
+                                )
+                                try:
+                                    async with session.begin_nested():
+                                        session.add(candidate_repository)
+                                        await session.flush()
+                                    workspace_shared_repository = candidate_repository
+                                except IntegrityError:
+                                    workspace_shared_repository = await session.scalar(
+                                        select(WorkspaceRepository)
+                                        .where(WorkspaceRepository.id == "workspace-shared-repo")
+                                        .execution_options(populate_existing=True)
+                                    )
+                                    if (
+                                        workspace_shared_repository is None
+                                        or workspace_shared_repository.scope != "workspace"
+                                    ):
+                                        raise
+                                await session.commit()
 
                     all_shared_repositories, more_shared_repositories = (
                         await _list_shared_repositories_for_agent(
@@ -6600,6 +7002,17 @@ class AgentOrchestrator:
                 tool_execution_error = str(
                     (resume_state or {}).get("tool_execution_error") or ""
                 )
+                # build_pause_state is used by the mandatory pre-action checkpoint
+                # before direct-tool routing runs. Define these closure values first
+                # so ordinary model-selected tool calls can checkpoint safely.
+                direct_tool_call = (
+                    dict((resume_state or {}).get("direct_tool_call") or {})
+                    or None
+                )
+                direct_tool_result_as_final = bool(
+                    (resume_state or {}).get("direct_tool_result_as_final", False)
+                )
+                direct_tool_result_content = None
 
                 def build_pause_state(
                     pending_calls: list[dict],
@@ -6629,6 +7042,7 @@ class AgentOrchestrator:
                         "discovery_cache": dict(discovery_cache),
                         "public_api_discovery_cache": dict(public_api_discovery_cache),
                         "tool_history": list(tool_history),
+                        "work_unit_progress": work_unit_progress,
                         "task_plan": task_plan,
                         "task_plan_source": task_plan_source,
                         "pending_tool_calls": list(pending_calls),
@@ -6650,7 +7064,7 @@ class AgentOrchestrator:
                 async def persist_agent_execution_checkpoint(
                     pending_calls: list[dict],
                 ) -> None:
-                    """Commit confirmed tool progress before another action can begin."""
+                    """Commit resumable agent state before another action can begin."""
                     await persist_usage_events()
                     agent_pause_state = build_pause_state(
                         pending_calls,
@@ -6689,6 +7103,12 @@ class AgentOrchestrator:
                         checkpoint["agent_runtime_snapshot"] = agent_runtime_snapshot
                         persisted_run.execution_state = checkpoint
                         await session.commit()
+
+                # Persist the validated pre-action plan, invocation context, and
+                # empty action ledger before entering task execution. A worker
+                # interruption before the first tool result can now resume from
+                # the same agent plan instead of losing the planning stage.
+                await persist_agent_execution_checkpoint([])
 
                 if (
                     resume_state is None
@@ -7045,14 +7465,6 @@ class AgentOrchestrator:
                             "no LLM tool-selection or web-research turn was needed."
                         )
 
-                direct_tool_call = (
-                    dict((resume_state or {}).get("direct_tool_call") or {})
-                    or None
-                )
-                direct_tool_result_as_final = bool(
-                    (resume_state or {}).get("direct_tool_result_as_final", False)
-                )
-                direct_tool_result_content = None
                 if resume_state is None and not pending_tool_calls:
                     explicit_tool_request_text = " ".join(dict.fromkeys(
                         part.strip()
@@ -11120,6 +11532,21 @@ class AgentOrchestrator:
                                         + failure_detail[:200]
                                     )
 
+                                work_unit_progress = record_work_unit_tool_result(
+                                    execution_plan,
+                                    work_unit_progress,
+                                    tool_name=tool_name,
+                                    tool_call_id=str(call.get("id") or ""),
+                                    result=tool_result,
+                                    failed=result_failed,
+                                )
+                                execution_plan["execution_progress"] = work_unit_progress
+                                _upsert_agent_context_section(
+                                    tool_context,
+                                    label=progress_context_label,
+                                    value=render_work_unit_progress(work_unit_progress),
+                                )
+
                                 tool_result_content = json.dumps(
                                     tool_result, ensure_ascii=False, default=str
                                 )
@@ -11427,6 +11854,16 @@ class AgentOrchestrator:
                         + "\n\n## Kernel verification\n"
                         + verification_report
                     )
+                progress_verification_status = (
+                    "verified" if not verification_failed and verification_report
+                    else "incomplete" if verification_report
+                    else "unavailable"
+                )
+                work_unit_progress = finalize_work_unit_progress(
+                    work_unit_progress,
+                    verification_status=progress_verification_status,
+                )
+                execution_plan["execution_progress"] = work_unit_progress
                 await persist_usage_events()
                 step = AgentExecution(
                     run_id=run.id,
@@ -11598,12 +12035,14 @@ class AgentOrchestrator:
                 except ServiceAuthPause:
                     # Preserve partial usage/action records and resumable state for
                     # a branch that pauses while the rest of its readiness wave runs.
-                    await agent_session.commit()
+                    async with workflow_checkpoint_lock:
+                        await agent_session.commit()
                     raise
-                # Parallel work uses an isolated transaction. Commit memory, usage,
-                # and any explicitly enabled in-run graph changes before successors
-                # or newly spawned specialists can be scheduled.
-                await agent_session.commit()
+                # Checkpoint updates, first-use repositories, and terminal agent
+                # memory all write shared workflow tables. Serialize the commit
+                # phase while leaving LLM/tool execution itself parallel.
+                async with workflow_checkpoint_lock:
+                    await agent_session.commit()
                 return result
 
         steps = list((await session.scalars(
@@ -11707,6 +12146,10 @@ class AgentOrchestrator:
             )
 
             if parallel_execution_enabled:
+                # The coordinator has finished collecting the readiness snapshot.
+                # Release its read transaction before isolated workers begin
+                # checkpoint writes (especially important for SQLite file stores).
+                await session.commit()
                 # Execute independent DAG branches and auto-spawned specialist teams
                 # in readiness waves, including workflows with multiple coordinators.
                 # External write-enabled configurations remain sequential so approval
@@ -12421,6 +12864,7 @@ class AgentOrchestrator:
                         (run.execution_state or {}).get("delegation_revision_attempts") or {}
                     )
                     revision_history: list[dict] = []
+                    initial_acceptance_assessment = acceptance_assessment
                     revision_performed = False
                     if assessment_method == "parent_model":
                         assessment_items_by_agent = {
@@ -12691,6 +13135,13 @@ class AgentOrchestrator:
                         assessment_usage_events.extend(retry_assessment_usage)
                         assessment_method = acceptance_assessment.get("method", "unavailable")
 
+                    revision_audit_history = _attach_delegation_revision_audit(
+                        revision_history,
+                        initial_acceptance_assessment,
+                        acceptance_assessment,
+                        re_review_performed=revision_performed,
+                    )
+
                     if assessment_targets:
                         synthesis_output = (
                             synthesis_output.rstrip()
@@ -12741,6 +13192,7 @@ class AgentOrchestrator:
                                 for child_id, assignment in specialist_assignments.items()
                                 if isinstance(assignment, dict)
                             },
+                            revision_history=revision_audit_history,
                         )
                         if traced_execution_plan is not None:
                             parent_step.execution_plan = traced_execution_plan
@@ -12817,6 +13269,7 @@ class AgentOrchestrator:
                             **acceptance_assessment,
                             "revision_attempt_limit_per_specialist": MAX_SPECIALIST_REVISION_ATTEMPTS,
                             "revision_history": revision_history,
+                            "revision_audit": revision_audit_history,
                         },
                         output=synthesis_output[:40000],
                         error=aggregate_error,

@@ -228,3 +228,94 @@ def test_income_lead_capabilities_require_a_list_not_a_string():
         "required_capabilities": "python",
     }, source_name="board")
     assert lead["required_capabilities"] == []
+
+
+
+def test_income_assessment_keeps_unknown_inputs_unscored_and_unverified_as_cash():
+    from app.income_discovery_runtime import build_income_opportunity_assessment
+
+    result = build_income_opportunity_assessment({
+        "source_verified": True,
+        "evidence_note": "Official source reviewed; payment amount is not published.",
+        "payout_currency": None,
+        "gross_payout": None,
+        "estimated_hours": 4,
+        "direct_cost": None,
+        "platform_fees": None,
+        "success_probability": None,
+        "payment_reliability": None,
+        "execution_feasibility": None,
+        "downside_risk": None,
+        "lawful": True,
+        "platform_compliant": True,
+    })
+    assert result["assessment_status"] == "incomplete"
+    assert result["score"] is None
+    assert "gross_payout" in result["missing_fields"]
+    assert "payment_reliability" in result["missing_fields"]
+    assert result["actual_income_verified"] is False
+    assert result["score_is_not_authorization"] is True
+
+
+def test_income_assessment_scores_only_complete_source_checked_inputs():
+    from app.income_discovery_runtime import build_income_opportunity_assessment
+
+    result = build_income_opportunity_assessment({
+        "source_verified": True,
+        "evidence_note": "Official listing confirms fee, hours, payout and eligibility.",
+        "payout_currency": "usd",
+        "gross_payout": 300,
+        "estimated_hours": 10,
+        "direct_cost": 15,
+        "platform_fees": 15,
+        "success_probability": 0.8,
+        "payment_reliability": 0.9,
+        "execution_feasibility": 0.75,
+        "downside_risk": 0.2,
+        "lawful": True,
+        "platform_compliant": True,
+        "name": "Remote paid research",
+        "category": "research_and_data",
+    })
+    assert result["assessment_status"] == "scored"
+    assert result["missing_fields"] == []
+    assert result["score"]["expected_gross"] == 240
+    assert result["score"]["estimated_net_before_tax"] == 210
+    assert result["score"]["risk_adjusted_net_estimate"] == 151.2
+    assert result["score"]["risk_adjusted_hourly_estimate"] == 15.12
+    assert result["score"]["eligible_for_consideration"] is True
+    assert result["score"]["actual_income_verified"] is False
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"source_verified": False},
+        {"evidence_note": "too short"},
+        {"success_probability": 1.1},
+        {"direct_cost": -1},
+        {"estimated_hours": 0},
+        {"payout_currency": "US"},
+    ],
+)
+def test_income_assessment_rejects_unverified_or_invalid_economic_inputs(overrides):
+    from app.income_discovery_runtime import build_income_opportunity_assessment
+
+    inputs = {
+        "source_verified": True,
+        "evidence_note": "Checked against the official provider listing.",
+        "payout_currency": "USD",
+        "gross_payout": 100,
+        "estimated_hours": 2,
+        "direct_cost": 0,
+        "platform_fees": 0,
+        "success_probability": 0.5,
+        "payment_reliability": 0.8,
+        "execution_feasibility": 0.8,
+        "downside_risk": 0.2,
+        "lawful": True,
+        "platform_compliant": True,
+    }
+    inputs.update(overrides)
+    with pytest.raises(ValueError):
+        build_income_opportunity_assessment(inputs)

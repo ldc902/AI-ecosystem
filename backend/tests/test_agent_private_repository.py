@@ -500,7 +500,10 @@ def test_orchestrator_exposes_private_repository_tool_scoped_to_running_agent():
                 session,
                 RunCreate(agent_ids=[agent.id], connections=[]),
             )
-            assert run.status == "completed"
+            assert run.status == "completed", "\\n\\n".join(
+                f"step={step.status}; input={step.input_summary}; output={step.output}; error={step.error}"
+                for step in run.steps
+            )
             assert "agent_private_repository_operation" in llm.exposed_tools
             private_tool = next(
                 item["function"]

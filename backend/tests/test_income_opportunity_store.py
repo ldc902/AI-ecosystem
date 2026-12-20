@@ -1,0 +1,111 @@
+import asyncio
+from datetime import datetime, timezone
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+from app.income_opportunity_store import persist_income_discovery_leads
+from app.models import IncomeOpportunityLead, RunRecord
+
+
+def _lead(url="https://jobs.example.org/role/42", **overrides):
+    value = {
+        "name": "Remote paid research role",
+        "category": "research_and_data",
+        "source_name": "public_web_research",
+        "source_url": url,
+        "evidence_id": "research-R1-S1",
+        "evidence_title": "Remote researcher listing",
+        "evidence_excerpt": "Applicants must be in supported countries.",
+        "published_at": "2026-12-18",
+        "required_capabilities": ["research", "analysis"],
+        "gross_payout": None,
+        "payout_currency": None,
+        "estimated_hours": None,
+    }
+    value.update(overrides)
+    return value
+
+
+def test_income_leads_are_persisted_deduplicated_and_never_counted_as_cash():
+    async def scenario():
+        engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+        async with engine.begin() as connection:
+            await connection.run_sync(RunRecord.__table__.create)
+            await connection.run_sync(IncomeOpportunityLead.__table__.create)
+        factory = async_sessionmaker(engine, expire_on_commit=False)
+        try:
+            async with factory() as session:
+                session.add_all([
+                    RunRecord(id="run-a", prompt="Discover paid work", strategy="parallel", status="completed"),
+                    RunRecord(id="run-b", prompt="Refresh paid work", strategy="parallel", status="completed"),
+                ])
+                await session.commit()
+
+            async with factory() as session:
+                first = await persist_income_discovery_leads(
+                    session, run_id="run-a", leads=[_lead()]
+                )
+                await session.commit()
+                assert first == {"created": 1, "refreshed": 0, "rejected": 0, "processed": 1}
+
+            async with factory() as session:
+                row = (await session.scalars(select(IncomeOpportunityLead))).one()
+                row.status = "assessed"
+                await session.commit()
+
+            async with factory() as session:
+                second = await persist_income_discovery_leads(
+                    session,
+                    run_id="run-b",
+                    leads=[_lead(evidence_excerpt="A newer public source excerpt.")],
+                    now=datetime(2026, 12, 20, 10, 0, tzinfo=timezone.utc),
+                )
+                await session.commit()
+                assert second == {"created": 0, "refreshed": 1, "rejected": 0, "processed": 1}
+
+            async with factory() as session:
+                row = (await session.scalars(select(IncomeOpportunityLead))).one()
+                assert row.status == "assessed"
+                assert row.actual_income_verified is False
+                assert row.gross_payout is None
+                assert row.estimated_hours is None
+                assert row.first_run_id == "run-a"
+                assert row.last_run_id == "run-b"
+                assert row.evidence_excerpt == "A newer public source excerpt."
+        finally:
+            await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_income_lead_persistence_rejects_private_urls_and_caps_batch_size():
+    async def scenario():
+        engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+        async with engine.begin() as connection:
+            await connection.run_sync(RunRecord.__table__.create)
+            await connection.run_sync(IncomeOpportunityLead.__table__.create)
+        factory = async_sessionmaker(engine, expire_on_commit=False)
+        try:
+            async with factory() as session:
+                session.add(RunRecord(
+                    id="run-a", prompt="Discover paid work", strategy="parallel", status="completed"
+                ))
+                await session.commit()
+            async with factory() as session:
+                result = await persist_income_discovery_leads(
+                    session,
+                    run_id="run-a",
+                    leads=[_lead("http://127.0.0.1/private"), *[
+                        _lead(f"https://jobs.example.org/role/{index}")
+                        for index in range(60)
+                    ]],
+                )
+                await session.commit()
+                assert result["rejected"] == 1
+                assert result["processed"] == 49
+                assert result["created"] == 49
+        finally:
+            await engine.dispose()
+
+    asyncio.run(scenario())

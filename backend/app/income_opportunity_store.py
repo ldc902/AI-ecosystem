@@ -1,0 +1,187 @@
+"""Durable persistence for public evidence-backed income opportunity leads.
+
+Opportunity leads are research records. This module deliberately keeps them separate
+from the inbound cash ledger and never marks a lead as applied, accepted, or paid.
+"""
+from __future__ import annotations
+
+import hashlib
+from datetime import datetime, timezone
+from decimal import Decimal, InvalidOperation
+from typing import Any, Mapping
+from urllib.parse import urlsplit, urlunsplit
+
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.income_discovery_runtime import normalize_income_lead
+from app.models import IncomeOpportunityLead
+
+
+MAX_INCOME_LEADS_PER_RUN = 50
+
+
+def _canonical_source_url(value: str) -> str:
+    parsed = urlsplit(value)
+    hostname = (parsed.hostname or "").casefold()
+    if not hostname:
+        raise ValueError("Income lead source URL must contain a public hostname.")
+    netloc = hostname
+    if parsed.port:
+        netloc = f"{hostname}:{parsed.port}"
+    path = parsed.path.rstrip("/") or "/"
+    return urlunsplit((parsed.scheme.casefold(), netloc, path, parsed.query, ""))
+
+
+def _decimal_or_none(value: Any, *, positive: bool = False) -> Decimal | None:
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        number = Decimal(str(value))
+    except (InvalidOperation, TypeError, ValueError):
+        return None
+    if not number.is_finite() or (number <= 0 if positive else number < 0):
+        return None
+    return number
+
+
+def _timestamp(value: Any, fallback: datetime) -> datetime:
+    if isinstance(value, datetime):
+        parsed = value
+    else:
+        try:
+            parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        except (TypeError, ValueError):
+            return fallback
+    if parsed.tzinfo is None:
+        return fallback
+    return parsed.astimezone(timezone.utc)
+
+
+async def persist_income_discovery_leads(
+    session: AsyncSession,
+    *,
+    run_id: str,
+    leads: list[Mapping[str, Any]],
+    now: datetime | None = None,
+) -> dict[str, int]:
+    """Idempotently upsert bounded discovered leads, preserving human workflow state.
+
+    Repeated sightings refresh public evidence and last-seen metadata. They never
+    reset a lead's status or verified-income flag after a person or later workflow
+    has advanced it. PostgreSQL and SQLite use atomic conflict handling so parallel
+    specialist research cannot create duplicate rows for the same source URL.
+    """
+    if not isinstance(run_id, str) or not run_id.strip():
+        raise ValueError("A workflow run ID is required to persist income leads.")
+    current = now or datetime.now(timezone.utc)
+    if current.tzinfo is None:
+        raise ValueError("Income lead persistence time must be timezone-aware.")
+    current = current.astimezone(timezone.utc)
+
+    created = 0
+    refreshed = 0
+    rejected = 0
+    for raw in leads[:MAX_INCOME_LEADS_PER_RUN]:
+        if not isinstance(raw, Mapping):
+            rejected += 1
+            continue
+        try:
+            normalized = normalize_income_lead(
+                raw,
+                source_name=str(raw.get("source_name") or "public_web_research"),
+                discovered_at=_timestamp(raw.get("discovered_at"), current),
+            )
+            canonical_url = _canonical_source_url(normalized["source_url"])
+        except (TypeError, ValueError):
+            rejected += 1
+            continue
+
+        lead_id = hashlib.sha256(canonical_url.encode("utf-8")).hexdigest()
+        existing = await session.get(IncomeOpportunityLead, lead_id)
+        payout = _decimal_or_none(normalized.get("gross_payout"))
+        hours = _decimal_or_none(normalized.get("estimated_hours"), positive=True)
+        capabilities = normalized.get("required_capabilities")
+        if not isinstance(capabilities, list):
+            capabilities = []
+        values = {
+            "id": lead_id,
+            "name": normalized["name"][:240],
+            "category": normalized["category"][:80],
+            "source_name": normalized["source_name"][:120],
+            "source_url": normalized["source_url"][:2000],
+            "evidence_id": str(raw.get("evidence_id") or "")[:120] or None,
+            "evidence_title": normalized.get("evidence_title") or "",
+            "evidence_excerpt": normalized.get("evidence_excerpt") or "",
+            "published_at": normalized.get("published_at"),
+            "expires_at": normalized.get("expires_at"),
+            "gross_payout": payout,
+            "payout_currency": normalized.get("payout_currency"),
+            "estimated_hours": hours,
+            "payment_terms": normalized.get("payment_terms"),
+            "payment_timing": normalized.get("payment_timing"),
+            "eligibility": normalized.get("eligibility"),
+            "location": normalized.get("location"),
+            "required_capabilities": capabilities[:20],
+            "economics_complete": bool(
+                payout is not None and hours is not None and normalized.get("payout_currency")
+            ),
+            "status": "discovered",
+            "actual_income_verified": False,
+            "first_run_id": run_id,
+            "last_run_id": run_id,
+            "discovered_at": _timestamp(normalized.get("discovered_at"), current),
+            "last_seen_at": current,
+            "created_at": current,
+            "updated_at": current,
+        }
+
+        dialect = session.get_bind().dialect.name
+        if dialect == "postgresql":
+            statement = pg_insert(IncomeOpportunityLead).values(**values)
+        elif dialect == "sqlite":
+            statement = sqlite_insert(IncomeOpportunityLead).values(**values)
+        else:
+            # The supported production and test databases both have atomic upserts.
+            # Do not silently fall back to a race-prone read/insert on unknown dialects.
+            raise RuntimeError(f"Income lead persistence is not supported for database dialect '{dialect}'.")
+
+        excluded = statement.excluded
+        statement = statement.on_conflict_do_update(
+            index_elements=[IncomeOpportunityLead.id],
+            set_={
+                "source_name": excluded.source_name,
+                "evidence_id": excluded.evidence_id,
+                "evidence_title": excluded.evidence_title,
+                "evidence_excerpt": excluded.evidence_excerpt,
+                "published_at": excluded.published_at,
+                "expires_at": excluded.expires_at,
+                "gross_payout": excluded.gross_payout if payout is not None else IncomeOpportunityLead.gross_payout,
+                "payout_currency": excluded.payout_currency if normalized.get("payout_currency") else IncomeOpportunityLead.payout_currency,
+                "estimated_hours": excluded.estimated_hours if hours is not None else IncomeOpportunityLead.estimated_hours,
+                "payment_terms": excluded.payment_terms,
+                "payment_timing": excluded.payment_timing,
+                "eligibility": excluded.eligibility,
+                "location": excluded.location,
+                "required_capabilities": excluded.required_capabilities,
+                "economics_complete": (
+                    excluded.economics_complete | IncomeOpportunityLead.economics_complete
+                ),
+                "last_run_id": excluded.last_run_id,
+                "last_seen_at": excluded.last_seen_at,
+                "updated_at": excluded.updated_at,
+            },
+        )
+        await session.execute(statement)
+        if existing is None:
+            created += 1
+        else:
+            refreshed += 1
+
+    return {
+        "created": created,
+        "refreshed": refreshed,
+        "rejected": rejected,
+        "processed": created + refreshed,
+    }

@@ -377,6 +377,269 @@ def test_every_agent_receives_and_can_execute_business_unit_economics():
     asyncio.run(scenario())
 
 
+
+def test_one_general_purpose_agent_can_analyze_build_and_verify_a_product_in_one_run(monkeypatch):
+    class MixedBusinessAndBuildLLM:
+        def __init__(self):
+            self.turn = 0
+            self.tools_by_turn = []
+            self.histories = []
+
+        @staticmethod
+        def result(call):
+            return {
+                "tool_calls": [call],
+                "assistant_message": {
+                    "role": "assistant",
+                    "content": None,
+                    "tool_calls": [{
+                        "id": call["id"],
+                        "type": "function",
+                        "function": {
+                            "name": call["name"],
+                            "arguments": call["arguments"],
+                        },
+                    }],
+                },
+            }
+
+        async def complete_with_tools(self, **kwargs):
+            self.turn += 1
+            tool_names = {
+                item["function"]["name"] for item in kwargs.get("tools", [])
+            }
+            self.tools_by_turn.append(tool_names)
+            self.histories.append(list(kwargs.get("tool_history") or []))
+
+            if self.turn == 1:
+                assert "analyze_business_unit_economics" in tool_names
+                assert "create_or_update_workspace_product" in tool_names
+                return self.result({
+                    "id": "mixed-business-model",
+                    "name": "analyze_business_unit_economics",
+                    "arguments": json.dumps({
+                        "price_per_unit": 50,
+                        "variable_cost_per_unit": 20,
+                        "fixed_cost_per_period": 900,
+                        "units_sold_per_period": 40,
+                        "units_per_customer_per_period": 2,
+                        "customer_acquisition_cost": 60,
+                        "customer_lifetime_periods": 12,
+                        "currency": "USD",
+                    }),
+                })
+
+            if self.turn == 2:
+                business_outputs = [
+                    json.loads(item["content"])
+                    for item in kwargs["tool_history"]
+                    if item.get("role") == "tool"
+                ]
+                economics = next(
+                    item for item in business_outputs
+                    if "period_economics" in item
+                )
+                assert economics["period_economics"]["operating_profit"] == 300
+                assert economics["customer_economics"]["ltv_to_cac_ratio"] == 12
+                assert "create_or_update_workspace_product" in tool_names
+                return self.result({
+                    "id": "mixed-product-build",
+                    "name": "create_or_update_workspace_product",
+                    "arguments": json.dumps({
+                        "name": "Vietnamese Language Learning Game",
+                        "description": (
+                            "A responsive browser-based language-learning game MVP "
+                            "with lessons, a quiz, and progress feedback."
+                        ),
+                        "files": {
+                            "README.md": (
+                                "# Vietnamese Language Learning Game\\n\\n"
+                                "A small browser-based MVP for beginner lessons and quizzes.\\n"
+                            ),
+                            "index.html": (
+                                "<!doctype html><html lang='en'><head>"
+                                "<meta charset='utf-8'><meta name='viewport' content='width=device-width, initial-scale=1'>"
+                                "<title>Vietnamese Quest</title><link rel='stylesheet' href='styles.css'>"
+                                "</head><body><main><h1>Vietnamese Quest</h1>"
+                                "<p>Learn useful Vietnamese phrases one quest at a time.</p>"
+                                "<section id='lesson'><h2>Lesson 1: Greetings</h2>"
+                                "<p>Xin chào — Hello</p><button id='quiz-start'>Start quiz</button></section>"
+                                "<section id='quiz' hidden><h2>What does 'Cảm ơn' mean?</h2>"
+                                "<button data-answer='wrong'>Goodbye</button>"
+                                "<button data-answer='correct'>Thank you</button>"
+                                "<p id='feedback' aria-live='polite'></p></section>"
+                                "</main><script src='app.js'></script></body></html>"
+                            ),
+                            "styles.css": (
+                                "body{font-family:system-ui,sans-serif;max-width:48rem;"
+                                "margin:3rem auto;padding:0 1rem;line-height:1.5}"
+                                "main{border:1px solid #ddd;border-radius:1rem;padding:2rem}"
+                                "button{padding:.7rem 1rem;margin:.3rem;cursor:pointer}"
+                            ),
+                            "app.js": (
+                                "const start=document.querySelector('#quiz-start');"
+                                "const quiz=document.querySelector('#quiz');"
+                                "const feedback=document.querySelector('#feedback');"
+                                "start.addEventListener('click',()=>{quiz.hidden=false;});"
+                                "quiz.querySelectorAll('[data-answer]').forEach(button=>{"
+                                "button.addEventListener('click',()=>{feedback.textContent="
+                                "button.dataset.answer==='correct'?'Correct — cảm ơn!':'Try again.';});});"
+                            ),
+                        },
+                    }),
+                })
+
+            tool_outputs = [
+                json.loads(item["content"])
+                for item in kwargs["tool_history"]
+                if item.get("role") == "tool"
+            ]
+            product = next(
+                item for item in tool_outputs
+                if item.get("success") is True and "file_count" in item
+            )
+            assert product["success"] is True
+            assert product["file_count"] == 4
+            assert set(product["file_paths"]) == {
+                "README.md", "index.html", "styles.css", "app.js"
+            }
+            if self.turn == 3:
+                assert "run_workspace_product_check" in tool_names
+                return self.result({
+                    "id": "mixed-product-verification",
+                    "name": "run_workspace_product_check",
+                    "arguments": json.dumps({
+                        "product_id": product["product_id"],
+                        "action": "node_check",
+                        "path": "app.js",
+                    }),
+                })
+
+            verification = next(
+                item for item in tool_outputs
+                if item.get("action") == "node_check"
+                and item.get("status") == "passed"
+            )
+            assert verification["exit_code"] == 0
+            return {
+                "tool_calls": [],
+                "content": (
+                    "The business model is calculated and the Vietnamese language-learning "
+                    "game MVP source has been saved. The supplied assumptions model 300 USD "
+                    "operating profit per period and a 12:1 LTV-to-CAC ratio; these are "
+                    "assumption-based calculations, not forecasts. The JavaScript syntax "
+                    "check passed in the isolated network-disabled sandbox."
+                ),
+                "assistant_message": {
+                    "role": "assistant",
+                    "content": "Business, product, and verification deliverables are complete.",
+                },
+            }
+
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        # Use an ordinary research-profile agent: the profile must not restrict
+        # its ability to combine finance analysis and software construction.
+        agent = _create_agents()[1]
+        agent.query = (
+            "Evaluate a language-learning product using these assumptions: price 50 USD, "
+            "variable cost 20 USD, fixed costs 900 USD per month, 40 sales per month, "
+            "customer acquisition cost 60 USD, two units per customer per month, and "
+            "12-month customer lifetime. Then build a responsive Vietnamese language-learning "
+            "game website MVP with a lesson and interactive quiz, save its source files, "
+            "and test the generated JavaScript."
+        )
+        agent.web_research_enabled = False
+        llm = MixedBusinessAndBuildLLM()
+        sandbox_calls = []
+
+        async def fake_product_sandbox(files, action, path):
+            sandbox_calls.append({
+                "files": dict(files),
+                "action": action,
+                "path": path,
+            })
+            return {
+                "status": "passed",
+                "exit_code": 0,
+                "stdout": "Node.js syntax check passed for app.js.",
+                "stderr": "",
+                "duration_ms": 12,
+                "action": action,
+            }
+
+        monkeypatch.setattr(
+            "app.orchestrator.run_product_sandbox",
+            fake_product_sandbox,
+        )
+
+        async with sessions() as session:
+            session.add(agent)
+            await session.commit()
+            run = await AgentOrchestrator(llm).execute(
+                session,
+                RunCreate(
+                    agent_ids=[agent.id],
+                    connections=[],
+                    operating_mode="unsupervised",
+                    allow_auto_spawn=False,
+                ),
+            )
+
+            assert run.status == "completed", run.result
+            assert llm.turn == 4
+            assert llm.tools_by_turn
+            assert all(
+                "analyze_business_unit_economics" in tool_set
+                and "create_or_update_workspace_product" in tool_set
+                for tool_set in llm.tools_by_turn
+            )
+            products = list((await session.scalars(
+                select(WorkspaceProduct).where(
+                    WorkspaceProduct.created_by_agent_id == agent.id,
+                    WorkspaceProduct.run_id == run.id,
+                )
+            )).all())
+            assert len(products) == 1
+            product = products[0]
+            assert product.name == "Vietnamese Language Learning Game"
+            assert set(product.files) == {
+                "README.md", "index.html", "styles.css", "app.js"
+            }
+            assert "Vietnamese Quest" in product.files["index.html"]
+            assert "operating profit" in run.result
+            assert "JavaScript syntax check passed" in run.result
+            assert sandbox_calls == [{
+                "files": product.files,
+                "action": "node_check",
+                "path": "app.js",
+            }]
+
+            assert run.steps
+            work_step = next(step for step in run.steps if step.phase == "work")
+            assert work_step.status == "completed"
+            recorded_actions = list((await session.scalars(
+                select(AgentToolAction).where(AgentToolAction.run_id == run.id)
+            )).all())
+            assert {
+                "create_or_update_workspace_product",
+                "run_workspace_product_check",
+            } <= {action.tool_name for action in recorded_actions}
+            assert any(
+                action.tool_name == "run_workspace_product_check"
+                and action.operation_id == "node_check"
+                and action.status == "executed"
+                for action in recorded_actions
+            )
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
 def test_provider_backed_tools_are_available_to_every_agent_profile_when_granted(monkeypatch):
     async def scenario():
         engine, sessions = _database()
@@ -900,12 +1163,27 @@ def test_worker_interruption_retains_the_latest_confirmed_agent_tool_checkpoint(
         )
 
         class InterruptedToolLLM:
-            def __init__(self):
+            def __init__(self, session_factory):
+                self.session_factory = session_factory
                 self.turn = 0
 
             async def complete_with_tools(self, **kwargs):
                 self.turn += 1
                 if self.turn == 1:
+                    # The validated fallback plan must already be durable before
+                    # the first tool-selection/action turn is allowed to proceed.
+                    async with self.session_factory() as observer:
+                        pre_action_run = await observer.scalar(
+                            select(RunRecord).where(RunRecord.status == "running")
+                        )
+                        assert pre_action_run is not None
+                        pre_action_state = (
+                            pre_action_run.execution_state or {}
+                        ).get("current_agent_state") or {}
+                        assert pre_action_state["task_plan"]
+                        assert pre_action_state["task_plan_source"] == "kernel_fallback"
+                        assert pre_action_state["tool_call_count"] == 0
+                        assert pre_action_state["tool_history"] == []
                     call = {
                         "id": "checkpoint-list-products",
                         "name": "analyze_investment_sensitivity",
@@ -932,7 +1210,7 @@ def test_worker_interruption_retains_the_latest_confirmed_agent_tool_checkpoint(
                     }
                 raise RunExecutionLeaseLost("simulated worker interruption after a confirmed tool result")
 
-        llm = InterruptedToolLLM()
+        llm = InterruptedToolLLM(sessions)
         async with sessions() as session:
             session.add(agent)
             await session.commit()
@@ -11081,6 +11359,12 @@ def test_delegation_trace_is_attached_only_to_the_exact_parent_plan_work_unit():
             "child-unlinked": "completed",
         },
         acceptance_assessment=assessment,
+        revision_history=[{
+            "agent_id": "child-research",
+            "attempts": 1,
+            "status": "completed",
+            "criteria": ["Provide market evidence.", "Quantify three segments."],
+        }],
     )
 
     assert traced is not None
@@ -11091,6 +11375,10 @@ def test_delegation_trace_is_attached_only_to_the_exact_parent_plan_work_unit():
         "review_status": "met",
         "criteria_count": 2,
         "met_criteria_count": 2,
+        "revision_attempts": 1,
+        "revision_status": "completed",
+        "revision_criteria_count": 2,
+        "re_review_status": "met",
     }]
     assert traced["work_units"][1]["delegated_children"] == [{
         "agent_id": "child-builder",
@@ -11099,7 +11387,19 @@ def test_delegation_trace_is_attached_only_to_the_exact_parent_plan_work_unit():
         "review_status": "unverifiable",
         "criteria_count": 2,
         "met_criteria_count": 1,
+        "revision_attempts": 0,
+        "revision_status": "not_requested",
+        "revision_criteria_count": 0,
+        "re_review_status": "not_run",
     }]
+    progress_by_id = {
+        unit["work_unit_id"]: unit
+        for unit in traced["execution_progress"]["units"]
+    }
+    assert progress_by_id["work-01"]["status"] == "verified"
+    assert progress_by_id["work-01"]["delegation_review"]["accepted_child_count"] == 1
+    assert progress_by_id["work-02"]["status"] == "needs_attention"
+    assert traced["execution_progress"]["verification_status"] == "pending"
     assert execution_plan["work_units"][0].get("delegated_children") is None
     assert _attach_delegation_trace_to_execution_plan(
         None,
@@ -11957,3 +12257,412 @@ def test_planned_child_dependencies_update_only_the_active_run_graph():
     ]
 
 
+
+
+
+def test_work_unit_specialist_dispatch_matches_each_unit_to_a_distinct_best_fit_child():
+    from types import SimpleNamespace
+    from app.orchestrator import _build_work_unit_specialist_dispatch
+
+    specialists = [
+        SimpleNamespace(
+            id="dispatch-researcher",
+            name="Research Specialist",
+            description="Public research, market research and documentation specialist.",
+            config={},
+        ),
+        SimpleNamespace(
+            id="dispatch-engineer",
+            name="Software Engineer",
+            description="Software engineering, source code and API development specialist.",
+            config={},
+        ),
+        SimpleNamespace(
+            id="dispatch-finance",
+            name="Investment Analyst",
+            description="Investment analysis, portfolio modelling and financial evaluation.",
+            config={},
+        ),
+    ]
+    plan = {
+        "work_units": [
+            {
+                "unit_id": "work-01",
+                "objective": "Research customer demand and competitor positioning.",
+                "capability_domains": ["research"],
+                "depends_on": [],
+                "parallel_wave": 1,
+            },
+            {
+                "unit_id": "work-02",
+                "objective": "Build the software service and API.",
+                "capability_domains": ["engineering", "integrations"],
+                "depends_on": ["work-01"],
+                "parallel_wave": 2,
+            },
+            {
+                "unit_id": "work-03",
+                "objective": "Evaluate the investment case and portfolio scenarios.",
+                "capability_domains": ["finance", "analysis"],
+                "depends_on": [],
+                "parallel_wave": 1,
+            },
+        ]
+    }
+
+    dispatch = _build_work_unit_specialist_dispatch(
+        plan,
+        specialists,
+        allow_auto_spawn=True,
+    )
+    by_unit = {item["work_unit_id"]: item for item in dispatch["work_units"]}
+
+    assert by_unit["work-01"]["recommended_specialist"]["agent_id"] == "dispatch-researcher"
+    assert by_unit["work-02"]["recommended_specialist"]["agent_id"] == "dispatch-engineer"
+    assert by_unit["work-03"]["recommended_specialist"]["agent_id"] == "dispatch-finance"
+    assert dispatch["recommended_existing_specialist_count"] == 3
+    assert len({
+        item["recommended_specialist"]["agent_id"]
+        for item in dispatch["work_units"]
+    }) == 3
+    assert by_unit["work-02"]["depends_on"] == ["work-01"]
+    assert by_unit["work-02"]["parallel_wave"] == 2
+
+
+def test_work_unit_specialist_dispatch_respects_existing_assignments_and_spawn_mode():
+    from types import SimpleNamespace
+    from app.orchestrator import _build_work_unit_specialist_dispatch
+
+    specialist = SimpleNamespace(
+        id="already-busy",
+        name="Research Specialist",
+        description="Market research and customer analysis.",
+        config={},
+    )
+    plan = {
+        "work_units": [
+            {
+                "unit_id": "work-01",
+                "objective": "Research the market.",
+                "capability_domains": ["research"],
+            },
+            {
+                "unit_id": "work-02",
+                "objective": "Research customer segments.",
+                "capability_domains": ["research"],
+            },
+        ]
+    }
+
+    dispatch = _build_work_unit_specialist_dispatch(
+        plan,
+        [specialist],
+        already_assigned_work_unit_ids={"work-01"},
+        allow_auto_spawn=False,
+    )
+    by_unit = {item["work_unit_id"]: item for item in dispatch["work_units"]}
+
+    assert by_unit["work-01"]["dispatch_status"] == "already_assigned"
+    assert by_unit["work-02"]["dispatch_status"] == "recommended_existing_specialist"
+    assert by_unit["work-02"]["recommended_specialist"]["agent_id"] == "already-busy"
+    assert dispatch["policy"].find("do not assign") >= 0
+
+    no_spawn = _build_work_unit_specialist_dispatch(
+        plan,
+        [],
+        allow_auto_spawn=False,
+    )
+    assert all(
+        item["dispatch_status"] == "parent_or_workflow_execution"
+        for item in no_spawn["work_units"]
+    )
+
+    spawn_allowed = _build_work_unit_specialist_dispatch(
+        plan,
+        [],
+        allow_auto_spawn=True,
+    )
+    assert all(
+        item["dispatch_status"] == "consider_new_specialist"
+        for item in spawn_allowed["work_units"]
+    )
+
+
+
+
+
+def test_delegation_revision_audit_compares_initial_and_re_review_statuses_without_evidence_payloads():
+    from app.orchestrator import _attach_delegation_revision_audit
+
+    initial = {
+        "items": [
+            {
+                "agent_id": "specialist-a",
+                "overall_status": "not_met",
+                "criteria": [
+                    {"criterion": "Provide three current sources.", "status": "not_met",
+                     "evidence": "PRIVATE_INITIAL_EVIDENCE"},
+                    {"criterion": "Explain market sizing assumptions.", "status": "unverifiable",
+                     "evidence": "PRIVATE_ASSUMPTION_DETAIL"},
+                ],
+            },
+            {
+                "agent_id": "specialist-b",
+                "overall_status": "not_met",
+                "criteria": [
+                    {"criterion": "Implement the required endpoint.", "status": "not_met"},
+                ],
+            },
+        ],
+    }
+    final = {
+        "items": [
+            {
+                "agent_id": "specialist-a",
+                "overall_status": "met",
+                "criteria": [
+                    {"criterion": "Provide three current sources.", "status": "met",
+                     "evidence": "PRIVATE_FINAL_EVIDENCE"},
+                    {"criterion": "Explain market sizing assumptions.", "status": "unverifiable"},
+                ],
+            },
+            {
+                "agent_id": "specialist-b",
+                "overall_status": "not_met",
+                "criteria": [
+                    {"criterion": "Implement the required endpoint.", "status": "not_met"},
+                ],
+            },
+        ],
+    }
+    revisions = [
+        {
+            "agent_id": "specialist-a",
+            "attempts": 1,
+            "status": "completed",
+            "criteria": [
+                "Provide three current sources.",
+                "Explain market sizing assumptions.",
+            ],
+        },
+        {
+            "agent_id": "specialist-b",
+            "attempts": 1,
+            "status": "partial",
+            "criteria": ["Implement the required endpoint."],
+        },
+    ]
+
+    audited = _attach_delegation_revision_audit(
+        revisions, initial, final, re_review_performed=True
+    )
+    by_agent = {item["agent_id"]: item for item in audited}
+
+    assert by_agent["specialist-a"]["re_review_status"] == "met"
+    assert by_agent["specialist-a"]["changed_criteria_count"] == 1
+    assert by_agent["specialist-a"]["revision_audit"] == [
+        {
+            "criterion": "Provide three current sources.",
+            "before_status": "not_met",
+            "after_status": "met",
+            "changed": True,
+        },
+        {
+            "criterion": "Explain market sizing assumptions.",
+            "before_status": "unverifiable",
+            "after_status": "unverifiable",
+            "changed": False,
+        },
+    ]
+    assert by_agent["specialist-b"]["re_review_status"] == "not_run"
+    assert by_agent["specialist-b"]["revision_audit"][0]["after_status"] == "not_run"
+    assert "PRIVATE_INITIAL_EVIDENCE" not in str(audited)
+    assert "PRIVATE_FINAL_EVIDENCE" not in str(audited)
+    assert "PRIVATE_ASSUMPTION_DETAIL" not in str(audited)
+
+
+def test_delegation_revision_audit_marks_missing_re_review_and_attempt_limit():
+    from app.orchestrator import _attach_delegation_revision_audit
+
+    initial = {"items": [{
+        "agent_id": "specialist-a",
+        "overall_status": "not_met",
+        "criteria": [{"criterion": "Show deployment evidence.", "status": "not_met"}],
+    }]}
+    revisions = [{
+        "agent_id": "specialist-a",
+        "attempts": 1,
+        "status": "attempt_limit_reached",
+        "criteria": ["Show deployment evidence."],
+    }]
+    audited = _attach_delegation_revision_audit(
+        revisions, initial, None, re_review_performed=False
+    )
+    assert audited[0]["re_review_status"] == "not_run"
+    assert audited[0]["revision_audit"][0] == {
+        "criterion": "Show deployment evidence.",
+        "before_status": "not_met",
+        "after_status": "not_run",
+        "changed": False,
+    }
+
+
+
+def test_delegation_trace_carries_explicit_criterion_revision_audit_into_parent_ledger():
+    from types import SimpleNamespace
+
+    from app.orchestrator import _attach_delegation_trace_to_execution_plan
+
+    plan = {
+        "work_units": [{
+            "unit_id": "work-audit",
+            "objective": "Deliver the audited research summary.",
+        }],
+    }
+    specialist = SimpleNamespace(
+        id="audit-specialist",
+        name="Audit specialist",
+        config={"delegation_contract": {"work_unit_id": "work-audit"}},
+    )
+    revision_audit = [{
+        "criterion": "Provide three current sources.",
+        "before_status": "not_met",
+        "after_status": "met",
+        "changed": True,
+    }]
+    traced = _attach_delegation_trace_to_execution_plan(
+        plan,
+        specialists=[specialist],
+        execution_statuses={"audit-specialist": "completed"},
+        acceptance_assessment={
+            "items": [{
+                "agent_id": "audit-specialist",
+                "overall_status": "met",
+                "criteria": [{
+                    "criterion": "Provide three current sources.",
+                    "status": "met",
+                }],
+            }],
+        },
+        revision_history=[{
+            "agent_id": "audit-specialist",
+            "attempts": 1,
+            "status": "completed",
+            "criteria": ["Provide three current sources."],
+            "re_review_status": "met",
+            "revision_audit": revision_audit,
+            "changed_criteria_count": 1,
+        }],
+    )
+
+    child = traced["work_units"][0]["delegated_children"][0]
+    assert child["revision_audit"] == revision_audit
+    assert child["changed_criteria_count"] == 1
+    assert child["re_review_status"] == "met"
+    ledger_child = traced["execution_progress"]["units"][0]["delegation_review"]["children"][0]
+    assert ledger_child["revision_audit"] == revision_audit
+    assert traced["execution_progress"]["units"][0]["delegation_review"]["changed_criteria_count"] == 1
+
+def test_independent_agent_invocation_uses_fresh_query_without_mutating_saved_defaults():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        agent = _create_agents()[0]
+        saved_query = agent.query
+        invocation_query = (
+            "Design a small multiplayer game, assess its market, and prepare "
+            "a realistic monetization strategy with explicit assumptions."
+        )
+        llm = StubLLM()
+        async with sessions() as session:
+            session.add(agent)
+            await session.commit()
+            run = await AgentOrchestrator(llm).execute(
+                session,
+                RunCreate(
+                    agent_ids=[agent.id],
+                    connections=[],
+                    agent_queries={agent.id: invocation_query},
+                    operating_mode="unsupervised",
+                ),
+            )
+
+            assert run.status == "completed"
+            assert run.prompt == invocation_query
+            assert llm.calls[0]["prompt"] == invocation_query
+            assert run.workflow_handoffs[agent.id]["query"] == invocation_query
+            await session.refresh(agent)
+            assert agent.query == saved_query
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_invocation_queries_cannot_target_agents_outside_the_run():
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError, match="only target agents included"):
+        RunCreate(
+            agent_ids=["question-1"],
+            agent_queries={"agent-2": "Run a separate task."},
+        )
+
+def test_workflow_agents_accept_independent_invocation_queries_and_keep_saved_defaults():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        source, downstream = _create_agents()[:2]
+        source.query = "Saved baseline query for the source agent."
+        downstream.query = "Saved baseline query for the downstream agent."
+        source_saved_query = source.query
+        downstream_saved_query = downstream.query
+        source_task = "Research the market and identify validated user segments."
+        downstream_task = (
+            "Build a product concept, design its core experience, and model a "
+            "testable monetization path from the source agent's handoff."
+        )
+        llm = StubLLM()
+
+        async with sessions() as session:
+            session.add_all([source, downstream])
+            await session.commit()
+            run = await AgentOrchestrator(llm).execute(
+                session,
+                RunCreate(
+                    agent_ids=[source.id, downstream.id],
+                    connections=[
+                        WorkflowConnection(
+                            source_id=source.id,
+                            target_id=downstream.id,
+                        )
+                    ],
+                    agent_queries={
+                        source.id: source_task,
+                        downstream.id: downstream_task,
+                    },
+                    operating_mode="unsupervised",
+                ),
+            )
+
+            assert run.status == "completed"
+            assert run.prompt == source_task
+            assert [call["prompt"] for call in llm.calls] == [
+                source_task,
+                downstream_task,
+            ]
+            assert "Answer from Market brief" in llm.calls[1]["context"][0][1]
+            assert run.workflow_handoffs[source.id]["query"] == source_task
+            assert run.workflow_handoffs[downstream.id]["query"] == downstream_task
+            await session.refresh(source)
+            await session.refresh(downstream)
+            assert source.query == source_saved_query
+            assert downstream.query == downstream_saved_query
+
+        await engine.dispose()
+
+    asyncio.run(scenario())

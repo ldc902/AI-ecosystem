@@ -3,7 +3,7 @@ name: Build and test
 on:
   workflow_dispatch:
   push:
-    branches: [main, eco39, eco34, eco32, eco33, eco10, eco30, eco24, core-1-agent, p_branch, feat/agent-git-knowledge, feat/resumable-connection-pauses, ai_branch, diagnostics/agent-invalid-operation, feature/agent-product-warehouses, fix-git, feature/nextjs-frontend-migration, feature/agent-typed-resources, feature/agent-run-history-controls, typed-resources, feature/unique-agent-names, branch1, agent-default-context-config, r_branch]
+    branches: [main, eco40, eco39, eco34, eco32, eco33, eco10, eco30, eco24, core-1-agent, p_branch, feat/agent-git-knowledge, feat/resumable-connection-pauses, ai_branch, diagnostics/agent-invalid-operation, feature/agent-product-warehouses, fix-git, feature/nextjs-frontend-migration, feature/agent-typed-resources, feature/agent-run-history-controls, typed-resources, feature/unique-agent-names, branch1, agent-default-context-config, r_branch]
   pull_request:
     branches: [main]
 
@@ -224,7 +224,7 @@ jobs:
                   revision = await connection.fetchval(
                       "SELECT version_num FROM alembic_version"
                   )
-                  assert revision == "0060_shared_repository_file_versions", revision
+                  assert revision == "0064_income_ledger_destination_status", revision
               finally:
                   await connection.close()
 
@@ -305,7 +305,7 @@ jobs:
                       "WHERE table_name = 'alembic_version' "
                       "AND column_name = 'version_num'"
                   )
-                  assert revision == "0060_shared_repository_file_versions", revision
+                  assert revision == "0064_income_ledger_destination_status", revision
                   assert column_length == 128, column_length
                   auto_spawn_type = await connection.fetchval(
                       "SELECT data_type FROM information_schema.columns "
@@ -321,7 +321,7 @@ jobs:
       - name: Run backend tests
         env:
           CI_POSTGRES_ADMIN_URL: postgresql://ecosystem:ci-only-password@127.0.0.1:5432/postgres
-        run: timeout --signal=TERM --kill-after=30s 5m python -m pytest -vv -o faulthandler_timeout=90
+        run: timeout --signal=TERM --kill-after=30s 5m python -m pytest -x -vv -o faulthandler_timeout=90
 
   frontend:
     name: Next.js typecheck, production build and runtime smoke test

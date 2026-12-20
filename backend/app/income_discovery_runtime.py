@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import ipaddress
+import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -438,4 +439,95 @@ async def discover_income_leads(
         "issues": [issue.__dict__ for issue in issues],
         "discovery_is_not_authorization": True,
         "actual_income_verified": False,
+    }
+
+
+
+def build_income_opportunity_assessment(
+    assessment: Mapping[str, Any],
+) -> dict[str, Any]:
+    """Build a transparent assessment, refusing to score when any material input is unknown.
+
+    Inputs must be checked against the saved original source by the caller. This
+    helper never infers missing economics or turns a lead into earned income.
+    """
+    if not isinstance(assessment, Mapping):
+        raise TypeError("Income assessment must be a mapping.")
+    if assessment.get("source_verified") is not True:
+        raise ValueError("Confirm that the assessment inputs were checked against the original source.")
+    evidence_note = _clean_text(assessment.get("evidence_note"), 2000)
+    if len(evidence_note) < 20:
+        raise ValueError("Record at least 20 characters describing the source evidence reviewed.")
+
+    currency = _clean_text(assessment.get("payout_currency"), 8).upper()
+    if currency and (len(currency) != 3 or not currency.isalpha()):
+        raise ValueError("Payout currency must be a three-letter currency code.")
+
+    numeric_fields = (
+        "gross_payout",
+        "estimated_hours",
+        "direct_cost",
+        "platform_fees",
+        "success_probability",
+        "payment_reliability",
+        "execution_feasibility",
+        "downside_risk",
+    )
+    inputs: dict[str, Any] = {}
+    missing: list[str] = []
+    for name in numeric_fields:
+        raw = assessment.get(name)
+        if raw is None:
+            missing.append(name)
+            inputs[name] = None
+            continue
+        if isinstance(raw, bool):
+            raise ValueError(f"{name} must be numeric, not boolean.")
+        try:
+            value = float(raw)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise ValueError(f"{name} must be a finite number.") from exc
+        if not math.isfinite(value) or value < 0:
+            raise ValueError(f"{name} must be a finite, non-negative number.")
+        if name in {
+            "success_probability",
+            "payment_reliability",
+            "execution_feasibility",
+            "downside_risk",
+        } and value > 1:
+            raise ValueError(f"{name} must be between 0 and 1.")
+        if name == "estimated_hours" and value <= 0:
+            raise ValueError("estimated_hours must be greater than zero.")
+        inputs[name] = value
+
+    if not currency:
+        missing.append("payout_currency")
+    if assessment.get("lawful") is not True and assessment.get("lawful") is not False:
+        missing.append("lawful")
+    if assessment.get("platform_compliant") is not True and assessment.get("platform_compliant") is not False:
+        missing.append("platform_compliant")
+    inputs["payout_currency"] = currency or None
+    inputs["lawful"] = assessment.get("lawful")
+    inputs["platform_compliant"] = assessment.get("platform_compliant")
+    inputs["source_verified"] = True
+    inputs["evidence_note"] = evidence_note
+
+    score = None
+    assessment_status = "incomplete"
+    if not missing:
+        score = evaluate_income_opportunity({
+            **inputs,
+            "name": assessment.get("name") or "Income opportunity",
+            "category": assessment.get("category") or "unspecified",
+        })
+        assessment_status = "scored"
+
+    return {
+        "version": 1,
+        "assessment_status": assessment_status,
+        "missing_fields": missing,
+        "inputs": inputs,
+        "score": score,
+        "actual_income_verified": False,
+        "score_is_not_authorization": True,
     }

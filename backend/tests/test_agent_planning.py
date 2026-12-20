@@ -569,6 +569,28 @@ def test_execution_capability_routes_identify_partial_and_missing_capabilities()
     assert unmapped["status"] == "capability_gap"
     assert unmapped["missing_domains"] == ["finance", "marketing"]
     assert "Discover or connect" in unmapped["next_action"]
+    assert unmapped["capability_discovery_tools"] == []
+
+    discovery = build_execution_capability_routes(
+        plan,
+        {
+            "browser_open_public_page",
+            "discover_mcp_servers",
+            "connect_mcp_server",
+            "discover_public_apis",
+            "connect_public_api",
+        },
+        capability_group_catalog=groups,
+        capability_domain_tool_group_hints=hints,
+    )["work_units"][0]
+    assert [item["tool_name"] for item in discovery["capability_discovery_tools"]] == [
+        "discover_mcp_servers", "discover_public_apis",
+    ]
+    assert all(item["connection_requires_candidate"] for item in discovery["capability_discovery_tools"])
+    assert discovery["tool_selection_status"] == "discovery_available"
+    assert "connect_mcp_server" not in {
+        item["tool_name"] for item in discovery["capability_discovery_tools"]
+    }
 
     connected = build_execution_capability_routes(
         plan,
@@ -928,3 +950,1000 @@ Verification and completion criteria: Inspect source and build results.
     assert [unit["depends_on"] for unit in record["work_units"]] == [
         [], ["work-01"],
     ]
+
+
+
+def test_execution_capability_routes_rank_concrete_tools_for_each_work_unit():
+    from app.agent_planning import build_execution_capability_routes
+
+    plan = {
+        "work_units": [
+            {
+                "unit_id": "work-01",
+                "sequence": 1,
+                "objective": "Research current competitor documentation and market sources.",
+                "capability_domains": ["research"],
+            },
+            {
+                "unit_id": "work-02",
+                "sequence": 2,
+                "objective": "Build a multiplayer game prototype with playable levels and sprites.",
+                "capability_domains": ["engineering", "games"],
+            },
+            {
+                "unit_id": "work-03",
+                "sequence": 3,
+                "objective": "Compare investment scenarios using NPV and sensitivity analysis.",
+                "capability_domains": ["finance", "analysis"],
+            },
+            {
+                "unit_id": "work-04",
+                "sequence": 4,
+                "objective": "Send the approved product launch newsletter by email to subscribers.",
+                "capability_domains": ["communications", "marketing"],
+            },
+            {
+                "unit_id": "work-05",
+                "sequence": 5,
+                "objective": "Search Linear issues related to the launch backlog.",
+                "capability_domains": ["operations"],
+            },
+        ]
+    }
+    available = {
+        "browser_open_public_page",
+        "create_or_update_workspace_product",
+        "run_workspace_product_check",
+        "generate_workspace_image",
+        "analyze_investment_case",
+        "analyze_investment_sensitivity",
+        "compare_investment_scenarios",
+        "send_workspace_email",
+        "send_email",
+        "google_workspace_operation",
+        "mcp_linear_search_issues",
+        "format_report",
+    }
+    groups = {
+        "Research, public browsing and service discovery": {"browser_open_public_page"},
+        "Software, code and digital-product engineering": {
+            "create_or_update_workspace_product",
+            "run_workspace_product_check",
+        },
+        "Financial research and scenario modelling": {
+            "analyze_investment_case",
+            "analyze_investment_sensitivity",
+            "compare_investment_scenarios",
+        },
+        "Image, animation and video creation": {"generate_workspace_image"},
+        "Communications and connected workspace applications": {
+            "send_workspace_email",
+            "send_email",
+            "google_workspace_operation",
+        },
+    }
+    hints = {
+        "research": ["Research, public browsing and service discovery"],
+        "engineering": ["Software, code and digital-product engineering"],
+        "games": [
+            "Software, code and digital-product engineering",
+            "Image, animation and video creation",
+        ],
+        "finance": ["Financial research and scenario modelling"],
+        "analysis": ["Financial research and scenario modelling"],
+        "communications": ["Communications and connected workspace applications"],
+        "marketing": ["Communications and connected workspace applications"],
+        "operations": ["Software, code and digital-product engineering"],
+    }
+    descriptions = {
+        "mcp_linear_search_issues": "Search Linear issues and project work items.",
+        "format_report": "Format and export a generic report.",
+    }
+    routes = build_execution_capability_routes(
+        plan,
+        available,
+        capability_group_catalog=groups,
+        capability_domain_tool_group_hints=hints,
+        connected_tool_names={"mcp_linear_search_issues"},
+        available_tool_descriptions=descriptions,
+    )
+    by_id = {unit["work_unit_id"]: unit for unit in routes["work_units"]}
+
+    def recommended(unit_id):
+        return [item["tool_name"] for item in by_id[unit_id]["recommended_tools"]]
+
+    assert recommended("work-01")[0] == "browser_open_public_page"
+    assert "create_or_update_workspace_product" in recommended("work-02")
+    assert "generate_workspace_image" in recommended("work-02")
+    assert "compare_investment_scenarios" in recommended("work-03")
+    assert "analyze_investment_sensitivity" in recommended("work-03")
+    assert "send_workspace_email" in recommended("work-04")
+    assert recommended("work-05")[0] == "mcp_linear_search_issues"
+    assert by_id["work-05"]["recommended_tools"][0]["connected_operation"] is True
+
+    draft_only = build_execution_capability_routes(
+        {"work_units": [{
+            "unit_id": "draft",
+            "objective": "Draft an email newsletter for the launch campaign.",
+            "capability_domains": ["communications"],
+        }]},
+        {"send_workspace_email", "send_email"},
+        capability_group_catalog=groups,
+        capability_domain_tool_group_hints=hints,
+    )["work_units"][0]
+    assert draft_only["recommended_tools"] == []
+    assert "do not restrict the agent" in routes["tool_selection_policy"]
+    assert "full permission-filtered tool inventory remains available for any task" in routes["tool_selection_policy"]
+    assert all(
+        item["tool_name"] in available
+        for unit in routes["work_units"]
+        for item in unit["recommended_tools"]
+    )
+
+
+def test_work_unit_tool_recommendations_refresh_with_newly_connected_operations():
+    from app.agent_planning import build_execution_capability_routes
+
+    plan = {
+        "work_units": [{
+            "unit_id": "work-01",
+            "objective": "Search Linear issues and retrieve project details.",
+            "capability_domains": ["operations"],
+        }]
+    }
+    groups = {}
+    hints = {"operations": []}
+    before = build_execution_capability_routes(
+        plan,
+        set(),
+        capability_group_catalog=groups,
+        capability_domain_tool_group_hints=hints,
+    )
+    after = build_execution_capability_routes(
+        plan,
+        {"mcp_linear_search_issues"},
+        capability_group_catalog=groups,
+        capability_domain_tool_group_hints=hints,
+        connected_tool_names={"mcp_linear_search_issues"},
+        available_tool_descriptions={
+            "mcp_linear_search_issues": "Search Linear issues and project details."
+        },
+    )
+
+    assert before["work_units"][0]["recommended_tools"] == []
+    assert after["work_units"][0]["recommended_tools"][0]["tool_name"] == "mcp_linear_search_issues"
+    assert after["work_units"][0]["tool_selection_status"] == "ranked"
+
+
+
+def test_connected_tool_selection_covers_documentation_support_data_and_cloud():
+    from app.agent_planning import _rank_work_unit_tools
+
+    available = {
+        "mcp_notion_search_pages",
+        "mcp_zendesk_search_tickets",
+        "mcp_bigquery_query_dataset",
+        "mcp_aws_inspect_cluster",
+        "mcp_linear_search_issues",
+    }
+    descriptions = {
+        "mcp_notion_search_pages": (
+            "Search technical documentation, product guides, knowledge pages and API references."
+        ),
+        "mcp_zendesk_search_tickets": (
+            "Search customer support tickets, conversations, service cases and unresolved issues."
+        ),
+        "mcp_bigquery_query_dataset": (
+            "Query SQL datasets, analyze structured data and retrieve reporting aggregates."
+        ),
+        "mcp_aws_inspect_cluster": (
+            "Inspect cloud infrastructure, AWS resources, Kubernetes cluster health and deployment state."
+        ),
+        "mcp_linear_search_issues": (
+            "Search project issues and software delivery backlog items."
+        ),
+    }
+
+    def best(task):
+        ranked = _rank_work_unit_tools(task, available, descriptions)
+        assert ranked
+        assert ranked[0]["connected_operation"] is True
+        return ranked[0]["tool_name"]
+
+    assert best("Research the official technical documentation and SDK reference.") == "mcp_notion_search_pages"
+    assert best("Review unresolved customer support tickets and service cases.") == "mcp_zendesk_search_tickets"
+    assert best("Analyze structured sales datasets using SQL and build a reporting view.") == "mcp_bigquery_query_dataset"
+    assert best("Inspect AWS cloud infrastructure and Kubernetes cluster health.") == "mcp_aws_inspect_cluster"
+
+
+
+def test_send_tool_ranking_recognizes_explicit_requests_without_promoting_drafts_or_negation():
+    from app.agent_planning import _rank_work_unit_tools
+
+    available = {"send_workspace_email", "send_email"}
+    explicit = _rank_work_unit_tools(
+        "Send the approved product launch newsletter by email to subscribers.",
+        available,
+    )
+    assert explicit
+    assert explicit[0]["tool_name"] in available
+    assert "explicit send intent" in explicit[0]["reason"]
+
+    draft = _rank_work_unit_tools(
+        "Draft an email newsletter for the product launch.",
+        available,
+    )
+    assert draft == []
+
+    negated = _rank_work_unit_tools(
+        "Prepare the newsletter, but do not send it to subscribers.",
+        available,
+    )
+    assert negated == []
+
+
+
+def test_connected_email_sender_is_not_recommended_for_draft_only_work():
+    from app.agent_planning import _rank_work_unit_tools
+
+    available = {"mcp_gmail_send_message", "mcp_zendesk_search_tickets"}
+    descriptions = {
+        "mcp_gmail_send_message": (
+            "Send an email message to specified recipients using Gmail."
+        ),
+        "mcp_zendesk_search_tickets": (
+            "Search support tickets and customer conversations."
+        ),
+    }
+    draft = _rank_work_unit_tools(
+        "Draft an email newsletter for the product launch.",
+        available,
+        descriptions,
+    )
+    assert "mcp_gmail_send_message" not in {
+        item["tool_name"] for item in draft
+    }
+
+    explicit = _rank_work_unit_tools(
+        "Send the approved product launch newsletter by email to subscribers.",
+        available,
+        descriptions,
+    )
+    assert "mcp_gmail_send_message" in {
+        item["tool_name"] for item in explicit
+    }
+
+
+
+def test_work_unit_progress_initializes_and_resumes_only_declared_units():
+    from app.agent_planning import build_work_unit_progress
+
+    plan = {
+        "work_units": [
+            {"unit_id": "work-01", "objective": "Research the market."},
+            {"unit_id": "work-02", "objective": "Build the service."},
+        ]
+    }
+    initial = build_work_unit_progress(plan)
+    assert initial["version"] == 1
+    assert initial["verification_status"] == "pending"
+    assert [unit["status"] for unit in initial["units"]] == ["pending", "pending"]
+
+    saved = {
+        "version": 1,
+        "verification_status": "incomplete",
+        "units": [{
+            "work_unit_id": "work-01",
+            "objective": "stale objective is not authoritative",
+            "status": "awaiting_verification",
+            "attempt_count": 2,
+            "last_tool": "browser_open_public_page",
+            "last_tool_call_id": "call-2",
+            "last_outcome": "succeeded",
+            "events": [{"sequence": 2, "tool_name": "browser_open_public_page",
+                        "tool_call_id": "call-2", "outcome": "succeeded"}],
+        }, {
+            "work_unit_id": "removed-unit",
+            "objective": "obsolete",
+            "status": "verified",
+            "attempt_count": 999,
+        }]
+    }
+    resumed = build_work_unit_progress(plan, saved)
+    assert resumed["verification_status"] == "incomplete"
+    assert len(resumed["units"]) == 2
+    assert resumed["units"][0]["objective"] == "Research the market."
+    assert resumed["units"][0]["status"] == "awaiting_verification"
+    assert resumed["units"][0]["attempt_count"] == 2
+    assert resumed["units"][1]["status"] == "pending"
+
+
+def test_work_unit_progress_records_only_the_best_routed_tool_match_without_raw_results():
+    from app.agent_planning import (
+        build_work_unit_progress,
+        record_work_unit_tool_result,
+        render_work_unit_progress,
+    )
+
+    plan = {
+        "work_units": [
+            {"unit_id": "work-01", "objective": "Research customers."},
+            {"unit_id": "work-02", "objective": "Build the software service."},
+        ],
+        "capability_routing": {
+            "work_units": [
+                {"work_unit_id": "work-01", "recommended_tools": [
+                    {"tool_name": "browser_open_public_page", "rank": 1}]},
+                {"work_unit_id": "work-02", "recommended_tools": [
+                    {"tool_name": "create_or_update_workspace_product", "rank": 1}]},
+            ]
+        }
+    }
+    progress = build_work_unit_progress(plan)
+    progress = record_work_unit_tool_result(
+        plan,
+        progress,
+        tool_name="create_or_update_workspace_product",
+        tool_call_id="call-build-1",
+        result={"status": "saved", "private_token": "MUST_NOT_BE_STORED"},
+        failed=False,
+    )
+    by_id = {unit["work_unit_id"]: unit for unit in progress["units"]}
+
+    assert by_id["work-01"]["status"] == "pending"
+    assert by_id["work-02"]["status"] == "awaiting_verification"
+    assert by_id["work-02"]["attempt_count"] == 1
+    assert by_id["work-02"]["last_tool_call_id"] == "call-build-1"
+    assert "private_token" not in str(progress)
+    assert "MUST_NOT_BE_STORED" not in render_work_unit_progress(progress)
+    assert "not proof that its deliverable is complete" in render_work_unit_progress(progress)
+
+
+def test_work_unit_progress_records_failures_retries_and_duplicate_suppression():
+    from app.agent_planning import build_work_unit_progress, record_work_unit_tool_result
+
+    plan = {
+        "work_units": [{"unit_id": "work-01", "objective": "Inspect the repository."}],
+        "capability_routing": {"work_units": [{
+            "work_unit_id": "work-01",
+            "recommended_tools": [{"tool_name": "github_repository_operation", "rank": 1}],
+        }]}
+    }
+    progress = build_work_unit_progress(plan)
+    progress = record_work_unit_tool_result(
+        plan, progress, tool_name="github_repository_operation",
+        tool_call_id="call-failed", result={"error": "service unavailable"}, failed=True,
+    )
+    assert progress["units"][0]["status"] == "needs_attention"
+    assert progress["units"][0]["attempt_count"] == 1
+
+    progress = record_work_unit_tool_result(
+        plan, progress, tool_name="github_repository_operation",
+        tool_call_id="call-duplicate",
+        result={"duplicate": True, "executed": False}, failed=False,
+    )
+    assert progress["units"][0]["status"] == "needs_attention"
+    assert progress["units"][0]["attempt_count"] == 1
+    assert progress["units"][0]["last_outcome"] == "duplicate_suppressed"
+
+    progress = record_work_unit_tool_result(
+        plan, progress, tool_name="github_repository_operation",
+        tool_call_id="call-retry", result={"status": "inspected"}, failed=False,
+    )
+    assert progress["units"][0]["status"] == "awaiting_verification"
+    assert progress["units"][0]["attempt_count"] == 2
+    assert len(progress["units"][0]["events"]) == 3
+
+
+def test_work_unit_progress_distinguishes_delegation_from_completion():
+    from app.agent_planning import (
+        build_work_unit_progress,
+        record_work_unit_tool_result,
+        finalize_work_unit_progress,
+    )
+
+    plan = {
+        "work_units": [{"unit_id": "work-01", "objective": "Delegate specialist research."}],
+        "capability_routing": {"work_units": [{
+            "work_unit_id": "work-01",
+            "recommended_tools": [{"tool_name": "delegate_to_existing_specialist", "rank": 1}],
+        }]}
+    }
+    progress = record_work_unit_tool_result(
+        plan,
+        build_work_unit_progress(plan),
+        tool_name="delegate_to_existing_specialist",
+        tool_call_id="call-delegate",
+        result={"status": "assigned", "agent_id": "child-1"},
+        failed=False,
+    )
+    assert progress["units"][0]["status"] == "delegated"
+    assert progress["units"][0]["delegated_agent_id"] == "child-1"
+
+    verified = finalize_work_unit_progress(progress, verification_status="verified")
+    assert verified["verification_status"] == "verified"
+    assert verified["units"][0]["status"] == "delegated"
+
+
+
+def test_work_unit_failures_receive_safe_recovery_guidance_without_raw_error_storage():
+    from app.agent_planning import (
+        build_work_unit_progress,
+        record_work_unit_tool_result,
+        render_work_unit_progress,
+    )
+
+    cases = [
+        ({"status_code": 403, "error": "forbidden token=PRIVATE_VALUE"}, "authorization_required"),
+        ({"status_code": 429, "message": "too many requests"}, "rate_limited"),
+        ({"status_code": 504, "error": "upstream timeout"}, "outcome_uncertain"),
+        ({"status_code": 409, "error": "version conflict"}, "state_conflict"),
+        ({"status_code": 422, "error": "invalid request"}, "invalid_request"),
+        ({"status_code": 404, "error": "resource not found"}, "resource_missing"),
+        ({"status_code": 503, "error": "service unavailable"}, "transient_service"),
+        ({"error": "provider failed unexpectedly"}, "tool_failure"),
+    ]
+    plan = {
+        "work_units": [{"unit_id": "work-01", "objective": "Update the service."}],
+        "capability_routing": {"work_units": [{
+            "work_unit_id": "work-01",
+            "recommended_tools": [{"tool_name": "update_service", "rank": 1}],
+        }]},
+    }
+
+    for index, (failure, expected_category) in enumerate(cases):
+        progress = record_work_unit_tool_result(
+            plan,
+            build_work_unit_progress(plan),
+            tool_name="update_service",
+            tool_call_id=f"call-failure-{index}",
+            result=failure,
+            failed=True,
+        )
+        unit = progress["units"][0]
+        assert unit["status"] == "needs_attention"
+        assert unit["failure_category"] == expected_category
+        assert unit["recovery_guidance"]
+        assert "PRIVATE_VALUE" not in str(progress)
+        assert "PRIVATE_VALUE" not in render_work_unit_progress(progress)
+        assert "no automatic retry" in render_work_unit_progress(progress).casefold()
+
+
+def test_new_tool_action_invalidates_previous_task_verification_marker():
+    from app.agent_planning import (
+        build_work_unit_progress,
+        finalize_work_unit_progress,
+        record_work_unit_tool_result,
+    )
+
+    plan = {
+        "work_units": [{"unit_id": "work-01", "objective": "Inspect the service."}],
+        "capability_routing": {"work_units": [{
+            "work_unit_id": "work-01",
+            "recommended_tools": [{"tool_name": "inspect_service", "rank": 1}],
+        }]},
+    }
+    progress = build_work_unit_progress(plan)
+    verified = finalize_work_unit_progress(progress, verification_status="verified")
+    updated = record_work_unit_tool_result(
+        plan,
+        verified,
+        tool_name="inspect_service",
+        tool_call_id="call-after-verification",
+        result={"status": "inspected"},
+        failed=False,
+    )
+    assert updated["verification_status"] == "pending"
+
+
+
+def test_delegation_acceptance_updates_matching_work_units_and_survives_resume():
+    from app.agent_planning import (
+        apply_delegation_acceptance_to_work_unit_progress,
+        build_work_unit_progress,
+        render_work_unit_progress,
+    )
+
+    plan = {
+        "work_units": [
+            {
+                "unit_id": "work-01",
+                "objective": "Produce the market evidence.",
+                "delegated_children": [
+                    {
+                        "agent_id": "research-a",
+                        "agent_name": "Research A",
+                        "execution_status": "completed",
+                        "review_status": "met",
+                        "criteria_count": 2,
+                        "met_criteria_count": 2,
+                        "evidence": "PRIVATE_REVIEW_DETAIL",
+                    },
+                    {
+                        "agent_id": "research-b",
+                        "agent_name": "Research B",
+                        "execution_status": "completed",
+                        "review_status": "met",
+                        "criteria_count": 1,
+                        "met_criteria_count": 1,
+                    },
+                ],
+            },
+            {
+                "unit_id": "work-02",
+                "objective": "Build and test the prototype.",
+                "delegated_children": [{
+                    "agent_id": "builder",
+                    "agent_name": "Builder",
+                    "execution_status": "partial",
+                    "review_status": "not_met",
+                    "criteria_count": 2,
+                    "met_criteria_count": 1,
+                }],
+            },
+            {
+                "unit_id": "work-03",
+                "objective": "Prepare deployment configuration.",
+                "delegated_children": [{
+                    "agent_id": "deployer",
+                    "agent_name": "Deployer",
+                    "execution_status": "running",
+                    "review_status": "not_assessed",
+                    "criteria_count": 0,
+                    "met_criteria_count": 0,
+                }],
+            },
+            {
+                "unit_id": "work-04",
+                "objective": "Document the operating model.",
+                "delegated_children": [{
+                    "agent_id": "writer",
+                    "agent_name": "Writer",
+                    "execution_status": "completed",
+                    "review_status": "not_assessed",
+                    "criteria_count": 0,
+                    "met_criteria_count": 0,
+                }],
+            },
+        ],
+    }
+
+    initial = build_work_unit_progress(plan)
+    reviewed = apply_delegation_acceptance_to_work_unit_progress(plan, initial)
+    by_id = {unit["work_unit_id"]: unit for unit in reviewed["units"]}
+
+    assert by_id["work-01"]["status"] == "verified"
+    assert by_id["work-01"]["delegation_review"]["accepted_child_count"] == 2
+    assert by_id["work-01"]["delegation_review"]["criteria_count"] == 3
+    assert by_id["work-01"]["delegation_review"]["met_criteria_count"] == 3
+    assert by_id["work-02"]["status"] == "needs_attention"
+    assert by_id["work-03"]["status"] == "delegated"
+    assert by_id["work-04"]["status"] == "awaiting_verification"
+    assert reviewed["verification_status"] == "pending"
+    assert "PRIVATE_REVIEW_DETAIL" not in str(reviewed)
+
+    event_count = len(by_id["work-01"]["events"])
+    repeated = apply_delegation_acceptance_to_work_unit_progress(plan, reviewed)
+    repeated_by_id = {unit["work_unit_id"]: unit for unit in repeated["units"]}
+    assert len(repeated_by_id["work-01"]["events"]) == event_count
+
+    resumed = build_work_unit_progress(plan, reviewed)
+    resumed_by_id = {unit["work_unit_id"]: unit for unit in resumed["units"]}
+    assert resumed_by_id["work-01"]["status"] == "verified"
+    assert resumed_by_id["work-01"]["delegation_review"]["accepted_child_count"] == 2
+    rendered = render_work_unit_progress(resumed)
+    assert "delegation acceptance review: verified" in rendered.casefold()
+    assert "PRIVATE_REVIEW_DETAIL" not in rendered
+
+
+def test_delegation_acceptance_never_verifies_without_explicit_met_criteria():
+    from app.agent_planning import (
+        apply_delegation_acceptance_to_work_unit_progress,
+        build_work_unit_progress,
+    )
+
+    plan = {
+        "work_units": [{
+            "unit_id": "work-01",
+            "objective": "Deliver the assigned feature.",
+            "delegated_children": [{
+                "agent_id": "specialist",
+                "execution_status": "completed",
+                "review_status": "met",
+                "criteria_count": 2,
+                "met_criteria_count": 1,
+            }],
+        }],
+    }
+    progress = apply_delegation_acceptance_to_work_unit_progress(
+        plan, build_work_unit_progress(plan)
+    )
+    assert progress["units"][0]["status"] == "awaiting_verification"
+    assert progress["units"][0]["delegation_review"]["accepted_child_count"] == 0
+    assert progress["verification_status"] == "pending"
+
+
+
+def test_work_unit_ledger_records_bounded_specialist_revision_and_re_review():
+    from app.agent_planning import (
+        apply_delegation_acceptance_to_work_unit_progress,
+        build_work_unit_progress,
+        render_work_unit_progress,
+    )
+
+    plan = {
+        "work_units": [
+            {
+                "unit_id": "work-01",
+                "objective": "Deliver the revised market analysis.",
+                "delegated_children": [{
+                    "agent_id": "research-specialist",
+                    "agent_name": "Research specialist",
+                    "execution_status": "completed",
+                    "review_status": "met",
+                    "criteria_count": 3,
+                    "met_criteria_count": 3,
+                    "revision_attempts": 1,
+                    "revision_status": "completed",
+                    "revision_criteria_count": 2,
+                    "re_review_status": "met",
+                }],
+            },
+            {
+                "unit_id": "work-02",
+                "objective": "Complete the infrastructure handoff.",
+                "delegated_children": [{
+                    "agent_id": "infra-specialist",
+                    "agent_name": "Infrastructure specialist",
+                    "execution_status": "partial",
+                    "review_status": "not_met",
+                    "criteria_count": 2,
+                    "met_criteria_count": 1,
+                    "revision_attempts": 1,
+                    "revision_status": "partial",
+                    "revision_criteria_count": 1,
+                    "re_review_status": "not_run",
+                }],
+            },
+        ],
+    }
+
+    progress = apply_delegation_acceptance_to_work_unit_progress(
+        plan, build_work_unit_progress(plan)
+    )
+    by_id = {unit["work_unit_id"]: unit for unit in progress["units"]}
+    accepted = by_id["work-01"]["delegation_review"]
+    attention = by_id["work-02"]["delegation_review"]
+
+    assert by_id["work-01"]["status"] == "verified"
+    assert accepted["revision_attempts"] == 1
+    assert accepted["revised_child_count"] == 1
+    assert accepted["revision_criteria_count"] == 2
+    assert accepted["children"][0]["revision_status"] == "completed"
+    assert accepted["children"][0]["re_review_status"] == "met"
+
+    assert by_id["work-02"]["status"] == "needs_attention"
+    assert attention["revision_attempts"] == 1
+    assert attention["children"][0]["revision_status"] == "partial"
+    assert attention["children"][0]["re_review_status"] == "not_run"
+    assert progress["verification_status"] == "pending"
+
+    rendered = render_work_unit_progress(progress)
+    assert "bounded revision(s)" in rendered
+    assert "re-review=met" in rendered
+    assert "re-review=not_run" in rendered
+
+    resumed = build_work_unit_progress(plan, progress)
+    resumed_by_id = {unit["work_unit_id"]: unit for unit in resumed["units"]}
+    assert resumed_by_id["work-01"]["delegation_review"]["revision_attempts"] == 1
+    assert resumed_by_id["work-02"]["delegation_review"]["children"][0]["revision_status"] == "partial"
+
+
+
+def test_work_unit_ledger_persists_and_renders_criterion_level_revision_audit():
+    from app.agent_planning import (
+        apply_delegation_acceptance_to_work_unit_progress,
+        build_work_unit_progress,
+        render_work_unit_progress,
+    )
+
+    plan = {
+        "work_units": [{
+            "unit_id": "work-01",
+            "objective": "Deliver the validated research brief.",
+            "delegated_children": [{
+                "agent_id": "research-specialist",
+                "agent_name": "Research specialist",
+                "execution_status": "completed",
+                "review_status": "met",
+                "criteria_count": 2,
+                "met_criteria_count": 2,
+                "revision_attempts": 1,
+                "revision_status": "completed",
+                "revision_criteria_count": 1,
+                "re_review_status": "met",
+                "revision_audit": [{
+                    "criterion": "Provide three current sources.",
+                    "before_status": "not_met",
+                    "after_status": "met",
+                    "changed": True,
+                }, {
+                    "criterion": "Explain the market assumptions.",
+                    "before_status": "unverifiable",
+                    "after_status": "unverifiable",
+                    "changed": False,
+                }],
+                "changed_criteria_count": 1,
+                "private_deliverable": "PRIVATE_DELIVERABLE",
+                "evidence_payload": "PRIVATE_EVIDENCE",
+            }],
+        }],
+    }
+    progress = apply_delegation_acceptance_to_work_unit_progress(
+        plan, build_work_unit_progress(plan)
+    )
+    unit = progress["units"][0]
+    review = unit["delegation_review"]
+    child = review["children"][0]
+
+    assert unit["status"] == "verified"
+    assert review["changed_criteria_count"] == 1
+    assert child["revision_audit"] == [
+        {
+            "criterion": "Provide three current sources.",
+            "before_status": "not_met",
+            "after_status": "met",
+            "changed": True,
+        },
+        {
+            "criterion": "Explain the market assumptions.",
+            "before_status": "unverifiable",
+            "after_status": "unverifiable",
+            "changed": False,
+        },
+    ]
+    assert "PRIVATE_DELIVERABLE" not in str(progress)
+    assert "PRIVATE_EVIDENCE" not in str(progress)
+
+    rendered = render_work_unit_progress(progress)
+    assert "Provide three current sources. [not_met -> met]" in rendered
+    assert "Explain the market assumptions. [unverifiable -> unverifiable]" in rendered
+
+    resumed = build_work_unit_progress(plan, progress)
+    resumed_child = resumed["units"][0]["delegation_review"]["children"][0]
+    assert resumed_child["revision_audit"] == child["revision_audit"]
+    assert resumed["units"][0]["delegation_review"]["changed_criteria_count"] == 1
+
+
+
+def test_live_connected_operation_descriptions_route_new_capabilities_without_static_groups():
+    from app.agent_planning import build_execution_capability_routes
+
+    plan = {
+        "work_units": [{
+            "unit_id": "work-01",
+            "sequence": 1,
+            "objective": "Evaluate the investment and marketing options.",
+            "capability_domains": ["finance", "marketing"],
+        }]
+    }
+    live_tool = "mcp_acme_financial_growth_suite"
+    routes = build_execution_capability_routes(
+        plan,
+        {"browser_open_public_page", live_tool},
+        capability_group_catalog={
+            "Research, public browsing and service discovery": {"browser_open_public_page"},
+        },
+        capability_domain_tool_group_hints={
+            "research": ["Research, public browsing and service discovery"],
+        },
+        connected_tool_names={live_tool},
+        available_tool_descriptions={
+            live_tool: (
+                "Analyze financial statements, investment portfolios, valuations, "
+                "marketing campaign performance, and customer acquisition economics."
+            ),
+        },
+    )["work_units"][0]
+
+    assert routes["status"] == "mapped"
+    assert routes["mapped_domains"] == ["finance", "marketing"]
+    assert routes["missing_domains"] == []
+    assert set(routes["direct_tool_matches_by_domain"]) == {"finance", "marketing"}
+    assert all(
+        item[0]["tool_name"] == live_tool
+        for item in routes["direct_tool_matches_by_domain"].values()
+    )
+    assert any(
+        group["name"] == "Live connected-operation description matches"
+        and live_tool in group["tool_names"]
+        for group in routes["mapped_tool_groups"]
+    )
+    assert "not authorization" in routes["next_action"]
+
+
+def test_live_operation_capability_routing_requires_agent_visible_connected_tools():
+    from app.agent_planning import build_execution_capability_routes
+
+    plan = {
+        "work_units": [{
+            "unit_id": "work-01",
+            "sequence": 1,
+            "objective": "Run a financial forecast.",
+            "capability_domains": ["finance"],
+        }]
+    }
+    visible_but_unconnected = "mcp_private_finance_tool"
+    connected_but_unrelated = "mcp_project_directory"
+    route = build_execution_capability_routes(
+        plan,
+        {"browser_open_public_page", connected_but_unrelated},
+        capability_group_catalog={},
+        capability_domain_tool_group_hints={},
+        connected_tool_names={connected_but_unrelated},
+        available_tool_descriptions={
+            visible_but_unconnected: "Analyze portfolios and investment valuation.",
+            connected_but_unrelated: "List project folders and read documentation files.",
+        },
+    )["work_units"][0]
+
+    assert route["status"] == "inspect_connected_operations"
+    assert route["mapped_domains"] == []
+    assert route["missing_domains"] == ["finance"]
+    assert route["direct_tool_matches_by_domain"] == {}
+
+    # MCP is a transport/protocol marker, not evidence that this operation
+    # manages integrations. Only its actual operation description is scored.
+    integration_route = build_execution_capability_routes(
+        {
+            "work_units": [{
+                "unit_id": "work-02",
+                "sequence": 2,
+                "objective": "Connect another integration.",
+                "capability_domains": ["integrations"],
+            }]
+        },
+        {"mcp_calendar_list_events"},
+        capability_group_catalog={},
+        capability_domain_tool_group_hints={},
+        connected_tool_names={"mcp_calendar_list_events"},
+        available_tool_descriptions={
+            "mcp_calendar_list_events": "List calendar events for the current user."
+        },
+    )["work_units"][0]
+    assert integration_route["mapped_domains"] == []
+    assert integration_route["missing_domains"] == ["integrations"]
+
+
+def test_live_connected_operation_routes_cover_creation_infrastructure_data_and_support():
+    from app.agent_planning import build_execution_capability_routes
+
+    plan = {
+        "work_units": [{
+            "unit_id": "work-01",
+            "sequence": 1,
+            "objective": "Generate launch videos, deploy cloud services, analyze data, and handle customer support.",
+            "capability_domains": ["creation", "infrastructure", "data", "customer_support"],
+        }]
+    }
+    operation_descriptions = {
+        "mcp_media_studio": "Generate and edit images, videos, animations, and motion graphics.",
+        "mcp_cloud_platform": "Provision cloud infrastructure, deploy containers with Kubernetes and Docker, and manage servers.",
+        "mcp_analytics": "Run SQL queries, build data pipelines, analyze datasets, and publish dashboards.",
+        "mcp_helpdesk": "Manage customer support tickets, helpdesk queues, and service desk conversations.",
+    }
+    routes = build_execution_capability_routes(
+        plan,
+        set(operation_descriptions),
+        capability_group_catalog={},
+        capability_domain_tool_group_hints={},
+        connected_tool_names=set(operation_descriptions),
+        available_tool_descriptions=operation_descriptions,
+    )["work_units"][0]
+
+    assert routes["status"] == "mapped"
+    assert routes["mapped_domains"] == ["creation", "infrastructure", "data", "customer_support"]
+    assert routes["missing_domains"] == []
+    assert set(routes["direct_tool_matches_by_domain"]) == {
+        "creation", "infrastructure", "data", "customer_support",
+    }
+
+def test_unclassified_long_tail_work_still_exposes_proactive_capability_discovery():
+    from app.agent_planning import build_execution_capability_routes
+
+    plan = {
+        "work_units": [{
+            "unit_id": "work-01",
+            "sequence": 1,
+            "objective": "Transcribe handwritten family letters and create a searchable script index.",
+            "capability_domains": [],
+        }]
+    }
+    available = {"discover_mcp_servers", "discover_public_apis"}
+    routes = build_execution_capability_routes(
+        plan,
+        available,
+        capability_group_catalog={},
+        capability_domain_tool_group_hints={},
+    )
+
+    unit = routes["work_units"][0]
+    assert unit["status"] == "no_domain_specific_route"
+    assert {
+        item["tool_name"] for item in unit["capability_discovery_tools"]
+    } == available
+    assert all(
+        item["connection_requires_candidate"]
+        for item in unit["capability_discovery_tools"]
+    )
+    assert "proactively inspect" in unit["next_action"]
+
+
+def test_connected_operations_are_routed_alongside_builtin_domain_tools():
+    from app.agent_planning import build_execution_capability_routes
+
+    plan = {
+        "work_units": [{
+            "unit_id": "work-01",
+            "sequence": 1,
+            "objective": "Evaluate an investment and compare it with current stock market data.",
+            "capability_domains": ["finance"],
+        }]
+    }
+    builtin_tool = "analyze_investment_case"
+    connected_tool = "mcp_market_data_quotes"
+    route = build_execution_capability_routes(
+        plan,
+        {builtin_tool, connected_tool},
+        capability_group_catalog={
+            "Financial research and scenario modelling": {builtin_tool},
+        },
+        capability_domain_tool_group_hints={
+            "finance": ["Financial research and scenario modelling"],
+        },
+        connected_tool_names={connected_tool},
+        available_tool_descriptions={
+            builtin_tool: "Calculate NPV, IRR, payback, and investment scenarios.",
+            connected_tool: (
+                "Retrieve current stock prices, financial statements, and investment "
+                "portfolio market data from the connected market-data service."
+            ),
+        },
+    )["work_units"][0]
+
+    assert route["status"] == "mapped"
+    assert route["mapped_domains"] == ["finance"]
+    assert route["missing_domains"] == []
+    assert route["direct_tool_matches_by_domain"]["finance"][0]["tool_name"] == connected_tool
+    assert any(
+        group["name"] == "Financial research and scenario modelling"
+        and builtin_tool in group["tool_names"]
+        for group in route["mapped_tool_groups"]
+    )
+    assert any(
+        group["name"] == "Live connected-operation description matches"
+        and connected_tool in group["tool_names"]
+        for group in route["mapped_tool_groups"]
+    )
+    assert "inspect each exact schema" in route["next_action"]
+
+
+def test_kernel_fallback_routes_task_specific_domains_to_its_execution_work_unit():
+    from app.agent_planning import build_task_plan_record
+
+    task = (
+        "Build a website and multiplayer game, connect an email plugin integration, "
+        "create launch videos, and evaluate the investment."
+    )
+    plan = build_fallback_task_plan(task)
+    record = build_task_plan_record(plan, source="kernel_fallback")
+
+    assert record is not None
+    execution_units = [
+        unit for unit in record["work_units"]
+        if "Execute the smallest authorized sequence" in unit["objective"]
+    ]
+    assert len(execution_units) == 1
+    domains = set(execution_units[0]["capability_domains"])
+    assert {"engineering", "games", "integrations", "communications", "creation", "finance"} <= domains
+    assert "games" not in record["work_units"][0]["capability_domains"]

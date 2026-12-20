@@ -614,6 +614,57 @@ class AgentUsageRecord(Base):
     total_tokens: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
+class IncomeOpportunityLead(Base):
+    """Durable evidence-backed opportunity lead; never proof of earned income."""
+
+    __tablename__ = "income_opportunity_leads"
+    __table_args__ = (
+        Index("ix_income_opportunity_status_seen", "status", "last_seen_at"),
+        Index("ix_income_opportunity_category_seen", "category", "last_seen_at"),
+        CheckConstraint(
+            "gross_payout IS NULL OR gross_payout >= 0",
+            name="ck_income_opportunity_nonnegative_payout",
+        ),
+        CheckConstraint(
+            "estimated_hours IS NULL OR estimated_hours > 0",
+            name="ck_income_opportunity_positive_hours",
+        ),
+    )
+
+    # The primary key is a SHA-256 digest of the canonical public source URL.
+    # It provides deterministic deduplication across agents and repeated runs.
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    name: Mapped[str] = mapped_column(String(240), nullable=False)
+    category: Mapped[str] = mapped_column(String(80), nullable=False, default="unspecified")
+    source_name: Mapped[str] = mapped_column(String(120), nullable=False)
+    source_url: Mapped[str] = mapped_column(String(2000), nullable=False)
+    evidence_id: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    evidence_title: Mapped[str] = mapped_column(String(240), nullable=False, default="")
+    evidence_excerpt: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    published_at: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    expires_at: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    gross_payout: Mapped[Decimal | None] = mapped_column(Numeric(24, 6), nullable=True)
+    payout_currency: Mapped[str | None] = mapped_column(String(8), nullable=True)
+    estimated_hours: Mapped[Decimal | None] = mapped_column(Numeric(12, 2), nullable=True)
+    payment_terms: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    payment_timing: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    eligibility: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    location: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    required_capabilities: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
+    economics_complete: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=false())
+    status: Mapped[str] = mapped_column(String(24), nullable=False, default="discovered", server_default="discovered")
+    actual_income_verified: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=false())
+    assessment: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    assessment_evidence: Mapped[str | None] = mapped_column(Text, nullable=True)
+    assessed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    first_run_id: Mapped[str | None] = mapped_column(ForeignKey("runs.id", ondelete="SET NULL"), nullable=True)
+    last_run_id: Mapped[str | None] = mapped_column(ForeignKey("runs.id", ondelete="SET NULL"), nullable=True)
+    discovered_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
+
+
 class IncomeLedgerEntry(Base):
     """Durable, idempotent record of an authenticated inbound payout event."""
 
@@ -622,7 +673,13 @@ class IncomeLedgerEntry(Base):
         UniqueConstraint("provider", "provider_event_id", name="uq_income_ledger_provider_event"),
         Index("ix_income_ledger_status_occurred", "status", "occurred_at"),
         Index("ix_income_ledger_transaction_id", "provider", "provider_transaction_id"),
+        Index("ix_income_ledger_invoice_link", "income_opportunity_id", "invoice_id"),
         CheckConstraint("amount > 0", name="ck_income_ledger_positive_amount"),
+        CheckConstraint(
+            "(invoice_id IS NULL AND income_opportunity_id IS NULL) OR "
+            "(invoice_id IS NOT NULL AND income_opportunity_id IS NOT NULL)",
+            name="ck_income_ledger_invoice_link_pair",
+        ),
     )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
@@ -634,8 +691,15 @@ class IncomeLedgerEntry(Base):
     currency: Mapped[str] = mapped_column(String(3), nullable=False)
     status: Mapped[str] = mapped_column(String(24), nullable=False, default="pending", server_default="pending")
     destination_reference: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    destination_status: Mapped[str | None] = mapped_column(String(24), nullable=True)
     occurred_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     signature_verified: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=false())
     actual_income_verified: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=false())
+    # A verified receipt can be allocated to one opportunity invoice only.
+    invoice_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    income_opportunity_id: Mapped[str | None] = mapped_column(
+        ForeignKey("income_opportunity_leads.id", name="fk_income_ledger_income_opportunity", ondelete="RESTRICT"),
+        nullable=True,
+    )
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
 
