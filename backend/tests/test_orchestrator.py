@@ -377,6 +377,226 @@ def test_every_agent_receives_and_can_execute_business_unit_economics():
     asyncio.run(scenario())
 
 
+
+def test_one_general_purpose_agent_can_analyze_business_and_build_a_product_in_one_run():
+    class MixedBusinessAndBuildLLM:
+        def __init__(self):
+            self.turn = 0
+            self.tools_by_turn = []
+            self.histories = []
+
+        @staticmethod
+        def result(call):
+            return {
+                "tool_calls": [call],
+                "assistant_message": {
+                    "role": "assistant",
+                    "content": None,
+                    "tool_calls": [{
+                        "id": call["id"],
+                        "type": "function",
+                        "function": {
+                            "name": call["name"],
+                            "arguments": call["arguments"],
+                        },
+                    }],
+                },
+            }
+
+        async def complete_with_tools(self, **kwargs):
+            self.turn += 1
+            tool_names = {
+                item["function"]["name"] for item in kwargs.get("tools", [])
+            }
+            self.tools_by_turn.append(tool_names)
+            self.histories.append(list(kwargs.get("tool_history") or []))
+
+            if self.turn == 1:
+                assert "analyze_business_unit_economics" in tool_names
+                assert "create_or_update_workspace_product" in tool_names
+                return self.result({
+                    "id": "mixed-business-model",
+                    "name": "analyze_business_unit_economics",
+                    "arguments": json.dumps({
+                        "price_per_unit": 50,
+                        "variable_cost_per_unit": 20,
+                        "fixed_cost_per_period": 900,
+                        "units_sold_per_period": 40,
+                        "units_per_customer_per_period": 2,
+                        "customer_acquisition_cost": 60,
+                        "customer_lifetime_periods": 12,
+                        "currency": "USD",
+                    }),
+                })
+
+            if self.turn == 2:
+                business_result = next(
+                    item for item in kwargs["tool_history"]
+                    if item.get("role") == "tool"
+                    and item.get("tool_name") == "analyze_business_unit_economics"
+                )
+                economics = json.loads(business_result["content"])
+                assert economics["period_economics"]["operating_profit"] == 300
+                assert economics["customer_economics"]["ltv_to_cac_ratio"] == 12
+                assert "create_or_update_workspace_product" in tool_names
+                return self.result({
+                    "id": "mixed-product-build",
+                    "name": "create_or_update_workspace_product",
+                    "arguments": json.dumps({
+                        "name": "Vietnamese Language Learning Game",
+                        "description": (
+                            "A responsive browser-based language-learning game MVP "
+                            "with lessons, a quiz, and progress feedback."
+                        ),
+                        "files": {
+                            "README.md": (
+                                "# Vietnamese Language Learning Game\\n\\n"
+                                "A small browser-based MVP for beginner lessons and quizzes.\\n"
+                            ),
+                            "index.html": (
+                                "<!doctype html><html lang='en'><head>"
+                                "<meta charset='utf-8'><meta name='viewport' content='width=device-width, initial-scale=1'>"
+                                "<title>Vietnamese Quest</title><link rel='stylesheet' href='styles.css'>"
+                                "</head><body><main><h1>Vietnamese Quest</h1>"
+                                "<p>Learn useful Vietnamese phrases one quest at a time.</p>"
+                                "<section id='lesson'><h2>Lesson 1: Greetings</h2>"
+                                "<p>Xin chào — Hello</p><button id='quiz-start'>Start quiz</button></section>"
+                                "<section id='quiz' hidden><h2>What does 'Cảm ơn' mean?</h2>"
+                                "<button data-answer='wrong'>Goodbye</button>"
+                                "<button data-answer='correct'>Thank you</button>"
+                                "<p id='feedback' aria-live='polite'></p></section>"
+                                "</main><script src='app.js'></script></body></html>"
+                            ),
+                            "styles.css": (
+                                "body{font-family:system-ui,sans-serif;max-width:48rem;"
+                                "margin:3rem auto;padding:0 1rem;line-height:1.5}"
+                                "main{border:1px solid #ddd;border-radius:1rem;padding:2rem}"
+                                "button{padding:.7rem 1rem;margin:.3rem;cursor:pointer}"
+                            ),
+                            "app.js": (
+                                "const start=document.querySelector('#quiz-start');"
+                                "const quiz=document.querySelector('#quiz');"
+                                "const feedback=document.querySelector('#feedback');"
+                                "start.addEventListener('click',()=>{quiz.hidden=false;});"
+                                "quiz.querySelectorAll('[data-answer]').forEach(button=>{"
+                                "button.addEventListener('click',()=>{feedback.textContent="
+                                "button.dataset.answer==='correct'?'Correct — cảm ơn!':'Try again.';});});"
+                            ),
+                        },
+                    }),
+                })
+
+            product_result = next(
+                item for item in kwargs["tool_history"]
+                if item.get("role") == "tool"
+                and item.get("tool_name") == "create_or_update_workspace_product"
+            )
+            product = json.loads(product_result["content"])
+            assert product["success"] is True
+            assert product["file_count"] == 4
+            assert set(product["file_paths"]) == {
+                "README.md", "index.html", "styles.css", "app.js"
+            }
+            all_tool_results = [
+                item for item in kwargs["tool_history"]
+                if item.get("role") == "tool"
+            ]
+            assert {
+                item.get("tool_name") for item in all_tool_results
+            } >= {
+                "analyze_business_unit_economics",
+                "create_or_update_workspace_product",
+            }
+            return {
+                "tool_calls": [],
+                "content": (
+                    "The business model is calculated and the Vietnamese language-learning "
+                    "game MVP source has been saved. The supplied assumptions model 300 USD "
+                    "operating profit per period and a 12:1 LTV-to-CAC ratio; these are "
+                    "assumption-based calculations, not forecasts. The source bundle has "
+                    "not yet been executed, tested, or deployed."
+                ),
+                "assistant_message": {
+                    "role": "assistant",
+                    "content": "Both deliverables are saved with their tool results.",
+                },
+            }
+
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        # Use an ordinary research-profile agent: the profile must not restrict
+        # its ability to combine finance analysis and software construction.
+        agent = _create_agents()[1]
+        agent.query = (
+            "Evaluate a language-learning product using these assumptions: price 50 USD, "
+            "variable cost 20 USD, fixed costs 900 USD per month, 40 sales per month, "
+            "customer acquisition cost 60 USD, two units per customer per month, and "
+            "12-month customer lifetime. Then build a responsive Vietnamese language-learning "
+            "game website MVP with a lesson and interactive quiz, and save its source files."
+        )
+        agent.web_research_enabled = False
+        llm = MixedBusinessAndBuildLLM()
+
+        async with sessions() as session:
+            session.add(agent)
+            await session.commit()
+            run = await AgentOrchestrator(llm).execute(
+                session,
+                RunCreate(
+                    agent_ids=[agent.id],
+                    connections=[],
+                    operating_mode="unsupervised",
+                    allow_auto_spawn=False,
+                ),
+            )
+
+            assert run.status == "completed", run.result
+            assert llm.turn == 3
+            assert llm.tools_by_turn
+            assert all(
+                "analyze_business_unit_economics" in tool_set
+                and "create_or_update_workspace_product" in tool_set
+                for tool_set in llm.tools_by_turn
+            )
+            products = list((await session.scalars(
+                select(WorkspaceProduct).where(
+                    WorkspaceProduct.created_by_agent_id == agent.id,
+                    WorkspaceProduct.run_id == run.id,
+                )
+            )).all())
+            assert len(products) == 1
+            product = products[0]
+            assert product.name == "Vietnamese Language Learning Game"
+            assert set(product.files) == {
+                "README.md", "index.html", "styles.css", "app.js"
+            }
+            assert "Vietnamese Quest" in product.files["index.html"]
+            assert "operating profit" in run.result
+            assert "not yet been executed, tested, or deployed" in run.result
+
+            tool_results = [
+                item
+                for step in run.steps
+                for item in []
+            ]
+            assert run.steps
+            work_step = next(step for step in run.steps if step.phase == "work")
+            assert work_step.status == "completed"
+            assert any(
+                action.operation_id == "create_or_update_workspace_product"
+                for action in (await session.scalars(
+                    select(AgentToolAction).where(AgentToolAction.run_id == run.id)
+                )).all()
+            )
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
 def test_provider_backed_tools_are_available_to_every_agent_profile_when_granted(monkeypatch):
     async def scenario():
         engine, sessions = _database()
