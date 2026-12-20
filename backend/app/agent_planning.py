@@ -769,27 +769,74 @@ def build_task_plan_record(
         }
         for index, step in enumerate(strategy_steps[:5], start=1)
     ]
-    task_domains = classify_capability_domains(goal)
-    if normalized_source == "kernel_fallback" and work_units and task_domains:
-        # The deterministic fallback uses a generic five-step strategy when no
-        # model planner is available. Preserve the task's actual capability
-        # domains on its execution work unit so tool routing still sees the
-        # user's requested engineering, finance, media, communications, etc.
-        execution_unit = next(
-            (
+    # Capability routing must cover the full requested outcome, not only the
+    # planner's wording for its numbered steps. A planner can correctly identify
+    # a broad goal yet omit one domain from its strategy labels; without this
+    # deterministic audit, the live tool router would never inspect tools for
+    # that omitted domain.
+    task_domains = classify_capability_domains(
+        " ".join([goal, *acceptance_criteria, *strategy_steps])
+    )
+    supplemented_domains: list[str] = []
+    coverage_unit_id: str | None = None
+    if task_domains and not work_units:
+        work_units.append({
+            "unit_id": "work-01",
+            "sequence": 1,
+            "objective": ("Execute the requested deliverables: " + goal)[:1200],
+            "capability_domains": [],
+        })
+    if work_units and task_domains:
+        covered_domains = {
+            str(domain).strip().casefold()
+            for unit in work_units
+            for domain in (unit.get("capability_domains") or [])
+            if isinstance(domain, str) and str(domain).strip()
+        }
+        supplemented_domains = [
+            domain for domain in task_domains if domain not in covered_domains
+        ]
+        if supplemented_domains:
+            # Attach any missed capability to the last actionable execution
+            # unit, rather than a research/verification-only unit. These are
+            # routing hints, not a specialist allowlist or permission grant.
+            actionable_units = [
                 unit for unit in work_units
                 if re.search(
-                    r"\b(?:execute|implement|build|create|produce|deliver)\b",
+                    r"\b(?:execute|implement|build|create|produce|deliver|construct)\b",
                     str(unit.get("objective") or ""),
                     flags=re.IGNORECASE,
                 )
-            ),
-            work_units[-1],
-        )
-        execution_unit["capability_domains"] = list(dict.fromkeys([
-            *execution_unit.get("capability_domains", []),
-            *task_domains,
-        ]))
+            ]
+            execution_unit = actionable_units[-1] if actionable_units else work_units[-1]
+            execution_unit["capability_domains"] = list(dict.fromkeys([
+                *execution_unit.get("capability_domains", []),
+                *supplemented_domains,
+            ]))
+            coverage_unit_id = str(execution_unit.get("unit_id") or "") or None
+
+    covered_domains = {
+        str(domain).strip().casefold()
+        for unit in work_units
+        for domain in (unit.get("capability_domains") or [])
+        if isinstance(domain, str) and str(domain).strip()
+    }
+    uncovered_domains = [
+        domain for domain in task_domains if domain not in covered_domains
+    ]
+    capability_coverage = {
+        "required_domains": task_domains,
+        "covered_domains": [domain for domain in task_domains if domain in covered_domains],
+        "uncovered_domains": uncovered_domains,
+        "supplemented_domains": supplemented_domains,
+        "supplemented_work_unit_id": coverage_unit_id,
+        "routing_only": True,
+        "policy": (
+            "Every required capability domain is represented on an executable work unit. "
+            "Domain labels guide discovery and routing only; they do not restrict agent scope "
+            "or grant tools, credentials, permissions, or approval."
+        ),
+    }
     work_unit_contracts = _parse_work_unit_contracts(
         section_lines,
         len(work_units),
@@ -816,7 +863,7 @@ def build_task_plan_record(
         work_units,
         dependency_map,
     )
-    required_domains = classify_capability_domains(" ".join([goal, *strategy_steps]))
+    required_domains = task_domains
 
     return {
         "version": 3,
@@ -831,6 +878,7 @@ def build_task_plan_record(
         "unknowns_and_prerequisites": section_text("Unknowns and prerequisites"),
         "ordered_strategy": strategy_steps[:5],
         "required_capability_domains": required_domains,
+        "capability_coverage": capability_coverage,
         "work_units": work_units,
         "work_execution_graph": work_execution_graph,
         "risks_permissions_and_approval_gates": section_text(

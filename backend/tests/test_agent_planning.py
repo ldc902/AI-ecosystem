@@ -370,6 +370,43 @@ def test_invalid_plan_is_not_promoted_to_a_durable_execution_artifact():
 
 
 
+def test_model_plan_preserves_every_goal_capability_in_live_work_unit_routing():
+    from app.agent_planning import build_task_plan_record
+
+    plan = """Goal: Build a website and multiplayer game, create a launch video, and evaluate the investment case.
+Acceptance criteria:
+- Deliver the requested website and playable game concept.
+- Produce the launch video asset.
+- Include an evidence-based investment assessment.
+Known constraints and context: Use only capabilities available to this agent at run time.
+Unknowns and prerequisites: Confirm tool schemas, required source material, and service permissions.
+Ordered strategy:
+1. Inspect the request and confirm the required outputs.
+2. Execute the requested deliverables in the appropriate sequence.
+3. Verify each output against its acceptance criteria.
+Risks, permissions and approval gates: Connected write operations remain subject to task intent and owner permissions.
+Verification and completion criteria: Confirm the software, game, media, and investment outputs independently.
+"""
+
+    record = build_task_plan_record(plan, source="model")
+
+    assert record is not None
+    coverage = record["capability_coverage"]
+    assert {"engineering", "games", "creation", "finance"} <= set(
+        coverage["required_domains"]
+    )
+    assert coverage["uncovered_domains"] == []
+    assert set(coverage["required_domains"]) <= set(coverage["covered_domains"])
+    assert set(coverage["supplemented_domains"]) == set(coverage["required_domains"])
+    execution_unit = next(
+        unit for unit in record["work_units"]
+        if unit["unit_id"] == coverage["supplemented_work_unit_id"]
+    )
+    assert set(coverage["required_domains"]) <= set(execution_unit["capability_domains"])
+    assert coverage["routing_only"] is True
+    assert "do not restrict agent scope" in coverage["policy"]
+
+
 def test_execution_plan_builds_capability_tagged_work_units_and_delegation_guidance():
     from app.agent_planning import (
         build_task_plan_record,
