@@ -541,6 +541,57 @@ export type IncomeOpportunityPreparation = IncomeOpportunityPreparationInput & {
   submission_attempts?: IncomeOpportunitySubmissionAttempt[];
 };
 
+export type IncomeOpportunityDeliveryStartInput = {
+  attempt_id: string;
+  owner_confirmed: boolean;
+  evidence_note: string;
+};
+
+export type IncomeOpportunityMilestoneUpdateInput = {
+  delivery_id: string;
+  milestone_id: string;
+  action: "started" | "completed" | "blocked";
+  owner_confirmed: boolean;
+  evidence_note: string;
+};
+
+export type IncomeOpportunityDeliveryCompleteInput = {
+  delivery_id: string;
+  owner_confirmed: boolean;
+  evidence_note: string;
+};
+
+export type IncomeOpportunityDeliveryMilestone = {
+  milestone_id: string;
+  title: string;
+  status: "pending" | "in_progress" | "blocked" | "completed";
+  started_at: string | null;
+  completed_at: string | null;
+  evidence_note: string | null;
+  history: Array<{
+    event_id: string;
+    action: "started" | "completed" | "blocked";
+    recorded_at: string;
+    owner_confirmed: true;
+    evidence_note: string;
+    event_source: "owner_attestation";
+  }>;
+};
+
+export type IncomeOpportunityDelivery = {
+  delivery_id: string;
+  submission_attempt_id: string;
+  proposal_hash: string;
+  status: "in_progress" | "owner_reported_completed";
+  started_at: string;
+  owner_confirmed: true;
+  start_evidence: string;
+  milestones: IncomeOpportunityDeliveryMilestone[];
+  history: Array<Record<string, unknown>>;
+  completed_at: string | null;
+  completion_evidence: string | null;
+};
+
 export type IncomeOpportunityAssessment = {
   version: number;
   assessment_status: "incomplete" | "scored";
@@ -566,6 +617,7 @@ export type IncomeOpportunityAssessment = {
   preparation?: IncomeOpportunityPreparation;
   client_response?: IncomeOpportunityClientResponse;
   client_response_history?: IncomeOpportunityClientResponse[];
+  delivery?: IncomeOpportunityDelivery;
 };
 
 export type IncomeOpportunityLead = {
@@ -710,6 +762,21 @@ export const api = {
     }),
   recordIncomeOpportunityClientResponse: (id: string, body: IncomeOpportunityClientResponseInput) =>
     request<IncomeOpportunityLead>("/income-opportunities/" + encodeURIComponent(id) + "/client-response", {
+      method: "POST",
+      body: JSON.stringify(body)
+    }),
+  startIncomeOpportunityDelivery: (id: string, body: IncomeOpportunityDeliveryStartInput) =>
+    request<IncomeOpportunityLead>("/income-opportunities/" + encodeURIComponent(id) + "/delivery/start", {
+      method: "POST",
+      body: JSON.stringify(body)
+    }),
+  updateIncomeOpportunityDeliveryMilestone: (id: string, body: IncomeOpportunityMilestoneUpdateInput) =>
+    request<IncomeOpportunityLead>("/income-opportunities/" + encodeURIComponent(id) + "/delivery/milestone", {
+      method: "POST",
+      body: JSON.stringify(body)
+    }),
+  completeIncomeOpportunityDelivery: (id: string, body: IncomeOpportunityDeliveryCompleteInput) =>
+    request<IncomeOpportunityLead>("/income-opportunities/" + encodeURIComponent(id) + "/delivery/complete", {
       method: "POST",
       body: JSON.stringify(body)
     }),

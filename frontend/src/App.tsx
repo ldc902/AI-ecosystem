@@ -76,6 +76,10 @@ import {
   type IncomeOpportunitySubmissionStartInput,
   type IncomeOpportunitySubmissionResultInput,
   type IncomeOpportunityClientResponseInput,
+  type IncomeOpportunityDeliveryStartInput,
+  type IncomeOpportunityMilestoneUpdateInput,
+  type IncomeOpportunityDeliveryCompleteInput,
+  type IncomeOpportunityDeliveryMilestone,
   type AgentRunHistoryDeleteResult,
   type IntegrationConnection,
   type IntegrationAccess,
@@ -1939,6 +1943,256 @@ function IncomeClientResponseForm ({
   )
 }
 
+
+function IncomeDeliveryMilestoneForm ({
+  deliveryId,
+  milestone,
+  onUpdate,
+  disabled
+}: {
+  deliveryId: string
+  milestone: IncomeOpportunityDeliveryMilestone
+  onUpdate: (payload: IncomeOpportunityMilestoneUpdateInput) => Promise<void>
+  disabled: boolean
+}) {
+  const [action, setAction] = useState<IncomeOpportunityMilestoneUpdateInput['action'] | ''>('')
+  const [evidence, setEvidence] = useState('')
+  const [confirmed, setConfirmed] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+
+  const availableActions: IncomeOpportunityMilestoneUpdateInput['action'][] = {
+    pending: ['started', 'completed', 'blocked'],
+    in_progress: ['completed', 'blocked'],
+    blocked: ['started', 'completed'],
+    completed: []
+  }[milestone.status]
+
+  const submit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    setError('')
+    if (!action || !confirmed || evidence.trim().length < 20) {
+      setError('Choose a milestone action, confirm it, and provide at least 20 characters of evidence.')
+      return
+    }
+    setBusy(true)
+    try {
+      await onUpdate({
+        delivery_id: deliveryId,
+        milestone_id: milestone.milestone_id,
+        action,
+        owner_confirmed: confirmed,
+        evidence_note: evidence.trim()
+      })
+      setAction('')
+      setEvidence('')
+      setConfirmed(false)
+    } catch (issue) {
+      setError(issue instanceof Error ? issue.message : 'Could not update this milestone.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <article className='income-delivery-milestone'>
+      <div className='income-delivery-milestone-heading'>
+        <strong>{milestone.title}</strong>
+        <span className={'income-status income-status-' + milestone.status}>{milestone.status.replaceAll('_', ' ')}</span>
+      </div>
+      {milestone.started_at && <small>Started {new Date(milestone.started_at).toLocaleString()}</small>}
+      {milestone.completed_at && <small>Completed {new Date(milestone.completed_at).toLocaleString()}</small>}
+      {milestone.history.length > 0 && (
+        <div className='income-delivery-milestone-history'>
+          {milestone.history.map(event => (
+            <p key={event.event_id}>
+              <strong>{event.action.replaceAll('_', ' ')}</strong> · {new Date(event.recorded_at).toLocaleString()}
+              <span>{event.evidence_note}</span>
+            </p>
+          ))}
+        </div>
+      )}
+      {availableActions.length > 0 && !disabled && (
+        <form className='income-assessment-form' onSubmit={event => void submit(event)}>
+          <label>Milestone update
+            <select value={action} onChange={event => setAction(event.target.value as typeof action)}>
+              <option value=''>Choose status and action</option>
+              {availableActions.map(value => (
+                <option key={value} value={value}>{value === 'started' ? 'Mark started' : value === 'completed' ? 'Mark completed' : 'Mark blocked'}</option>
+              ))}
+            </select>
+          </label>
+          <label className='income-assessment-evidence'>Evidence note
+            <textarea rows={2} maxLength={2000} value={evidence} onChange={event => setEvidence(event.target.value)} placeholder='Describe the work completed, proof reviewed, or blocker.' />
+          </label>
+          <label className='income-assessment-confirm'>
+            <input type='checkbox' checked={confirmed} onChange={event => setConfirmed(event.target.checked)} />
+            I confirm this milestone update from my direct review.
+          </label>
+          {error && <div className='inline-error'>{error}</div>}
+          <div className='income-schedule-actions'>
+            <button className='button button-secondary button-small' type='submit' disabled={busy || !action || !confirmed}>
+              {busy ? <LoaderCircle className='spin' size={13} /> : <CheckCircle2 size={13} />}
+              Save milestone evidence
+            </button>
+          </div>
+        </form>
+      )}
+    </article>
+  )
+}
+
+
+function IncomeDeliveryForm ({
+  lead,
+  onStart,
+  onUpdateMilestone,
+  onComplete
+}: {
+  lead: IncomeOpportunityLead
+  onStart: (payload: IncomeOpportunityDeliveryStartInput) => Promise<void>
+  onUpdateMilestone: (payload: IncomeOpportunityMilestoneUpdateInput) => Promise<void>
+  onComplete: (payload: IncomeOpportunityDeliveryCompleteInput) => Promise<void>
+}) {
+  const delivery = lead.assessment?.delivery
+  const attempt = lead.assessment?.preparation?.submission_attempt
+  const response = lead.assessment?.client_response
+  const [startEvidence, setStartEvidence] = useState('')
+  const [startConfirmed, setStartConfirmed] = useState(false)
+  const [completionEvidence, setCompletionEvidence] = useState('')
+  const [completionConfirmed, setCompletionConfirmed] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+
+  if (!delivery && lead.status !== 'accepted') return null
+
+  const start = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    setError('')
+    if (!attempt?.attempt_id || response?.response !== 'accepted' || !startConfirmed || startEvidence.trim().length < 20) {
+      setError('Verify the accepted proposal, confirm the delivery start, and provide at least 20 characters of evidence.')
+      return
+    }
+    setBusy(true)
+    try {
+      await onStart({
+        attempt_id: attempt.attempt_id,
+        owner_confirmed: startConfirmed,
+        evidence_note: startEvidence.trim()
+      })
+    } catch (issue) {
+      setError(issue instanceof Error ? issue.message : 'Could not start delivery.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const complete = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    setError('')
+    if (!delivery?.delivery_id || !completionConfirmed || completionEvidence.trim().length < 20) {
+      setError('Confirm the final handoff and provide at least 20 characters of completion evidence.')
+      return
+    }
+    setBusy(true)
+    try {
+      await onComplete({
+        delivery_id: delivery.delivery_id,
+        owner_confirmed: completionConfirmed,
+        evidence_note: completionEvidence.trim()
+      })
+      setCompletionEvidence('')
+      setCompletionConfirmed(false)
+    } catch (issue) {
+      setError(issue instanceof Error ? issue.message : 'Could not close delivery.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const milestones = delivery?.milestones ?? []
+  const allCompleted = milestones.length > 0 && milestones.every(item => item.status === 'completed')
+
+  return (
+    <details className='income-delivery-details' open={Boolean(delivery)}>
+      <summary>Work delivery and milestone evidence</summary>
+      {!delivery ? (
+        <form className='income-assessment-form' onSubmit={event => void start(event)}>
+          <p>The client response is owner-reported as accepted. Starting delivery records your decision only; it does not start an agent, send files, or perform work automatically.</p>
+          {(lead.assessment?.preparation?.milestones ?? []).length > 0 ? (
+            <div className='income-delivery-agreed-milestones'>
+              <strong>Agreed milestones from the accepted proposal</strong>
+              {(lead.assessment?.preparation?.milestones ?? []).map((item, index) => (
+                <span key={index}>{index + 1}. {item}</span>
+              ))}
+            </div>
+          ) : (
+            <div className='income-assessment-incomplete'>The accepted proposal has no milestones. Delivery tracking cannot start until agreed milestones exist.</div>
+          )}
+          <label className='income-assessment-evidence'>Delivery start evidence
+            <textarea rows={3} maxLength={2000} value={startEvidence} onChange={event => setStartEvidence(event.target.value)} placeholder='Record the acceptance terms, agreed kickoff, or work-start confirmation you reviewed.' />
+          </label>
+          <label className='income-assessment-confirm'>
+            <input type='checkbox' checked={startConfirmed} onChange={event => setStartConfirmed(event.target.checked)} />
+            I confirm the accepted scope and authorize tracking this work as in progress.
+          </label>
+          {error && <div className='inline-error'>{error}</div>}
+          <div className='income-schedule-actions'>
+            <button className='button button-primary button-small' type='submit' disabled={busy || !startConfirmed || (lead.assessment?.preparation?.milestones ?? []).length === 0}>
+              {busy ? <LoaderCircle className='spin' size={13} /> : <ArrowRight size={13} />}
+              Start delivery tracking
+            </button>
+          </div>
+        </form>
+      ) : (
+        <div className='income-delivery-panel'>
+          <div className='income-approval-record'>
+            <strong>{delivery.status === 'owner_reported_completed' ? 'Owner reported delivery completed' : 'Delivery tracking in progress'}</strong>
+            <span>Started {new Date(delivery.started_at).toLocaleString()} · {milestones.filter(item => item.status === 'completed').length}/{milestones.length} milestones complete</span>
+            <p>{delivery.start_evidence}</p>
+            {delivery.completed_at && <small>Completed {new Date(delivery.completed_at).toLocaleString()} · owner attestation only</small>}
+            {delivery.completion_evidence && <p>{delivery.completion_evidence}</p>}
+          </div>
+          <div className='income-delivery-milestones'>
+            {milestones.map(milestone => (
+              <IncomeDeliveryMilestoneForm
+                key={milestone.milestone_id}
+                deliveryId={delivery.delivery_id}
+                milestone={milestone}
+                onUpdate={onUpdateMilestone}
+                disabled={delivery.status !== 'in_progress'}
+              />
+            ))}
+          </div>
+          {delivery.status === 'in_progress' && allCompleted && (
+            <form className='income-assessment-form' onSubmit={event => void complete(event)}>
+              <p>All agreed milestone items are marked completed. Close delivery only after checking the final deliverables and handoff.</p>
+              <label className='income-assessment-evidence'>Final delivery evidence
+                <textarea rows={3} maxLength={2000} value={completionEvidence} onChange={event => setCompletionEvidence(event.target.value)} placeholder='Describe the final handoff location, reviewed deliverables, and client-facing completion notice.' />
+              </label>
+              <label className='income-assessment-confirm'>
+                <input type='checkbox' checked={completionConfirmed} onChange={event => setCompletionConfirmed(event.target.checked)} />
+                I checked all agreed deliverables and confirm this delivery is complete.
+              </label>
+              {error && <div className='inline-error'>{error}</div>}
+              <div className='income-schedule-actions'>
+                <button className='button button-primary button-small' type='submit' disabled={busy || !completionConfirmed}>
+                  {busy ? <LoaderCircle className='spin' size={13} /> : <CheckCircle2 size={13} />}
+                  Confirm delivery completed
+                </button>
+              </div>
+            </form>
+          )}
+          {delivery.status === 'owner_reported_completed' && (
+            <small className='income-delivery-disclaimer'>Completed by owner attestation. This does not verify client acceptance of deliverables or payment.</small>
+          )}
+          {error && <div className='inline-error'>{error}</div>}
+        </div>
+      )}
+    </details>
+  )
+}
+
 function IncomePage ({
   agents,
   schedules,
@@ -2356,6 +2610,21 @@ function IncomePage ({
                     <small>Recorded by owner attestation; this is not a verified payment or acceptance.</small>
                   </div>
                 )}
+                <IncomeDeliveryForm
+                  lead={lead}
+                  onStart={async payload => {
+                    await api.startIncomeOpportunityDelivery(lead.id, payload)
+                    await refresh()
+                  }}
+                  onUpdateMilestone={async payload => {
+                    await api.updateIncomeOpportunityDeliveryMilestone(lead.id, payload)
+                    await refresh()
+                  }}
+                  onComplete={async payload => {
+                    await api.completeIncomeOpportunityDelivery(lead.id, payload)
+                    await refresh()
+                  }}
+                />
                 <IncomeClientResponseForm
                   lead={lead}
                   onRecord={async payload => {

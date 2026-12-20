@@ -1639,6 +1639,79 @@ class IncomeOpportunityClientResponseIn(BaseModel):
         return _clean_text(value, "Client response evidence", 20)
 
 
+class IncomeOpportunityDeliveryStartIn(BaseModel):
+    attempt_id: str = Field(min_length=36, max_length=36)
+    owner_confirmed: bool
+    evidence_note: str = Field(min_length=20, max_length=2000)
+
+    @field_validator("attempt_id")
+    @classmethod
+    def validate_delivery_attempt_id(cls, value: str) -> str:
+        cleaned = value.strip().lower()
+        try:
+            from uuid import UUID
+            UUID(cleaned)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("Submission attempt ID must be a valid UUID.") from exc
+        return cleaned
+
+    @field_validator("evidence_note")
+    @classmethod
+    def clean_delivery_start_evidence(cls, value: str) -> str:
+        return _clean_text(value, "Delivery start evidence", 20)
+
+
+class IncomeOpportunityMilestoneUpdateIn(BaseModel):
+    delivery_id: str = Field(min_length=36, max_length=36)
+    milestone_id: str = Field(pattern=r"^[a-fA-F0-9]{32}$")
+    action: Literal["started", "completed", "blocked"]
+    owner_confirmed: bool
+    evidence_note: str = Field(min_length=20, max_length=2000)
+
+    @field_validator("delivery_id")
+    @classmethod
+    def validate_delivery_id(cls, value: str) -> str:
+        cleaned = value.strip().lower()
+        try:
+            from uuid import UUID
+            UUID(cleaned)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("Delivery ID must be a valid UUID.") from exc
+        return cleaned
+
+    @field_validator("milestone_id")
+    @classmethod
+    def normalize_milestone_id(cls, value: str) -> str:
+        return value.lower()
+
+    @field_validator("evidence_note")
+    @classmethod
+    def clean_milestone_evidence(cls, value: str) -> str:
+        return _clean_text(value, "Milestone evidence", 20)
+
+
+class IncomeOpportunityDeliveryCompleteIn(BaseModel):
+    delivery_id: str = Field(min_length=36, max_length=36)
+    owner_confirmed: bool
+    evidence_note: str = Field(min_length=20, max_length=2000)
+
+    @field_validator("delivery_id")
+    @classmethod
+    def validate_delivery_completion_id(cls, value: str) -> str:
+        cleaned = value.strip().lower()
+        try:
+            from uuid import UUID
+            UUID(cleaned)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("Delivery ID must be a valid UUID.") from exc
+        return cleaned
+
+    @field_validator("evidence_note")
+    @classmethod
+    def clean_delivery_completion_evidence(cls, value: str) -> str:
+        return _clean_text(value, "Delivery completion evidence", 20)
+
+
 class IncomeOpportunityLeadOut(BaseModel):
     id: str
     name: str

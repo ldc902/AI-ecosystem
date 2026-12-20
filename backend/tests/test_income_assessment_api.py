@@ -757,3 +757,265 @@ def test_client_response_requires_a_current_submitted_attempt():
     assert error.value.status_code == 409
     assert lead.status == "prepared"
     assert session.commits == 2
+
+
+
+def _accepted_opportunity():
+    lead, session, attempt = _submitted_opportunity()
+    asyncio.run(main.record_income_opportunity_client_response(
+        lead.id,
+        _client_response_payload(attempt, "accepted"),
+        session,
+    ))
+    return lead, session, attempt
+
+
+def _delivery_start_payload(attempt, **overrides):
+    values = {
+        "attempt_id": attempt["attempt_id"],
+        "owner_confirmed": True,
+        "evidence_note": "I confirmed the client acceptance and the agreed delivery milestones before starting work.",
+    }
+    values.update(overrides)
+    return main.IncomeOpportunityDeliveryStartIn(**values)
+
+
+def _accepted_and_started_delivery():
+    lead, session, attempt = _accepted_opportunity()
+    asyncio.run(main.start_income_opportunity_delivery(
+        lead.id,
+        _delivery_start_payload(attempt),
+        session,
+    ))
+    return lead, session, attempt, lead.assessment["delivery"]
+
+
+def _milestone_update_payload(delivery, milestone, action, **overrides):
+    values = {
+        "delivery_id": delivery["delivery_id"],
+        "milestone_id": milestone["milestone_id"],
+        "action": action,
+        "owner_confirmed": True,
+        "evidence_note": "I reviewed the work evidence and confirm this milestone status accurately.",
+    }
+    values.update(overrides)
+    return main.IncomeOpportunityMilestoneUpdateIn(**values)
+
+
+def _delivery_complete_payload(delivery, **overrides):
+    values = {
+        "delivery_id": delivery["delivery_id"],
+        "owner_confirmed": True,
+        "evidence_note": "I reviewed the completed deliverables against every agreed milestone and confirm handoff.",
+    }
+    values.update(overrides)
+    return main.IncomeOpportunityDeliveryCompleteIn(**values)
+
+
+def test_start_delivery_requires_acceptance_and_creates_hash_bound_milestones():
+    lead, session, attempt = _accepted_opportunity()
+
+    result = asyncio.run(main.start_income_opportunity_delivery(
+        lead.id,
+        _delivery_start_payload(attempt),
+        session,
+    ))
+
+    delivery = lead.assessment["delivery"]
+    assert result is lead
+    assert lead.status == "in_progress"
+    assert delivery["submission_attempt_id"] == attempt["attempt_id"]
+    assert delivery["proposal_hash"] == lead.assessment["preparation"]["draft_hash"]
+    assert [item["title"] for item in delivery["milestones"]] == [
+        "Scope confirmation", "Sample delivery", "Final handoff"
+    ]
+    assert all(item["status"] == "pending" for item in delivery["milestones"])
+    assert delivery["history"][0]["event"] == "delivery_started"
+    assert lead.actual_income_verified is False
+    assert session.commits == 6
+
+
+def test_start_delivery_rejects_missing_acceptance_or_empty_agreed_milestones():
+    lead, session, attempt = _submitted_opportunity()
+    with pytest.raises(HTTPException) as unaccepted:
+        asyncio.run(main.start_income_opportunity_delivery(
+            lead.id, _delivery_start_payload(attempt), session
+        ))
+    assert unaccepted.value.status_code == 409
+    assert lead.status == "applied"
+
+    lead, session, attempt = _accepted_opportunity()
+    prep = dict(lead.assessment["preparation"])
+    prep["milestones"] = []
+    lead.assessment = {**lead.assessment, "preparation": prep}
+    with pytest.raises(HTTPException) as missing:
+        asyncio.run(main.start_income_opportunity_delivery(
+            lead.id, _delivery_start_payload(attempt), session
+        ))
+    assert missing.value.status_code == 409
+    assert lead.status == "accepted"
+
+
+def test_start_delivery_requires_matching_attempt_owner_confirmation_and_is_one_time():
+    lead, session, attempt = _accepted_opportunity()
+
+    with pytest.raises(HTTPException) as mismatch:
+        asyncio.run(main.start_income_opportunity_delivery(
+            lead.id,
+            _delivery_start_payload(attempt, attempt_id="00000000-0000-0000-0000-000000000000"),
+            session,
+        ))
+    assert mismatch.value.status_code == 409
+
+    with pytest.raises(HTTPException) as unconfirmed:
+        asyncio.run(main.start_income_opportunity_delivery(
+            lead.id, _delivery_start_payload(attempt, owner_confirmed=False), session
+        ))
+    assert unconfirmed.value.status_code == 422
+
+    asyncio.run(main.start_income_opportunity_delivery(
+        lead.id, _delivery_start_payload(attempt), session
+    ))
+    with pytest.raises(HTTPException) as duplicate:
+        asyncio.run(main.start_income_opportunity_delivery(
+            lead.id, _delivery_start_payload(attempt), session
+        ))
+    assert duplicate.value.status_code == 409
+
+
+def test_milestone_updates_enforce_state_order_and_keep_evidence_history():
+    lead, session, _, delivery = _accepted_and_started_delivery()
+    milestone = delivery["milestones"][0]
+
+    with pytest.raises(HTTPException) as wrong_order:
+        asyncio.run(main.update_income_opportunity_delivery_milestone(
+            lead.id, _milestone_update_payload(delivery, milestone, "blocked"), session
+        ))
+    assert wrong_order.value.status_code == 409
+
+    asyncio.run(main.update_income_opportunity_delivery_milestone(
+        lead.id, _milestone_update_payload(delivery, milestone, "started"), session
+    ))
+    updated = lead.assessment["delivery"]["milestones"][0]
+    assert updated["status"] == "in_progress"
+    assert updated["started_at"]
+
+    asyncio.run(main.update_income_opportunity_delivery_milestone(
+        lead.id,
+        _milestone_update_payload(lead.assessment["delivery"], updated, "blocked"),
+        session,
+    ))
+    updated = lead.assessment["delivery"]["milestones"][0]
+    assert updated["status"] == "blocked"
+
+    asyncio.run(main.update_income_opportunity_delivery_milestone(
+        lead.id,
+        _milestone_update_payload(lead.assessment["delivery"], updated, "started"),
+        session,
+    ))
+    updated = lead.assessment["delivery"]["milestones"][0]
+    assert updated["status"] == "in_progress"
+
+    asyncio.run(main.update_income_opportunity_delivery_milestone(
+        lead.id,
+        _milestone_update_payload(lead.assessment["delivery"], updated, "completed"),
+        session,
+    ))
+    updated = lead.assessment["delivery"]["milestones"][0]
+    assert updated["status"] == "completed"
+    assert updated["completed_at"]
+    assert [event["action"] for event in updated["history"]] == [
+        "started", "blocked", "started", "completed"
+    ]
+    assert lead.status == "in_progress"
+    assert lead.actual_income_verified is False
+
+
+def test_milestone_update_rejects_unknown_milestone_wrong_delivery_and_missing_confirmation():
+    lead, session, _, delivery = _accepted_and_started_delivery()
+    milestone = delivery["milestones"][0]
+
+    wrong_delivery = _milestone_update_payload(
+        delivery, milestone, "started", delivery_id="00000000-0000-0000-0000-000000000000"
+    )
+    with pytest.raises(HTTPException) as delivery_error:
+        asyncio.run(main.update_income_opportunity_delivery_milestone(lead.id, wrong_delivery, session))
+    assert delivery_error.value.status_code == 409
+
+    unknown = _milestone_update_payload(
+        delivery, milestone, "started", milestone_id="0" * 32
+    )
+    with pytest.raises(HTTPException) as milestone_error:
+        asyncio.run(main.update_income_opportunity_delivery_milestone(lead.id, unknown, session))
+    assert milestone_error.value.status_code == 404
+
+    unconfirmed = _milestone_update_payload(delivery, milestone, "started", owner_confirmed=False)
+    with pytest.raises(HTTPException) as confirmation_error:
+        asyncio.run(main.update_income_opportunity_delivery_milestone(lead.id, unconfirmed, session))
+    assert confirmation_error.value.status_code == 422
+    assert lead.assessment["delivery"]["milestones"][0]["status"] == "pending"
+
+
+def test_delivery_cannot_complete_until_all_milestones_are_complete_and_owner_confirms():
+    lead, session, _, delivery = _accepted_and_started_delivery()
+    with pytest.raises(HTTPException) as incomplete:
+        asyncio.run(main.complete_income_opportunity_delivery(
+            lead.id, _delivery_complete_payload(delivery), session
+        ))
+    assert incomplete.value.status_code == 409
+    assert lead.status == "in_progress"
+
+    # Complete every agreed milestone with its own evidence event.
+    for item in list(lead.assessment["delivery"]["milestones"]):
+        asyncio.run(main.update_income_opportunity_delivery_milestone(
+            lead.id,
+            _milestone_update_payload(lead.assessment["delivery"], item, "completed"),
+            session,
+        ))
+
+    delivery = lead.assessment["delivery"]
+    unconfirmed = _delivery_complete_payload(delivery, owner_confirmed=False)
+    with pytest.raises(HTTPException) as confirmation:
+        asyncio.run(main.complete_income_opportunity_delivery(lead.id, unconfirmed, session))
+    assert confirmation.value.status_code == 422
+
+    result = asyncio.run(main.complete_income_opportunity_delivery(
+        lead.id, _delivery_complete_payload(delivery), session
+    ))
+    assert result is lead
+    assert lead.status == "completed"
+    assert lead.assessment["delivery"]["status"] == "owner_reported_completed"
+    assert lead.assessment["delivery"]["completed_at"]
+    assert lead.assessment["delivery"]["completion_evidence"]
+    assert lead.assessment["delivery"]["history"][-1]["event"] == "delivery_owner_reported_completed"
+    assert lead.actual_income_verified is False
+    assert lead.assessment["actual_income_verified"] is False
+
+
+def test_completed_milestone_cannot_be_rewritten_and_delivery_hash_is_guarded():
+    lead, session, _, delivery = _accepted_and_started_delivery()
+    milestone = delivery["milestones"][0]
+    asyncio.run(main.update_income_opportunity_delivery_milestone(
+        lead.id, _milestone_update_payload(delivery, milestone, "completed"), session
+    ))
+    completed = lead.assessment["delivery"]["milestones"][0]
+    with pytest.raises(HTTPException) as locked:
+        asyncio.run(main.update_income_opportunity_delivery_milestone(
+            lead.id,
+            _milestone_update_payload(lead.assessment["delivery"], completed, "started"),
+            session,
+        ))
+    assert locked.value.status_code == 409
+
+    prep = dict(lead.assessment["preparation"])
+    prep["proposal_body"] = prep["proposal_body"] + " changed"
+    lead.assessment = {**lead.assessment, "preparation": prep}
+    remaining = lead.assessment["delivery"]["milestones"][1]
+    with pytest.raises(HTTPException) as changed:
+        asyncio.run(main.update_income_opportunity_delivery_milestone(
+            lead.id,
+            _milestone_update_payload(lead.assessment["delivery"], remaining, "completed"),
+            session,
+        ))
+    assert changed.value.status_code == 409
+    assert lead.actual_income_verified is False

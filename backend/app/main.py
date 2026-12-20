@@ -123,6 +123,9 @@ from app.schemas import (
     IncomeOpportunitySubmissionStartIn,
     IncomeOpportunitySubmissionResultIn,
     IncomeOpportunityClientResponseIn,
+    IncomeOpportunityDeliveryStartIn,
+    IncomeOpportunityMilestoneUpdateIn,
+    IncomeOpportunityDeliveryCompleteIn,
 )
 from app.agent_core import (
     _get_or_create_locked_workflow_diagram,
@@ -2059,6 +2062,304 @@ async def record_income_opportunity_client_response(
         **assessment,
         "client_response": response_event,
         "client_response_history": [*response_history, response_event],
+        "actual_income_verified": False,
+    }
+    lead.actual_income_verified = False
+    await session.commit()
+    await session.refresh(lead)
+    return lead
+
+
+@app.post(
+    "/api/v1/income-opportunities/{lead_id}/delivery/start",
+    response_model=IncomeOpportunityLeadOut,
+)
+async def start_income_opportunity_delivery(
+    lead_id: str,
+    payload: IncomeOpportunityDeliveryStartIn,
+    session: AsyncSession = Depends(get_session),
+):
+    """Start owner-managed delivery against the accepted, hash-bound proposal milestones."""
+    lead = await session.get(IncomeOpportunityLead, lead_id, with_for_update=True)
+    if lead is None:
+        raise HTTPException(status_code=404, detail="Income opportunity was not found.")
+    if lead.status != "accepted":
+        raise HTTPException(status_code=409, detail="Only an accepted opportunity can start delivery.")
+
+    assessment = lead.assessment if isinstance(lead.assessment, dict) else {}
+    preparation = assessment.get("preparation")
+    if not isinstance(preparation, dict):
+        raise HTTPException(status_code=409, detail="No accepted proposal is available.")
+    attempt = preparation.get("submission_attempt")
+    client_response = assessment.get("client_response")
+    if (
+        not isinstance(attempt, dict)
+        or attempt.get("status") != "owner_reported_submitted"
+        or attempt.get("attempt_id") != payload.attempt_id
+        or not isinstance(client_response, dict)
+        or client_response.get("response") != "accepted"
+        or client_response.get("attempt_id") != payload.attempt_id
+    ):
+        raise HTTPException(
+            status_code=409,
+            detail="Delivery requires an owner-reported client acceptance tied to the current submission attempt.",
+        )
+    current_hash = _income_opportunity_preparation_hash(preparation)
+    if (
+        not hmac.compare_digest(current_hash, str(preparation.get("draft_hash") or ""))
+        or attempt.get("draft_hash") != preparation.get("draft_hash")
+    ):
+        raise HTTPException(status_code=409, detail="The accepted proposal no longer matches its approved draft fingerprint.")
+    if payload.owner_confirmed is not True:
+        raise HTTPException(status_code=422, detail="Explicit owner confirmation is required to start delivery.")
+    if assessment.get("delivery") is not None:
+        raise HTTPException(status_code=409, detail="Delivery has already been initialized for this opportunity.")
+
+    agreed_milestones = preparation.get("milestones")
+    if not isinstance(agreed_milestones, list) or not agreed_milestones:
+        raise HTTPException(
+            status_code=409,
+            detail="The accepted proposal has no agreed milestones. Add milestones before starting delivery.",
+        )
+
+    started_at = datetime.now(timezone.utc)
+    milestones = []
+    for index, raw_title in enumerate(agreed_milestones):
+        title = " ".join(str(raw_title or "").split())[:240]
+        if not title:
+            continue
+        milestone_id = hashlib.sha256(
+            f"{current_hash}:{index}:{title}".encode("utf-8")
+        ).hexdigest()[:32]
+        milestones.append({
+            "milestone_id": milestone_id,
+            "title": title,
+            "status": "pending",
+            "started_at": None,
+            "completed_at": None,
+            "evidence_note": None,
+            "history": [],
+        })
+    if not milestones:
+        raise HTTPException(status_code=409, detail="The accepted proposal contains no usable milestones.")
+
+    delivery = {
+        "delivery_id": str(uuid4()),
+        "submission_attempt_id": payload.attempt_id,
+        "proposal_hash": current_hash,
+        "status": "in_progress",
+        "started_at": started_at.isoformat(),
+        "owner_confirmed": True,
+        "start_evidence": payload.evidence_note,
+        "milestones": milestones,
+        "history": [{
+            "event_id": str(uuid4()),
+            "event": "delivery_started",
+            "recorded_at": started_at.isoformat(),
+            "owner_confirmed": True,
+            "evidence_note": payload.evidence_note,
+            "event_source": "owner_attestation",
+        }],
+        "completed_at": None,
+        "completion_evidence": None,
+    }
+    try:
+        transition = transition_income_opportunity(
+            {"status": lead.status, "actual_income_verified": lead.actual_income_verified is True},
+            "in_progress",
+            evidence=f"Owner started delivery: {payload.evidence_note}",
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    lead.status = transition["status"]
+    lead.assessment = {
+        **assessment,
+        "delivery": delivery,
+        "actual_income_verified": False,
+    }
+    lead.actual_income_verified = False
+    await session.commit()
+    await session.refresh(lead)
+    return lead
+
+
+@app.post(
+    "/api/v1/income-opportunities/{lead_id}/delivery/milestone",
+    response_model=IncomeOpportunityLeadOut,
+)
+async def update_income_opportunity_delivery_milestone(
+    lead_id: str,
+    payload: IncomeOpportunityMilestoneUpdateIn,
+    session: AsyncSession = Depends(get_session),
+):
+    """Record evidence-backed owner progress for one agreed delivery milestone."""
+    lead = await session.get(IncomeOpportunityLead, lead_id, with_for_update=True)
+    if lead is None:
+        raise HTTPException(status_code=404, detail="Income opportunity was not found.")
+    if lead.status != "in_progress":
+        raise HTTPException(status_code=409, detail="Only active delivery milestones can be updated.")
+
+    assessment = lead.assessment if isinstance(lead.assessment, dict) else {}
+    preparation = assessment.get("preparation")
+    delivery = assessment.get("delivery")
+    if not isinstance(preparation, dict) or not isinstance(delivery, dict):
+        raise HTTPException(status_code=409, detail="No active delivery record is available.")
+    if delivery.get("delivery_id") != payload.delivery_id or delivery.get("status") != "in_progress":
+        raise HTTPException(status_code=409, detail="Delivery ID does not match the active delivery record.")
+    current_hash = _income_opportunity_preparation_hash(preparation)
+    if (
+        not hmac.compare_digest(current_hash, str(preparation.get("draft_hash") or ""))
+        or delivery.get("proposal_hash") != current_hash
+    ):
+        raise HTTPException(status_code=409, detail="The agreed proposal changed after delivery started.")
+    if payload.owner_confirmed is not True:
+        raise HTTPException(status_code=422, detail="Explicit owner confirmation is required for milestone updates.")
+
+    milestones = delivery.get("milestones")
+    milestones = milestones if isinstance(milestones, list) else []
+    milestone_index = next(
+        (
+            index for index, item in enumerate(milestones)
+            if isinstance(item, dict) and item.get("milestone_id") == payload.milestone_id
+        ),
+        None,
+    )
+    if milestone_index is None:
+        raise HTTPException(status_code=404, detail="The milestone is not part of this accepted proposal.")
+
+    milestone = milestones[milestone_index]
+    current_state = milestone.get("status")
+    allowed_actions = {
+        "pending": {"started", "completed", "blocked"},
+        "in_progress": {"completed", "blocked"},
+        "blocked": {"started", "completed"},
+        "completed": set(),
+    }
+    if payload.action not in allowed_actions.get(current_state, set()):
+        raise HTTPException(
+            status_code=409,
+            detail=f"Milestone cannot move from {current_state} to {payload.action}.",
+        )
+
+    recorded_at = datetime.now(timezone.utc)
+    event = {
+        "event_id": str(uuid4()),
+        "action": payload.action,
+        "recorded_at": recorded_at.isoformat(),
+        "owner_confirmed": True,
+        "evidence_note": payload.evidence_note,
+        "event_source": "owner_attestation",
+    }
+    updated_milestone = {
+        **milestone,
+        "status": "in_progress" if payload.action == "started" else payload.action,
+        "started_at": (
+            milestone.get("started_at") or recorded_at.isoformat()
+            if payload.action == "started" else milestone.get("started_at")
+        ),
+        "completed_at": recorded_at.isoformat() if payload.action == "completed" else milestone.get("completed_at"),
+        "evidence_note": payload.evidence_note,
+        "history": [*(milestone.get("history") if isinstance(milestone.get("history"), list) else []), event],
+    }
+    updated_milestones = list(milestones)
+    updated_milestones[milestone_index] = updated_milestone
+    updated_delivery = {
+        **delivery,
+        "milestones": updated_milestones,
+        "history": [*(delivery.get("history") if isinstance(delivery.get("history"), list) else []), {
+            **event,
+            "event": "milestone_" + payload.action,
+            "milestone_id": payload.milestone_id,
+            "milestone_title": milestone.get("title"),
+        }],
+    }
+    lead.assessment = {
+        **assessment,
+        "delivery": updated_delivery,
+        "actual_income_verified": False,
+    }
+    lead.actual_income_verified = False
+    await session.commit()
+    await session.refresh(lead)
+    return lead
+
+
+@app.post(
+    "/api/v1/income-opportunities/{lead_id}/delivery/complete",
+    response_model=IncomeOpportunityLeadOut,
+)
+async def complete_income_opportunity_delivery(
+    lead_id: str,
+    payload: IncomeOpportunityDeliveryCompleteIn,
+    session: AsyncSession = Depends(get_session),
+):
+    """Close delivery only after every agreed milestone has owner-reported completion evidence."""
+    lead = await session.get(IncomeOpportunityLead, lead_id, with_for_update=True)
+    if lead is None:
+        raise HTTPException(status_code=404, detail="Income opportunity was not found.")
+    if lead.status != "in_progress":
+        raise HTTPException(status_code=409, detail="Only active delivery can be marked complete.")
+
+    assessment = lead.assessment if isinstance(lead.assessment, dict) else {}
+    preparation = assessment.get("preparation")
+    delivery = assessment.get("delivery")
+    if not isinstance(preparation, dict) or not isinstance(delivery, dict):
+        raise HTTPException(status_code=409, detail="No active delivery record is available.")
+    if delivery.get("delivery_id") != payload.delivery_id or delivery.get("status") != "in_progress":
+        raise HTTPException(status_code=409, detail="Delivery ID does not match the active delivery record.")
+    current_hash = _income_opportunity_preparation_hash(preparation)
+    if (
+        not hmac.compare_digest(current_hash, str(preparation.get("draft_hash") or ""))
+        or delivery.get("proposal_hash") != current_hash
+    ):
+        raise HTTPException(status_code=409, detail="The agreed proposal changed after delivery started.")
+    if payload.owner_confirmed is not True:
+        raise HTTPException(status_code=422, detail="Explicit owner confirmation is required to close delivery.")
+
+    milestones = delivery.get("milestones")
+    if not isinstance(milestones, list) or not milestones:
+        raise HTTPException(status_code=409, detail="Delivery cannot close without agreed milestones.")
+    incomplete = [
+        item.get("title", "Untitled milestone")
+        for item in milestones
+        if not isinstance(item, dict) or item.get("status") != "completed"
+    ]
+    if incomplete:
+        raise HTTPException(
+            status_code=409,
+            detail="Complete every agreed milestone before closing delivery: " + ", ".join(incomplete[:12]),
+        )
+
+    recorded_at = datetime.now(timezone.utc)
+    event = {
+        "event_id": str(uuid4()),
+        "event": "delivery_owner_reported_completed",
+        "recorded_at": recorded_at.isoformat(),
+        "owner_confirmed": True,
+        "evidence_note": payload.evidence_note,
+        "event_source": "owner_attestation",
+    }
+    updated_delivery = {
+        **delivery,
+        "status": "owner_reported_completed",
+        "completed_at": recorded_at.isoformat(),
+        "completion_evidence": payload.evidence_note,
+        "history": [*(delivery.get("history") if isinstance(delivery.get("history"), list) else []), event],
+    }
+    try:
+        transition = transition_income_opportunity(
+            {"status": lead.status, "actual_income_verified": lead.actual_income_verified is True},
+            "completed",
+            evidence=f"Owner reported delivery completion: {payload.evidence_note}",
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    lead.status = transition["status"]
+    lead.assessment = {
+        **assessment,
+        "delivery": updated_delivery,
         "actual_income_verified": False,
     }
     lead.actual_income_verified = False
