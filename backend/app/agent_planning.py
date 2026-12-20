@@ -2039,7 +2039,7 @@ def finalize_work_unit_progress(
         "units": [],
     }
     normalized = str(verification_status or "unavailable").strip().casefold()
-    if normalized not in {"verified", "incomplete", "unavailable"}:
+    if normalized not in {"verified", "incomplete", "unavailable", "not_required"}:
         normalized = "unavailable"
     current["verification_status"] = normalized
     return current
