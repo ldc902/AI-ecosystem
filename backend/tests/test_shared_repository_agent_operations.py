@@ -1088,7 +1088,7 @@ def test_member_agent_can_search_shared_group_repository_text_with_attribution()
             assert result["matches"][0]["line_number"] == 3
             assert "conversion model improved" in result["matches"][0]["snippet"]
             assert result["matches"][0]["agent_name"] == teammate.name
-            assert "binary files" in result["message"]
+            assert "binary files" in result["message"].casefold()
 
         await engine.dispose()
 
