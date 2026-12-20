@@ -64,7 +64,6 @@ from app.agent_planning import (
     record_work_unit_tool_result,
     finalize_work_unit_progress,
     render_work_unit_progress,
-    is_lightweight_conversation,
 )
 from app.agent_runtime_snapshot import (
     apply_agent_runtime_snapshot,
@@ -4076,14 +4075,6 @@ class AgentOrchestrator:
                 feedback_text
                 and (not feedback_targets or agent.id in feedback_targets)
             )
-            lightweight_chat = bool(
-                len(request.agent_ids) == 1
-                and not context
-                and not isinstance(assignment, dict)
-                and not resume_state
-                and not feedback_applies_to_agent
-                and is_lightweight_conversation(actual_prompt)
-            )
             private_memory_context_sections = (
                 [("User feedback for this revision", feedback_text[:12000])]
                 if feedback_applies_to_agent else []
@@ -4102,30 +4093,26 @@ class AgentOrchestrator:
                         ),
                     )
                 return saved_context
-            workflow_memory = ""
-            if not lightweight_chat:
-                workflow_memory = await load_workflow_memory(
-                    session,
-                    workflow_id="workspace",
-                    session_id=request.session_id,
-                    agent_ids=request.agent_ids,
-                    exclude_run_id=run.id,
-                    query=actual_prompt,
-                )
+            workflow_memory = await load_workflow_memory(
+                session,
+                workflow_id="workspace",
+                session_id=request.session_id,
+                agent_ids=request.agent_ids,
+                exclude_run_id=run.id,
+                query=actual_prompt,
+            )
             if workflow_memory:
                 model_context.append((
                     "Shared workflow memory from earlier sessions",
                     workflow_memory,
                 ))
-            private_memory = ""
-            if not lightweight_chat:
-                private_memory = await load_agent_memory(
-                    session,
-                    agent_id=agent.id,
-                    session_id=request.session_id,
-                    exclude_run_id=run.id,
-                    query=actual_prompt,
-                )
+            private_memory = await load_agent_memory(
+                session,
+                agent_id=agent.id,
+                session_id=request.session_id,
+                exclude_run_id=run.id,
+                query=actual_prompt,
+            )
             if private_memory:
                 model_context.append(("Private working memory from your own prior sessions", private_memory))
             if isinstance(assignment, dict):
@@ -4143,7 +4130,7 @@ class AgentOrchestrator:
                         ),
                     }, ensure_ascii=False)[:10000],
                 ))
-            if request.allow_auto_spawn and not lightweight_chat:
+            if request.allow_auto_spawn:
                 active_run_records = list((await session.scalars(
                     select(RunRecord).where(RunRecord.status.in_(SPECIALIST_RESERVATION_RUN_STATUSES))
                 )).all())
@@ -4248,44 +4235,39 @@ class AgentOrchestrator:
             web_queries: list[str] = []
             web_search_status: str | None = None
 
-            # Substantive work receives the full plan-before-action contract. A
-            # standalone greeting is not a task and should not pay for a planner pass.
-            if not lightweight_chat:
-                model_context.append((
-                    "Independent execution capability assessment",
-                    "Plan toward the user's requested end state, not merely a conversational answer. "
-                    "Do not treat this agent's display name or specialty as a capability ceiling; "
-                    "plan to use any relevant permitted capability exposed in the execution phase. "
-                    "Consider research, evaluation, software and product building, design and media "
-                    "creation, writing and documentation (including complete email drafts), code "
-                    "integration, connected services, verification, and durable artifact delivery where "
-                    "relevant. Distinguish a requested draft from an explicitly requested external send. "
-                    "This is a no-tools planning phase: do not assume that a "
-                    "specific tool, credential, service, budget, or permission is available. Identify "
-                    "dependencies and verification criteria, and specify a safe fallback for any "
-                    "capability that may be unavailable. The execution phase will expose the exact "
-                    "tools and permissions that this agent can actually use."
-                ))
-                model_context.append((
-                    "Universal general-purpose execution contract",
-                    build_universal_agent_contract(
-                        actual_prompt,
-                        allow_auto_spawn=request.allow_auto_spawn,
-                    ),
-                ))
+            # Every agent task begins with a no-tools planning phase. The plan is
+            # checkpointed so an auth pause cannot discard it or repeat it on resume.
+            # The planner must distinguish the work required from capabilities that
+            # will need discovery, credentials, or approval in the subsequent phase.
+            model_context.append((
+                "Independent execution capability assessment",
+                "Plan toward the user's requested end state, not merely a conversational answer. "
+                "Do not treat this agent's display name or specialty as a capability ceiling; "
+                "plan to use any relevant permitted capability exposed in the execution phase. "
+                "Consider research, evaluation, software and product building, design and media "
+                "creation, writing and documentation (including complete email drafts), code "
+                "integration, connected services, verification, and durable artifact delivery where "
+                "relevant. Distinguish a requested draft from an explicitly requested external send. "
+                "This is a no-tools planning phase: do not assume that a "
+                "specific tool, credential, service, budget, or permission is available. Identify "
+                "dependencies and verification criteria, and specify a safe fallback for any "
+                "capability that may be unavailable. The execution phase will expose the exact "
+                "tools and permissions that this agent can actually use."
+            ))
+            model_context.append((
+                "Universal general-purpose execution contract",
+                build_universal_agent_contract(
+                    actual_prompt,
+                    allow_auto_spawn=request.allow_auto_spawn,
+                ),
+            ))
             task_plan = str((resume_state or {}).get("task_plan") or "").strip()
             task_plan_source = str(
                 (resume_state or {}).get("task_plan_source")
                 or ("checkpoint" if task_plan else "model")
             )
             planner = getattr(self.llm, "plan_task", None)
-            if lightweight_chat and not task_plan:
-                task_plan = build_fallback_task_plan(actual_prompt)
-                task_plan_source = "kernel_fast_path"
-                research_notes.append(
-                    "Skipped model planning for a standalone greeting; no work decomposition or tool discovery was needed."
-                )
-            elif not task_plan:
+            if not task_plan:
                 if callable(planner):
                     try:
                         async with self._llm_semaphore:
@@ -4325,10 +4307,6 @@ class AgentOrchestrator:
             execution_plan = build_task_plan_record(task_plan, source=task_plan_source)
             if execution_plan is None:
                 raise ValueError("The kernel could not create a validated pre-action execution plan.")
-            if lightweight_chat:
-                # The synthetic plan is retained for a consistent execution record,
-                # but a greeting has no deliverable work units to schedule or verify.
-                execution_plan["work_units"] = []
             # Keep the structured work breakdown inside the existing plan context
             # envelope. This makes the new planning data available to the work model
             # and downstream handoffs without changing the shape/count of upstream
@@ -4347,11 +4325,7 @@ class AgentOrchestrator:
                     f"Prepared {len(execution_plan.get('work_units') or [])} structured work units "
                     "with capability-domain mapping and workflow-aware delegation guidance."
                 )
-            if (
-                request.allow_auto_spawn
-                and not lightweight_chat
-                and len(execution_plan.get("work_units") or []) > 1
-            ):
+            if request.allow_auto_spawn and len(execution_plan.get("work_units") or []) > 1:
                 assigned_work_unit_ids = set()
                 for saved_assignment in specialist_assignments.values():
                     if not isinstance(saved_assignment, dict):
@@ -4396,13 +4370,12 @@ class AgentOrchestrator:
                 )
             # The deterministic fallback is still the kernel's mandatory analysis
             # when an LLM adapter does not expose plan_task or planning is unavailable.
-            if not lightweight_chat:
-                model_context.append((
-                    "Mandatory pre-action analysis and execution plan",
-                    execution_context_plan,
-                ))
-                research_notes.append("Completed the mandatory pre-action analysis and strategy phase before research or tools.")
-                research_notes.append("Pre-action plan excerpt:\n" + task_plan[:500])
+            model_context.append((
+                "Mandatory pre-action analysis and execution plan",
+                execution_context_plan,
+            ))
+            research_notes.append("Completed the mandatory pre-action analysis and strategy phase before research or tools.")
+            research_notes.append("Pre-action plan excerpt:\n" + task_plan[:500])
 
             if explicit_local_git_pdf_task is not None and resume_state is None:
                 web_search_status = (
@@ -6773,11 +6746,6 @@ class AgentOrchestrator:
                             continue
                     permission_scoped_tools.append(definition)
                 available_tools = permission_scoped_tools
-                if lightweight_chat:
-                    # Pure greetings cannot trigger external actions. Avoid sending
-                    # tool schemas or entering the tool-selection loop.
-                    available_tools = []
-                    tool_lookup.clear()
                 # A recurring scheduler is not a general-purpose task tool.
                 # Hide it entirely for one-off work so smaller/local models
                 # cannot misroute artifact requests (for example, video creation)
@@ -6871,8 +6839,7 @@ class AgentOrchestrator:
                             value=inventory,
                         )
 
-                if not lightweight_chat:
-                    refresh_agent_capability_context()
+                refresh_agent_capability_context()
                 work_unit_progress = build_work_unit_progress(
                     execution_plan,
                     (resume_state or {}).get("work_unit_progress"),
@@ -6887,31 +6854,30 @@ class AgentOrchestrator:
                 # Ensure it exists before the model is called and expose only that
                 # agent's file manifest in its private context; neither file bytes
                 # nor another agent's repository metadata enter the shared handoff.
-                if not lightweight_chat:
-                    private_repository = await agent_private_repository_operation(
-                        session,
-                        agent_id=agent.id,
-                        operation="list",
-                    )
-                    private_repository_context = [
-                        "Your own private file repository (single-agent scope):",
-                        f"- Repository: {private_repository['name']}",
-                        f"- Existing files: {len(private_repository['files'])}",
-                    ]
-                    private_repository_context.extend(
-                        f"- {item['path']} ({item['size_bytes']} bytes, {item['source_type']})"
-                        for item in private_repository["files"][:100]
-                    )
-                    private_repository_context.append(
-                        "Use agent_private_repository_operation to create, list, read, write, or delete your own files. "
-                        "This private repository is not the shared workspace repository or a subgroup repository; "
-                        "never include its private file content in a workflow handoff unless the user explicitly asks to share it."
-                    )
-                    tool_context.append((
-                        "Your private agent repository",
-                        "\n".join(private_repository_context)[:7000],
-                    ))
-                if not local_only_powershell_task and not lightweight_chat:
+                private_repository = await agent_private_repository_operation(
+                    session,
+                    agent_id=agent.id,
+                    operation="list",
+                )
+                private_repository_context = [
+                    "Your own private file repository (single-agent scope):",
+                    f"- Repository: {private_repository['name']}",
+                    f"- Existing files: {len(private_repository['files'])}",
+                ]
+                private_repository_context.extend(
+                    f"- {item['path']} ({item['size_bytes']} bytes, {item['source_type']})"
+                    for item in private_repository["files"][:100]
+                )
+                private_repository_context.append(
+                    "Use agent_private_repository_operation to create, list, read, write, or delete your own files. "
+                    "This private repository is not the shared workspace repository or a subgroup repository; "
+                    "never include its private file content in a workflow handoff unless the user explicitly asks to share it."
+                )
+                tool_context.append((
+                    "Your private agent repository",
+                    "\n".join(private_repository_context)[:7000],
+                ))
+                if not local_only_powershell_task:
                     # Build context from the same live, locked membership
                     # snapshot used by repository tool authorization. A cached
                     # WorkflowDiagram can outlive a checkpoint commit and must
@@ -11731,37 +11697,21 @@ class AgentOrchestrator:
                         )
                 elif not output:
                     async with self._llm_semaphore:
-                        conversational_completion = getattr(
-                            self.llm, "complete_conversational", None
+                        output = await self.llm.complete(
+                            agent=agent,
+                            provider=provider_for(agent),
+                            prompt=actual_prompt,
+                            context=model_context,
+                            max_tokens=agent.max_tokens,
+                            web_evidence=web_evidence or None,
+                            web_search_status=web_search_status,
+                            usage_callback=usage_events.append,
                         )
-                        if lightweight_chat and callable(conversational_completion):
-                            output = await conversational_completion(
-                                agent=agent,
-                                provider=provider_for(agent),
-                                prompt=actual_prompt,
-                                max_tokens=96,
-                                usage_callback=usage_events.append,
-                            )
-                        else:
-                            output = await self.llm.complete(
-                                agent=agent,
-                                provider=provider_for(agent),
-                                prompt=actual_prompt,
-                                context=model_context,
-                                max_tokens=agent.max_tokens,
-                                web_evidence=web_evidence or None,
-                                web_search_status=web_search_status,
-                                usage_callback=usage_events.append,
-                            )
                 verification_report = ""
                 verification_failed = False
                 verifier = getattr(self.llm, "verify_task_result", None)
                 verification_provider = provider_for(agent)
-                if lightweight_chat:
-                    research_notes.append(
-                        "Skipped independent task verification because this standalone greeting has no material deliverable or side effect to verify."
-                    )
-                elif callable(verifier) and verification_provider is not None:
+                if callable(verifier) and verification_provider is not None:
                     try:
                         async with self._llm_semaphore:
                             verification = await verifier(
@@ -11874,8 +11824,7 @@ class AgentOrchestrator:
                         + verification_report
                     )
                 progress_verification_status = (
-                    "not_required" if lightweight_chat
-                    else "verified" if not verification_failed and verification_report
+                    "verified" if not verification_failed and verification_report
                     else "incomplete" if verification_report
                     else "unavailable"
                 )
@@ -11919,9 +11868,7 @@ class AgentOrchestrator:
                     session_id=request.session_id,
                     run_id=run.id,
                     task=actual_prompt,
-                    context=memory_context_with_plan(
-                        None if lightweight_chat else execution_context_plan
-                    ),
+                    context=memory_context_with_plan(execution_context_plan),
                     tool_history=locals().get("tool_history", []),
                     private_context_sections=private_memory_context_sections,
                     response=output,
@@ -12003,9 +11950,7 @@ class AgentOrchestrator:
                     run_id=run.id,
                     task=actual_prompt,
                     context=memory_context_with_plan(
-                        None if lightweight_chat else (
-                            locals().get("execution_context_plan") or locals().get("task_plan")
-                        )
+                        locals().get("execution_context_plan") or locals().get("task_plan")
                     ),
                     tool_history=locals().get("tool_history", []),
                     private_context_sections=private_memory_context_sections,
