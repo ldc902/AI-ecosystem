@@ -14,7 +14,7 @@ class FakeSession:
         self.commits = 0
         self.refreshed = None
 
-    async def get(self, model, key):
+    async def get(self, model, key, **kwargs):
         assert model is main.IncomeOpportunityLead
         return self.lead if self.lead and self.lead.id == key else None
 
@@ -453,3 +453,174 @@ def test_changing_preparation_destination_invalidates_previous_approval():
     assert preparation["draft_hash"] != old_hash
     assert preparation["approval"] is None
     assert preparation["approval"] != approval.model_dump()
+
+
+def _prepared_and_approved():
+    lead = _lead(status="eligible", assessment=_qualified_assessment())
+    session = FakeSession(lead)
+    draft = _preparation_payload()
+    asyncio.run(main.prepare_income_opportunity(lead.id, draft, session))
+    approval = main.IncomeOpportunityPreparationApprovalIn(
+        draft_hash=lead.assessment["preparation"]["draft_hash"],
+        owner_confirmed=True,
+        evidence_note="Reviewed the exact proposal text, recipient and destination URL.",
+    )
+    asyncio.run(main.approve_income_opportunity_preparation(lead.id, approval, session))
+    return lead, session, draft
+
+
+def _start_submission_payload(lead, **overrides):
+    values = {
+        "draft_hash": lead.assessment["preparation"]["draft_hash"],
+        "owner_confirmed": True,
+        "evidence_note": "Reviewed the approved draft and am opening its exact destination for manual submission.",
+    }
+    values.update(overrides)
+    return main.IncomeOpportunitySubmissionStartIn(**values)
+
+
+def _submission_result_payload(attempt, outcome, **overrides):
+    values = {
+        "attempt_id": attempt["attempt_id"],
+        "outcome": outcome,
+        "owner_confirmed": True,
+        "evidence_note": "I checked the destination and can confirm the recorded submission outcome.",
+    }
+    values.update(overrides)
+    return main.IncomeOpportunitySubmissionResultIn(**values)
+
+
+def test_start_submission_consumes_exact_approval_once_without_external_write():
+    lead, session, _ = _prepared_and_approved()
+    payload = _start_submission_payload(lead)
+
+    result = asyncio.run(main.start_income_opportunity_submission(lead.id, payload, session))
+
+    preparation = lead.assessment["preparation"]
+    attempt = preparation["submission_attempt"]
+    assert result is lead
+    assert lead.status == "prepared"
+    assert preparation["approval"]["status"] == "consumed_for_handoff"
+    assert preparation["approval"]["attempt_id"] == attempt["attempt_id"]
+    assert attempt["status"] == "ready_for_manual_submission"
+    assert attempt["external_submission_performed"] is False
+    assert lead.actual_income_verified is False
+    assert session.commits == 3
+
+    with pytest.raises(HTTPException) as error:
+        asyncio.run(main.start_income_opportunity_submission(lead.id, payload, session))
+    assert error.value.status_code == 409
+    assert session.commits == 3
+
+
+def test_start_submission_rejects_hash_mismatch_and_requires_approval():
+    lead, session, _ = _prepared_and_approved()
+    stale = _start_submission_payload(lead, draft_hash="0" * 64)
+
+    with pytest.raises(HTTPException) as error:
+        asyncio.run(main.start_income_opportunity_submission(lead.id, stale, session))
+
+    assert error.value.status_code == 409
+    assert session.commits == 2
+    assert lead.assessment["preparation"]["approval"]["status"] == "approved_for_submission"
+
+
+def test_owner_reported_submission_advances_to_applied_but_not_verified_cash():
+    lead, session, _ = _prepared_and_approved()
+    asyncio.run(main.start_income_opportunity_submission(
+        lead.id, _start_submission_payload(lead), session
+    ))
+    attempt = lead.assessment["preparation"]["submission_attempt"]
+
+    result = asyncio.run(main.record_income_opportunity_submission_result(
+        lead.id,
+        _submission_result_payload(attempt, "submitted"),
+        session,
+    ))
+
+    final_attempt = lead.assessment["preparation"]["submission_attempt"]
+    assert result is lead
+    assert lead.status == "applied"
+    assert final_attempt["status"] == "owner_reported_submitted"
+    assert final_attempt["outcome_source"] == "owner_attestation"
+    assert final_attempt["external_submission_performed"] is True
+    assert lead.actual_income_verified is False
+    assert lead.assessment["actual_income_verified"] is False
+
+
+def test_not_submitted_outcome_allows_new_approval_but_requires_new_handoff():
+    lead, session, _ = _prepared_and_approved()
+    asyncio.run(main.start_income_opportunity_submission(
+        lead.id, _start_submission_payload(lead), session
+    ))
+    first_attempt = lead.assessment["preparation"]["submission_attempt"]
+    asyncio.run(main.record_income_opportunity_submission_result(
+        lead.id,
+        _submission_result_payload(first_attempt, "not_submitted"),
+        session,
+    ))
+
+    reapproval = main.IncomeOpportunityPreparationApprovalIn(
+        draft_hash=lead.assessment["preparation"]["draft_hash"],
+        owner_confirmed=True,
+        evidence_note="Rechecked the same draft and destination before authorizing a new attempt.",
+    )
+    asyncio.run(main.approve_income_opportunity_preparation(lead.id, reapproval, session))
+    second_attempt = asyncio.run(main.start_income_opportunity_submission(
+        lead.id, _start_submission_payload(lead), session
+    )).assessment["preparation"]["submission_attempt"]
+
+    assert second_attempt["attempt_id"] != first_attempt["attempt_id"]
+    assert len(lead.assessment["preparation"]["submission_attempts"]) == 2
+    assert lead.assessment["preparation"]["approval"]["status"] == "consumed_for_handoff"
+    assert lead.status == "prepared"
+
+
+def test_uncertain_submission_outcome_blocks_retry_until_owner_resolves_it():
+    lead, session, _ = _prepared_and_approved()
+    asyncio.run(main.start_income_opportunity_submission(
+        lead.id, _start_submission_payload(lead), session
+    ))
+    attempt = lead.assessment["preparation"]["submission_attempt"]
+    asyncio.run(main.record_income_opportunity_submission_result(
+        lead.id,
+        _submission_result_payload(attempt, "outcome_unknown"),
+        session,
+    ))
+
+    with pytest.raises(HTTPException) as start_error:
+        asyncio.run(main.start_income_opportunity_submission(
+            lead.id,
+            _start_submission_payload(lead),
+            session,
+        ))
+    assert start_error.value.status_code == 409
+
+    unresolved = lead.assessment["preparation"]["submission_attempt"]
+    asyncio.run(main.record_income_opportunity_submission_result(
+        lead.id,
+        _submission_result_payload(unresolved, "not_submitted"),
+        session,
+    ))
+    assert lead.assessment["preparation"]["submission_attempt"]["status"] == "owner_reported_not_submitted"
+    assert lead.status == "prepared"
+
+
+def test_submission_result_requires_matching_attempt_and_owner_confirmation():
+    lead, session, _ = _prepared_and_approved()
+    asyncio.run(main.start_income_opportunity_submission(
+        lead.id, _start_submission_payload(lead), session
+    ))
+    attempt = lead.assessment["preparation"]["submission_attempt"]
+
+    mismatch = _submission_result_payload(attempt, "submitted", attempt_id="00000000-0000-0000-0000-000000000000")
+    with pytest.raises(HTTPException) as mismatch_error:
+        asyncio.run(main.record_income_opportunity_submission_result(lead.id, mismatch, session))
+    assert mismatch_error.value.status_code == 409
+
+    unconfirmed = _submission_result_payload(attempt, "submitted", owner_confirmed=False)
+    with pytest.raises(HTTPException) as confirmation_error:
+        asyncio.run(main.record_income_opportunity_submission_result(lead.id, unconfirmed, session))
+    assert confirmation_error.value.status_code == 422
+    assert lead.status == "prepared"
+    assert lead.actual_income_verified is False
