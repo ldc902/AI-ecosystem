@@ -1901,9 +1901,14 @@ def apply_delegation_acceptance_to_work_unit_progress(
         if len(children) == 1:
             target["delegated_agent_id"] = children[0]["agent_id"]
 
+        revision_signature = ",".join(
+            f"{child['agent_id']}:{child['revision_attempts']}:"
+            f"{child['revision_status']}:{child['re_review_status']}"
+            for child in children
+        )
         review_call_id = (
             f"review:{review_status}:{accepted_count}:{criteria_count}:{met_criteria_count}:"
-            + ",".join(child["agent_id"] for child in children)
+            + revision_signature
         )[:120]
         events = list(target.get("events") or [])
         already_recorded = any(
@@ -1984,7 +1989,7 @@ def render_work_unit_progress(progress: dict | None) -> str:
                         "  Specialist revision: "
                         f"{child['agent_id']} [{child['revision_status']}]; "
                         f"re-review={child['re_review_status']}; "
-                        f"{child['revision_criteria_count']} correction criterion(ia)."
+                        f"{child['revision_criteria_count']} correction(s)."
                     )
                 elif child["revision_status"] == "attempt_limit_reached":
                     lines.append(
