@@ -74,3 +74,15 @@ def test_capability_catalog_covers_additional_real_world_specialties():
         "data",
     ):
         assert expected in domains
+
+
+
+def test_capability_catalog_recognizes_games_integrations_communications_and_investments():
+    domains = classify_capability_domains(
+        "Build a multiplayer game with level design, connect an MCP plugin and OpenAPI "
+        "integration, assess a stock portfolio and venture capital valuation, then "
+        "send an email newsletter to the launch audience."
+    )
+
+    for expected in ("engineering", "games", "integrations", "communications", "finance"):
+        assert expected in domains

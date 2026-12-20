@@ -604,3 +604,79 @@ def test_execution_capability_routes_do_not_mutate_the_saved_execution_plan():
 
     assert "capability_routing" not in plan
     assert routes["work_units"][0]["status"] == "capability_gap"
+
+
+
+def test_execution_capability_routes_cover_games_plugins_investments_and_email():
+    from app.agent_planning import build_execution_capability_routes, build_task_plan_record
+
+    plan = """Goal: Build and launch a connected multiplayer game.
+Acceptance criteria:
+- The game prototype has playable levels.
+- Required plugin operations are connected and inspected.
+- Investment analysis compares portfolio scenarios.
+- Launch email content is prepared for authorized recipients.
+Evaluation and decision rationale: Reuse exposed tools before discovering new services and keep external actions permission-scoped.
+Known constraints and context: Only runtime-exposed tool schemas may be selected.
+Unknowns and prerequisites: Confirm connector availability and task authorization before external writes.
+Ordered strategy:
+1. Build the multiplayer game prototype and implement game levels.
+2. Connect the required MCP plugin and inspect OpenAPI integration operations.
+3. Evaluate stock portfolio scenarios and venture capital valuation assumptions.
+4. Prepare the launch email newsletter for the specified recipients.
+Risks, permissions and approval gates: Sending email and external connector writes require task intent and all applicable approvals.
+Verification and completion criteria: Verify game files, connector schemas, scenario calculations, and the prepared email.
+"""
+    record = build_task_plan_record(plan)
+    assert record is not None
+
+    software = "Software, code and digital-product engineering"
+    source_control = "Source control and GitHub delivery"
+    media = "Image, animation and video creation"
+    discovery = "Research, public browsing and service discovery"
+    finance = "Financial research and scenario modelling"
+    communications = "Communications and connected workspace applications"
+    repository = "Repositories, shared knowledge and generated assets"
+    groups = {
+        software: {"create_or_update_workspace_product"},
+        source_control: {"github_repository_operation"},
+        media: {"generate_workspace_image"},
+        discovery: {"discover_mcp_servers", "connect_mcp_server", "discover_public_apis", "connect_public_api"},
+        finance: {"analyze_investment_case", "compare_investment_scenarios"},
+        communications: {"send_workspace_email"},
+        repository: {"search_workflow_memory"},
+    }
+    hints = {
+        "engineering": [software, source_control],
+        "games": [software, source_control, media],
+        "integrations": [discovery, software, source_control],
+        "finance": [finance],
+        "communications": [communications, repository],
+    }
+    available = {
+        "create_or_update_workspace_product",
+        "github_repository_operation",
+        "discover_mcp_servers",
+        "connect_mcp_server",
+        "discover_public_apis",
+        "connect_public_api",
+        "analyze_investment_case",
+        "compare_investment_scenarios",
+        "send_workspace_email",
+    }
+    routes = build_execution_capability_routes(
+        record,
+        available,
+        capability_group_catalog=groups,
+        capability_domain_tool_group_hints=hints,
+    )
+    by_id = {item["work_unit_id"]: item for item in routes["work_units"]}
+
+    assert "games" in by_id["work-01"]["mapped_domains"]
+    assert by_id["work-01"]["status"] == "mapped"
+    assert "integrations" in by_id["work-02"]["mapped_domains"]
+    assert by_id["work-02"]["status"] == "mapped"
+    assert "finance" in by_id["work-03"]["mapped_domains"]
+    assert by_id["work-03"]["status"] == "mapped"
+    assert "communications" in by_id["work-04"]["mapped_domains"]
+    assert by_id["work-04"]["status"] == "mapped"

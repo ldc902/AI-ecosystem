@@ -776,6 +776,20 @@ _CAPABILITY_DOMAIN_TOOL_GROUP_HINTS = {
         "Software, code and digital-product engineering",
         "Source control and GitHub delivery",
     ),
+    "games": (
+        "Software, code and digital-product engineering",
+        "Source control and GitHub delivery",
+        "Image, animation and video creation",
+    ),
+    "integrations": (
+        "Research, public browsing and service discovery",
+        "Software, code and digital-product engineering",
+        "Source control and GitHub delivery",
+    ),
+    "communications": (
+        "Communications and connected workspace applications",
+        "Repositories, shared knowledge and generated assets",
+    ),
     "creation": (
         "Image, animation and video creation",
         "Software, code and digital-product engineering",
