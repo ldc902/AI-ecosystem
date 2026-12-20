@@ -1846,3 +1846,33 @@ def test_live_connected_operation_routes_cover_creation_infrastructure_data_and_
     assert set(routes["direct_tool_matches_by_domain"]) == {
         "creation", "infrastructure", "data", "customer_support",
     }
+
+def test_unclassified_long_tail_work_still_exposes_proactive_capability_discovery():
+    from app.agent_planning import build_execution_capability_routes
+
+    plan = {
+        "work_units": [{
+            "unit_id": "work-01",
+            "sequence": 1,
+            "objective": "Transcribe handwritten family letters and create a searchable script index.",
+            "capability_domains": [],
+        }]
+    }
+    available = {"discover_mcp_servers", "discover_public_apis"}
+    routes = build_execution_capability_routes(
+        plan,
+        available,
+        capability_group_catalog={},
+        capability_domain_tool_group_hints={},
+    )
+
+    unit = routes["work_units"][0]
+    assert unit["status"] == "no_domain_specific_route"
+    assert {
+        item["tool_name"] for item in unit["capability_discovery_tools"]
+    } == available
+    assert all(
+        item["connection_requires_candidate"]
+        for item in unit["capability_discovery_tools"]
+    )
+    assert "proactively inspect" in unit["next_action"]
