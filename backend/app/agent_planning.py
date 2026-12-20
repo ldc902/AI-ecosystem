@@ -390,9 +390,14 @@ def _build_work_execution_graph(
         }
 
     if dependency_map is None:
-        for unit in work_units:
-            unit["depends_on"] = None
-            unit["parallel_wave"] = None
+        # The graph is intentionally serial unless the planner supplied a
+        # complete, kernel-validated dependency map. Materialize the ordering
+        # as actual edges so delegated siblings cannot accidentally fan out.
+        for index, unit in enumerate(work_units, start=1):
+            unit["depends_on"] = (
+                [] if index == 1 else [f"work-{index - 1:02d}"]
+            )
+            unit["parallel_wave"] = index
         return {
             "dependency_status": "unspecified",
             "parallelism_policy": "sequential_when_unspecified",

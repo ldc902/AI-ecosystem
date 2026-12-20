@@ -749,7 +749,10 @@ Verification and completion criteria: Confirm the implementation and checks.
     ))
     assert incomplete is not None
     assert incomplete["work_execution_graph"]["dependency_status"] == "unspecified"
-    assert all(unit["depends_on"] is None for unit in incomplete["work_units"])
+    assert [unit["depends_on"] for unit in incomplete["work_units"]] == [
+        [], ["work-01"], ["work-02"],
+    ]
+    assert [unit["parallel_wave"] for unit in incomplete["work_units"]] == [1, 2, 3]
     assert incomplete["work_execution_graph"]["parallel_waves"] == [
         ["work-01"], ["work-02"], ["work-03"],
     ]
@@ -759,6 +762,9 @@ Verification and completion criteria: Confirm the implementation and checks.
     ))
     assert forward is not None
     assert forward["work_execution_graph"]["dependency_status"] == "unspecified"
+    assert [unit["depends_on"] for unit in forward["work_units"]] == [
+        [], ["work-01"], ["work-02"],
+    ]
 
 
 def test_capability_routes_preserve_work_unit_dependency_metadata():
