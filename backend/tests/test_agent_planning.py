@@ -1636,3 +1636,79 @@ def test_work_unit_ledger_records_bounded_specialist_revision_and_re_review():
     resumed_by_id = {unit["work_unit_id"]: unit for unit in resumed["units"]}
     assert resumed_by_id["work-01"]["delegation_review"]["revision_attempts"] == 1
     assert resumed_by_id["work-02"]["delegation_review"]["children"][0]["revision_status"] == "partial"
+
+
+
+def test_work_unit_ledger_persists_and_renders_criterion_level_revision_audit():
+    from app.agent_planning import (
+        apply_delegation_acceptance_to_work_unit_progress,
+        build_work_unit_progress,
+        render_work_unit_progress,
+    )
+
+    plan = {
+        "work_units": [{
+            "unit_id": "work-01",
+            "objective": "Deliver the validated research brief.",
+            "delegated_children": [{
+                "agent_id": "research-specialist",
+                "agent_name": "Research specialist",
+                "execution_status": "completed",
+                "review_status": "met",
+                "criteria_count": 2,
+                "met_criteria_count": 2,
+                "revision_attempts": 1,
+                "revision_status": "completed",
+                "revision_criteria_count": 1,
+                "re_review_status": "met",
+                "revision_audit": [{
+                    "criterion": "Provide three current sources.",
+                    "before_status": "not_met",
+                    "after_status": "met",
+                    "changed": True,
+                }, {
+                    "criterion": "Explain the market assumptions.",
+                    "before_status": "unverifiable",
+                    "after_status": "unverifiable",
+                    "changed": False,
+                }],
+                "changed_criteria_count": 1,
+                "private_deliverable": "PRIVATE_DELIVERABLE",
+                "evidence_payload": "PRIVATE_EVIDENCE",
+            }],
+        }],
+    }
+    progress = apply_delegation_acceptance_to_work_unit_progress(
+        plan, build_work_unit_progress(plan)
+    )
+    unit = progress["units"][0]
+    review = unit["delegation_review"]
+    child = review["children"][0]
+
+    assert unit["status"] == "verified"
+    assert review["changed_criteria_count"] == 1
+    assert child["revision_audit"] == [
+        {
+            "criterion": "Provide three current sources.",
+            "before_status": "not_met",
+            "after_status": "met",
+            "changed": True,
+        },
+        {
+            "criterion": "Explain the market assumptions.",
+            "before_status": "unverifiable",
+            "after_status": "unverifiable",
+            "changed": False,
+        },
+    ]
+    assert "PRIVATE_DELIVERABLE" not in str(progress)
+    assert "PRIVATE_EVIDENCE" not in str(progress)
+
+    rendered = render_work_unit_progress(progress)
+    assert "Provide three current sources. [not_met -> met]" in rendered
+    assert "Explain the market assumptions. [unverifiable -> unverifiable]" in rendered
+
+    resumed = build_work_unit_progress(plan, progress)
+    resumed_child = resumed["units"][0]["delegation_review"]["children"][0]
+    assert resumed_child["revision_audit"] == child["revision_audit"]
+    assert resumed["units"][0]["delegation_review"]["changed_criteria_count"] == 1
