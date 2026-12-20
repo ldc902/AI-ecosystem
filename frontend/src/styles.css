@@ -4748,3 +4748,67 @@ input:focus, textarea:focus, select:focus {
   .income-lead-facts { grid-template-columns: 1fr; }
   .income-lead-footer { align-items: flex-start; flex-direction: column; }
 }
+
+
+.income-schedule-panel { margin-bottom: 16px; }
+.income-schedule-panel > .panel-heading { margin-bottom: 8px; }
+.income-schedule-state {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  margin: 13px 0;
+  color: #dce5f5;
+  font-size: 12px;
+}
+.income-schedule-state > span:last-child {
+  margin-left: auto;
+  color: var(--muted);
+  font-size: 10px;
+}
+.income-schedule-indicator {
+  width: 8px;
+  height: 8px;
+  flex: 0 0 auto;
+  border-radius: 50%;
+  background: #6fae94;
+  box-shadow: 0 0 0 4px rgba(83, 164, 128, .12);
+}
+.income-schedule-indicator.paused {
+  background: #8a96a9;
+  box-shadow: 0 0 0 4px rgba(138, 150, 169, .1);
+}
+.income-schedule-meta {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 7px 16px;
+  padding: 11px 0;
+  border-top: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 10px;
+}
+.income-schedule-meta strong { color: #d6e0f0; font-size: 10px; font-weight: 600; }
+.income-schedule-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 9px;
+  margin-top: 14px;
+}
+.income-schedule-hint { color: var(--muted); font-size: 10px; }
+.income-schedule-notice {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border: 1px solid rgba(78, 179, 139, .25);
+  border-radius: 8px;
+  color: #b6dfca;
+  background: rgba(44, 132, 98, .08);
+  font-size: 11px;
+  line-height: 1.5;
+}
+.income-schedule-error { color: #d6a7a7; font-size: 10px; line-height: 1.5; }
+@media (max-width: 560px) {
+  .income-schedule-state { align-items: flex-start; flex-wrap: wrap; }
+  .income-schedule-state > span:last-child { width: 100%; margin-left: 17px; }
+  .income-schedule-meta { grid-template-columns: 1fr; gap: 3px; }
+  .income-schedule-meta strong { margin-bottom: 7px; }
+}
