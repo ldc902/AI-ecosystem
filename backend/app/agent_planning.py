@@ -25,6 +25,160 @@ TASK_PLAN_OPTIONAL_SECTIONS = (
 )
 _TASK_PLAN_SECTIONS = TASK_PLAN_REQUIRED_SECTIONS + TASK_PLAN_OPTIONAL_SECTIONS
 
+# Semantic routing is deliberately based on the descriptions of connected operations
+# that survived this agent's live permission filter. It lets new MCP/OpenAPI
+# integrations become useful without requiring a code change for every plugin.
+# These are routing signals, not permissions or claims that a tool is safe to use.
+_CAPABILITY_OPERATION_SIGNALS = {
+    "research": (
+        "research", "documentation", "technical docs", "literature", "web search",
+        "source retrieval", "market research", "reference lookup", "fact checking",
+        "browser", "search engine",
+    ),
+    "analysis": (
+        "analysis", "analyze", "evaluation", "evaluate", "assessment", "assess",
+        "feasibility analysis", "forecasting", "scenario analysis", "comparison",
+        "decision support", "risk analysis", "due diligence", "strategic planning",
+    ),
+    "engineering": (
+        "source code", "programming", "software development", "application development",
+        "website", "web app", "api development", "debugging", "software architecture",
+        "code generation", "build software", "deployment",
+    ),
+    "games": (
+        "game development", "gameplay", "game engine", "multiplayer", "level design",
+        "game assets", "unity", "unreal", "godot",
+    ),
+    "integrations": (
+        "plugin", "integration", "connector", "mcp", "openapi", "webhook", "oauth",
+        "rest api", "api integration", "service connection",
+    ),
+    "creation": (
+        "image generation", "image editing", "video generation", "video editing",
+        "film production", "motion graphics", "animation", "audio production",
+        "graphic design", "content creation", "presentation creation", "document creation",
+    ),
+    "communications": (
+        "email", "email sending", "newsletter", "outreach", "messaging",
+        "send message", "communication", "correspondence",
+    ),
+    "business": (
+        "business plan", "business model", "monetization", "revenue", "profitability",
+        "startup", "go to market", "commerce", "business operations",
+    ),
+    "marketing": (
+        "marketing", "campaign", "advertising", "search engine optimization",
+        "social media", "brand strategy", "audience growth", "content marketing",
+        "marketing analytics",
+    ),
+    "sales": (
+        "sales", "lead generation", "lead management", "crm", "sales pipeline",
+        "conversion optimization", "order management", "quote generation",
+    ),
+    "finance": (
+        "financial statements", "financial analysis", "investment analysis",
+        "investment modeling", "portfolio", "asset allocation", "stock", "securities",
+        "trading", "payment processing", "cash flow", "invoice", "accounting",
+        "financial forecast", "valuation", "tax calculation", "budgeting",
+    ),
+    "operations": (
+        "workflow automation", "business process automation", "process orchestration",
+        "monitoring", "inventory management", "fulfillment", "operational reporting",
+        "workflow management", "job scheduling",
+    ),
+    "coordination": (
+        "agent orchestration", "multi agent", "agent delegation", "team coordination",
+        "specialist agents", "agent workflow", "task delegation",
+    ),
+    "data": (
+        "data pipeline", "data analytics", "database", "dataset", "sql", "etl",
+        "data warehouse", "dashboard", "data visualization", "data engineering",
+    ),
+    "product": (
+        "product roadmap", "product requirements", "user experience", "ux design",
+        "product management", "feature prioritization", "product discovery",
+        "product strategy",
+    ),
+    "security": (
+        "cybersecurity", "security audit", "vulnerability", "penetration test",
+        "threat detection", "encryption", "access control", "incident response",
+        "security scanning",
+    ),
+    "legal_compliance": (
+        "legal research", "regulatory compliance", "compliance audit", "contract review",
+        "privacy compliance", "governance", "regulation", "policy compliance",
+    ),
+    "education": (
+        "education", "teaching", "tutoring", "curriculum", "course creation",
+        "lesson planning", "learning management", "training materials",
+    ),
+    "healthcare": (
+        "healthcare", "clinical", "medical", "patient", "diagnosis", "care delivery",
+        "medical record",
+    ),
+    "customer_support": (
+        "customer support", "customer service", "helpdesk", "support ticket",
+        "service desk", "ticketing system",
+    ),
+    "infrastructure": (
+        "cloud infrastructure", "server", "network administration", "kubernetes",
+        "docker", "devops", "infrastructure as code", "container orchestration",
+        "cloud deployment", "hosting",
+    ),
+    "science": (
+        "scientific research", "experiment", "laboratory", "research paper",
+        "scientific computing", "scientific analysis",
+    ),
+    "people_operations": (
+        "human resources", "recruiting", "hiring", "onboarding", "payroll",
+        "talent acquisition", "workforce management",
+    ),
+}
+
+
+def _connected_operation_domain_matches(
+    domain: str,
+    tool_names: set[str],
+    descriptions: dict[str, str] | None,
+    *,
+    limit: int = 8,
+) -> list[dict]:
+    """Find live connected operations whose own descriptions evidence a domain fit.
+
+    Only operations already exposed to this agent are considered. A match is a
+    navigation hint for schema inspection; the caller's authorization checks
+    remain authoritative for every invocation.
+    """
+    signals = _CAPABILITY_OPERATION_SIGNALS.get(domain, ())
+    if not signals or not descriptions:
+        return []
+
+    ranked: list[tuple[int, str]] = []
+    for name in tool_names:
+        description = descriptions.get(name)
+        if not isinstance(description, str) or not description.strip():
+            continue
+        normalized = re.sub(
+            r"[^a-z0-9]+",
+            " ",
+            f"{name} {description}".casefold(),
+        ).strip()
+        padded = f" {normalized} "
+        score = 0
+        for signal in signals:
+            phrase = re.sub(r"[^a-z0-9]+", " ", signal.casefold()).strip()
+            if phrase and f" {phrase} " in padded:
+                score += 3 if " " in phrase else 2
+        if score:
+            ranked.append((score, name))
+
+    ranked.sort(key=lambda item: (-item[0], item[1]))
+    return [
+        {"tool_name": name, "match_score": score}
+        for score, name in ranked[:limit]
+    ]
+
+
 
 def _has_sequential_strategy_steps(body: str) -> bool:
     """Require two to five substantive, sequentially numbered execution steps."""
@@ -1081,7 +1235,9 @@ def build_execution_capability_routes(
         mapped_groups: list[dict] = []
         mapped_domains: list[str] = []
         missing_domains: list[str] = []
+        direct_tool_matches_by_domain: dict[str, list[dict]] = {}
         seen_groups: set[str] = set()
+        direct_match_tool_names: set[str] = set()
         for domain in domains:
             domain_groups = hints.get(domain, [])
             domain_has_tool = False
@@ -1098,10 +1254,35 @@ def build_execution_capability_routes(
                         "tool_names": matched_tools[:20],
                     })
                     domain_has_tool = True
+
+            # Custom connected services need not have a hard-coded tool-group
+            # entry. Infer additional routes from their actual, permission-filtered
+            # operation descriptions, but never from a repository-wide registry
+            # candidate or a tool that is not exposed to this agent.
+            if not domain_has_tool:
+                live_matches = _connected_operation_domain_matches(
+                    domain,
+                    connected,
+                    available_tool_descriptions,
+                )
+                if live_matches:
+                    direct_tool_matches_by_domain[domain] = live_matches
+                    direct_match_tool_names.update(
+                        item["tool_name"] for item in live_matches
+                    )
+                    domain_has_tool = True
+
             if domain_has_tool:
                 mapped_domains.append(domain)
             else:
                 missing_domains.append(domain)
+
+        if direct_match_tool_names:
+            mapped_groups.append({
+                "name": "Live connected-operation description matches",
+                "tool_names": sorted(direct_match_tool_names)[:20],
+                "source": "permission_filtered_operation_descriptions",
+            })
 
         if not domains:
             status = "no_domain_specific_route"
@@ -1113,6 +1294,11 @@ def build_execution_capability_routes(
             next_action = (
                 "Execute this work unit with the mapped tools, then verify its deliverable against the acceptance criteria."
             )
+            if direct_tool_matches_by_domain:
+                next_action += (
+                    " Some routes were inferred from live connected-operation descriptions; "
+                    "inspect each exact schema before use because description matches are hints, not authorization."
+                )
         elif connected:
             status = "inspect_connected_operations"
             next_action = (
@@ -1168,6 +1354,7 @@ def build_execution_capability_routes(
             "mapped_domains": mapped_domains,
             "missing_domains": missing_domains,
             "mapped_tool_groups": mapped_groups,
+            "direct_tool_matches_by_domain": direct_tool_matches_by_domain,
             "recommended_tools": recommended_tools,
             "capability_discovery_tools": capability_discovery_tools,
             "tool_selection_status": (
@@ -1188,8 +1375,9 @@ def build_execution_capability_routes(
         ),
         "tool_selection_policy": (
             "Recommendations are ranked hints based on each work unit's objective and artifact contract. "
-            "Inspect the live tool schema before use. They do not restrict the agent to listed suggestions, "
-            "grant write permission, bypass task-intent checks, or replace required owner approval. "
+            "Custom connected operations may also be routed by matching their live descriptions to capability domains. "
+            "Description matches are navigation hints only; inspect the exact tool schema and retain all intent, "
+            "permission, privacy, and owner-approval checks. "
             "Connected operations are ranked from their exact current names and descriptions. "
             "When a work unit has an unmapped domain, capability_discovery_tools lists only "
             "the registry-discovery operations actually exposed in this run. Inspect candidates "
