@@ -1712,3 +1712,115 @@ def test_work_unit_ledger_persists_and_renders_criterion_level_revision_audit():
     resumed_child = resumed["units"][0]["delegation_review"]["children"][0]
     assert resumed_child["revision_audit"] == child["revision_audit"]
     assert resumed["units"][0]["delegation_review"]["changed_criteria_count"] == 1
+
+
+
+def test_live_connected_operation_descriptions_route_new_capabilities_without_static_groups():
+    from app.agent_planning import build_execution_capability_routes
+
+    plan = {
+        "work_units": [{
+            "unit_id": "work-01",
+            "sequence": 1,
+            "objective": "Evaluate the investment and marketing options.",
+            "capability_domains": ["finance", "marketing"],
+        }]
+    }
+    live_tool = "mcp_acme_financial_growth_suite"
+    routes = build_execution_capability_routes(
+        plan,
+        {"browser_open_public_page", live_tool},
+        capability_group_catalog={
+            "Research, public browsing and service discovery": {"browser_open_public_page"},
+        },
+        capability_domain_tool_group_hints={
+            "research": ["Research, public browsing and service discovery"],
+        },
+        connected_tool_names={live_tool},
+        available_tool_descriptions={
+            live_tool: (
+                "Analyze financial statements, investment portfolios, valuations, "
+                "marketing campaign performance, and customer acquisition economics."
+            ),
+        },
+    )["work_units"][0]
+
+    assert routes["status"] == "mapped"
+    assert routes["mapped_domains"] == ["finance", "marketing"]
+    assert routes["missing_domains"] == []
+    assert set(routes["direct_tool_matches_by_domain"]) == {"finance", "marketing"}
+    assert all(
+        item[0]["tool_name"] == live_tool
+        for item in routes["direct_tool_matches_by_domain"].values()
+    )
+    assert any(
+        group["name"] == "Live connected-operation description matches"
+        and live_tool in group["tool_names"]
+        for group in routes["mapped_tool_groups"]
+    )
+    assert "not authorization" in routes["next_action"]
+
+
+def test_live_operation_capability_routing_requires_agent_visible_connected_tools():
+    from app.agent_planning import build_execution_capability_routes
+
+    plan = {
+        "work_units": [{
+            "unit_id": "work-01",
+            "sequence": 1,
+            "objective": "Run a financial forecast.",
+            "capability_domains": ["finance"],
+        }]
+    }
+    visible_but_unconnected = "mcp_private_finance_tool"
+    connected_but_unrelated = "mcp_project_directory"
+    route = build_execution_capability_routes(
+        plan,
+        {"browser_open_public_page", connected_but_unrelated},
+        capability_group_catalog={},
+        capability_domain_tool_group_hints={},
+        connected_tool_names={connected_but_unrelated},
+        available_tool_descriptions={
+            visible_but_unconnected: "Analyze portfolios and investment valuation.",
+            connected_but_unrelated: "List project folders and read documentation files.",
+        },
+    )["work_units"][0]
+
+    assert route["status"] == "inspect_connected_operations"
+    assert route["mapped_domains"] == []
+    assert route["missing_domains"] == ["finance"]
+    assert route["direct_tool_matches_by_domain"] == {}
+
+
+def test_live_connected_operation_routes_cover_creation_infrastructure_data_and_support():
+    from app.agent_planning import build_execution_capability_routes
+
+    plan = {
+        "work_units": [{
+            "unit_id": "work-01",
+            "sequence": 1,
+            "objective": "Generate launch videos, deploy cloud services, analyze data, and handle customer support.",
+            "capability_domains": ["creation", "infrastructure", "data", "customer_support"],
+        }]
+    }
+    operation_descriptions = {
+        "mcp_media_studio": "Generate and edit images, videos, animations, and motion graphics.",
+        "mcp_cloud_platform": "Provision cloud infrastructure, deploy containers with Kubernetes and Docker, and manage servers.",
+        "mcp_analytics": "Run SQL queries, build data pipelines, analyze datasets, and publish dashboards.",
+        "mcp_helpdesk": "Manage customer support tickets, helpdesk queues, and service desk conversations.",
+    }
+    routes = build_execution_capability_routes(
+        plan,
+        set(operation_descriptions),
+        capability_group_catalog={},
+        capability_domain_tool_group_hints={},
+        connected_tool_names=set(operation_descriptions),
+        available_tool_descriptions=operation_descriptions,
+    )["work_units"][0]
+
+    assert routes["status"] == "mapped"
+    assert routes["mapped_domains"] == ["creation", "infrastructure", "data", "customer_support"]
+    assert routes["missing_domains"] == []
+    assert set(routes["direct_tool_matches_by_domain"]) == {
+        "creation", "infrastructure", "data", "customer_support",
+    }
