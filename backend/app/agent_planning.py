@@ -779,7 +779,7 @@ def build_task_plan_record(
             (
                 unit for unit in work_units
                 if re.search(
-                    r"\\b(?:execute|implement|build|create|produce|deliver)\\b",
+                    r"\b(?:execute|implement|build|create|produce|deliver)\b",
                     str(unit.get("objective") or ""),
                     flags=re.IGNORECASE,
                 )
