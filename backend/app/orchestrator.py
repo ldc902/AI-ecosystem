@@ -4083,7 +4083,6 @@ class AgentOrchestrator:
                 and not isinstance(assignment, dict)
                 and not resume_state
                 and not feedback_applies_to_agent
-                and request.operating_mode == "unsupervised"
                 and local_provider is not None
                 and local_provider.provider_type.strip().lower() == "ollama"
                 and is_low_risk_text_only_request(actual_prompt)
@@ -13436,8 +13435,43 @@ class AgentOrchestrator:
                 review_started = time.perf_counter()
                 review_plan_usage_events: list[dict] = []
                 review_plan = ""
+                review_plan_source = "reviewer_model"
+                adaptive_text_review = bool(
+                    len(request.agent_ids) == 1
+                    and any(
+                        isinstance(getattr(step, "execution_plan", None), dict)
+                        and step.execution_plan.get("source") == "kernel_adaptive_text"
+                        for step in steps
+                        if str(getattr(step, "phase", "") or "").casefold() == "work"
+                    )
+                )
                 review_planner = getattr(self.llm, "plan_task", None)
-                if callable(review_planner):
+                if adaptive_text_review:
+                    # The producing agent already used a bounded deterministic plan.
+                    # Keep the independent supervised review, but do not pay for a
+                    # second model-generated plan immediately before the verdict.
+                    review_plan_source = "kernel_fallback"
+                    review_plan = (
+                        "Goal: Independently assess whether the short text deliverable "
+                        "satisfies the user's original request.\n"
+                        "Acceptance criteria: Compare the response with the original task; "
+                        "confirm it is responsive, coherent, and does not assert unsupported "
+                        "external actions or current facts.\n"
+                        "Known constraints and context: Use only the original task, candidate "
+                        "response, and supplied execution trace; do not assume tools were used.\n"
+                        "Unknowns and prerequisites: Identify any ambiguity or material missing "
+                        "context that prevents a reliable response assessment.\n"
+                        "Ordered strategy: 1. Identify the user's requested conversational outcome. "
+                        "2. Compare the candidate response with that outcome. "
+                        "3. Check factual claims, safety, privacy, and unsupported assertions. "
+                        "4. Issue the required structured review verdict.\n"
+                        "Risks, permissions and approval gates: This review has no tools or "
+                        "authority to change external state. Never infer that an external action "
+                        "occurred without execution evidence.\n"
+                        "Verification and completion criteria: Approve only when the response "
+                        "satisfies the request and the execution trace contains no integrity failure."
+                    )
+                elif callable(review_planner):
                     try:
                         async with self._llm_semaphore:
                             review_plan = await review_planner(
@@ -13586,12 +13620,12 @@ class AgentOrchestrator:
                         status="completed",
                         input_summary=(
                             "Independent agent supervisor review. No tools or external side effects were available.\n"
-                            "Completed a mandatory no-tools review plan before issuing a verdict.\n\n"
+                            "Completed a bounded no-tools review plan before issuing a verdict.\n\n"
                             "Mandatory independent review analysis and plan:\n"
                             + str(review_plan or "")
                             + f"\n\nReviewed {len(steps)} execution trace step(s) against the original task."
                         ),
-                        execution_plan=build_task_plan_record(review_plan, source="reviewer_model"),
+                        execution_plan=build_task_plan_record(review_plan, source=review_plan_source),
                         output=str(review_output or "").strip()[:12000],
                         duration_ms=int((time.perf_counter() - review_started) * 1000),
                     )
@@ -13670,7 +13704,7 @@ class AgentOrchestrator:
                             "Mandatory independent review analysis and plan:\n"
                             + str(locals().get("review_plan") or "")
                         ),
-                        execution_plan=build_task_plan_record(review_plan, source="reviewer_model"),
+                        execution_plan=build_task_plan_record(review_plan, source=review_plan_source),
                         error=str(review_error)[:1000],
                         duration_ms=int((time.perf_counter() - review_started) * 1000),
                     )
