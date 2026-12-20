@@ -1445,6 +1445,14 @@ def build_work_unit_progress(
             "last_tool": " ".join(str(saved.get("last_tool") or "").split())[:120],
             "last_tool_call_id": " ".join(str(saved.get("last_tool_call_id") or "").split())[:120],
             "last_outcome": str(saved.get("last_outcome") or "")[:40],
+            "failure_category": (
+                str(saved.get("failure_category") or "")
+                if str(saved.get("failure_category") or "") in _WORK_UNIT_RECOVERY_GUIDANCE
+                else ""
+            ),
+            "recovery_guidance": _WORK_UNIT_RECOVERY_GUIDANCE.get(
+                str(saved.get("failure_category") or ""), ""
+            ),
             "events": events,
         }
         if saved.get("delegated_agent_id"):
@@ -1463,6 +1471,96 @@ def build_work_unit_progress(
         "unit_count": len(units),
         "units": units,
     }
+
+
+_WORK_UNIT_RECOVERY_GUIDANCE = {
+    "authorization_required": (
+        "Do not retry this operation yet. Restore the required connection, scope, "
+        "or owner approval, then re-check the live permission state."
+    ),
+    "rate_limited": (
+        "Honor the provider's retry-after or backoff guidance. Before retrying a "
+        "write, inspect its durable action record and remote state; do not blindly replay it."
+    ),
+    "outcome_uncertain": (
+        "The operation may have completed despite the timeout. Inspect the durable "
+        "action record and target resource before considering any retry, especially for writes."
+    ),
+    "state_conflict": (
+        "Refresh the current resource and reconcile the conflict. Do not replay stale "
+        "arguments against a changed resource."
+    ),
+    "invalid_request": (
+        "Inspect the exact live tool schema and validation details, correct the arguments, "
+        "and make only a bounded corrected attempt."
+    ),
+    "resource_missing": (
+        "Re-check the resource identifier, scope, and prerequisite creation step before "
+        "continuing; do not assume the missing resource exists."
+    ),
+    "transient_service": (
+        "Check provider availability and honor backoff. Confirm the action did not take "
+        "effect before retrying, and retry only while the task still requires it."
+    ),
+    "tool_failure": (
+        "Inspect the structured failure and current target state, then revise the approach. "
+        "Do not blindly repeat an operation whose outcome or side effects are uncertain."
+    ),
+    "duplicate_suppressed": (
+        "Use the previously recorded result. The repeated invocation was not executed; "
+        "do not issue the same action again."
+    ),
+}
+
+
+def _classify_work_unit_failure(result: object) -> str:
+    """Map an untrusted tool error to a small, non-sensitive recovery category."""
+    payload = result if isinstance(result, dict) else {}
+    raw_status = payload.get("status_code")
+    try:
+        status_code = int(raw_status) if raw_status is not None else None
+    except (TypeError, ValueError):
+        status_code = None
+    message = " ".join(
+        str(payload.get(key) or "").casefold()
+        for key in ("error", "message", "detail", "status")
+    )[:1600]
+
+    if status_code in {401, 403} or any(term in message for term in (
+        "unauthorized", "forbidden", "permission denied", "reauthoriz",
+        "authentication required", "approval required", "insufficient scope",
+    )):
+        return "authorization_required"
+    if status_code == 429 or any(term in message for term in (
+        "rate limit", "too many requests", "throttl",
+    )):
+        return "rate_limited"
+    if status_code in {408, 504} or any(term in message for term in (
+        "timed out", "timeout", "deadline exceeded", "connection reset",
+        "connection lost", "read timeout",
+    )):
+        return "outcome_uncertain"
+    if status_code in {409, 412} or any(term in message for term in (
+        "conflict", "stale version", "precondition failed", "already exists",
+    )):
+        return "state_conflict"
+    if status_code in {400, 422} or any(term in message for term in (
+        "validation error", "invalid argument", "invalid request",
+        "malformed request", "missing required field",
+    )):
+        return "invalid_request"
+    if status_code == 404 or any(term in message for term in (
+        "not found", "does not exist", "no such resource",
+    )):
+        return "resource_missing"
+    if (status_code is not None and 500 <= status_code <= 599) or any(
+        term in message for term in (
+            "service unavailable", "temporarily unavailable",
+            "upstream error", "bad gateway",
+        )
+    ):
+        return "transient_service"
+    return "tool_failure"
 
 
 def record_work_unit_tool_result(
@@ -1528,12 +1626,15 @@ def record_work_unit_tool_result(
     if duplicate_suppressed:
         outcome = "duplicate_suppressed"
         next_status = target["status"]
+        failure_category = "duplicate_suppressed"
     elif result_failed:
         outcome = "failed"
         next_status = "needs_attention"
+        failure_category = _classify_work_unit_failure(payload)
     elif normalized_tool in {"create_specialist_agent", "delegate_to_existing_specialist"}:
         outcome = "delegated"
         next_status = "delegated"
+        failure_category = ""
         delegated_id = (
             payload.get("child_agent_id")
             or payload.get("agent_id")
@@ -1544,6 +1645,15 @@ def record_work_unit_tool_result(
     else:
         outcome = "succeeded"
         next_status = "awaiting_verification"
+        failure_category = ""
+    target["failure_category"] = failure_category
+    target["recovery_guidance"] = _WORK_UNIT_RECOVERY_GUIDANCE.get(
+        failure_category, ""
+    )
+    if not duplicate_suppressed:
+        # Any new confirmed action invalidates a previously finalized task-level
+        # verification marker; the next finalizer must verify the updated state.
+        current["verification_status"] = "pending"
 
     target["last_tool"] = normalized_tool
     target["last_tool_call_id"] = " ".join(str(tool_call_id or "").split())[:120]
@@ -1613,6 +1723,11 @@ def render_work_unit_progress(progress: dict | None) -> str:
                 f"  Latest operation: {last_tool}; outcome: "
                 f"{str(unit.get('last_outcome') or 'unknown')}; reference: "
                 f"{str(unit.get('last_tool_call_id') or 'not recorded')}."
+            )
+        if unit.get("recovery_guidance"):
+            lines.append(
+                "  Recovery guidance (no automatic retry): "
+                + str(unit["recovery_guidance"])[:600]
             )
         delegated_id = str(unit.get("delegated_agent_id") or "").strip()
         if delegated_id:
