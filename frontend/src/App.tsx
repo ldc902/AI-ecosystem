@@ -80,6 +80,11 @@ import {
   type IncomeOpportunityMilestoneUpdateInput,
   type IncomeOpportunityDeliveryCompleteInput,
   type IncomeOpportunityDeliveryMilestone,
+  type IncomeOpportunityInvoicePrepareInput,
+  type IncomeOpportunityInvoiceApprovalInput,
+  type IncomeOpportunityInvoiceIssueInput,
+  type IncomeOpportunityInvoiceReconcileInput,
+  type IncomeOpportunityAvailablePayment,
   type AgentRunHistoryDeleteResult,
   type IntegrationConnection,
   type IntegrationAccess,
@@ -2197,6 +2202,317 @@ function IncomeDeliveryForm ({
   )
 }
 
+
+function IncomeInvoiceForm ({
+  lead,
+  onPrepare,
+  onApprove,
+  onIssue,
+  onReconcile
+}: {
+  lead: IncomeOpportunityLead
+  onPrepare: (payload: IncomeOpportunityInvoicePrepareInput) => Promise<void>
+  onApprove: (payload: IncomeOpportunityInvoiceApprovalInput) => Promise<void>
+  onIssue: (payload: IncomeOpportunityInvoiceIssueInput) => Promise<void>
+  onReconcile: (payload: IncomeOpportunityInvoiceReconcileInput) => Promise<void>
+}) {
+  const invoice = lead.assessment?.invoice
+  const [invoiceNumber, setInvoiceNumber] = useState(invoice?.invoice_number ?? '')
+  const [client, setClient] = useState(invoice?.client_name ?? '')
+  const [contact, setContact] = useState(invoice?.billing_contact ?? '')
+  const [description, setDescription] = useState(invoice?.description ?? '')
+  const [currency, setCurrency] = useState(invoice?.currency ?? lead.payout_currency ?? '')
+  const [subtotal, setSubtotal] = useState(invoice?.subtotal ?? '')
+  const [tax, setTax] = useState(invoice?.tax_amount ?? '0')
+  const [dueDate, setDueDate] = useState(invoice?.due_date ?? '')
+  const [terms, setTerms] = useState(invoice?.payment_terms ?? 'Payment due within 30 calendar days.')
+  const [approvalEvidence, setApprovalEvidence] = useState('')
+  const [issueEvidence, setIssueEvidence] = useState('')
+  const [externalReference, setExternalReference] = useState('')
+  const [issueConfirmed, setIssueConfirmed] = useState(false)
+  const [approvalConfirmed, setApprovalConfirmed] = useState(false)
+  const [selectedPayment, setSelectedPayment] = useState('')
+  const [reconcileEvidence, setReconcileEvidence] = useState('')
+  const [reconcileConfirmed, setReconcileConfirmed] = useState(false)
+  const [payments, setPayments] = useState<IncomeOpportunityAvailablePayment[]>([])
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+
+  useEffect(() => {
+    if (invoice?.invoice_hash) setSavedHash(invoice.invoice_hash)
+    else setSavedHash('')
+  }, [invoice?.invoice_hash])
+  const [savedHash, setSavedHash] = useState(invoice?.invoice_hash ?? '')
+  const draftDirty = Boolean(invoice && (
+    invoiceNumber.trim() !== invoice.invoice_number ||
+    client.trim() !== invoice.client_name ||
+    contact.trim() !== invoice.billing_contact ||
+    description.trim() !== invoice.description ||
+    currency.trim().toUpperCase() !== invoice.currency ||
+    subtotal.trim() !== invoice.subtotal ||
+    tax.trim() !== invoice.tax_amount ||
+    dueDate !== invoice.due_date ||
+    terms.trim() !== invoice.payment_terms
+  ))
+
+  useEffect(() => {
+    if (invoice?.status === 'issued' || invoice?.status === 'partially_paid') {
+      void api.availableIncomeOpportunityInvoicePayments(lead.id)
+        .then(setPayments)
+        .catch(() => setPayments([]))
+    } else {
+      setPayments([])
+    }
+  }, [invoice?.status, invoice?.invoice_hash, lead.id])
+
+  const prepare = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    setError('')
+    if (!invoiceNumber.trim() || !client.trim() || !contact.trim() || description.trim().length < 20 ||
+        !currency.trim() || !dueDate || !terms.trim() || Number(subtotal) <= 0 || Number(tax) < 0) {
+      setError('Complete the invoice number, client, description, currency, amounts, due date and payment terms.')
+      return
+    }
+    setBusy(true)
+    try {
+      await onPrepare({
+        invoice_number: invoiceNumber.trim(),
+        client_name: client.trim(),
+        billing_contact: contact.trim(),
+        description: description.trim(),
+        currency: currency.trim().toUpperCase(),
+        subtotal: Number(subtotal),
+        tax_amount: Number(tax),
+        due_date: dueDate,
+        payment_terms: terms.trim()
+      })
+    } catch (problem) {
+      setError(problem instanceof Error ? problem.message : 'Could not save invoice draft.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const approve = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    setError('')
+    if (!invoice || draftDirty || savedHash !== invoice.invoice_hash || !approvalConfirmed || approvalEvidence.trim().length < 20) {
+      setError('Save the current details, review the exact draft and provide approval evidence.')
+      return
+    }
+    setBusy(true)
+    try {
+      await onApprove({ invoice_hash: invoice.invoice_hash, owner_confirmed: true, evidence_note: approvalEvidence.trim() })
+      setApprovalConfirmed(false)
+      setApprovalEvidence('')
+    } catch (problem) {
+      setError(problem instanceof Error ? problem.message : 'Could not approve invoice.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const issue = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    setError('')
+    if (!invoice || !issueConfirmed || issueEvidence.trim().length < 20) {
+      setError('Confirm manual issuance and add evidence from the external billing system.')
+      return
+    }
+    setBusy(true)
+    try {
+      await onIssue({
+        invoice_hash: invoice.invoice_hash,
+        owner_confirmed: true,
+        external_reference: externalReference.trim(),
+        evidence_note: issueEvidence.trim()
+      })
+      setIssueConfirmed(false)
+      setIssueEvidence('')
+    } catch (problem) {
+      setError(problem instanceof Error ? problem.message : 'Could not record invoice issuance.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const reconcile = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    setError('')
+    const payment = payments.find(item => item.ledger_entry_id === selectedPayment)
+    if (!invoice || !payment || !reconcileConfirmed || reconcileEvidence.trim().length < 20) {
+      setError('Select a verified receipt, confirm its allocation and add reconciliation evidence.')
+      return
+    }
+    setBusy(true)
+    try {
+      await onReconcile({
+        invoice_hash: invoice.invoice_hash,
+        ledger_entry_id: payment.ledger_entry_id,
+        owner_confirmed: true,
+        evidence_note: reconcileEvidence.trim()
+      })
+      setSelectedPayment('')
+      setReconcileEvidence('')
+      setReconcileConfirmed(false)
+    } catch (problem) {
+      setError(problem instanceof Error ? problem.message : 'Could not reconcile this receipt.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  if (!invoice && lead.status !== 'completed') return null
+  const total = invoice ? Number(invoice.total_amount) : Number(subtotal || 0) + Number(tax || 0)
+  const amountPaid = invoice ? Number(invoice.amount_paid) : 0
+  const balanceDue = invoice ? Number(invoice.balance_due) : total
+
+  return (
+    <details className='income-invoice-details' open={Boolean(invoice)}>
+      <summary>Invoice and verified payment reconciliation</summary>
+      {!invoice ? (
+        <form className='income-assessment-form' onSubmit={event => void prepare(event)}>
+          <p>Prepare a draft from completed work. Amounts and tax are entered by the owner; this does not send an invoice or create a tax document.</p>
+          <div className='income-assessment-fields'>
+            <label>Invoice number<input value={invoiceNumber} onChange={event => setInvoiceNumber(event.target.value)} maxLength={80} /></label>
+            <label>Client legal name<input value={client} onChange={event => setClient(event.target.value)} maxLength={240} /></label>
+            <label>Billing contact<input value={contact} onChange={event => setContact(event.target.value)} maxLength={240} /></label>
+            <label>Currency<input value={currency} onChange={event => setCurrency(event.target.value)} maxLength={3} /></label>
+            <label>Subtotal<input type='number' min='0.000001' step='0.000001' value={subtotal} onChange={event => setSubtotal(event.target.value)} /></label>
+            <label>Tax amount<input type='number' min='0' step='0.000001' value={tax} onChange={event => setTax(event.target.value)} /></label>
+            <label>Due date<input type='date' value={dueDate} onChange={event => setDueDate(event.target.value)} /></label>
+            <label className='income-invoice-wide'>Description<textarea rows={3} value={description} onChange={event => setDescription(event.target.value)} maxLength={2000} /></label>
+            <label className='income-invoice-wide'>Payment terms<textarea rows={2} value={terms} onChange={event => setTerms(event.target.value)} maxLength={1000} /></label>
+          </div>
+          <div className='income-invoice-total'><span>Invoice total</span><strong>{total.toFixed(2)} {currency.toUpperCase()}</strong></div>
+          {error && <div className='inline-error'>{error}</div>}
+          <button className='button button-primary button-small' type='submit' disabled={busy}>
+            {busy ? <LoaderCircle className='spin' size={13} /> : <Save size={13} />} Save invoice draft
+          </button>
+        </form>
+      ) : (
+        <div className='income-invoice-panel'>
+          <div className='income-approval-record'>
+            <strong>{invoice.invoice_number} · {invoice.status.replaceAll('_', ' ')}</strong>
+            <span>{invoice.client_name} · {invoice.billing_contact}</span>
+            <span>{invoice.total_amount} {invoice.currency} · Due {invoice.due_date}</span>
+            <p>{invoice.description}</p>
+            <div className='income-invoice-total'>
+              <span>Paid {amountPaid.toFixed(2)} {invoice.currency}</span>
+              <strong>Balance {balanceDue.toFixed(2)} {invoice.currency}</strong>
+            </div>
+            {invoice.external_reference && <small>External invoice reference: {invoice.external_reference}</small>}
+            {invoice.issue_evidence && <p>{invoice.issue_evidence}</p>}
+          </div>
+          {invoice.status === 'draft' && (
+            <>
+              <form className='income-assessment-form' onSubmit={event => void prepare(event)}>
+                <p>Revise while this invoice is a draft. Saving changes its fingerprint and requires a new approval.</p>
+                <div className='income-assessment-fields'>
+                  <label>Invoice number<input value={invoiceNumber} onChange={event => setInvoiceNumber(event.target.value)} /></label>
+                  <label>Client legal name<input value={client} onChange={event => setClient(event.target.value)} /></label>
+                  <label>Billing contact<input value={contact} onChange={event => setContact(event.target.value)} /></label>
+                  <label>Currency<input value={currency} onChange={event => setCurrency(event.target.value)} maxLength={3} /></label>
+                  <label>Subtotal<input type='number' min='0.000001' step='0.000001' value={subtotal} onChange={event => setSubtotal(event.target.value)} /></label>
+                  <label>Tax amount<input type='number' min='0' step='0.000001' value={tax} onChange={event => setTax(event.target.value)} /></label>
+                  <label>Due date<input type='date' value={dueDate} onChange={event => setDueDate(event.target.value)} /></label>
+                  <label className='income-invoice-wide'>Description<textarea rows={3} value={description} onChange={event => setDescription(event.target.value)} /></label>
+                  <label className='income-invoice-wide'>Payment terms<textarea rows={2} value={terms} onChange={event => setTerms(event.target.value)} /></label>
+                </div>
+                {draftDirty && <small className='income-draft-dirty'>Unsaved changes: save the new version before approving it.</small>}
+                <button className='button button-secondary button-small' type='submit' disabled={busy || !draftDirty}>
+                  {busy ? <LoaderCircle className='spin' size={13} /> : <Save size={13} />} Save invoice revision
+                </button>
+              </form>
+              <form className='income-assessment-form' onSubmit={event => void approve(event)}>
+                <label className='income-assessment-evidence'>Invoice approval evidence
+                  <textarea rows={3} value={approvalEvidence} onChange={event => setApprovalEvidence(event.target.value)} maxLength={2000} placeholder='Confirm client, invoice number, currency, tax, total, due date and terms.' />
+                </label>
+                <label className='income-assessment-confirm'>
+                  <input type='checkbox' checked={approvalConfirmed} onChange={event => setApprovalConfirmed(event.target.checked)} />
+                  I approve this exact invoice draft for manual issuance.
+                </label>
+                <button className='button button-primary button-small' type='submit' disabled={busy || draftDirty || !approvalConfirmed || savedHash !== invoice.invoice_hash}>
+                  {busy ? <LoaderCircle className='spin' size={13} /> : <ShieldCheck size={13} />} Approve exact invoice
+                </button>
+              </form>
+            </>
+          )}
+          {invoice.status === 'approved_for_issuance' && (
+            <form className='income-assessment-form' onSubmit={event => void issue(event)}>
+              <p>Open the billing system manually, issue this approved invoice, then record its external reference here.</p>
+              <label>External invoice reference<input value={externalReference} onChange={event => setExternalReference(event.target.value)} maxLength={200} /></label>
+              <label className='income-assessment-evidence'>Manual issuance evidence
+                <textarea rows={3} value={issueEvidence} onChange={event => setIssueEvidence(event.target.value)} maxLength={2000} />
+              </label>
+              <label className='income-assessment-confirm'>
+                <input type='checkbox' checked={issueConfirmed} onChange={event => setIssueConfirmed(event.target.checked)} />
+                I manually issued this exact approved invoice outside this system.
+              </label>
+              {error && <div className='inline-error'>{error}</div>}
+              <button className='button button-primary button-small' type='submit' disabled={busy || !issueConfirmed}>
+                {busy ? <LoaderCircle className='spin' size={13} /> : <CheckCircle2 size={13} />} Record invoice issued
+              </button>
+            </form>
+          )}
+          {(invoice.status === 'issued' || invoice.status === 'partially_paid') && (
+            <form className='income-assessment-form' onSubmit={event => void reconcile(event)}>
+              <p>Only signature-verified, credited receipts in {invoice.currency} can be allocated. Manual payment claims do not mark this invoice paid.</p>
+              {payments.length > 0 ? (
+                <label>Verified receipt
+                  <select value={selectedPayment} onChange={event => setSelectedPayment(event.target.value)}>
+                    <option value=''>Choose an unallocated receipt</option>
+                    {payments.map(item => (
+                      <option key={item.ledger_entry_id} value={item.ledger_entry_id}>
+                        {item.provider} · {item.amount} {item.currency} · {new Date(item.occurred_at).toLocaleDateString()} · {item.provider_transaction_id}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              ) : (
+                <div className='income-assessment-incomplete'>No unallocated verified receipts are available in this invoice currency yet.</div>
+              )}
+              <label className='income-assessment-evidence'>Reconciliation evidence
+                <textarea rows={3} value={reconcileEvidence} onChange={event => setReconcileEvidence(event.target.value)} maxLength={2000} placeholder='Reference the remittance or payment notice you reviewed.' />
+              </label>
+              <label className='income-assessment-confirm'>
+                <input type='checkbox' checked={reconcileConfirmed} onChange={event => setReconcileConfirmed(event.target.checked)} />
+                I reviewed the receipt and confirm allocating it to this invoice.
+              </label>
+              {error && <div className='inline-error'>{error}</div>}
+              <button className='button button-primary button-small' type='submit' disabled={busy || !selectedPayment || !reconcileConfirmed}>
+                {busy ? <LoaderCircle className='spin' size={13} /> : <Wallet size={13} />} Reconcile verified receipt
+              </button>
+            </form>
+          )}
+          {invoice.status === 'paid' && (
+            <div className='income-submission-record'>
+              <strong>Invoice fully reconciled against verified receipts</strong>
+              <span>{new Date(invoice.paid_at || '').toLocaleString()}</span>
+              <p>All {invoice.reconciliations.length} receipt(s) were signature-verified, credited and allocated once.</p>
+            </div>
+          )}
+          {invoice.reconciliations.length > 0 && (
+            <div className='income-delivery-milestones'>
+              {invoice.reconciliations.map(item => (
+                <article className='income-delivery-milestone' key={item.reconciliation_id}>
+                  <div className='income-delivery-milestone-heading'>
+                    <strong>{item.provider} · {item.provider_transaction_id}</strong>
+                    <span>{item.amount} {item.currency}</span>
+                  </div>
+                  <small>Credited {new Date(item.occurred_at).toLocaleString()} · reconciled {new Date(item.reconciled_at).toLocaleString()}</small>
+                  <p>{item.evidence_note}</p>
+                </article>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+      {error && invoice && <div className='inline-error'>{error}</div>}
+    </details>
+  )
+}
+
 function IncomePage ({
   agents,
   schedules,
@@ -2614,6 +2930,25 @@ function IncomePage ({
                     <small>Recorded by owner attestation; this is not a verified payment or acceptance.</small>
                   </div>
                 )}
+                <IncomeInvoiceForm
+                  lead={lead}
+                  onPrepare={async payload => {
+                    await api.prepareIncomeOpportunityInvoice(lead.id, payload)
+                    await refresh()
+                  }}
+                  onApprove={async payload => {
+                    await api.approveIncomeOpportunityInvoice(lead.id, payload)
+                    await refresh()
+                  }}
+                  onIssue={async payload => {
+                    await api.markIncomeOpportunityInvoiceIssued(lead.id, payload)
+                    await refresh()
+                  }}
+                  onReconcile={async payload => {
+                    await api.reconcileIncomeOpportunityInvoicePayment(lead.id, payload)
+                    await refresh()
+                  }}
+                />
                 <IncomeDeliveryForm
                   lead={lead}
                   onStart={async payload => {

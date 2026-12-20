@@ -2,7 +2,7 @@ import hashlib
 import ipaddress
 import json
 import re
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from decimal import Decimal
 from typing import Any, Literal
 from urllib.parse import urlsplit
@@ -1710,6 +1710,102 @@ class IncomeOpportunityDeliveryCompleteIn(BaseModel):
     @classmethod
     def clean_delivery_completion_evidence(cls, value: str) -> str:
         return _clean_text(value, "Delivery completion evidence", 20)
+
+
+class IncomeOpportunityInvoicePrepareIn(BaseModel):
+    invoice_number: str = Field(min_length=1, max_length=80)
+    client_name: str = Field(min_length=2, max_length=240)
+    billing_contact: str = Field(min_length=3, max_length=240)
+    description: str = Field(min_length=20, max_length=2000)
+    currency: str = Field(min_length=3, max_length=3)
+    subtotal: Decimal = Field(gt=0, le=1000000000000000)
+    tax_amount: Decimal = Field(default=Decimal("0"), ge=0, le=1000000000000000)
+    due_date: date
+    payment_terms: str = Field(min_length=5, max_length=1000)
+
+    @field_validator("invoice_number", "client_name", "billing_contact", "description", "payment_terms")
+    @classmethod
+    def clean_invoice_text(cls, value: str) -> str:
+        return _clean_text(value, 2000)
+
+    @field_validator("currency")
+    @classmethod
+    def normalize_invoice_currency(cls, value: str) -> str:
+        cleaned = value.strip().upper()
+        if len(cleaned) != 3 or not cleaned.isalpha():
+            raise ValueError("Invoice currency must be a three-letter currency code.")
+        return cleaned
+
+    @model_validator(mode="after")
+    def validate_invoice_amount_precision(self):
+        for value in (self.subtotal, self.tax_amount):
+            if not value.is_finite() or value.as_tuple().exponent < -6:
+                raise ValueError("Invoice amounts must be finite and use at most six decimal places.")
+        total = self.subtotal + self.tax_amount
+        if not total.is_finite() or total <= 0 or total > Decimal("1000000000000000"):
+            raise ValueError("Invoice total is outside the supported range.")
+        return self
+
+
+class IncomeOpportunityInvoiceApprovalIn(BaseModel):
+    invoice_hash: str = Field(pattern=r"^[a-fA-F0-9]{64}$")
+    owner_confirmed: bool
+    evidence_note: str = Field(min_length=20, max_length=2000)
+
+    @field_validator("invoice_hash")
+    @classmethod
+    def normalize_invoice_hash(cls, value: str) -> str:
+        return value.lower()
+
+    @field_validator("evidence_note")
+    @classmethod
+    def clean_invoice_approval_evidence(cls, value: str) -> str:
+        return _clean_text(value, 2000)
+
+
+class IncomeOpportunityInvoiceIssueIn(BaseModel):
+    invoice_hash: str = Field(pattern=r"^[a-fA-F0-9]{64}$")
+    owner_confirmed: bool
+    external_reference: str = Field(default="", max_length=200)
+    evidence_note: str = Field(min_length=20, max_length=2000)
+
+    @field_validator("invoice_hash")
+    @classmethod
+    def normalize_issue_invoice_hash(cls, value: str) -> str:
+        return value.lower()
+
+    @field_validator("external_reference", "evidence_note")
+    @classmethod
+    def clean_issue_invoice_text(cls, value: str) -> str:
+        return _clean_text(value, 2000)
+
+
+class IncomeOpportunityInvoiceReconcileIn(BaseModel):
+    invoice_hash: str = Field(pattern=r"^[a-fA-F0-9]{64}$")
+    ledger_entry_id: str = Field(min_length=36, max_length=36)
+    owner_confirmed: bool
+    evidence_note: str = Field(min_length=20, max_length=2000)
+
+    @field_validator("invoice_hash")
+    @classmethod
+    def normalize_reconcile_invoice_hash(cls, value: str) -> str:
+        return value.lower()
+
+    @field_validator("ledger_entry_id")
+    @classmethod
+    def validate_reconcile_ledger_entry_id(cls, value: str) -> str:
+        cleaned = value.strip().lower()
+        try:
+            from uuid import UUID
+            UUID(cleaned)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("Ledger entry ID must be a valid UUID.") from exc
+        return cleaned
+
+    @field_validator("evidence_note")
+    @classmethod
+    def clean_reconciliation_evidence(cls, value: str) -> str:
+        return _clean_text(value, 2000)
 
 
 class IncomeOpportunityLeadOut(BaseModel):

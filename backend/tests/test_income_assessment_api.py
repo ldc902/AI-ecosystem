@@ -1,5 +1,7 @@
 import asyncio
 from types import SimpleNamespace
+from datetime import datetime
+from decimal import Decimal
 
 import pytest
 from fastapi import HTTPException
@@ -1031,4 +1033,333 @@ def test_completed_milestone_cannot_be_rewritten_and_delivery_hash_is_guarded():
             session,
         ))
     assert changed.value.status_code == 409
+    assert lead.actual_income_verified is False
+
+
+
+class FakeInvoiceSession(FakeSession):
+    def __init__(self, lead, ledger_entries=None):
+        super().__init__(lead)
+        self.ledger_entries = {entry.id: entry for entry in (ledger_entries or [])}
+
+    async def get(self, model, key, **kwargs):
+        if model is main.IncomeLedgerEntry:
+            return self.ledger_entries.get(key)
+        return await super().get(model, key, **kwargs)
+
+
+def _completed_delivery_opportunity():
+    lead, session, attempt, _ = _accepted_and_started_delivery()
+    for item in list(lead.assessment["delivery"]["milestones"]):
+        asyncio.run(main.update_income_opportunity_delivery_milestone(
+            lead.id, _milestone_update_payload(lead.assessment["delivery"], item, "started"), session
+        ))
+        current = next(
+            milestone for milestone in lead.assessment["delivery"]["milestones"]
+            if milestone["milestone_id"] == item["milestone_id"]
+        )
+        asyncio.run(main.update_income_opportunity_delivery_milestone(
+            lead.id, _milestone_update_payload(lead.assessment["delivery"], current, "completed"), session
+        ))
+    asyncio.run(main.complete_income_opportunity_delivery(
+        lead.id, _delivery_complete_payload(lead.assessment["delivery"]), session
+    ))
+    return lead, session, attempt
+
+
+def _invoice_prepare_payload(**overrides):
+    values = {
+        "invoice_number": "INV-2026-001",
+        "client_name": "Example Client Ltd",
+        "billing_contact": "accounts@example-client.test",
+        "description": "Research dataset, quality checks, and final findings report delivery.",
+        "currency": "USD",
+        "subtotal": "100.00",
+        "tax_amount": "10.00",
+        "due_date": "2027-01-20",
+        "payment_terms": "Payment is due within 30 calendar days of invoice issuance.",
+    }
+    values.update(overrides)
+    return main.IncomeOpportunityInvoicePrepareIn(**values)
+
+
+def _invoice_approval_payload(invoice, **overrides):
+    values = {
+        "invoice_hash": invoice["invoice_hash"],
+        "owner_confirmed": True,
+        "evidence_note": "I checked client billing identity, agreed scope, tax and amount against the contract.",
+    }
+    values.update(overrides)
+    return main.IncomeOpportunityInvoiceApprovalIn(**values)
+
+
+def _invoice_issue_payload(invoice, **overrides):
+    values = {
+        "invoice_hash": invoice["invoice_hash"],
+        "owner_confirmed": True,
+        "external_reference": "client-invoice-portal-8831",
+        "evidence_note": "I issued this exact approved invoice in the client billing portal and checked its reference.",
+    }
+    values.update(overrides)
+    return main.IncomeOpportunityInvoiceIssueIn(**values)
+
+
+def _invoice_reconcile_payload(invoice, ledger_entry, **overrides):
+    values = {
+        "invoice_hash": invoice["invoice_hash"],
+        "ledger_entry_id": ledger_entry.id,
+        "owner_confirmed": True,
+        "evidence_note": "I reviewed the verified receipt and allocated it to this exact issued invoice.",
+    }
+    values.update(overrides)
+    return main.IncomeOpportunityInvoiceReconcileIn(**values)
+
+
+def _fake_verified_ledger_entry(entry_id, amount, currency="USD", **overrides):
+    values = {
+        "id": entry_id,
+        "provider": "Verified Payout Provider",
+        "provider_transaction_id": "txn-" + entry_id[-4:],
+        "amount": Decimal(str(amount)),
+        "currency": currency,
+        "status": "received",
+        "signature_verified": True,
+        "actual_income_verified": True,
+        "occurred_at": datetime.fromisoformat("2027-01-05T10:00:00+00:00"),
+        "invoice_id": None,
+        "income_opportunity_id": None,
+    }
+    values.update(overrides)
+    return SimpleNamespace(**values)
+
+
+def _prepare_approve_and_issue_invoice(lead, session):
+    asyncio.run(main.prepare_income_opportunity_invoice(lead.id, _invoice_prepare_payload(), session))
+    invoice = lead.assessment["invoice"]
+    asyncio.run(main.approve_income_opportunity_invoice(
+        lead.id, _invoice_approval_payload(invoice), session
+    ))
+    invoice = lead.assessment["invoice"]
+    asyncio.run(main.mark_income_opportunity_invoice_issued(
+        lead.id, _invoice_issue_payload(invoice), session
+    ))
+    return lead.assessment["invoice"]
+
+
+def test_invoice_can_only_be_prepared_after_completed_delivery():
+    lead, session, _ = _accepted_opportunity()
+    with pytest.raises(HTTPException) as error:
+        asyncio.run(main.prepare_income_opportunity_invoice(
+            lead.id, _invoice_prepare_payload(), session
+        ))
+    assert error.value.status_code == 409
+    assert "invoice" not in lead.assessment
+
+    lead, session, _ = _completed_delivery_opportunity()
+    result = asyncio.run(main.prepare_income_opportunity_invoice(
+        lead.id, _invoice_prepare_payload(currency="usd"), session
+    ))
+    invoice = result.assessment["invoice"]
+    assert lead.status == "completed"
+    assert invoice["status"] == "draft"
+    assert invoice["currency"] == "USD"
+    assert invoice["subtotal"] == "100.00"
+    assert invoice["tax_amount"] == "10.00"
+    assert invoice["total_amount"] == "110.00"
+    assert invoice["balance_due"] == "110.00"
+    assert len(invoice["invoice_hash"]) == 64
+    assert lead.actual_income_verified is False
+
+
+def test_invoice_schema_rejects_bad_currency_precision_and_amounts():
+    with pytest.raises(ValueError):
+        _invoice_prepare_payload(currency="US")
+    with pytest.raises(ValueError):
+        _invoice_prepare_payload(subtotal="NaN")
+    with pytest.raises(ValueError):
+        _invoice_prepare_payload(subtotal="100.0000001")
+    with pytest.raises(ValueError):
+        _invoice_prepare_payload(subtotal="0")
+
+
+def test_invoice_approval_is_bound_to_exact_invoice_draft_and_requires_owner_confirmation():
+    lead, session, _ = _completed_delivery_opportunity()
+    asyncio.run(main.prepare_income_opportunity_invoice(lead.id, _invoice_prepare_payload(), session))
+    invoice = lead.assessment["invoice"]
+
+    with pytest.raises(HTTPException) as stale:
+        asyncio.run(main.approve_income_opportunity_invoice(
+            lead.id, _invoice_approval_payload(invoice, invoice_hash="0" * 64), session
+        ))
+    assert stale.value.status_code == 409
+
+    with pytest.raises(HTTPException) as unconfirmed:
+        asyncio.run(main.approve_income_opportunity_invoice(
+            lead.id, _invoice_approval_payload(invoice, owner_confirmed=False), session
+        ))
+    assert unconfirmed.value.status_code == 422
+    assert invoice["status"] == "draft"
+
+    asyncio.run(main.approve_income_opportunity_invoice(lead.id, _invoice_approval_payload(invoice), session))
+    approved = lead.assessment["invoice"]
+    assert approved["status"] == "approved_for_issuance"
+    assert approved["approval"]["external_issue_performed"] is False
+
+    with pytest.raises(HTTPException) as duplicate:
+        asyncio.run(main.approve_income_opportunity_invoice(
+            lead.id, _invoice_approval_payload(approved), session
+        ))
+    assert duplicate.value.status_code == 409
+
+
+def test_invoice_requires_approval_before_manual_issue_and_cannot_be_issued_twice():
+    lead, session, _ = _completed_delivery_opportunity()
+    asyncio.run(main.prepare_income_opportunity_invoice(lead.id, _invoice_prepare_payload(), session))
+    invoice = lead.assessment["invoice"]
+
+    with pytest.raises(HTTPException) as no_approval:
+        asyncio.run(main.mark_income_opportunity_invoice_issued(
+            lead.id, _invoice_issue_payload(invoice), session
+        ))
+    assert no_approval.value.status_code == 409
+
+    asyncio.run(main.approve_income_opportunity_invoice(lead.id, _invoice_approval_payload(invoice), session))
+    invoice = lead.assessment["invoice"]
+    result = asyncio.run(main.mark_income_opportunity_invoice_issued(
+        lead.id, _invoice_issue_payload(invoice), session
+    ))
+    issued = result.assessment["invoice"]
+    assert issued["status"] == "issued"
+    assert issued["external_reference"] == "client-invoice-portal-8831"
+    assert issued["approval"]["status"] == "consumed_for_manual_issuance"
+    assert issued["approval"]["external_issue_performed"] is False
+    assert lead.status == "completed"
+    assert lead.actual_income_verified is False
+
+    with pytest.raises(HTTPException) as no_repeat:
+        asyncio.run(main.mark_income_opportunity_invoice_issued(
+            lead.id, _invoice_issue_payload(issued), session
+        ))
+    assert no_repeat.value.status_code == 409
+
+
+def test_invoice_draft_cannot_be_edited_after_approval():
+    lead, session, _ = _completed_delivery_opportunity()
+    asyncio.run(main.prepare_income_opportunity_invoice(lead.id, _invoice_prepare_payload(), session))
+    invoice = lead.assessment["invoice"]
+    asyncio.run(main.approve_income_opportunity_invoice(lead.id, _invoice_approval_payload(invoice), session))
+    with pytest.raises(HTTPException) as error:
+        asyncio.run(main.prepare_income_opportunity_invoice(
+            lead.id, _invoice_prepare_payload(invoice_number="INV-REVISED"), session
+        ))
+    assert error.value.status_code == 409
+
+
+def test_invoice_partial_and_full_reconciliation_use_verified_unclaimed_receipts():
+    lead, session, _ = _completed_delivery_opportunity()
+    _prepare_approve_and_issue_invoice(lead, session)
+    invoice = lead.assessment["invoice"]
+    first = _fake_verified_ledger_entry("10000000-0000-0000-0000-000000000001", "40.00")
+    second = _fake_verified_ledger_entry("10000000-0000-0000-0000-000000000002", "70.00")
+    invoice_session = FakeInvoiceSession(lead, [first, second])
+
+    partial = asyncio.run(main.reconcile_income_opportunity_invoice_payment(
+        lead.id, _invoice_reconcile_payload(invoice, first), invoice_session
+    ))
+    current = partial.assessment["invoice"]
+    assert current["status"] == "partially_paid"
+    assert current["amount_paid"] == "40.00"
+    assert current["balance_due"] == "70.00"
+    assert lead.status == "completed"
+    assert lead.actual_income_verified is False
+    assert first.invoice_id == current["invoice_id"]
+    assert first.income_opportunity_id == lead.id
+
+    full = asyncio.run(main.reconcile_income_opportunity_invoice_payment(
+        lead.id, _invoice_reconcile_payload(current, second), invoice_session
+    ))
+    settled = full.assessment["invoice"]
+    assert settled["status"] == "paid"
+    assert settled["amount_paid"] == "110.00"
+    assert settled["balance_due"] == "0.00"
+    assert settled["paid_at"]
+    assert len(settled["reconciliations"]) == 2
+    assert lead.status == "received"
+    assert lead.actual_income_verified is True
+    assert lead.assessment["actual_income_verified"] is True
+    assert second.invoice_id == settled["invoice_id"]
+    assert second.income_opportunity_id == lead.id
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"signature_verified": False},
+        {"actual_income_verified": False},
+        {"status": "pending"},
+    ],
+)
+def test_invoice_reconciliation_rejects_unverified_or_unsettled_receipts(overrides):
+    lead, session, _ = _completed_delivery_opportunity()
+    _prepare_approve_and_issue_invoice(lead, session)
+    invoice = lead.assessment["invoice"]
+    entry = _fake_verified_ledger_entry(
+        "10000000-0000-0000-0000-000000000003", "110.00", **overrides
+    )
+    invoice_session = FakeInvoiceSession(lead, [entry])
+    with pytest.raises(HTTPException) as error:
+        asyncio.run(main.reconcile_income_opportunity_invoice_payment(
+            lead.id, _invoice_reconcile_payload(invoice, entry), invoice_session
+        ))
+    assert error.value.status_code == 409
+    assert lead.assessment["invoice"]["status"] == "issued"
+    assert entry.invoice_id is None
+    assert lead.actual_income_verified is False
+
+
+def test_invoice_reconciliation_rejects_reused_receipt_currency_mismatch_and_overpayment():
+    lead, session, _ = _completed_delivery_opportunity()
+    _prepare_approve_and_issue_invoice(lead, session)
+    invoice = lead.assessment["invoice"]
+    wrong_currency = _fake_verified_ledger_entry(
+        "10000000-0000-0000-0000-000000000004", "110.00", currency="EUR"
+    )
+    overpayment = _fake_verified_ledger_entry(
+        "10000000-0000-0000-0000-000000000005", "111.00"
+    )
+    reused = _fake_verified_ledger_entry(
+        "10000000-0000-0000-0000-000000000006", "110.00",
+        invoice_id="another-invoice", income_opportunity_id="b" * 64
+    )
+    invoice_session = FakeInvoiceSession(lead, [wrong_currency, overpayment, reused])
+
+    for entry in (wrong_currency, overpayment, reused):
+        with pytest.raises(HTTPException) as error:
+            asyncio.run(main.reconcile_income_opportunity_invoice_payment(
+                lead.id, _invoice_reconcile_payload(invoice, entry), invoice_session
+            ))
+        assert error.value.status_code == 409
+    assert lead.status == "completed"
+    assert lead.actual_income_verified is False
+
+
+def test_invoice_reconciliation_requires_owner_confirmation_and_exact_invoice_hash():
+    lead, session, _ = _completed_delivery_opportunity()
+    _prepare_approve_and_issue_invoice(lead, session)
+    invoice = lead.assessment["invoice"]
+    entry = _fake_verified_ledger_entry("10000000-0000-0000-0000-000000000007", "110.00")
+    invoice_session = FakeInvoiceSession(lead, [entry])
+
+    with pytest.raises(HTTPException) as stale:
+        asyncio.run(main.reconcile_income_opportunity_invoice_payment(
+            lead.id, _invoice_reconcile_payload(invoice, entry, invoice_hash="0" * 64), invoice_session
+        ))
+    assert stale.value.status_code == 409
+
+    with pytest.raises(HTTPException) as unconfirmed:
+        asyncio.run(main.reconcile_income_opportunity_invoice_payment(
+            lead.id, _invoice_reconcile_payload(invoice, entry, owner_confirmed=False), invoice_session
+        ))
+    assert unconfirmed.value.status_code == 422
+    assert entry.invoice_id is None
     assert lead.actual_income_verified is False

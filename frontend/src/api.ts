@@ -592,6 +592,92 @@ export type IncomeOpportunityDelivery = {
   completion_evidence: string | null;
 };
 
+export type IncomeOpportunityInvoicePrepareInput = {
+  invoice_number: string;
+  client_name: string;
+  billing_contact: string;
+  description: string;
+  currency: string;
+  subtotal: number;
+  tax_amount: number;
+  due_date: string;
+  payment_terms: string;
+};
+
+export type IncomeOpportunityInvoiceApprovalInput = {
+  invoice_hash: string;
+  owner_confirmed: boolean;
+  evidence_note: string;
+};
+
+export type IncomeOpportunityInvoiceIssueInput = {
+  invoice_hash: string;
+  owner_confirmed: boolean;
+  external_reference: string;
+  evidence_note: string;
+};
+
+export type IncomeOpportunityInvoiceReconcileInput = {
+  invoice_hash: string;
+  ledger_entry_id: string;
+  owner_confirmed: boolean;
+  evidence_note: string;
+};
+
+export type IncomeOpportunityInvoice = IncomeOpportunityInvoicePrepareInput & {
+  invoice_id: string;
+  version: number;
+  subtotal: string;
+  tax_amount: string;
+  total_amount: string;
+  due_date: string;
+  status: "draft" | "approved_for_issuance" | "issued" | "partially_paid" | "paid";
+  prepared_at: string;
+  invoice_hash: string;
+  approval: {
+    status: "approved_for_issuance" | "consumed_for_manual_issuance";
+    owner_confirmed: true;
+    invoice_hash: string;
+    evidence_note: string;
+    approved_at: string;
+    scope: string;
+    external_issue_performed: false;
+    consumed_at?: string;
+  } | null;
+  approval_history: Array<Record<string, unknown>>;
+  issued_at: string | null;
+  issue_evidence: string | null;
+  external_reference: string | null;
+  reconciliations: Array<{
+    reconciliation_id: string;
+    ledger_entry_id: string;
+    provider: string;
+    provider_transaction_id: string;
+    amount: string;
+    currency: string;
+    occurred_at: string;
+    reconciled_at: string;
+    owner_confirmed: true;
+    evidence_note: string;
+    receipt_signature_verified: true;
+    receipt_destination_credited: true;
+  }>;
+  amount_paid: string;
+  balance_due: string;
+  paid_at: string | null;
+  history: Array<Record<string, unknown>>;
+};
+
+export type IncomeOpportunityAvailablePayment = {
+  ledger_entry_id: string;
+  provider: string;
+  provider_transaction_id: string;
+  amount: string;
+  currency: string;
+  occurred_at: string;
+  destination_reference: string | null;
+};
+
 export type IncomeOpportunityAssessment = {
   version: number;
   assessment_status: "incomplete" | "scored";
@@ -618,6 +704,7 @@ export type IncomeOpportunityAssessment = {
   client_response?: IncomeOpportunityClientResponse;
   client_response_history?: IncomeOpportunityClientResponse[];
   delivery?: IncomeOpportunityDelivery;
+  invoice?: IncomeOpportunityInvoice;
 };
 
 export type IncomeOpportunityLead = {
@@ -777,6 +864,28 @@ export const api = {
     }),
   completeIncomeOpportunityDelivery: (id: string, body: IncomeOpportunityDeliveryCompleteInput) =>
     request<IncomeOpportunityLead>("/income-opportunities/" + encodeURIComponent(id) + "/delivery/complete", {
+      method: "POST",
+      body: JSON.stringify(body)
+    }),
+  prepareIncomeOpportunityInvoice: (id: string, body: IncomeOpportunityInvoicePrepareInput) =>
+    request<IncomeOpportunityLead>("/income-opportunities/" + encodeURIComponent(id) + "/invoice/prepare", {
+      method: "POST",
+      body: JSON.stringify(body)
+    }),
+  approveIncomeOpportunityInvoice: (id: string, body: IncomeOpportunityInvoiceApprovalInput) =>
+    request<IncomeOpportunityLead>("/income-opportunities/" + encodeURIComponent(id) + "/invoice/approve", {
+      method: "POST",
+      body: JSON.stringify(body)
+    }),
+  markIncomeOpportunityInvoiceIssued: (id: string, body: IncomeOpportunityInvoiceIssueInput) =>
+    request<IncomeOpportunityLead>("/income-opportunities/" + encodeURIComponent(id) + "/invoice/mark-issued", {
+      method: "POST",
+      body: JSON.stringify(body)
+    }),
+  availableIncomeOpportunityInvoicePayments: (id: string) =>
+    request<IncomeOpportunityAvailablePayment[]>("/income-opportunities/" + encodeURIComponent(id) + "/invoice/available-payments"),
+  reconcileIncomeOpportunityInvoicePayment: (id: string, body: IncomeOpportunityInvoiceReconcileInput) =>
+    request<IncomeOpportunityLead>("/income-opportunities/" + encodeURIComponent(id) + "/invoice/reconcile", {
       method: "POST",
       body: JSON.stringify(body)
     }),

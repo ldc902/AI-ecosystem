@@ -2,6 +2,7 @@ from contextlib import asynccontextmanager
 import asyncio
 from datetime import datetime, timedelta, timezone
 from io import BytesIO
+from decimal import Decimal
 import base64
 import hmac
 import hashlib
@@ -40,6 +41,7 @@ from app.models import (
     ServiceNotification, WorkflowDiagram, WorkflowSession, WorkspaceAgentConfiguration, WorkspaceAsset,
     WorkspaceProduct, WorkspaceRepository, WorkspaceRepositoryFile, WorkspaceOAuthAccount,
     IncomeOpportunityLead,
+    IncomeLedgerEntry,
 )
 from app.orchestrator import (
     AgentOrchestrator,
@@ -126,6 +128,10 @@ from app.schemas import (
     IncomeOpportunityDeliveryStartIn,
     IncomeOpportunityMilestoneUpdateIn,
     IncomeOpportunityDeliveryCompleteIn,
+    IncomeOpportunityInvoicePrepareIn,
+    IncomeOpportunityInvoiceApprovalIn,
+    IncomeOpportunityInvoiceIssueIn,
+    IncomeOpportunityInvoiceReconcileIn,
 )
 from app.agent_core import (
     _get_or_create_locked_workflow_diagram,
@@ -1592,6 +1598,32 @@ def _income_opportunity_preparation_hash(preparation: dict) -> str:
     return hashlib.sha256(serialized.encode("utf-8")).hexdigest()
 
 
+def _income_opportunity_invoice_hash(invoice: dict) -> str:
+    """Hash billable fields while excluding approval, issue and payment audit metadata."""
+    fields = (
+        "invoice_number", "client_name", "billing_contact", "description",
+        "currency", "subtotal", "tax_amount", "total_amount", "due_date", "payment_terms",
+    )
+    content = {key: invoice.get(key) for key in fields}
+    serialized = json.dumps(content, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(serialized.encode("utf-8")).hexdigest()
+
+
+def _income_opportunity_invoice_amounts(invoice: dict) -> tuple[Decimal, Decimal, Decimal]:
+    try:
+        subtotal = Decimal(str(invoice.get("subtotal")))
+        tax_amount = Decimal(str(invoice.get("tax_amount")))
+        total = Decimal(str(invoice.get("total_amount")))
+    except Exception as exc:
+        raise HTTPException(status_code=409, detail="Invoice amounts are invalid.") from exc
+    if (
+        not subtotal.is_finite() or not tax_amount.is_finite() or not total.is_finite()
+        or subtotal <= 0 or tax_amount < 0 or total != subtotal + tax_amount
+    ):
+        raise HTTPException(status_code=409, detail="Invoice amount integrity check failed.")
+    return subtotal, tax_amount, total
+
+
 def _income_opportunity_can_prepare(assessment: dict) -> bool:
     qualification = assessment.get("qualification")
     inputs = assessment.get("inputs")
@@ -2363,6 +2395,382 @@ async def complete_income_opportunity_delivery(
         "actual_income_verified": False,
     }
     lead.actual_income_verified = False
+    await session.commit()
+    await session.refresh(lead)
+    return lead
+
+
+@app.post(
+    "/api/v1/income-opportunities/{lead_id}/invoice/prepare",
+    response_model=IncomeOpportunityLeadOut,
+)
+async def prepare_income_opportunity_invoice(
+    lead_id: str,
+    payload: IncomeOpportunityInvoicePrepareIn,
+    session: AsyncSession = Depends(get_session),
+):
+    """Save a draft invoice only after owner-reported delivery completion."""
+    lead = await session.get(IncomeOpportunityLead, lead_id, with_for_update=True)
+    if lead is None:
+        raise HTTPException(status_code=404, detail="Income opportunity was not found.")
+    if lead.status != "completed":
+        raise HTTPException(status_code=409, detail="An invoice can only be prepared after delivery is completed.")
+    assessment = lead.assessment if isinstance(lead.assessment, dict) else {}
+    delivery = assessment.get("delivery")
+    if (
+        not isinstance(delivery, dict)
+        or delivery.get("status") != "owner_reported_completed"
+        or not delivery.get("completed_at")
+        or not delivery.get("completion_evidence")
+    ):
+        raise HTTPException(status_code=409, detail="Owner-confirmed delivery completion evidence is required.")
+    existing = assessment.get("invoice")
+    if isinstance(existing, dict) and existing.get("status") != "draft":
+        raise HTTPException(status_code=409, detail="An approved or issued invoice cannot be edited.")
+
+    subtotal, tax_amount = payload.subtotal, payload.tax_amount
+    total = subtotal + tax_amount
+    prepared_at = datetime.now(timezone.utc)
+    invoice = {
+        "invoice_id": existing.get("invoice_id") if isinstance(existing, dict) else str(uuid4()),
+        "version": int(existing.get("version", 0)) + 1 if isinstance(existing, dict) else 1,
+        "invoice_number": payload.invoice_number,
+        "client_name": payload.client_name,
+        "billing_contact": payload.billing_contact,
+        "description": payload.description,
+        "currency": payload.currency,
+        "subtotal": format(subtotal, "f"),
+        "tax_amount": format(tax_amount, "f"),
+        "total_amount": format(total, "f"),
+        "due_date": payload.due_date.isoformat(),
+        "payment_terms": payload.payment_terms,
+        "status": "draft",
+        "prepared_at": prepared_at.isoformat(),
+        "invoice_hash": "",
+        "approval": None,
+        "approval_history": (
+            list(existing.get("approval_history", []))
+            if isinstance(existing, dict) and isinstance(existing.get("approval_history"), list)
+            else []
+        ),
+        "issued_at": None,
+        "issue_evidence": None,
+        "external_reference": None,
+        "reconciliations": [],
+        "amount_paid": "0",
+        "balance_due": format(total, "f"),
+        "paid_at": None,
+        "history": list(existing.get("history", [])) if isinstance(existing, dict) and isinstance(existing.get("history"), list) else [],
+    }
+    invoice["invoice_hash"] = _income_opportunity_invoice_hash(invoice)
+    invoice["history"] = [
+        *invoice["history"],
+        {
+            "event_id": str(uuid4()),
+            "event": "invoice_draft_saved",
+            "recorded_at": prepared_at.isoformat(),
+            "invoice_hash": invoice["invoice_hash"],
+        },
+    ]
+    lead.assessment = {
+        **assessment,
+        "invoice": invoice,
+        "actual_income_verified": lead.actual_income_verified is True,
+    }
+    await session.commit()
+    await session.refresh(lead)
+    return lead
+
+
+@app.post(
+    "/api/v1/income-opportunities/{lead_id}/invoice/approve",
+    response_model=IncomeOpportunityLeadOut,
+)
+async def approve_income_opportunity_invoice(
+    lead_id: str,
+    payload: IncomeOpportunityInvoiceApprovalIn,
+    session: AsyncSession = Depends(get_session),
+):
+    """Approve one exact invoice draft; this does not issue or send an invoice."""
+    lead = await session.get(IncomeOpportunityLead, lead_id, with_for_update=True)
+    if lead is None:
+        raise HTTPException(status_code=404, detail="Income opportunity was not found.")
+    if lead.status != "completed":
+        raise HTTPException(status_code=409, detail="Only completed work can receive invoice approval.")
+    assessment = lead.assessment if isinstance(lead.assessment, dict) else {}
+    invoice = assessment.get("invoice")
+    if not isinstance(invoice, dict) or invoice.get("status") != "draft":
+        raise HTTPException(status_code=409, detail="No editable invoice draft is available.")
+    current_hash = _income_opportunity_invoice_hash(invoice)
+    if (
+        not hmac.compare_digest(current_hash, str(invoice.get("invoice_hash") or ""))
+        or not hmac.compare_digest(current_hash, payload.invoice_hash)
+    ):
+        raise HTTPException(status_code=409, detail="Invoice details changed. Save and review the current draft before approval.")
+    _income_opportunity_invoice_amounts(invoice)
+    if payload.owner_confirmed is not True:
+        raise HTTPException(status_code=422, detail="Explicit owner confirmation is required to approve an invoice.")
+    if isinstance(invoice.get("approval"), dict) and invoice["approval"].get("status") == "approved_for_issuance":
+        raise HTTPException(status_code=409, detail="This invoice draft already has an active approval.")
+
+    approved_at = datetime.now(timezone.utc)
+    history = invoice.get("approval_history")
+    history = history if isinstance(history, list) else []
+    previous = invoice.get("approval")
+    if isinstance(previous, dict):
+        history = [*history, previous]
+    updated_invoice = {
+        **invoice,
+        "approval_history": history,
+        "status": "approved_for_issuance",
+        "approval": {
+            "status": "approved_for_issuance",
+            "owner_confirmed": True,
+            "invoice_hash": current_hash,
+            "evidence_note": payload.evidence_note,
+            "approved_at": approved_at.isoformat(),
+            "scope": "Exact invoice number, client, currency, amounts, due date and payment terms only.",
+            "external_issue_performed": False,
+        },
+        "history": [*(invoice.get("history") if isinstance(invoice.get("history"), list) else []), {
+            "event_id": str(uuid4()),
+            "event": "invoice_approved_for_issuance",
+            "recorded_at": approved_at.isoformat(),
+            "invoice_hash": current_hash,
+            "evidence_note": payload.evidence_note,
+            "event_source": "owner_attestation",
+        }],
+    }
+    lead.assessment = {**assessment, "invoice": updated_invoice}
+    await session.commit()
+    await session.refresh(lead)
+    return lead
+
+
+@app.post(
+    "/api/v1/income-opportunities/{lead_id}/invoice/mark-issued",
+    response_model=IncomeOpportunityLeadOut,
+)
+async def mark_income_opportunity_invoice_issued(
+    lead_id: str,
+    payload: IncomeOpportunityInvoiceIssueIn,
+    session: AsyncSession = Depends(get_session),
+):
+    """Record an owner-reported manually issued invoice."""
+    lead = await session.get(IncomeOpportunityLead, lead_id, with_for_update=True)
+    if lead is None:
+        raise HTTPException(status_code=404, detail="Income opportunity was not found.")
+    if lead.status != "completed":
+        raise HTTPException(status_code=409, detail="Only completed work can be invoiced.")
+    assessment = lead.assessment if isinstance(lead.assessment, dict) else {}
+    invoice = assessment.get("invoice")
+    approval = invoice.get("approval") if isinstance(invoice, dict) else None
+    if (
+        not isinstance(invoice, dict)
+        or invoice.get("status") != "approved_for_issuance"
+        or not isinstance(approval, dict)
+        or approval.get("status") != "approved_for_issuance"
+    ):
+        raise HTTPException(status_code=409, detail="An active invoice approval is required before marking it issued.")
+    current_hash = _income_opportunity_invoice_hash(invoice)
+    if (
+        not hmac.compare_digest(current_hash, str(invoice.get("invoice_hash") or ""))
+        or not hmac.compare_digest(current_hash, payload.invoice_hash)
+        or approval.get("invoice_hash") != current_hash
+    ):
+        raise HTTPException(status_code=409, detail="Invoice details no longer match the approved draft.")
+    if payload.owner_confirmed is not True:
+        raise HTTPException(status_code=422, detail="Explicit owner confirmation is required to record invoice issuance.")
+
+    issued_at = datetime.now(timezone.utc)
+    updated_invoice = {
+        **invoice,
+        "status": "issued",
+        "issued_at": issued_at.isoformat(),
+        "issue_evidence": payload.evidence_note,
+        "external_reference": payload.external_reference or None,
+        "approval": {
+            **approval,
+            "status": "consumed_for_manual_issuance",
+            "consumed_at": issued_at.isoformat(),
+            "external_issue_performed": False,
+        },
+        "history": [*(invoice.get("history") if isinstance(invoice.get("history"), list) else []), {
+            "event_id": str(uuid4()),
+            "event": "invoice_owner_reported_issued",
+            "recorded_at": issued_at.isoformat(),
+            "invoice_hash": current_hash,
+            "external_reference": payload.external_reference or None,
+            "evidence_note": payload.evidence_note,
+            "event_source": "owner_attestation",
+        }],
+    }
+    lead.assessment = {**assessment, "invoice": updated_invoice}
+    await session.commit()
+    await session.refresh(lead)
+    return lead
+
+
+@app.get("/api/v1/income-opportunities/{lead_id}/invoice/available-payments")
+async def list_income_opportunity_invoice_payments(
+    lead_id: str,
+    session: AsyncSession = Depends(get_session),
+):
+    """List only verified, unallocated receipts in the invoice currency."""
+    lead = await session.get(IncomeOpportunityLead, lead_id)
+    if lead is None:
+        raise HTTPException(status_code=404, detail="Income opportunity was not found.")
+    assessment = lead.assessment if isinstance(lead.assessment, dict) else {}
+    invoice = assessment.get("invoice")
+    if not isinstance(invoice, dict) or invoice.get("status") not in {"issued", "partially_paid"}:
+        raise HTTPException(status_code=409, detail="Only issued invoices can be reconciled.")
+    entries = list((await session.scalars(
+        select(IncomeLedgerEntry).where(
+            IncomeLedgerEntry.signature_verified.is_(True),
+            IncomeLedgerEntry.actual_income_verified.is_(True),
+            IncomeLedgerEntry.status == "received",
+            IncomeLedgerEntry.currency == invoice.get("currency"),
+            IncomeLedgerEntry.invoice_id.is_(None),
+            IncomeLedgerEntry.income_opportunity_id.is_(None),
+        ).order_by(IncomeLedgerEntry.occurred_at.desc(), IncomeLedgerEntry.id.desc()).limit(100)
+    )).all())
+    return [
+        {
+            "ledger_entry_id": entry.id,
+            "provider": entry.provider,
+            "provider_transaction_id": entry.provider_transaction_id,
+            "amount": format(entry.amount, "f"),
+            "currency": entry.currency,
+            "occurred_at": entry.occurred_at.isoformat(),
+            "destination_reference": entry.destination_reference,
+        }
+        for entry in entries
+    ]
+
+
+@app.post(
+    "/api/v1/income-opportunities/{lead_id}/invoice/reconcile",
+    response_model=IncomeOpportunityLeadOut,
+)
+async def reconcile_income_opportunity_invoice_payment(
+    lead_id: str,
+    payload: IncomeOpportunityInvoiceReconcileIn,
+    session: AsyncSession = Depends(get_session),
+):
+    """Allocate one previously signature-verified receipt to the invoice exactly once."""
+    lead = await session.get(IncomeOpportunityLead, lead_id, with_for_update=True)
+    if lead is None:
+        raise HTTPException(status_code=404, detail="Income opportunity was not found.")
+    if lead.status not in {"completed", "received"}:
+        raise HTTPException(status_code=409, detail="Only completed work can receive invoice payments.")
+    assessment = lead.assessment if isinstance(lead.assessment, dict) else {}
+    invoice = assessment.get("invoice")
+    if not isinstance(invoice, dict) or invoice.get("status") not in {"issued", "partially_paid"}:
+        raise HTTPException(status_code=409, detail="An issued, unpaid invoice is required for reconciliation.")
+    current_hash = _income_opportunity_invoice_hash(invoice)
+    if (
+        not hmac.compare_digest(current_hash, str(invoice.get("invoice_hash") or ""))
+        or not hmac.compare_digest(current_hash, payload.invoice_hash)
+    ):
+        raise HTTPException(status_code=409, detail="Invoice details no longer match the issued invoice.")
+    if payload.owner_confirmed is not True:
+        raise HTTPException(status_code=422, detail="Owner confirmation is required to allocate a receipt.")
+
+    ledger_entry = await session.get(IncomeLedgerEntry, payload.ledger_entry_id, with_for_update=True)
+    if ledger_entry is None:
+        raise HTTPException(status_code=404, detail="Verified ledger entry was not found.")
+    if (
+        ledger_entry.signature_verified is not True
+        or ledger_entry.actual_income_verified is not True
+        or ledger_entry.status != "received"
+    ):
+        raise HTTPException(status_code=409, detail="Only signature-verified, credited receipts can be reconciled.")
+    if ledger_entry.invoice_id is not None or ledger_entry.income_opportunity_id is not None:
+        raise HTTPException(status_code=409, detail="This payment receipt has already been allocated to an invoice.")
+    if ledger_entry.currency != invoice.get("currency"):
+        raise HTTPException(status_code=409, detail="Receipt currency must match the issued invoice currency.")
+
+    _, _, total = _income_opportunity_invoice_amounts(invoice)
+    reconciliations = invoice.get("reconciliations")
+    reconciliations = reconciliations if isinstance(reconciliations, list) else []
+    amount_paid = sum(
+        (Decimal(str(item.get("amount") or "0")) for item in reconciliations if isinstance(item, dict)),
+        Decimal("0"),
+    )
+    receipt_amount = Decimal(str(ledger_entry.amount))
+    if not receipt_amount.is_finite() or receipt_amount <= 0:
+        raise HTTPException(status_code=409, detail="Verified ledger receipt amount is invalid.")
+    balance_before = total - amount_paid
+    if receipt_amount > balance_before:
+        raise HTTPException(status_code=409, detail="This receipt exceeds the invoice's remaining balance.")
+
+    reconciled_at = datetime.now(timezone.utc)
+    reconciliation = {
+        "reconciliation_id": str(uuid4()),
+        "ledger_entry_id": ledger_entry.id,
+        "provider": ledger_entry.provider,
+        "provider_transaction_id": ledger_entry.provider_transaction_id,
+        "amount": format(receipt_amount, "f"),
+        "currency": ledger_entry.currency,
+        "occurred_at": ledger_entry.occurred_at.isoformat(),
+        "reconciled_at": reconciled_at.isoformat(),
+        "owner_confirmed": True,
+        "evidence_note": payload.evidence_note,
+        "receipt_signature_verified": True,
+        "receipt_destination_credited": True,
+    }
+    new_amount_paid = amount_paid + receipt_amount
+    new_balance = total - new_amount_paid
+    fully_paid = new_balance == 0
+    history = invoice.get("history")
+    history = history if isinstance(history, list) else []
+    updated_invoice = {
+        **invoice,
+        "status": "paid" if fully_paid else "partially_paid",
+        "reconciliations": [*reconciliations, reconciliation],
+        "amount_paid": format(new_amount_paid, "f"),
+        "balance_due": format(new_balance, "f"),
+        "paid_at": reconciled_at.isoformat() if fully_paid else None,
+        "history": [*history, {
+            "event_id": str(uuid4()),
+            "event": "verified_receipt_reconciled",
+            "recorded_at": reconciled_at.isoformat(),
+            "ledger_entry_id": ledger_entry.id,
+            "amount": format(receipt_amount, "f"),
+            "currency": ledger_entry.currency,
+            "evidence_note": payload.evidence_note,
+            "event_source": "signature_verified_ledger",
+        }],
+    }
+
+    if fully_paid:
+        try:
+            approved = transition_income_opportunity(
+                {"status": lead.status, "actual_income_verified": False},
+                "approved_for_payment",
+                evidence=f"Invoice {invoice.get('invoice_number')} fully reconciled against verified receipts.",
+            )
+            received = transition_income_opportunity(
+                {"status": approved["status"], "actual_income_verified": False},
+                "received",
+                evidence=(
+                    f"Invoice {invoice.get('invoice_number')} fully paid using "
+                    f"signature-verified ledger receipts: {payload.evidence_note}"
+                ),
+                payment_verified=True,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        lead.status = received["status"]
+
+    ledger_entry.invoice_id = invoice["invoice_id"]
+    ledger_entry.income_opportunity_id = lead.id
+    lead.assessment = {
+        **assessment,
+        "invoice": updated_invoice,
+        "actual_income_verified": fully_paid,
+    }
+    lead.actual_income_verified = fully_paid
     await session.commit()
     await session.refresh(lead)
     return lead
