@@ -65,7 +65,7 @@ Added `eco41` to the push branch filter in `.github/workflows/ci.yml` so pushes 
 - Source-level regression test added: completed.
 - CI trigger updated for `eco41`: completed.
 - Local test execution in this editing session: not run.
-- GitHub Actions result for the new branch: pending verification.
+- GitHub Actions: [run #2520](https://github.com/ldc902/AI-ecosystem/actions/runs/50691307684) was triggered by the eco41 push; the component-detection job passed and the backend job is still running. The final result remains pending.
 - Production deployment and live provider/integration checks: not performed.
 
 Do not treat the project as production-ready solely because the branch and code changes exist. A successful CI run, configured service credentials, database migration validation, staging tests, and operational monitoring are still required.
