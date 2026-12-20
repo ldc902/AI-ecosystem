@@ -1395,3 +1395,116 @@ def test_invoice_reconciliation_requires_owner_confirmation_and_exact_invoice_ha
     assert unconfirmed.value.status_code == 422
     assert entry.invoice_id is None
     assert lead.actual_income_verified is False
+
+
+def test_full_income_lifecycle_reaches_received_only_after_verified_receipt():
+    lead = _lead()
+    session = FakeSession(lead)
+
+    asyncio.run(main.assess_income_opportunity(lead.id, _payload(), session))
+    assert lead.status == "assessed"
+    assert lead.actual_income_verified is False
+
+    qualification = main.IncomeOpportunityQualificationIn(
+        owner_confirmed=True,
+        evidence_note="Checked the original opportunity, eligibility, payout country and payment method.",
+    )
+    asyncio.run(main.qualify_income_opportunity(lead.id, qualification, session))
+    assert lead.status == "eligible"
+    assert lead.actual_income_verified is False
+
+    draft = _preparation_payload()
+    asyncio.run(main.prepare_income_opportunity(lead.id, draft, session))
+    preparation = lead.assessment["preparation"]
+    approval = main.IncomeOpportunityPreparationApprovalIn(
+        draft_hash=preparation["draft_hash"],
+        owner_confirmed=True,
+        evidence_note="Reviewed the exact proposal, compensation, payment terms and destination.",
+    )
+    asyncio.run(main.approve_income_opportunity_preparation(lead.id, approval, session))
+    assert lead.status == "prepared"
+    assert lead.actual_income_verified is False
+
+    asyncio.run(main.start_income_opportunity_submission(
+        lead.id, _start_submission_payload(lead), session
+    ))
+    attempt = lead.assessment["preparation"]["submission_attempt"]
+    asyncio.run(main.record_income_opportunity_submission_result(
+        lead.id, _submission_result_payload(attempt, "submitted"), session
+    ))
+    assert lead.status == "applied"
+    assert lead.actual_income_verified is False
+
+    asyncio.run(main.record_income_opportunity_client_response(
+        lead.id, _client_response_payload(attempt, "accepted"), session
+    ))
+    assert lead.status == "accepted"
+    assert lead.actual_income_verified is False
+
+    asyncio.run(main.start_income_opportunity_delivery(
+        lead.id, _delivery_start_payload(attempt), session
+    ))
+    assert lead.status == "in_progress"
+    delivery = lead.assessment["delivery"]
+
+    for initial_milestone in list(delivery["milestones"]):
+        current_delivery = lead.assessment["delivery"]
+        current_milestone = next(
+            item for item in current_delivery["milestones"]
+            if item["milestone_id"] == initial_milestone["milestone_id"]
+        )
+        asyncio.run(main.update_income_opportunity_delivery_milestone(
+            lead.id,
+            _milestone_update_payload(current_delivery, current_milestone, "started"),
+            session,
+        ))
+
+        current_delivery = lead.assessment["delivery"]
+        current_milestone = next(
+            item for item in current_delivery["milestones"]
+            if item["milestone_id"] == initial_milestone["milestone_id"]
+        )
+        asyncio.run(main.update_income_opportunity_delivery_milestone(
+            lead.id,
+            _milestone_update_payload(current_delivery, current_milestone, "completed"),
+            session,
+        ))
+
+    delivery = lead.assessment["delivery"]
+    asyncio.run(main.complete_income_opportunity_delivery(
+        lead.id, _delivery_complete_payload(delivery), session
+    ))
+    assert lead.status == "completed"
+    assert lead.actual_income_verified is False
+
+    asyncio.run(main.prepare_income_opportunity_invoice(
+        lead.id, _invoice_prepare_payload(), session
+    ))
+    invoice = lead.assessment["invoice"]
+    asyncio.run(main.approve_income_opportunity_invoice(
+        lead.id, _invoice_approval_payload(invoice), session
+    ))
+    invoice = lead.assessment["invoice"]
+    asyncio.run(main.mark_income_opportunity_invoice_issued(
+        lead.id, _invoice_issue_payload(invoice), session
+    ))
+    invoice = lead.assessment["invoice"]
+    assert lead.actual_income_verified is False
+
+    # This is deliberately a test double, not a real bank or payment-provider event.
+    receipt = _fake_verified_ledger_entry(
+        "10000000-0000-0000-0000-000000000099", invoice["total_amount"]
+    )
+    invoice_session = FakeInvoiceSession(lead, [receipt])
+    result = asyncio.run(main.reconcile_income_opportunity_invoice_payment(
+        lead.id, _invoice_reconcile_payload(invoice, receipt), invoice_session
+    ))
+
+    settled_invoice = result.assessment["invoice"]
+    assert settled_invoice["status"] == "paid"
+    assert settled_invoice["balance_due"] == "0.00"
+    assert lead.status == "received"
+    assert lead.actual_income_verified is True
+    assert lead.assessment["actual_income_verified"] is True
+    assert receipt.invoice_id == settled_invoice["invoice_id"]
+    assert receipt.income_opportunity_id == lead.id
