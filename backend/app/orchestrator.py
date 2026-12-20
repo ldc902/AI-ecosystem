@@ -2805,6 +2805,174 @@ def _rank_reusable_specialists(
     return ranked
 
 
+def _build_work_unit_specialist_dispatch(
+    execution_plan: dict | None,
+    specialists: list[Agent],
+    *,
+    recent_workload_by_agent_id: dict[str, int] | None = None,
+    last_worked_at_by_agent_id: dict[str, datetime | None] | None = None,
+    performance_by_agent_id: dict[str, dict] | None = None,
+    already_assigned_work_unit_ids: set[str] | None = None,
+    allow_auto_spawn: bool,
+    max_assignments: int = 4,
+) -> dict:
+    """Recommend one available direct specialist for each suitable planned work unit.
+
+    This is a dispatch hint, not an automatic assignment or permission grant.
+    The parent agent retains control of delegation and must invoke the normal
+    run-scoped delegation tool before a specialist enters the workflow graph.
+    """
+    raw_units = execution_plan.get("work_units") if isinstance(execution_plan, dict) else []
+    if not isinstance(raw_units, list):
+        raw_units = []
+    bounded_limit = max(1, min(5, int(max_assignments or 4)))
+    existing_assignments = {
+        str(item).strip()
+        for item in (already_assigned_work_unit_ids or set())
+        if str(item).strip()
+    }
+    candidate_specialists = [
+        item for item in (specialists or [])
+        if str(getattr(item, "id", "") or "").strip()
+    ]
+    used_specialist_ids: set[str] = set()
+    recommendations: list[dict] = []
+
+    for raw_unit in raw_units[:5]:
+        if not isinstance(raw_unit, dict):
+            continue
+        unit_id = " ".join(str(raw_unit.get("unit_id") or "").split())[:48]
+        objective = " ".join(str(raw_unit.get("objective") or "").split())[:1200]
+        if not unit_id or not objective:
+            continue
+
+        raw_domains = raw_unit.get("capability_domains")
+        domains = list(dict.fromkeys(
+            str(value).strip().casefold()
+            for value in raw_domains
+            if isinstance(value, str) and str(value).strip()
+        )) if isinstance(raw_domains, list) else []
+        if not domains:
+            domains = classify_capability_domains(objective)
+        raw_dependencies = raw_unit.get("depends_on")
+        dependencies = [
+            str(value).strip()
+            for value in raw_dependencies
+            if isinstance(value, str) and str(value).strip()
+        ] if isinstance(raw_dependencies, list) else []
+        parallel_wave = raw_unit.get("parallel_wave")
+        if type(parallel_wave) is not int or parallel_wave < 1:
+            parallel_wave = None
+
+        common = {
+            "work_unit_id": unit_id,
+            "objective": objective,
+            "capability_domains": domains,
+            "depends_on": dependencies,
+            "parallel_wave": parallel_wave,
+        }
+        if unit_id in existing_assignments:
+            recommendations.append({
+                **common,
+                "dispatch_status": "already_assigned",
+                "recommended_specialist": None,
+                "reason": "A direct child already has this work unit assigned in the active run.",
+            })
+            continue
+
+        if not domains or not candidate_specialists or len(used_specialist_ids) >= bounded_limit:
+            can_spawn = bool(
+                allow_auto_spawn
+                and len(raw_units) > 1
+                and len(used_specialist_ids) < bounded_limit
+            )
+            recommendations.append({
+                **common,
+                "dispatch_status": (
+                    "consider_new_specialist" if can_spawn else "parent_or_workflow_execution"
+                ),
+                "recommended_specialist": None,
+                "reason": (
+                    "No available direct specialist has a declared or inferred capability match; "
+                    "consider a new bounded specialist only when the distinct task justifies it."
+                    if can_spawn else
+                    "Keep this unit with the parent or existing workflow participants; no eligible direct specialist was matched."
+                ),
+            })
+            continue
+
+        remaining_specialists = [
+            item for item in candidate_specialists
+            if str(getattr(item, "id", "") or "") not in used_specialist_ids
+        ]
+        ranked = _rank_reusable_specialists(
+            remaining_specialists,
+            requested_domains=domains,
+            recent_workload_by_agent_id=recent_workload_by_agent_id,
+            last_worked_at_by_agent_id=last_worked_at_by_agent_id,
+            performance_by_agent_id=performance_by_agent_id,
+        )
+        best = next(
+            (item for item in ranked if int(item.get("capability_fit_percent") or 0) > 0),
+            None,
+        )
+        if best is None:
+            can_spawn = bool(
+                allow_auto_spawn
+                and len(raw_units) > 1
+                and len(used_specialist_ids) < bounded_limit
+            )
+            recommendations.append({
+                **common,
+                "dispatch_status": (
+                    "consider_new_specialist" if can_spawn else "parent_or_workflow_execution"
+                ),
+                "recommended_specialist": None,
+                "reason": (
+                    "No existing direct specialist matches this unit's capability domains."
+                    if can_spawn else
+                    "No eligible existing specialist matches; keep the unit with the parent or existing workflow participants."
+                ),
+            })
+            continue
+
+        specialist = best["agent"]
+        specialist_id = str(specialist.id)
+        used_specialist_ids.add(specialist_id)
+        recommendations.append({
+            **common,
+            "dispatch_status": "recommended_existing_specialist",
+            "recommended_specialist": {
+                "agent_id": specialist_id,
+                "name": str(specialist.name or "")[:120],
+                "capability_domains": list(best.get("capability_domains") or []),
+                "matched_capability_domains": list(best.get("matched_capability_domains") or []),
+                "capability_fit_percent": int(best.get("capability_fit_percent") or 0),
+                "completion_reliability_percent": int(best.get("completion_reliability_percent") or 0),
+                "review_acceptance_percent": int(best.get("review_acceptance_percent") or 0),
+                "recent_workload_30d": int(best.get("recent_workload_30d") or 0),
+            },
+            "reason": (
+                "Best currently available direct specialist by capability fit, parent-reviewed outcomes, "
+                "completed-work reliability, execution duration, workload and recency."
+            ),
+        })
+
+    return {
+        "version": 1,
+        "policy": (
+            "Advisory work-unit dispatch. Recommendations do not assign agents, start work, "
+            "change saved topology, bypass the workflow child-agent mode, grant tools or authorize side effects. "
+            "Use the existing run-scoped delegation operations to assign selected units."
+        ),
+        "assignment_limit": bounded_limit,
+        "recommended_existing_specialist_count": len(used_specialist_ids),
+        "work_units": recommendations,
+    }
+
+
+
+
 def _filter_child_agent_creation_tool(tool_definitions: list[dict], enabled: bool) -> list[dict]:
     """Remove specialist creation, reuse, and dependency controls when child mode is off."""
     if enabled:
@@ -4021,6 +4189,49 @@ class AgentOrchestrator:
                 research_notes.append(
                     f"Prepared {len(execution_plan.get('work_units') or [])} structured work units "
                     "with capability-domain mapping and workflow-aware delegation guidance."
+                )
+            if request.allow_auto_spawn and len(execution_plan.get("work_units") or []) > 1:
+                assigned_work_unit_ids = set()
+                for saved_assignment in specialist_assignments.values():
+                    if not isinstance(saved_assignment, dict):
+                        continue
+                    if str(saved_assignment.get("parent_agent_id") or "") != str(agent.id):
+                        continue
+                    saved_contract = saved_assignment.get("delegation_contract")
+                    if isinstance(saved_contract, dict):
+                        saved_unit_id = str(saved_contract.get("work_unit_id") or "").strip()
+                        if saved_unit_id:
+                            assigned_work_unit_ids.add(saved_unit_id)
+                specialist_dispatch = _build_work_unit_specialist_dispatch(
+                    execution_plan,
+                    available_specialists,
+                    recent_workload_by_agent_id=recent_workload_by_agent_id,
+                    last_worked_at_by_agent_id=last_worked_at_by_agent_id,
+                    performance_by_agent_id=performance_by_agent_id,
+                    already_assigned_work_unit_ids=assigned_work_unit_ids,
+                    allow_auto_spawn=request.allow_auto_spawn,
+                )
+                execution_plan["specialist_dispatch"] = specialist_dispatch
+                dispatch_context = (
+                    "Kernel-generated recommendations for proactive work-unit delegation. "
+                    "These are suggestions, not assignments. When a recommended specialist is a good fit "
+                    "and delegation materially improves parallelism or task quality, proactively call "
+                    "delegate_to_existing_specialist with the exact work_unit_id, recommended child_agent_id, "
+                    "and a concrete run-specific query. The kernel will carry the planned interface and "
+                    "dependency contract into the child's run. A unit with an existing assignment must not "
+                    "be assigned again. For a unit marked consider_new_specialist, create a child only when "
+                    "a distinct skill or genuinely independent workload justifies it and the bounded workflow "
+                    "capacity permits it. Keep other units with yourself or the current workflow participants. "
+                    "Do not delegate merely to increase the agent count.\n"
+                    + json.dumps(specialist_dispatch, ensure_ascii=False, default=str)[:9000]
+                )
+                model_context.append((
+                    "Proactive work-unit specialist dispatch recommendations",
+                    dispatch_context,
+                ))
+                research_notes.append(
+                    "Generated work-unit-specific specialist recommendations for "
+                    f"{specialist_dispatch['recommended_existing_specialist_count']} existing direct child agent(s)."
                 )
             # The deterministic fallback is still the kernel's mandatory analysis
             # when an LLM adapter does not expose plan_task or planning is unavailable.
