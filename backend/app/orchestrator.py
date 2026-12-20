@@ -198,6 +198,7 @@ def _attach_delegation_trace_to_execution_plan(
     execution_statuses: dict[str, str],
     acceptance_assessment: dict | None,
     delegation_contracts_by_agent_id: dict[str, dict] | None = None,
+    revision_history: list[dict] | None = None,
 ) -> dict | None:
     """Attach each child's execution and review summary to its exact parent work unit."""
     if not isinstance(execution_plan, dict):
@@ -209,6 +210,11 @@ def _attach_delegation_trace_to_execution_plan(
     assessed_by_agent_id = {
         str(item.get("agent_id") or ""): item
         for item in (acceptance_assessment or {}).get("items", [])
+        if isinstance(item, dict) and str(item.get("agent_id") or "").strip()
+    }
+    revisions_by_agent_id = {
+        str(item.get("agent_id") or "").strip(): item
+        for item in (revision_history or [])
         if isinstance(item, dict) and str(item.get("agent_id") or "").strip()
     }
     traced_units: list[dict] = []
@@ -233,6 +239,17 @@ def _attach_delegation_trace_to_execution_plan(
             criteria = assessment.get("criteria") if isinstance(assessment, dict) else []
             if not isinstance(criteria, list):
                 criteria = []
+            revision = revisions_by_agent_id.get(child_id) or {}
+            revision_attempts = revision.get("attempts")
+            revision_attempts = (
+                max(0, min(MAX_SPECIALIST_REVISION_ATTEMPTS, revision_attempts))
+                if type(revision_attempts) is int else 0
+            )
+            revision_status = str(revision.get("status") or "not_requested").casefold()
+            if revision_status not in {
+                "completed", "partial", "attempt_limit_reached", "not_requested"
+            }:
+                revision_status = "not_requested"
             delegated_children.append({
                 "agent_id": child_id,
                 "agent_name": str(getattr(specialist, "name", "") or "Specialist")[:120],
@@ -243,6 +260,16 @@ def _attach_delegation_trace_to_execution_plan(
                     1 for criterion in criteria
                     if isinstance(criterion, dict)
                     and str(criterion.get("status") or "").casefold() == "met"
+                ),
+                "revision_attempts": revision_attempts,
+                "revision_status": revision_status,
+                "revision_criteria_count": (
+                    len(revision.get("criteria") or [])
+                    if isinstance(revision.get("criteria"), list) else 0
+                ),
+                "re_review_status": (
+                    str(assessment.get("overall_status") or "not_assessed").casefold()
+                    if revision_status == "completed" else "not_run"
                 ),
             })
         unit["delegated_children"] = delegated_children
@@ -13011,6 +13038,7 @@ class AgentOrchestrator:
                                 for child_id, assignment in specialist_assignments.items()
                                 if isinstance(assignment, dict)
                             },
+                            revision_history=revision_history,
                         )
                         if traced_execution_plan is not None:
                             parent_step.execution_plan = traced_execution_plan
