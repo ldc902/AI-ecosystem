@@ -12331,3 +12331,57 @@ def test_invocation_queries_cannot_target_agents_outside_the_run():
             agent_ids=["question-1"],
             agent_queries={"agent-2": "Run a separate task."},
         )
+
+def test_workflow_agents_accept_independent_invocation_queries_and_keep_saved_defaults():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        source, downstream = _create_agents()[:2]
+        source_saved_query = source.query
+        downstream_saved_query = downstream.query
+        source_task = "Research the market and identify validated user segments."
+        downstream_task = (
+            "Build a product concept, design its core experience, and model a "
+            "testable monetization path from the source agent's handoff."
+        )
+        llm = StubLLM()
+
+        async with sessions() as session:
+            session.add_all([source, downstream])
+            await session.commit()
+            run = await AgentOrchestrator(llm).execute(
+                session,
+                RunCreate(
+                    agent_ids=[source.id, downstream.id],
+                    connections=[
+                        WorkflowConnection(
+                            source_id=source.id,
+                            target_id=downstream.id,
+                        )
+                    ],
+                    agent_queries={
+                        source.id: source_task,
+                        downstream.id: downstream_task,
+                    },
+                    operating_mode="unsupervised",
+                ),
+            )
+
+            assert run.status == "completed"
+            assert run.prompt == source_task
+            assert [call["prompt"] for call in llm.calls] == [
+                source_task,
+                downstream_task,
+            ]
+            assert "Answer from Market brief" in llm.calls[1]["context"][0][1]
+            assert run.workflow_handoffs[source.id]["query"] == source_task
+            await session.refresh(source)
+            await session.refresh(downstream)
+            assert source.query == source_saved_query
+            assert downstream.query == downstream_saved_query
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
