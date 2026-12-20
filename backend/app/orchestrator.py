@@ -4325,6 +4325,10 @@ class AgentOrchestrator:
             execution_plan = build_task_plan_record(task_plan, source=task_plan_source)
             if execution_plan is None:
                 raise ValueError("The kernel could not create a validated pre-action execution plan.")
+            if lightweight_chat:
+                # The synthetic plan is retained for a consistent execution record,
+                # but a greeting has no deliverable work units to schedule or verify.
+                execution_plan["work_units"] = []
             # Keep the structured work breakdown inside the existing plan context
             # envelope. This makes the new planning data available to the work model
             # and downstream handoffs without changing the shape/count of upstream
