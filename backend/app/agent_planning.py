@@ -800,6 +800,11 @@ def build_task_plan_record(
             # Attach any missed capability to the last actionable execution
             # unit, rather than a research/verification-only unit. These are
             # routing hints, not a specialist allowlist or permission grant.
+            fallback_execution_units = [
+                unit for unit in work_units
+                if "execute the smallest authorized sequence" in
+                str(unit.get("objective") or "").casefold()
+            ] if normalized_source == "kernel_fallback" else []
             actionable_units = [
                 unit for unit in work_units
                 if re.search(
@@ -808,7 +813,15 @@ def build_task_plan_record(
                     flags=re.IGNORECASE,
                 )
             ]
-            execution_unit = actionable_units[-1] if actionable_units else work_units[-1]
+            # The deterministic fallback deliberately reserves one catch-all
+            # execution unit after its decomposition, prerequisite, and
+            # verification steps. Put task-wide capability coverage there
+            # instead of attaching it to one of the generic planning steps.
+            execution_unit = (
+                fallback_execution_units[-1]
+                if fallback_execution_units
+                else actionable_units[-1] if actionable_units else work_units[-1]
+            )
             execution_unit["capability_domains"] = list(dict.fromkeys([
                 *execution_unit.get("capability_domains", []),
                 *supplemented_domains,
