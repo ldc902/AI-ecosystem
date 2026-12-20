@@ -6900,6 +6900,28 @@ def test_specialists_spawned_by_agents_execute_recursively_in_the_same_run():
                 self.calls = []
                 self.spawned = set()
 
+            async def plan_task(self, **kwargs):
+                if kwargs["agent"].id != root.id:
+                    return ""
+                return """Goal: Coordinate a market assessment with specialist execution.
+Acceptance criteria:
+- Quantify at least three customer segments.
+- Provide dated sources for all market-size estimates.
+Known constraints and context: Use supplied customer scope and verified public evidence.
+Unknowns and prerequisites: Confirm segment definitions and market-size assumptions.
+Ordered strategy:
+1. Define evidence scope and the target customer segments.
+2. Research market demand and synthesize the specialist market brief.
+Work-unit dependencies:
+1: none
+2: 1
+Work-unit contracts:
+1: inputs=User request and supplied business context | outputs=Research scope naming three customer segments and evidence needs | checks=At least three distinct segments are defined with comparable evidence requirements
+2: inputs=work-01 research scope, owner constraints and verified public evidence | outputs=Markdown market brief with three quantified customer segments and dated sources | checks=Three customer segments are quantified; market-size claims cite dated sources
+Risks, permissions and approval gates: Research only; no external commitments without authorization.
+Verification and completion criteria: Verify each unit output and assess all global criteria.
+"""
+
             async def complete_with_tools(self, **kwargs):
                 agent = kwargs["agent"]
                 self.calls.append({
@@ -6997,7 +7019,7 @@ def test_specialists_spawned_by_agents_execute_recursively_in_the_same_run():
             assert root_aggregation_step.execution_plan["status"] == "incomplete"
             root_delegation_criteria = root_aggregation_step.execution_plan["items"][0]["criteria"]
             assert [item["status"] for item in root_delegation_criteria] == [
-                "unverifiable", "unverifiable", "unverifiable"
+                "unverifiable", "unverifiable", "unverifiable", "unverifiable"
             ]
             assert root_delegation_criteria[0]["criterion"] == (
                 "Complete assigned parent-plan work unit work-02: "
@@ -7027,11 +7049,14 @@ def test_specialists_spawned_by_agents_execute_recursively_in_the_same_run():
             second = next(agent for agent in children if agent.name == "Second specialist")
             assert first.parent_agent_id == root.id
             assert second.parent_agent_id == first.id
-            assert first.config["delegation_contract"]["version"] == 3
+            assert first.config["delegation_contract"]["version"] == 4
             assert first.config["delegation_contract"]["work_unit_id"] == "work-02"
             assert first.config["delegation_contract"]["work_unit_objective"] == planned_unit["objective"]
             assert first.config["delegation_contract"]["work_unit_dependencies"] == ["work-01"]
             assert first.config["delegation_contract"]["parallel_wave"] == 2
+            assert first.config["delegation_contract"]["work_unit_inputs"] == planned_unit["input_artifacts"]
+            assert first.config["delegation_contract"]["work_unit_outputs"] == planned_unit["output_deliverables"]
+            assert first.config["delegation_contract"]["work_unit_acceptance_checks"] == planned_unit["acceptance_checks"]
             assert first.config["delegation_contract"]["capability_domains"] == planned_unit["capability_domains"]
             delegated_trace = root_work_step.execution_plan["work_units"][1]["delegated_children"]
             assert len(delegated_trace) == 1
@@ -7039,7 +7064,7 @@ def test_specialists_spawned_by_agents_execute_recursively_in_the_same_run():
             assert delegated_trace[0]["agent_name"] == "First specialist"
             assert delegated_trace[0]["execution_status"] == "completed"
             assert delegated_trace[0]["review_status"] == "unverifiable"
-            assert delegated_trace[0]["criteria_count"] == 3
+            assert delegated_trace[0]["criteria_count"] == 4
             assert delegated_trace[0]["met_criteria_count"] == 0
             assert root_work_step.execution_plan["work_units"][0]["delegated_children"] == []
             assert first.config["delegation_contract"]["acceptance_criteria"] == [
@@ -7064,6 +7089,9 @@ def test_specialists_spawned_by_agents_execute_recursively_in_the_same_run():
             assert "Quantify at least three customer segments." in first.system_prompt
             assert "Parent-plan prerequisite work units: work-01" in first.system_prompt
             assert "parallel-ready wave (planning metadata only): 2" in first.system_prompt
+            assert "Parent-plan work-unit inputs: work-01 research scope, owner constraints and verified public evidence" in first.system_prompt
+            assert "Required parent-plan output deliverable: Markdown market brief with three quantified customer segments and dated sources" in first.system_prompt
+            assert "Parent-plan work-unit acceptance checks: Three customer segments are quantified; market-size claims cite dated sources" in first.system_prompt
 
             root_aggregation = next(
                 step.output for step in aggregation_steps
@@ -7075,6 +7103,9 @@ def test_specialists_spawned_by_agents_execute_recursively_in_the_same_run():
             assert "Capability domains: " + ", ".join(planned_unit["capability_domains"]) in root_aggregation
             assert "Parent-plan prerequisite work units: work-01" in root_aggregation
             assert "Parent plan parallel-ready wave: 2" in root_aggregation
+            assert "Parent-plan work-unit inputs: work-01 research scope, owner constraints and verified public evidence" in root_aggregation
+            assert "Required parent-plan output deliverable: Markdown market brief with three quantified customer segments and dated sources" in root_aggregation
+            assert "Parent-plan work-unit acceptance checks: Three customer segments are quantified; market-size claims cite dated sources" in root_aggregation
             assert "Provide dated sources for all market-size estimates." in root_aggregation
             assert "Markdown market brief with an evidence table" in root_aggregation
             assert "Maximum actual-expense ledger allocation: 30.000000 USD" in root_aggregation
