@@ -4913,3 +4913,37 @@ input:focus, textarea:focus, select:focus {
 @media (max-width: 500px) {
   .income-assessment-fields { grid-template-columns: 1fr; }
 }
+
+
+.income-qualification-details {
+  margin-top: 12px;
+  border-top: 1px solid rgba(78, 179, 139, .22);
+  color: #b7c7e3;
+}
+.income-qualification-details > summary {
+  width: fit-content;
+  padding: 11px 0 2px;
+  color: #a8dec5;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.income-qualification-record {
+  display: grid;
+  gap: 5px;
+  margin-top: 12px;
+  padding: 11px;
+  border: 1px solid rgba(78, 179, 139, .22);
+  border-radius: 8px;
+  background: rgba(44, 132, 98, .06);
+  font-size: 10px;
+}
+.income-qualification-record strong { color: #c4e5d2; }
+.income-qualification-record span,
+.income-qualification-record small { color: #91bba5; }
+.income-qualification-record p {
+  margin: 2px 0;
+  color: #c1d7ca;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
