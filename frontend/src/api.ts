@@ -488,6 +488,23 @@ export type IncomeOpportunitySubmissionResultInput = {
   evidence_note: string;
 };
 
+export type IncomeOpportunityClientResponseInput = {
+  attempt_id: string;
+  response: "accepted" | "declined" | "revision_requested" | "no_response";
+  owner_confirmed: boolean;
+  evidence_note: string;
+};
+
+export type IncomeOpportunityClientResponse = {
+  response_id: string;
+  attempt_id: string;
+  response: "accepted" | "declined" | "revision_requested" | "no_response";
+  owner_confirmed: true;
+  evidence_note: string;
+  recorded_at: string;
+  response_source: "owner_attestation";
+};
+
 export type IncomeOpportunitySubmissionAttempt = {
   attempt_id: string;
   draft_hash: string;
@@ -547,6 +564,8 @@ export type IncomeOpportunityAssessment = {
     status_evidence: string;
   };
   preparation?: IncomeOpportunityPreparation;
+  client_response?: IncomeOpportunityClientResponse;
+  client_response_history?: IncomeOpportunityClientResponse[];
 };
 
 export type IncomeOpportunityLead = {
@@ -686,6 +705,11 @@ export const api = {
     }),
   recordIncomeOpportunitySubmissionResult: (id: string, body: IncomeOpportunitySubmissionResultInput) =>
     request<IncomeOpportunityLead>("/income-opportunities/" + encodeURIComponent(id) + "/submission-result", {
+      method: "POST",
+      body: JSON.stringify(body)
+    }),
+  recordIncomeOpportunityClientResponse: (id: string, body: IncomeOpportunityClientResponseInput) =>
+    request<IncomeOpportunityLead>("/income-opportunities/" + encodeURIComponent(id) + "/client-response", {
       method: "POST",
       body: JSON.stringify(body)
     }),

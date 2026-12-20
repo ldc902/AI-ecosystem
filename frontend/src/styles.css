@@ -5063,3 +5063,42 @@ input:focus, textarea:focus, select:focus {
   color: #c1d1e8;
   overflow-wrap: anywhere;
 }
+
+
+.income-client-response-details {
+  margin-top: 12px;
+  padding-top: 2px;
+  border-top: 1px solid rgba(107, 151, 213, .24);
+  color: #b7c7e3;
+}
+.income-client-response-details > summary {
+  width: fit-content;
+  padding: 11px 0 2px;
+  color: #c1d4f4;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.income-client-response-history {
+  display: grid;
+  gap: 8px;
+  margin-top: 12px;
+}
+.income-client-response-history article {
+  display: grid;
+  gap: 5px;
+  padding: 11px;
+  border: 1px solid rgba(107, 151, 213, .2);
+  border-radius: 8px;
+  background: rgba(69, 105, 159, .05);
+  font-size: 10px;
+}
+.income-client-response-history strong { color: #d0def8; }
+.income-client-response-history span,
+.income-client-response-history small { color: #91a8cb; }
+.income-client-response-history p {
+  margin: 0;
+  color: #c1d1e8;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}

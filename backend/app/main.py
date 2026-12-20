@@ -122,6 +122,7 @@ from app.schemas import (
     IncomeOpportunityPreparationApprovalIn,
     IncomeOpportunitySubmissionStartIn,
     IncomeOpportunitySubmissionResultIn,
+    IncomeOpportunityClientResponseIn,
 )
 from app.agent_core import (
     _get_or_create_locked_workflow_diagram,
@@ -1969,6 +1970,95 @@ async def record_income_opportunity_submission_result(
     lead.assessment = {
         **assessment,
         "preparation": preparation,
+        "actual_income_verified": False,
+    }
+    lead.actual_income_verified = False
+    await session.commit()
+    await session.refresh(lead)
+    return lead
+
+
+@app.post(
+    "/api/v1/income-opportunities/{lead_id}/client-response",
+    response_model=IncomeOpportunityLeadOut,
+)
+async def record_income_opportunity_client_response(
+    lead_id: str,
+    payload: IncomeOpportunityClientResponseIn,
+    session: AsyncSession = Depends(get_session),
+):
+    """Record an owner-attested client response to a manually submitted proposal."""
+    lead = await session.get(IncomeOpportunityLead, lead_id, with_for_update=True)
+    if lead is None:
+        raise HTTPException(status_code=404, detail="Income opportunity was not found.")
+    if lead.status != "applied":
+        raise HTTPException(
+            status_code=409,
+            detail="Only an owner-reported submitted opportunity can receive a client response.",
+        )
+
+    assessment = lead.assessment if isinstance(lead.assessment, dict) else {}
+    preparation = assessment.get("preparation")
+    if not isinstance(preparation, dict):
+        raise HTTPException(status_code=409, detail="No submitted proposal is available.")
+    attempt = preparation.get("submission_attempt")
+    if (
+        not isinstance(attempt, dict)
+        or attempt.get("attempt_id") != payload.attempt_id
+        or attempt.get("status") != "owner_reported_submitted"
+        or attempt.get("outcome_source") != "owner_attestation"
+    ):
+        raise HTTPException(
+            status_code=409,
+            detail="Client response must reference the current owner-reported submission attempt.",
+        )
+    current_hash = _income_opportunity_preparation_hash(preparation)
+    if (
+        not hmac.compare_digest(current_hash, str(preparation.get("draft_hash") or ""))
+        or attempt.get("draft_hash") != preparation.get("draft_hash")
+    ):
+        raise HTTPException(
+            status_code=409,
+            detail="The submitted proposal no longer matches its recorded draft fingerprint.",
+        )
+    if payload.owner_confirmed is not True:
+        raise HTTPException(
+            status_code=422,
+            detail="Explicit owner confirmation is required to record a client response.",
+        )
+
+    recorded_at = datetime.now(timezone.utc)
+    response_event = {
+        "response_id": str(uuid4()),
+        "attempt_id": payload.attempt_id,
+        "response": payload.response,
+        "owner_confirmed": True,
+        "evidence_note": payload.evidence_note,
+        "recorded_at": recorded_at.isoformat(),
+        "response_source": "owner_attestation",
+    }
+    response_history = assessment.get("client_response_history")
+    response_history = response_history if isinstance(response_history, list) else []
+
+    if payload.response in {"accepted", "declined"}:
+        next_status = "accepted" if payload.response == "accepted" else "rejected"
+        try:
+            transition = transition_income_opportunity(
+                {
+                    "status": lead.status,
+                    "actual_income_verified": lead.actual_income_verified is True,
+                },
+                next_status,
+                evidence=f"Owner-reported client response ({payload.response}): {payload.evidence_note}",
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        lead.status = transition["status"]
+
+    lead.assessment = {
+        **assessment,
+        "client_response": response_event,
+        "client_response_history": [*response_history, response_event],
         "actual_income_verified": False,
     }
     lead.actual_income_verified = False

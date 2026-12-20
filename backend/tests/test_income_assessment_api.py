@@ -640,3 +640,120 @@ def test_active_submission_handoff_locks_draft_from_revision():
     assert session.commits == commits_before_edit
     assert lead.assessment["preparation"]["submission_attempt"]["status"] == "ready_for_manual_submission"
     assert lead.assessment["preparation"]["draft_hash"] == lead.assessment["preparation"]["submission_attempt"]["draft_hash"]
+
+
+
+def _submitted_opportunity():
+    lead, session, _ = _prepared_and_approved()
+    asyncio.run(main.start_income_opportunity_submission(
+        lead.id, _start_submission_payload(lead), session
+    ))
+    attempt = lead.assessment["preparation"]["submission_attempt"]
+    asyncio.run(main.record_income_opportunity_submission_result(
+        lead.id,
+        _submission_result_payload(attempt, "submitted"),
+        session,
+    ))
+    return lead, session, attempt
+
+
+def _client_response_payload(attempt, response, **overrides):
+    values = {
+        "attempt_id": attempt["attempt_id"],
+        "response": response,
+        "owner_confirmed": True,
+        "evidence_note": "I reviewed the client message and recorded its explicit response accurately.",
+    }
+    values.update(overrides)
+    return main.IncomeOpportunityClientResponseIn(**values)
+
+
+@pytest.mark.parametrize(
+    ("response", "expected_status"),
+    [
+        ("accepted", "accepted"),
+        ("declined", "rejected"),
+        ("revision_requested", "applied"),
+        ("no_response", "applied"),
+    ],
+)
+def test_client_response_is_owner_attested_and_does_not_verify_income(response, expected_status):
+    lead, session, attempt = _submitted_opportunity()
+
+    result = asyncio.run(main.record_income_opportunity_client_response(
+        lead.id,
+        _client_response_payload(attempt, response),
+        session,
+    ))
+
+    event = lead.assessment["client_response"]
+    assert result is lead
+    assert lead.status == expected_status
+    assert event["response"] == response
+    assert event["response_source"] == "owner_attestation"
+    assert event["attempt_id"] == attempt["attempt_id"]
+    assert lead.actual_income_verified is False
+    assert lead.assessment["actual_income_verified"] is False
+    assert session.commits == 4
+
+
+def test_revision_request_can_be_followed_by_later_client_acceptance():
+    lead, session, attempt = _submitted_opportunity()
+
+    asyncio.run(main.record_income_opportunity_client_response(
+        lead.id,
+        _client_response_payload(attempt, "revision_requested"),
+        session,
+    ))
+    asyncio.run(main.record_income_opportunity_client_response(
+        lead.id,
+        _client_response_payload(
+            attempt,
+            "accepted",
+            evidence_note="The client confirmed acceptance after reviewing the revised scope and delivery details.",
+        ),
+        session,
+    ))
+
+    history = lead.assessment["client_response_history"]
+    assert [item["response"] for item in history] == ["revision_requested", "accepted"]
+    assert lead.assessment["client_response"]["response"] == "accepted"
+    assert lead.status == "accepted"
+    assert lead.actual_income_verified is False
+
+
+def test_client_response_rejects_wrong_attempt_and_missing_owner_confirmation():
+    lead, session, attempt = _submitted_opportunity()
+
+    mismatch = _client_response_payload(
+        attempt,
+        "accepted",
+        attempt_id="00000000-0000-0000-0000-000000000000",
+    )
+    with pytest.raises(HTTPException) as mismatch_error:
+        asyncio.run(main.record_income_opportunity_client_response(lead.id, mismatch, session))
+    assert mismatch_error.value.status_code == 409
+
+    unconfirmed = _client_response_payload(attempt, "accepted", owner_confirmed=False)
+    with pytest.raises(HTTPException) as confirmation_error:
+        asyncio.run(main.record_income_opportunity_client_response(lead.id, unconfirmed, session))
+    assert confirmation_error.value.status_code == 422
+    assert lead.status == "applied"
+    assert "client_response_history" not in lead.assessment
+
+
+def test_client_response_requires_a_current_submitted_attempt():
+    lead, session, _ = _prepared_and_approved()
+    payload = main.IncomeOpportunityClientResponseIn(
+        attempt_id="00000000-0000-0000-0000-000000000000",
+        response="accepted",
+        owner_confirmed=True,
+        evidence_note="The client explicitly confirmed acceptance in a message reviewed by the owner.",
+    )
+
+    with pytest.raises(HTTPException) as error:
+        asyncio.run(main.record_income_opportunity_client_response(lead.id, payload, session))
+
+    assert error.value.status_code == 409
+    assert lead.status == "prepared"
+    assert session.commits == 2

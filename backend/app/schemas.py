@@ -1616,6 +1616,29 @@ class IncomeOpportunitySubmissionResultIn(BaseModel):
         return _clean_text(value, "Submission outcome evidence", 20)
 
 
+class IncomeOpportunityClientResponseIn(BaseModel):
+    attempt_id: str = Field(min_length=36, max_length=36)
+    response: Literal["accepted", "declined", "revision_requested", "no_response"]
+    owner_confirmed: bool
+    evidence_note: str = Field(min_length=20, max_length=2000)
+
+    @field_validator("attempt_id")
+    @classmethod
+    def validate_client_response_attempt_id(cls, value: str) -> str:
+        cleaned = value.strip().lower()
+        try:
+            from uuid import UUID
+            UUID(cleaned)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("Submission attempt ID must be a valid UUID.") from exc
+        return cleaned
+
+    @field_validator("evidence_note")
+    @classmethod
+    def clean_client_response_evidence(cls, value: str) -> str:
+        return _clean_text(value, "Client response evidence", 20)
+
+
 class IncomeOpportunityLeadOut(BaseModel):
     id: str
     name: str

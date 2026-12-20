@@ -75,6 +75,7 @@ import {
   type IncomeOpportunityPreparationApprovalInput,
   type IncomeOpportunitySubmissionStartInput,
   type IncomeOpportunitySubmissionResultInput,
+  type IncomeOpportunityClientResponseInput,
   type AgentRunHistoryDeleteResult,
   type IntegrationConnection,
   type IntegrationAccess,
@@ -1830,6 +1831,114 @@ function IncomePreparationForm ({
   )
 }
 
+
+function IncomeClientResponseForm ({
+  lead,
+  onRecord
+}: {
+  lead: IncomeOpportunityLead
+  onRecord: (payload: IncomeOpportunityClientResponseInput) => Promise<void>
+}) {
+  const attempt = lead.assessment?.preparation?.submission_attempt
+  const history = lead.assessment?.client_response_history ?? []
+  const canRecord = lead.status === 'applied' &&
+    attempt?.status === 'owner_reported_submitted' &&
+    Boolean(attempt.attempt_id)
+  const [response, setResponse] = useState<IncomeOpportunityClientResponseInput['response'] | ''>('')
+  const [evidence, setEvidence] = useState('')
+  const [confirmed, setConfirmed] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+
+  if (!canRecord && history.length === 0) return null
+
+  const labels: Record<IncomeOpportunityClientResponseInput['response'], string> = {
+    accepted: 'Accepted',
+    declined: 'Declined',
+    revision_requested: 'Revision requested',
+    no_response: 'No response yet'
+  }
+
+  const submit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    setError('')
+    if (!attempt?.attempt_id || !response) {
+      setError('Choose the client response for the submitted proposal.')
+      return
+    }
+    if (!confirmed) {
+      setError('Confirm that you personally reviewed the client communication.')
+      return
+    }
+    if (evidence.trim().length < 20) {
+      setError('Record at least 20 characters describing the message or follow-up evidence.')
+      return
+    }
+    setBusy(true)
+    try {
+      await onRecord({
+        attempt_id: attempt.attempt_id,
+        response,
+        owner_confirmed: confirmed,
+        evidence_note: evidence.trim()
+      })
+      setResponse('')
+      setEvidence('')
+      setConfirmed(false)
+    } catch (issue) {
+      setError(issue instanceof Error ? issue.message : 'Could not record the client response.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <details className='income-client-response-details' open={history.length > 0}>
+      <summary>Client response and follow-up</summary>
+      {history.length > 0 && (
+        <div className='income-client-response-history'>
+          {history.map(item => (
+            <article key={item.response_id}>
+              <strong>{labels[item.response]}</strong>
+              <span>{new Date(item.recorded_at).toLocaleString()}</span>
+              <p>{item.evidence_note}</p>
+              <small>Owner-attested record · not independent client verification</small>
+            </article>
+          ))}
+        </div>
+      )}
+      {canRecord && (
+        <form className='income-assessment-form' onSubmit={event => void submit(event)}>
+          <p>Record only what the client actually communicated. Acceptance is not proof that work is complete or payment has been made.</p>
+          <label>Client response
+            <select value={response} onChange={event => setResponse(event.target.value as typeof response)}>
+              <option value=''>Choose the latest client response</option>
+              <option value='accepted'>Client accepted the proposal</option>
+              <option value='declined'>Client declined the proposal</option>
+              <option value='revision_requested'>Client requested a revision</option>
+              <option value='no_response'>No response after follow-up</option>
+            </select>
+          </label>
+          <label className='income-assessment-evidence'>Response evidence
+            <textarea rows={3} maxLength={2000} value={evidence} onChange={event => setEvidence(event.target.value)} placeholder='Describe the message, date, requested changes, or follow-up you checked. Do not paste private credentials or sensitive client data.' />
+          </label>
+          <label className='income-assessment-confirm'>
+            <input type='checkbox' checked={confirmed} onChange={event => setConfirmed(event.target.checked)} />
+            I personally reviewed the client communication and confirm this report.
+          </label>
+          {error && <div className='inline-error'>{error}</div>}
+          <div className='income-schedule-actions'>
+            <button className='button button-primary button-small' type='submit' disabled={busy || !response || !confirmed}>
+              {busy ? <LoaderCircle className='spin' size={13} /> : <CheckCircle2 size={13} />}
+              Record client response
+            </button>
+          </div>
+        </form>
+      )}
+    </details>
+  )
+}
+
 function IncomePage ({
   agents,
   schedules,
@@ -2247,6 +2356,13 @@ function IncomePage ({
                     <small>Recorded by owner attestation; this is not a verified payment or acceptance.</small>
                   </div>
                 )}
+                <IncomeClientResponseForm
+                  lead={lead}
+                  onRecord={async payload => {
+                    await api.recordIncomeOpportunityClientResponse(lead.id, payload)
+                    await refresh()
+                  }}
+                />
                 {(lead.status === 'eligible' || lead.status === 'prepared') && (
                   <IncomePreparationForm
                     key={lead.id + ':' + (lead.assessment?.preparation?.draft_hash ?? 'new')}
