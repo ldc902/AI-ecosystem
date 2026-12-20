@@ -4812,3 +4812,104 @@ input:focus, textarea:focus, select:focus {
   .income-schedule-meta { grid-template-columns: 1fr; gap: 3px; }
   .income-schedule-meta strong { margin-bottom: 7px; }
 }
+
+
+.income-assessment-details {
+  margin-top: 13px;
+  border-top: 1px solid var(--line);
+  color: #b7c7e3;
+}
+.income-assessment-details > summary {
+  width: fit-content;
+  padding: 11px 0 2px;
+  color: #b6c7f2;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.income-assessment-form {
+  display: grid;
+  gap: 12px;
+  margin-top: 12px;
+}
+.income-assessment-form > p {
+  margin: 0;
+  color: var(--muted);
+  font-size: 10px;
+  line-height: 1.55;
+}
+.income-assessment-fields {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+.income-assessment-fields label,
+.income-assessment-evidence {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+  color: #9cabc3;
+  font-size: 10px;
+}
+.income-assessment-fields input,
+.income-assessment-fields select,
+.income-assessment-evidence textarea {
+  width: 100%;
+  min-width: 0;
+  padding: 8px 9px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  color: #e2eafa;
+  background: rgba(7, 13, 24, .75);
+  font: inherit;
+  font-size: 11px;
+}
+.income-assessment-fields input:focus,
+.income-assessment-fields select:focus,
+.income-assessment-evidence textarea:focus {
+  outline: 1px solid #7894ec;
+  border-color: #7894ec;
+}
+.income-assessment-fields select option { background: #121d2e; }
+.income-assessment-evidence textarea { resize: vertical; line-height: 1.5; }
+.income-assessment-confirm {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  color: #c3d0e5;
+  font-size: 10px;
+  line-height: 1.5;
+}
+.income-assessment-confirm input { margin-top: 1px; accent-color: #728be0; }
+.income-assessment-result {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px 13px;
+  margin-top: 11px;
+  padding: 11px;
+  border: 1px solid rgba(78, 179, 139, .22);
+  border-radius: 8px;
+  background: rgba(44, 132, 98, .07);
+  color: #b7ddc9;
+  font-size: 10px;
+}
+.income-assessment-result strong { color: #d0e8da; }
+.income-assessment-result small { width: 100%; color: #91bba5; font-size: 9px; }
+.income-assessment-incomplete {
+  margin-top: 10px;
+  padding: 9px 10px;
+  border: 1px solid rgba(179, 151, 89, .2);
+  border-radius: 7px;
+  color: #d5c49c;
+  background: rgba(128, 103, 49, .08);
+  font-size: 10px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 760px) {
+  .income-assessment-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 500px) {
+  .income-assessment-fields { grid-template-columns: 1fr; }
+}
