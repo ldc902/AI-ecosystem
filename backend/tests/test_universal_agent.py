@@ -43,6 +43,13 @@ def test_versatility_means_any_task_scope_not_simultaneous_execution():
     assert "No catalogue label matched" in contract
 
 
+def test_searchable_adjective_does_not_create_a_research_route():
+    assert classify_capability_domains(
+        "Transcribe a handwritten archive and create a searchable family-history index."
+    ) == []
+    assert "research" in classify_capability_domains("Search the archive for related letters.")
+
+
 def test_capability_classification_is_stable_and_not_a_role_allowlist():
     domains = classify_capability_domains(
         "Research customer demand, build an API, sell the service and measure profit."

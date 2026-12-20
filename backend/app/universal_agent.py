@@ -89,7 +89,10 @@ def classify_capability_domains(task: str) -> list[str]:
     for domain, terms in CAPABILITY_DOMAINS:
         for term in terms:
             normalized_term = str(term).casefold()
-            suffix = r"\w*" if len(normalized_term) > 3 else ""
+            # Do not treat adjectives such as "searchable" as the action "search".
+            # The catalogue uses a light suffix matcher for verb/noun forms, but
+            # capability labels must not be inferred from unrelated derivations.
+            suffix = r"(?!able)\w*" if len(normalized_term) > 3 else ""
             if re.search(
                 rf"(?<!\w){re.escape(normalized_term)}{suffix}(?!\w)",
                 text,
