@@ -12110,3 +12110,120 @@ def test_work_unit_specialist_dispatch_respects_existing_assignments_and_spawn_m
     )
 
 
+
+
+
+def test_delegation_revision_audit_compares_initial_and_re_review_statuses_without_evidence_payloads():
+    from app.orchestrator import _attach_delegation_revision_audit
+
+    initial = {
+        "items": [
+            {
+                "agent_id": "specialist-a",
+                "overall_status": "not_met",
+                "criteria": [
+                    {"criterion": "Provide three current sources.", "status": "not_met",
+                     "evidence": "PRIVATE_INITIAL_EVIDENCE"},
+                    {"criterion": "Explain market sizing assumptions.", "status": "unverifiable",
+                     "evidence": "PRIVATE_ASSUMPTION_DETAIL"},
+                ],
+            },
+            {
+                "agent_id": "specialist-b",
+                "overall_status": "not_met",
+                "criteria": [
+                    {"criterion": "Implement the required endpoint.", "status": "not_met"},
+                ],
+            },
+        ],
+    }
+    final = {
+        "items": [
+            {
+                "agent_id": "specialist-a",
+                "overall_status": "met",
+                "criteria": [
+                    {"criterion": "Provide three current sources.", "status": "met",
+                     "evidence": "PRIVATE_FINAL_EVIDENCE"},
+                    {"criterion": "Explain market sizing assumptions.", "status": "unverifiable"},
+                ],
+            },
+            {
+                "agent_id": "specialist-b",
+                "overall_status": "not_met",
+                "criteria": [
+                    {"criterion": "Implement the required endpoint.", "status": "not_met"},
+                ],
+            },
+        ],
+    }
+    revisions = [
+        {
+            "agent_id": "specialist-a",
+            "attempts": 1,
+            "status": "completed",
+            "criteria": [
+                "Provide three current sources.",
+                "Explain market sizing assumptions.",
+            ],
+        },
+        {
+            "agent_id": "specialist-b",
+            "attempts": 1,
+            "status": "partial",
+            "criteria": ["Implement the required endpoint."],
+        },
+    ]
+
+    audited = _attach_delegation_revision_audit(
+        revisions, initial, final, re_review_performed=True
+    )
+    by_agent = {item["agent_id"]: item for item in audited}
+
+    assert by_agent["specialist-a"]["re_review_status"] == "met"
+    assert by_agent["specialist-a"]["changed_criteria_count"] == 1
+    assert by_agent["specialist-a"]["revision_audit"] == [
+        {
+            "criterion": "Provide three current sources.",
+            "before_status": "not_met",
+            "after_status": "met",
+            "changed": True,
+        },
+        {
+            "criterion": "Explain market sizing assumptions.",
+            "before_status": "unverifiable",
+            "after_status": "unverifiable",
+            "changed": False,
+        },
+    ]
+    assert by_agent["specialist-b"]["re_review_status"] == "not_run"
+    assert by_agent["specialist-b"]["revision_audit"][0]["after_status"] == "not_run"
+    assert "PRIVATE_INITIAL_EVIDENCE" not in str(audited)
+    assert "PRIVATE_FINAL_EVIDENCE" not in str(audited)
+    assert "PRIVATE_ASSUMPTION_DETAIL" not in str(audited)
+
+
+def test_delegation_revision_audit_marks_missing_re_review_and_attempt_limit():
+    from app.orchestrator import _attach_delegation_revision_audit
+
+    initial = {"items": [{
+        "agent_id": "specialist-a",
+        "overall_status": "not_met",
+        "criteria": [{"criterion": "Show deployment evidence.", "status": "not_met"}],
+    }]}
+    revisions = [{
+        "agent_id": "specialist-a",
+        "attempts": 1,
+        "status": "attempt_limit_reached",
+        "criteria": ["Show deployment evidence."],
+    }]
+    audited = _attach_delegation_revision_audit(
+        revisions, initial, None, re_review_performed=False
+    )
+    assert audited[0]["re_review_status"] == "not_run"
+    assert audited[0]["revision_audit"][0] == {
+        "criterion": "Show deployment evidence.",
+        "before_status": "not_met",
+        "after_status": "not_run",
+        "changed": False,
+    }
