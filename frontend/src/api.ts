@@ -458,6 +458,39 @@ export type IncomeOpportunityQualificationInput = {
   evidence_note: string;
 };
 
+export type IncomeOpportunityPreparationInput = {
+  destination_url: string;
+  recipient_name: string;
+  subject: string;
+  opening: string;
+  proposal_body: string;
+  delivery_plan: string;
+  milestones: string[];
+  risks_and_assumptions: string;
+};
+
+export type IncomeOpportunityPreparationApprovalInput = {
+  draft_hash: string;
+  owner_confirmed: boolean;
+  evidence_note: string;
+};
+
+export type IncomeOpportunityPreparation = IncomeOpportunityPreparationInput & {
+  version: number;
+  draft_hash: string;
+  prepared_at: string;
+  approval: {
+    status: "approved_for_submission";
+    owner_confirmed: true;
+    draft_hash: string;
+    destination_url: string;
+    evidence_note: string;
+    approved_at: string;
+    scope: string;
+    submission_performed: false;
+  } | null;
+};
+
 export type IncomeOpportunityAssessment = {
   version: number;
   assessment_status: "incomplete" | "scored";
@@ -480,6 +513,7 @@ export type IncomeOpportunityAssessment = {
     qualified_at: string;
     status_evidence: string;
   };
+  preparation?: IncomeOpportunityPreparation;
 };
 
 export type IncomeOpportunityLead = {
@@ -599,6 +633,16 @@ export const api = {
     }),
   qualifyIncomeOpportunity: (id: string, body: IncomeOpportunityQualificationInput) =>
     request<IncomeOpportunityLead>("/income-opportunities/" + encodeURIComponent(id) + "/qualify", {
+      method: "POST",
+      body: JSON.stringify(body)
+    }),
+  prepareIncomeOpportunity: (id: string, body: IncomeOpportunityPreparationInput) =>
+    request<IncomeOpportunityLead>("/income-opportunities/" + encodeURIComponent(id) + "/prepare", {
+      method: "POST",
+      body: JSON.stringify(body)
+    }),
+  approveIncomeOpportunityPreparation: (id: string, body: IncomeOpportunityPreparationApprovalInput) =>
+    request<IncomeOpportunityLead>("/income-opportunities/" + encodeURIComponent(id) + "/prepare/approve", {
       method: "POST",
       body: JSON.stringify(body)
     }),
