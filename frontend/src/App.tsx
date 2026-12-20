@@ -70,6 +70,7 @@ import {
   type IncomeOpportunityLead,
   type IncomeOpportunitySummary,
   type IncomeOpportunityAssessmentInput,
+  type IncomeOpportunityQualificationInput,
   type AgentRunHistoryDeleteResult,
   type IntegrationConnection,
   type IntegrationAccess,
@@ -1410,10 +1411,8 @@ function IncomeAssessmentForm ({
 
 
 function IncomeQualificationForm ({
-  lead,
   onQualify
 }: {
-  lead: IncomeOpportunityLead
   onQualify: (payload: IncomeOpportunityQualificationInput) => Promise<void>
 }) {
   const [confirmed, setConfirmed] = useState(false)
@@ -1871,7 +1870,6 @@ function IncomePage ({
                   lead.assessment?.assessment_status === 'scored' &&
                   lead.assessment.score?.eligible_for_consideration === true && (
                     <IncomeQualificationForm
-                      lead={lead}
                       onQualify={async payload => {
                         await api.qualifyIncomeOpportunity(lead.id, payload)
                         await refresh()
