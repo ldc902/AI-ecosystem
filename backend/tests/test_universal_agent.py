@@ -89,3 +89,21 @@ def test_capability_catalog_recognizes_games_integrations_communications_and_inv
 
     for expected in ("engineering", "games", "integrations", "communications", "finance"):
         assert expected in domains
+
+
+
+def test_multidomain_work_covers_evaluation_construction_film_and_communications():
+    domains = classify_capability_domains(
+        "Evaluate the feasibility of constructing a film-production service, "
+        "including cinematic video editing and email outreach."
+    )
+
+    for expected in ("analysis", "engineering", "creation", "communications"):
+        assert expected in domains
+
+    contract = build_universal_agent_contract(
+        "Evaluate and construct a film-production service with email outreach.",
+        allow_auto_spawn=True,
+    )
+    assert "do not collapse it into one generic response" in contract
+    assert "genuinely independent units eligible for parallel execution" in contract
