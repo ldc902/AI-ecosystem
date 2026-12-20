@@ -6329,7 +6329,8 @@ class AgentOrchestrator:
                         "\n\nTask-specific work-unit capability routing "
                         "(live, permission-filtered; not authorization):\n"
                         + json.dumps(capability_routing, ensure_ascii=False, default=str)[:9000]
-                    )                    # Tool-call and text-only fallback adapters consume different
+                    )
+                    # Tool-call and text-only fallback adapters consume different
                     # context lists. Keep both synchronized so a no-tools run cannot
                     # accidentally imply that external execution was available.
                     for target_context in (model_context, tool_context):

@@ -477,7 +477,7 @@ Evaluation and decision rationale: Use the existing product workflow where it pr
 Known constraints and context: Use only tools exposed to this agent at runtime.
 Unknowns and prerequisites: Confirm the connected services and their current permissions.
 Ordered strategy:
-1. Research SaaS documentation and compare specifications.
+1. Research SaaS documentation.
 2. Build the application software and validate API interfaces.
 3. Create image brand assets for the launch campaign.
 Risks, permissions and approval gates: Connected writes remain subject to task intent and owner approval.
