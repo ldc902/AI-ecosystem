@@ -437,6 +437,40 @@ export type Metrics = {
   runs: number;
 };
 
+export type IncomeOpportunityAssessmentInput = {
+  payout_currency: string | null;
+  gross_payout: number | null;
+  estimated_hours: number | null;
+  direct_cost: number | null;
+  platform_fees: number | null;
+  success_probability: number | null;
+  payment_reliability: number | null;
+  execution_feasibility: number | null;
+  downside_risk: number | null;
+  lawful: boolean | null;
+  platform_compliant: boolean | null;
+  source_verified: boolean;
+  evidence_note: string;
+};
+
+export type IncomeOpportunityAssessment = {
+  version: number;
+  assessment_status: "incomplete" | "scored";
+  missing_fields: string[];
+  inputs: Record<string, unknown>;
+  score: {
+    expected_gross: number;
+    estimated_net_before_tax: number;
+    risk_adjusted_net_estimate: number;
+    risk_adjusted_hourly_estimate: number;
+    eligible_for_consideration: boolean;
+    actual_income_verified: false;
+    score_is_not_authorization: true;
+  } | null;
+  actual_income_verified: false;
+  score_is_not_authorization: true;
+};
+
 export type IncomeOpportunityLead = {
   id: string;
   name: string;
@@ -459,6 +493,9 @@ export type IncomeOpportunityLead = {
   economics_complete: boolean;
   status: string;
   actual_income_verified: boolean;
+  assessment: IncomeOpportunityAssessment | null;
+  assessment_evidence: string | null;
+  assessed_at: string | null;
   first_run_id: string | null;
   last_run_id: string | null;
   discovered_at: string;
@@ -544,6 +581,11 @@ export const api = {
   metrics: () => request<Metrics>("/metrics"),
   incomeOpportunities: () => request<IncomeOpportunityLead[]>("/income-opportunities?limit=100"),
   incomeOpportunitySummary: () => request<IncomeOpportunitySummary>("/income-opportunities/summary"),
+  assessIncomeOpportunity: (id: string, body: IncomeOpportunityAssessmentInput) =>
+    request<IncomeOpportunityLead>("/income-opportunities/" + encodeURIComponent(id) + "/assess", {
+      method: "POST",
+      body: JSON.stringify(body)
+    }),
   agentConfiguration: () => request<WorkspaceAgentConfiguration>("/agent-configuration"),
   updateAgentConfiguration: (body: { common_context: string }) =>
     request<WorkspaceAgentConfiguration>("/agent-configuration", {
