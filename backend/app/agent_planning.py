@@ -664,6 +664,240 @@ def build_task_plan_record(
 
 
 
+_WORK_UNIT_TOOL_INTENT_PROFILES = {
+    "browser_open_public_page": (
+        "research", "documentation", "market research", "competitor research",
+        "web search", "browse the web", "find sources", "public sources",
+        "current information", "latest information", "search documentation",
+    ),
+    "discover_mcp_servers": (
+        "plugin", "mcp", "connector", "discover integration",
+        "find integration", "new service", "service integration",
+    ),
+    "connect_mcp_server": (
+        "connect mcp", "connect server", "connect plugin", "mcp server",
+    ),
+    "discover_public_apis": (
+        "public api", "openapi", "rest api", "api directory", "api integration",
+    ),
+    "connect_public_api": (
+        "connect api", "api connection", "openapi integration", "rest api connection",
+    ),
+    "create_or_update_workspace_product": (
+        "build", "create", "develop", "implement", "website", "web app",
+        "mobile app", "game", "software", "api", "digital service",
+        "dashboard", "workflow automation", "script", "documentation",
+        "prototype", "saas", "application", "product",
+    ),
+    "run_workspace_product_check": (
+        "test", "verify", "validate", "run tests", "unit test",
+        "integration test", "smoke test", "lint", "quality check",
+    ),
+    "run_workspace_powershell": (
+        "powershell", "terminal", "shell command", "run script",
+        "filesystem operation", "execute command",
+    ),
+    "read_workspace_product_file": (
+        "read source file", "inspect project file", "read project file",
+        "inspect source code", "review existing code",
+    ),
+    "list_workspace_products": (
+        "list projects", "existing products", "project inventory",
+    ),
+    "analyze_investment_case": (
+        "investment case", "npv", "irr", "roi", "payback",
+        "cash flow analysis", "discount rate",
+    ),
+    "analyze_investment_sensitivity": (
+        "sensitivity analysis", "discount rate sensitivity",
+        "sensitivity grid", "sensitivity scenario",
+    ),
+    "compare_investment_scenarios": (
+        "compare investment scenarios", "compare scenarios",
+        "scenario comparison", "investment alternatives",
+    ),
+    "analyze_business_unit_economics": (
+        "unit economics", "break even", "break-even", "gross margin",
+        "contribution margin", "customer acquisition cost", "ltv",
+        "cac", "pricing model", "business model economics",
+    ),
+    "analyze_affiliate_marketing_economics": (
+        "affiliate funnel", "affiliate economics", "affiliate marketing",
+        "earnings per click", "commission model",
+    ),
+    "analyze_affiliate_campaign_performance": (
+        "affiliate campaign performance", "campaign performance",
+        "affiliate conversion", "affiliate clicks",
+    ),
+    "import_affiliate_report": (
+        "import affiliate report", "affiliate network report",
+        "affiliate performance report",
+    ),
+    "git_workspace_operation": (
+        "git", "commit", "branch", "diff", "version control",
+        "local repository", "repository status",
+    ),
+    "github_repository_operation": (
+        "github issue", "github pull request", "github repository",
+        "create pull request", "review pull request",
+    ),
+    "publish_workspace_product_to_github": (
+        "publish to github", "push to github", "publish source code",
+        "create github repository",
+    ),
+    "publish_product": (
+        "publish product", "deploy product", "release application",
+    ),
+    "generate_workspace_image": (
+        "generate image", "create image", "illustration", "logo",
+        "visual asset", "sprite", "texture", "cover art", "image asset",
+    ),
+    "generate_workspace_animation": (
+        "generate animation", "create animation", "animated asset",
+        "motion graphic",
+    ),
+    "generate_workspace_video": (
+        "generate video", "create video", "film", "trailer",
+        "video clip", "movie", "cinematic sequence",
+    ),
+    "generate_image": (
+        "generate image", "create image", "illustration", "visual asset",
+    ),
+    "generate_video": (
+        "generate video", "create video", "film", "trailer", "video clip",
+    ),
+    "send_workspace_email": (
+        "send email", "send an email", "send newsletter", "send mail",
+        "email recipients", "distribute newsletter", "email outreach",
+    ),
+    "send_email": (
+        "send email", "send an email", "send newsletter", "send mail",
+        "email recipients", "distribute newsletter", "email outreach",
+    ),
+    "google_workspace_operation": (
+        "google drive", "google docs", "google sheets", "spreadsheet",
+        "calendar event", "google calendar", "workspace document",
+    ),
+    "agent_private_repository_operation": (
+        "private repository", "agent repository", "save private file",
+        "read private file", "store agent notes",
+    ),
+    "workspace_group_repository_operation": (
+        "shared repository", "group repository", "share workflow file",
+        "shared project data",
+    ),
+    "search_workflow_memory": (
+        "search workflow memory", "previous workflow context",
+        "past session", "remembered workflow information",
+    ),
+    "list_workspace_assets": (
+        "list generated assets", "workspace asset inventory",
+    ),
+    "create_specialist_agent": (
+        "delegate parallel work", "create specialist", "independent review",
+        "parallel specialist", "specialist agent",
+    ),
+    "delegate_to_existing_specialist": (
+        "delegate to specialist", "reuse specialist", "existing specialist",
+    ),
+    "create_recurring_workflow_schedule": (
+        "recurring schedule", "scheduled workflow", "repeat this workflow",
+        "daily automation", "weekly automation",
+    ),
+    "get_ecosystem_budget": (
+        "check agent budget", "remaining budget", "budget balance",
+    ),
+    "allocate_agent_budget": (
+        "allocate budget", "budget allocation",
+    ),
+    "record_budget_expense": (
+        "record expense", "record tool cost", "budget expense",
+    ),
+}
+_TOOL_SELECTION_STOPWORDS = frozenset({
+    "the", "and", "for", "with", "from", "into", "onto", "that", "this",
+    "then", "when", "where", "what", "which", "while", "your", "their",
+    "have", "will", "must", "should", "could", "would", "about", "after",
+    "before", "using", "use", "provide", "ensure", "complete", "work",
+    "task", "unit", "deliverable", "output", "input", "check", "checks",
+})
+
+
+def _rank_work_unit_tools(
+    task_text: str,
+    available_tool_names: set[str],
+    tool_descriptions: dict[str, str] | None = None,
+    *,
+    limit: int = 5,
+) -> list[dict]:
+    """Rank task-fit tools from the exact live inventory; never grant authority.
+
+    Curated operation intents improve built-in routing. Name and description
+    overlap gives connected MCP/OpenAPI operations a generic discovery path,
+    so newly connected tools can become useful without changing this catalogue.
+    """
+    normalized_task = re.sub(r"[_/-]+", " ", str(task_text or "").casefold())
+    normalized_task = re.sub(r"\\s+", " ", normalized_task).strip()
+    task_tokens = {
+        token for token in re.findall(r"[a-z0-9]+", normalized_task)
+        if len(token) >= 3 and token not in _TOOL_SELECTION_STOPWORDS
+    }
+    descriptions = tool_descriptions or {}
+    ranked: list[dict] = []
+
+    for raw_name in available_tool_names:
+        name = str(raw_name or "").strip()
+        if not name:
+            continue
+        profile = _WORK_UNIT_TOOL_INTENT_PROFILES.get(name, ())
+        matched_intents = [
+            intent for intent in profile
+            if intent in normalized_task
+        ]
+        normalized_name = re.sub(r"[_/-]+", " ", name.casefold())
+        name_tokens = {
+            token for token in re.findall(r"[a-z0-9]+", normalized_name)
+            if len(token) >= 3 and token not in _TOOL_SELECTION_STOPWORDS
+        }
+        matched_name_terms = sorted(task_tokens.intersection(name_tokens))
+
+        normalized_description = re.sub(
+            r"[_/-]+", " ",
+            str(descriptions.get(name) or "").casefold(),
+        )
+        description_tokens = {
+            token for token in re.findall(r"[a-z0-9]+", normalized_description)
+            if len(token) >= 3 and token not in _TOOL_SELECTION_STOPWORDS
+        }
+        matched_description_terms = sorted(task_tokens.intersection(description_tokens))
+
+        score = (
+            len(matched_intents) * 5
+            + len(matched_name_terms) * 2
+            + min(len(matched_description_terms), 4)
+        )
+        if score <= 0:
+            continue
+        reasons = []
+        if matched_intents:
+            reasons.append("task intents: " + ", ".join(matched_intents[:4]))
+        if matched_name_terms:
+            reasons.append("operation name: " + ", ".join(matched_name_terms[:4]))
+        if matched_description_terms and not matched_intents:
+            reasons.append(
+                "tool description: " + ", ".join(matched_description_terms[:4])
+            )
+        ranked.append({
+            "tool_name": name,
+            "score": score,
+            "reason": "; ".join(reasons)[:500],
+            "connected_operation": name not in _WORK_UNIT_TOOL_INTENT_PROFILES,
+        })
+
+    ranked.sort(key=lambda item: (-item["score"], item["tool_name"]))
+    return ranked[:max(1, min(int(limit or 5), 10))]
+
+
 def build_execution_capability_routes(
     execution_plan: dict | None,
     available_tool_names: list[str] | set[str] | tuple[str, ...],
@@ -671,6 +905,7 @@ def build_execution_capability_routes(
     capability_group_catalog: dict[str, list[str] | set[str] | tuple[str, ...]],
     capability_domain_tool_group_hints: dict[str, list[str] | tuple[str, ...]],
     connected_tool_names: list[str] | set[str] | tuple[str, ...] = (),
+    available_tool_descriptions: dict[str, str] | None = None,
 ) -> dict:
     """Map every planned work unit to this agent's live, permission-filtered tools.
 
@@ -786,6 +1021,22 @@ def build_execution_capability_routes(
                 "Discover or connect a fit-for-purpose tool, API, or service; if none is available, provide the best safe partial deliverable and state the exact blocker."
             )
 
+        selection_text = " ".join(
+            value for value in (
+                objective,
+                input_artifacts or "",
+                output_deliverables or "",
+                acceptance_checks or "",
+            )
+            if value
+        )
+        recommended_tools = _rank_work_unit_tools(
+            selection_text,
+            available,
+            available_tool_descriptions,
+            limit=5,
+        )
+
         routed_units.append({
             "work_unit_id": unit_id,
             "sequence": raw_unit.get("sequence"),
@@ -799,15 +1050,25 @@ def build_execution_capability_routes(
             "mapped_domains": mapped_domains,
             "missing_domains": missing_domains,
             "mapped_tool_groups": mapped_groups,
+            "recommended_tools": recommended_tools,
+            "tool_selection_status": (
+                "ranked" if recommended_tools else "inspect_inventory"
+            ),
             "status": status,
             "next_action": next_action,
         })
 
     return {
-        "version": 1,
+        "version": 2,
         "inventory_scope": (
             "The exact tools currently exposed to this agent after runtime permission filtering. "
             "Tool presence is not write authorization or owner approval."
+        ),
+        "tool_selection_policy": (
+            "Recommendations are ranked hints based on each work unit's objective and artifact contract. "
+            "Inspect the live tool schema before use. They do not restrict the agent to listed suggestions, "
+            "grant write permission, bypass task-intent checks, or replace required owner approval. "
+            "Connected operations are ranked from their exact current names and descriptions."
         ),
         "available_tool_count": len(available),
         "connected_operation_names": sorted(connected)[:40],

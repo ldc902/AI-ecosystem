@@ -6441,6 +6441,13 @@ class AgentOrchestrator:
                         for definition in available_tools
                         if isinstance(definition, dict)
                     ]
+                    available_tool_descriptions = {
+                        str((definition.get("function") or {}).get("name") or ""):
+                        str((definition.get("function") or {}).get("description") or "")
+                        for definition in available_tools
+                        if isinstance(definition, dict)
+                        and str((definition.get("function") or {}).get("name") or "").strip()
+                    }
                     capability_routing = build_execution_capability_routes(
                         execution_plan,
                         available_tool_names,
@@ -6449,12 +6456,18 @@ class AgentOrchestrator:
                         },
                         capability_domain_tool_group_hints=_CAPABILITY_DOMAIN_TOOL_GROUP_HINTS,
                         connected_tool_names=list(tool_lookup),
+                        available_tool_descriptions=available_tool_descriptions,
                     )
                     # Persist the live route map with the execution plan. It is
                     # recomputed after a service is connected so later model turns
                     # immediately see the new operations and the updated work-unit map.
                     execution_plan["capability_routing"] = capability_routing
                     inventory += (
+                        "\n\nProactive tool selection: use the ranked per-unit candidates as starting points, "
+                        "inspect each exact schema, and choose the best tool for the requested outcome. "
+                        "Recommendations never narrow the full inventory or authorize a side effect. "
+                        "For a missing fit, inspect connected operations, discover a suitable MCP server or public API, "
+                        "or produce a safe local/text deliverable.\n"
                         "\n\nTask-specific work-unit capability routing "
                         "(live, permission-filtered; not authorization):\n"
                         + json.dumps(capability_routing, ensure_ascii=False, default=str)[:9000]

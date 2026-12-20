@@ -928,3 +928,158 @@ Verification and completion criteria: Inspect source and build results.
     assert [unit["depends_on"] for unit in record["work_units"]] == [
         [], ["work-01"],
     ]
+
+
+
+def test_execution_capability_routes_rank_concrete_tools_for_each_work_unit():
+    from app.agent_planning import build_execution_capability_routes
+
+    plan = {
+        "work_units": [
+            {
+                "unit_id": "work-01",
+                "sequence": 1,
+                "objective": "Research current competitor documentation and market sources.",
+                "capability_domains": ["research"],
+            },
+            {
+                "unit_id": "work-02",
+                "sequence": 2,
+                "objective": "Build a multiplayer game prototype with playable levels and sprites.",
+                "capability_domains": ["engineering", "games"],
+            },
+            {
+                "unit_id": "work-03",
+                "sequence": 3,
+                "objective": "Compare investment scenarios using NPV and sensitivity analysis.",
+                "capability_domains": ["finance", "analysis"],
+            },
+            {
+                "unit_id": "work-04",
+                "sequence": 4,
+                "objective": "Send the approved product launch newsletter by email to subscribers.",
+                "capability_domains": ["communications", "marketing"],
+            },
+            {
+                "unit_id": "work-05",
+                "sequence": 5,
+                "objective": "Draft an email newsletter for the launch campaign.",
+                "capability_domains": ["communications", "marketing"],
+            },
+            {
+                "unit_id": "work-06",
+                "sequence": 6,
+                "objective": "Search Linear issues related to the launch backlog.",
+                "capability_domains": ["operations"],
+            },
+        ]
+    }
+    available = {
+        "browser_open_public_page",
+        "create_or_update_workspace_product",
+        "run_workspace_product_check",
+        "generate_workspace_image",
+        "analyze_investment_case",
+        "analyze_investment_sensitivity",
+        "compare_investment_scenarios",
+        "send_workspace_email",
+        "google_workspace_operation",
+        "mcp_linear_search_issues",
+        "format_report",
+    }
+    groups = {
+        "Research, public browsing and service discovery": {"browser_open_public_page"},
+        "Software, code and digital-product engineering": {
+            "create_or_update_workspace_product",
+            "run_workspace_product_check",
+        },
+        "Financial research and scenario modelling": {
+            "analyze_investment_case",
+            "analyze_investment_sensitivity",
+            "compare_investment_scenarios",
+        },
+        "Image, animation and video creation": {"generate_workspace_image"},
+        "Communications and connected workspace applications": {
+            "send_workspace_email",
+            "google_workspace_operation",
+        },
+    }
+    hints = {
+        "research": ["Research, public browsing and service discovery"],
+        "engineering": ["Software, code and digital-product engineering"],
+        "games": [
+            "Software, code and digital-product engineering",
+            "Image, animation and video creation",
+        ],
+        "finance": ["Financial research and scenario modelling"],
+        "analysis": ["Financial research and scenario modelling"],
+        "communications": ["Communications and connected workspace applications"],
+        "marketing": ["Communications and connected workspace applications"],
+        "operations": ["Software, code and digital-product engineering"],
+    }
+    descriptions = {
+        "mcp_linear_search_issues": "Search Linear issues and project work items.",
+        "format_report": "Format and export a generic report.",
+    }
+    routes = build_execution_capability_routes(
+        plan,
+        available,
+        capability_group_catalog=groups,
+        capability_domain_tool_group_hints=hints,
+        connected_tool_names={"mcp_linear_search_issues"},
+        available_tool_descriptions=descriptions,
+    )
+    by_id = {unit["work_unit_id"]: unit for unit in routes["work_units"]}
+
+    def recommended(unit_id):
+        return [item["tool_name"] for item in by_id[unit_id]["recommended_tools"]]
+
+    assert recommended("work-01")[0] == "browser_open_public_page"
+    assert "create_or_update_workspace_product" in recommended("work-02")
+    assert "generate_workspace_image" in recommended("work-02")
+    assert "compare_investment_scenarios" in recommended("work-03")
+    assert "analyze_investment_sensitivity" in recommended("work-03")
+    assert "send_workspace_email" in recommended("work-04")
+    assert "send_workspace_email" not in recommended("work-05")
+    assert recommended("work-06")[0] == "mcp_linear_search_issues"
+    assert by_id["work-06"]["recommended_tools"][0]["connected_operation"] is True
+    assert "does not restrict the agent" in routes["tool_selection_policy"]
+    assert all(
+        item["tool_name"] in available
+        for unit in routes["work_units"]
+        for item in unit["recommended_tools"]
+    )
+
+
+def test_work_unit_tool_recommendations_refresh_with_newly_connected_operations():
+    from app.agent_planning import build_execution_capability_routes
+
+    plan = {
+        "work_units": [{
+            "unit_id": "work-01",
+            "objective": "Search Linear issues and retrieve project details.",
+            "capability_domains": ["operations"],
+        }]
+    }
+    groups = {}
+    hints = {"operations": []}
+    before = build_execution_capability_routes(
+        plan,
+        set(),
+        capability_group_catalog=groups,
+        capability_domain_tool_group_hints=hints,
+    )
+    after = build_execution_capability_routes(
+        plan,
+        {"mcp_linear_search_issues"},
+        capability_group_catalog=groups,
+        capability_domain_tool_group_hints=hints,
+        connected_tool_names={"mcp_linear_search_issues"},
+        available_tool_descriptions={
+            "mcp_linear_search_issues": "Search Linear issues and project details."
+        },
+    )
+
+    assert before["work_units"][0]["recommended_tools"] == []
+    assert after["work_units"][0]["recommended_tools"][0]["tool_name"] == "mcp_linear_search_issues"
+    assert after["work_units"][0]["tool_selection_status"] == "ranked"
