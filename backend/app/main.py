@@ -1508,9 +1508,12 @@ async def qualify_income_opportunity(
         )
 
     assessment = lead.assessment if isinstance(lead.assessment, dict) else {}
+    assessment_inputs = assessment.get("inputs")
     score = assessment.get("score")
     if (
         assessment.get("assessment_status") != "scored"
+        or not isinstance(assessment_inputs, dict)
+        or assessment_inputs.get("source_verified") is not True
         or not isinstance(score, dict)
         or score.get("eligible_for_consideration") is not True
     ):
