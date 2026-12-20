@@ -34,6 +34,7 @@ MAX_SPECIALIST_DELIVERABLE_FORMAT_LENGTH = 160
 MAX_SPECIALIST_CAPABILITY_DOMAINS = 10
 MAX_SPECIALIST_WORK_UNIT_ID_LENGTH = 48
 MAX_SPECIALIST_WORK_UNIT_OBJECTIVE_LENGTH = 1200
+MAX_SPECIALIST_WORK_UNIT_DEPENDENCIES = 5
 
 
 def normalize_delegation_contract(
@@ -42,6 +43,8 @@ def normalize_delegation_contract(
     work_unit_id: str | None = None,
     capability_domains: list[str] | None = None,
     work_unit_objective: str = "",
+    work_unit_dependencies: list[str] | None = None,
+    parallel_wave: int | None = None,
 ) -> dict:
     """Normalize a parent's bounded, evidence-oriented specialist deliverable contract."""
     if acceptance_criteria is None:
@@ -118,11 +121,46 @@ def normalize_delegation_contract(
             f"The delegated work-unit objective cannot exceed {MAX_SPECIALIST_WORK_UNIT_OBJECTIVE_LENGTH} characters."
         )
 
+    if work_unit_dependencies is not None:
+        if not isinstance(work_unit_dependencies, list):
+            raise ValueError("Specialist work-unit dependencies must be a list of identifiers or null.")
+        if len(work_unit_dependencies) > MAX_SPECIALIST_WORK_UNIT_DEPENDENCIES:
+            raise ValueError(
+                f"A specialist delegation may include at most {MAX_SPECIALIST_WORK_UNIT_DEPENDENCIES} work-unit dependencies."
+            )
+        cleaned_dependencies: list[str] = []
+        seen_dependencies: set[str] = set()
+        for item in work_unit_dependencies:
+            if not isinstance(item, str):
+                raise ValueError("Every specialist work-unit dependency must be text.")
+            dependency = " ".join(item.split())
+            if (
+                not dependency
+                or len(dependency) > MAX_SPECIALIST_WORK_UNIT_ID_LENGTH
+                or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,47}", dependency)
+            ):
+                raise ValueError("Each specialist work-unit dependency must be a valid 1-48 character identifier.")
+            if dependency == cleaned_work_unit_id:
+                raise ValueError("A specialist work unit cannot depend on itself.")
+            if dependency in seen_dependencies:
+                raise ValueError("Specialist work-unit dependencies must be unique.")
+            seen_dependencies.add(dependency)
+            cleaned_dependencies.append(dependency)
+    else:
+        cleaned_dependencies = None
+
+    if parallel_wave is not None and (
+        type(parallel_wave) is not int or not 1 <= parallel_wave <= 5
+    ):
+        raise ValueError("A specialist parallel-ready wave must be an integer from 1 to 5 or null.")
+
     return {
-        "version": 2,
+        "version": 3,
         "work_unit_id": cleaned_work_unit_id,
         "work_unit_objective": cleaned_work_unit_objective,
         "capability_domains": cleaned_domains,
+        "work_unit_dependencies": cleaned_dependencies,
+        "parallel_wave": parallel_wave,
         "acceptance_criteria": cleaned_criteria,
         "deliverable_format": cleaned_format,
     }
@@ -135,7 +173,13 @@ def _render_delegation_contract_instruction(contract: dict) -> str:
     work_unit_id = str(contract.get("work_unit_id") or "").strip()
     work_unit_objective = str(contract.get("work_unit_objective") or "").strip()
     capability_domains = list(contract.get("capability_domains") or [])
-    if not criteria and not deliverable_format and not work_unit_id and not work_unit_objective and not capability_domains:
+    raw_dependencies = contract.get("work_unit_dependencies")
+    work_unit_dependencies = (
+        [str(item) for item in raw_dependencies if str(item).strip()]
+        if isinstance(raw_dependencies, list) else None
+    )
+    parallel_wave = contract.get("parallel_wave")
+    if not criteria and not deliverable_format and not work_unit_id and not work_unit_objective and not capability_domains and work_unit_dependencies is None and parallel_wave is None:
         return ""
     lines = [
         "## Parent-issued delegation contract",
@@ -152,6 +196,25 @@ def _render_delegation_contract_instruction(contract: dict) -> str:
         lines.append(
             "Task capability-domain labels (planning metadata only): "
             + ", ".join(str(item) for item in capability_domains)
+        )
+    if work_unit_dependencies is not None:
+        lines.append(
+            "Parent-plan prerequisite work units: "
+            + (", ".join(work_unit_dependencies) if work_unit_dependencies else "none declared")
+        )
+        if work_unit_dependencies:
+            lines.append(
+                "Do not start the assigned work until the listed prerequisite deliverables are available and verified."
+            )
+    else:
+        lines.append(
+            "Parent-plan work-unit dependencies were not declared; do not assume independence. "
+            "Confirm prerequisites from the available task context before starting dependent actions."
+        )
+    if type(parallel_wave) is int:
+        lines.append(
+            f"Parent-plan parallel-ready wave (planning metadata only): {parallel_wave}. "
+            "This does not prove that another agent has completed its work."
         )
     if criteria:
         lines.append("Every acceptance criterion must be addressed:")
@@ -1382,6 +1445,8 @@ async def create_specialist_agent(
     work_unit_id: str | None = None,
     capability_domains: list[str] | None = None,
     work_unit_objective: str = "",
+    work_unit_dependencies: list[str] | None = None,
+    parallel_wave: int | None = None,
     budget_limit=None,
 ) -> tuple[Agent, bool]:
     """Create a specialist with a durable acceptance contract and optional expense cap."""
@@ -1390,11 +1455,13 @@ async def create_specialist_agent(
     system_prompt = str(system_prompt or "").strip()
     description = str(description or "").strip()
     delegation_contract = normalize_delegation_contract(
-        acceptance_criteria,
-        deliverable_format,
-        work_unit_id,
-        capability_domains,
-        work_unit_objective,
+        acceptance_criteria=acceptance_criteria,
+        deliverable_format=deliverable_format,
+        work_unit_id=work_unit_id,
+        capability_domains=capability_domains,
+        work_unit_objective=work_unit_objective,
+        work_unit_dependencies=work_unit_dependencies,
+        parallel_wave=parallel_wave,
     )
     requested_budget_limit = None
     if budget_limit is not None:

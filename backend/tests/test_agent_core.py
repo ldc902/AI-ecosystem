@@ -66,13 +66,17 @@ def test_specialist_delegation_contract_normalizes_and_bounds_acceptance_criteri
         "work-02",
         ["research", "market_analysis"],
         "Research the market and compare three providers.",
+        ["work-01"],
+        2,
     )
 
     assert contract == {
-        "version": 2,
+        "version": 3,
         "work_unit_id": "work-02",
         "work_unit_objective": "Research the market and compare three providers.",
         "capability_domains": ["research", "market_analysis"],
+        "work_unit_dependencies": ["work-01"],
+        "parallel_wave": 2,
         "acceptance_criteria": [
             "Include three quantified customer segments.",
             "Cite the source and date for market-size assumptions.",
@@ -96,6 +100,21 @@ def test_specialist_delegation_contract_normalizes_and_bounds_acceptance_criteri
         normalize_delegation_contract([], "", None, ["research", "Research"])
     with pytest.raises(ValueError, match="cannot exceed 1200 characters"):
         normalize_delegation_contract([], "", None, [], "x" * 1201)
+    with pytest.raises(ValueError, match="at most 5 work-unit dependencies"):
+        normalize_delegation_contract([], "", "work-06", [], "", ["work-01"] * 6)
+    with pytest.raises(ValueError, match="must be unique"):
+        normalize_delegation_contract([], "", "work-06", [], "", ["work-01", "work-01"])
+    with pytest.raises(ValueError, match="cannot depend on itself"):
+        normalize_delegation_contract([], "", "work-02", [], "", ["work-02"])
+    with pytest.raises(ValueError, match="integer from 1 to 5"):
+        normalize_delegation_contract([], "", None, [], "", None, 0)
+    with pytest.raises(ValueError, match="integer from 1 to 5"):
+        normalize_delegation_contract([], "", None, [], "", None, True)
+
+    from app.agent_core import _render_delegation_contract_instruction
+    instruction = _render_delegation_contract_instruction(contract)
+    assert "Parent-plan prerequisite work units: work-01" in instruction
+    assert "parallel-ready wave (planning metadata only): 2" in instruction
 
 
 def test_resumed_memory_uses_last_updated_time_for_recall_without_pruning_durable_history():

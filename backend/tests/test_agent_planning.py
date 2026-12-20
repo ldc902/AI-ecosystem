@@ -649,6 +649,7 @@ Verification and completion criteria: Verify game files, connector schemas, scen
     hints = {
         "analysis": [finance],
         "engineering": [software, source_control],
+        "operations": [software],
         "games": [software, source_control, media],
         "integrations": [discovery, software, source_control],
         "finance": [finance],

@@ -45,6 +45,7 @@ from app.orchestrator import (
     _active_workflow_agent_ids,
     _load_reusable_specialist_performance,
     _rank_reusable_specialists,
+    _planned_specialist_dependency_edges,
     _persist_external_action_start,
     _prior_invocation_blocks_permission_prompt,
     RunExecutionLeaseLost,
@@ -11774,3 +11775,49 @@ def test_reusable_specialist_performance_loader_aggregates_bounded_execution_and
             await engine.dispose()
 
     asyncio.run(scenario())
+
+
+
+def test_planned_child_dependency_edges_connect_only_assigned_work_units():
+    from types import SimpleNamespace
+
+    plan = {
+        "work_units": [
+            {"unit_id": "work-01", "depends_on": []},
+            {"unit_id": "work-02", "depends_on": ["work-01"]},
+            {"unit_id": "work-03", "depends_on": ["work-01", "work-02"]},
+        ]
+    }
+    children = [
+        SimpleNamespace(
+            id="child-research",
+            parent_agent_id="parent",
+            config={"delegation_contract": {"work_unit_id": "work-01"}},
+        ),
+        SimpleNamespace(
+            id="child-analysis",
+            parent_agent_id="parent",
+            config={},
+        ),
+        SimpleNamespace(
+            id="other-parent-child",
+            parent_agent_id="different-parent",
+            config={"delegation_contract": {"work_unit_id": "work-01"}},
+        ),
+    ]
+    run_assignments = {
+        "child-analysis": {
+            "delegation_contract": {"work_unit_id": "work-02"},
+        },
+    }
+
+    edges = _planned_specialist_dependency_edges(
+        plan,
+        children,
+        run_assignments,
+        parent_agent_id="parent",
+    )
+
+    assert edges == [("child-research", "child-analysis")]
+
+

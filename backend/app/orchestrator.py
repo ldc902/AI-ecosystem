@@ -912,6 +912,116 @@ def _upsert_agent_context_section(
     context.append((label, value))
 
 
+def _planned_specialist_dependency_edges(
+    execution_plan: dict | None,
+    agents: list[Agent],
+    specialist_assignments: dict,
+    *,
+    parent_agent_id: str,
+) -> list[tuple[str, str]]:
+    """Map declared work-unit prerequisites to edges between assigned siblings."""
+    raw_units = execution_plan.get("work_units") if isinstance(execution_plan, dict) else []
+    if not isinstance(raw_units, list):
+        return []
+    units_by_id = {
+        str(item.get("unit_id") or "").strip(): item
+        for item in raw_units
+        if isinstance(item, dict) and str(item.get("unit_id") or "").strip()
+    }
+    assigned_agents_by_unit: dict[str, list[str]] = {}
+    for candidate in agents:
+        if candidate.parent_agent_id != parent_agent_id:
+            continue
+        assignment = (specialist_assignments or {}).get(candidate.id)
+        run_contract = assignment.get("delegation_contract") if isinstance(assignment, dict) else None
+        saved_contract = (candidate.config or {}).get("delegation_contract")
+        contract = run_contract if isinstance(run_contract, dict) else saved_contract
+        if not isinstance(contract, dict):
+            continue
+        work_unit_id = str(contract.get("work_unit_id") or "").strip()
+        if work_unit_id in units_by_id:
+            assigned_agents_by_unit.setdefault(work_unit_id, []).append(candidate.id)
+
+    unique_agent_by_unit = {
+        unit_id: agent_ids[0]
+        for unit_id, agent_ids in assigned_agents_by_unit.items()
+        if len(agent_ids) == 1
+    }
+    edges: list[tuple[str, str]] = []
+    seen: set[tuple[str, str]] = set()
+    for target_unit_id, target_unit in units_by_id.items():
+        target_agent_id = unique_agent_by_unit.get(target_unit_id)
+        dependencies = target_unit.get("depends_on")
+        if target_agent_id is None or not isinstance(dependencies, list):
+            continue
+        for dependency_unit_id in dependencies:
+            source_agent_id = unique_agent_by_unit.get(str(dependency_unit_id or "").strip())
+            pair = (source_agent_id or "", target_agent_id)
+            if source_agent_id and source_agent_id != target_agent_id and pair not in seen:
+                seen.add(pair)
+                edges.append(pair)
+    return edges
+
+
+async def _attach_planned_specialist_dependencies(
+    session: AsyncSession,
+    *,
+    execution_plan: dict | None,
+    agents: list[Agent],
+    specialist_assignments: dict,
+    parent_agent_id: str,
+    edge_pairs: list[tuple[str, str]],
+    incoming: dict[str, list[str]],
+    outgoing: dict[str, list[str]],
+    request: RunCreate,
+) -> list[tuple[str, str]]:
+    """Apply validated work-unit dependencies to the active and saved child graph."""
+    added: list[tuple[str, str]] = []
+    existing_edges = set(edge_pairs)
+    for source_child_id, target_child_id in _planned_specialist_dependency_edges(
+        execution_plan,
+        agents,
+        specialist_assignments,
+        parent_agent_id=parent_agent_id,
+    ):
+        pair = (source_child_id, target_child_id)
+        if pair in existing_edges:
+            continue
+        await set_specialist_dependency(
+            session,
+            parent_agent_id=parent_agent_id,
+            source_child_agent_id=source_child_id,
+            target_child_agent_id=target_child_id,
+            connected=True,
+        )
+        edge_pairs.append(pair)
+        existing_edges.add(pair)
+        outgoing.setdefault(source_child_id, [])
+        if target_child_id not in outgoing[source_child_id]:
+            outgoing[source_child_id].append(target_child_id)
+        incoming.setdefault(target_child_id, [])
+        if source_child_id not in incoming[target_child_id]:
+            incoming[target_child_id].append(source_child_id)
+        if request.connections is None:
+            request.connections = [
+                WorkflowConnection(source_id=source_id, target_id=target_id)
+                for source_id, target_id in edge_pairs[:-1]
+            ]
+        if not any(
+            connection.source_id == source_child_id
+            and connection.target_id == target_child_id
+            for connection in request.connections
+        ):
+            request.connections.append(
+                WorkflowConnection(
+                    source_id=source_child_id,
+                    target_id=target_child_id,
+                )
+            )
+        added.append(pair)
+    return added
+
+
 def _agent_capability_inventory(
     available_tools: list[dict],
     tool_lookup: dict[str, dict] | None = None,
@@ -7282,6 +7392,8 @@ class AgentOrchestrator:
                                             delegated_work_unit = None
                                             delegated_capability_domains = arguments.get("capability_domains")
                                             delegated_work_unit_objective = ""
+                                            delegated_work_unit_dependencies = None
+                                            delegated_parallel_wave = None
                                             if delegated_work_unit_id:
                                                 delegated_work_unit = find_execution_work_unit(
                                                     execution_plan,
@@ -7298,6 +7410,15 @@ class AgentOrchestrator:
                                                 delegated_work_unit_objective = str(
                                                     delegated_work_unit.get("objective") or ""
                                                 )
+                                                raw_dependencies = delegated_work_unit.get("depends_on")
+                                                if isinstance(raw_dependencies, list):
+                                                    delegated_work_unit_dependencies = [
+                                                        str(item).strip() for item in raw_dependencies
+                                                        if str(item).strip()
+                                                    ]
+                                                candidate_wave = delegated_work_unit.get("parallel_wave")
+                                                if type(candidate_wave) is int and candidate_wave >= 1:
+                                                    delegated_parallel_wave = candidate_wave
                                             child, linked = await create_specialist_agent(
                                                 session,
                                                 parent=agent,
@@ -7310,6 +7431,8 @@ class AgentOrchestrator:
                                                 work_unit_id=delegated_work_unit_id,
                                                 capability_domains=delegated_capability_domains,
                                                 work_unit_objective=delegated_work_unit_objective,
+                                                work_unit_dependencies=delegated_work_unit_dependencies,
+                                                parallel_wave=delegated_parallel_wave,
                                                 budget_limit=arguments.get("budget_limit"),
                                             )
                                             # Dynamic specialists join the current run, not just the
@@ -7331,6 +7454,17 @@ class AgentOrchestrator:
                                             )
                                             edge_pairs.append((agent.id, child.id))
                                             agents.append(child)
+                                            await _attach_planned_specialist_dependencies(
+                                                session,
+                                                execution_plan=execution_plan,
+                                                agents=agents,
+                                                specialist_assignments=specialist_assignments,
+                                                parent_agent_id=agent.id,
+                                                edge_pairs=edge_pairs,
+                                                incoming=incoming,
+                                                outgoing=outgoing,
+                                                request=request,
+                                            )
                                             agent_runtime_snapshot = build_agent_runtime_snapshot(
                                                 agents,
                                                 workspace_common_context=common_agent_configuration,
@@ -7380,6 +7514,8 @@ class AgentOrchestrator:
                                             delegated_work_unit_id = arguments.get("work_unit_id")
                                             delegated_work_unit = None
                                             delegated_work_unit_objective = ""
+                                            delegated_work_unit_dependencies = None
+                                            delegated_parallel_wave = None
                                             if delegated_work_unit_id:
                                                 delegated_work_unit = find_execution_work_unit(
                                                     execution_plan,
@@ -7392,6 +7528,15 @@ class AgentOrchestrator:
                                                 delegated_work_unit_objective = str(
                                                     delegated_work_unit.get("objective") or ""
                                                 )
+                                                raw_dependencies = delegated_work_unit.get("depends_on")
+                                                if isinstance(raw_dependencies, list):
+                                                    delegated_work_unit_dependencies = [
+                                                        str(item).strip() for item in raw_dependencies
+                                                        if str(item).strip()
+                                                    ]
+                                                candidate_wave = delegated_work_unit.get("parallel_wave")
+                                                if type(candidate_wave) is int and candidate_wave >= 1:
+                                                    delegated_parallel_wave = candidate_wave
                                             delegated_capability_domains = (
                                                 arguments.get("capability_domains")
                                                 or (
@@ -7538,11 +7683,13 @@ class AgentOrchestrator:
                                                 )
 
                                             run_contract = normalize_delegation_contract(
-                                                arguments.get("acceptance_criteria") or [],
-                                                str(arguments.get("deliverable_format") or ""),
-                                                delegated_work_unit_id,
-                                                delegated_capability_domains,
-                                                delegated_work_unit_objective,
+                                                acceptance_criteria=arguments.get("acceptance_criteria") or [],
+                                                deliverable_format=str(arguments.get("deliverable_format") or ""),
+                                                work_unit_id=delegated_work_unit_id,
+                                                capability_domains=delegated_capability_domains,
+                                                work_unit_objective=delegated_work_unit_objective,
+                                                work_unit_dependencies=delegated_work_unit_dependencies,
+                                                parallel_wave=delegated_parallel_wave,
                                             )
                                             fresh_assignments[child.id] = {
                                                 "parent_agent_id": agent.id,
@@ -7584,6 +7731,17 @@ class AgentOrchestrator:
                                             )
                                             edge_pairs.append((agent.id, child.id))
                                             agents.append(child)
+                                            await _attach_planned_specialist_dependencies(
+                                                session,
+                                                execution_plan=execution_plan,
+                                                agents=agents,
+                                                specialist_assignments=specialist_assignments,
+                                                parent_agent_id=agent.id,
+                                                edge_pairs=edge_pairs,
+                                                incoming=incoming,
+                                                outgoing=outgoing,
+                                                request=request,
+                                            )
                                             agent_runtime_snapshot = build_agent_runtime_snapshot(
                                                 agents,
                                                 workspace_common_context=common_agent_configuration,
