@@ -114,7 +114,15 @@ def build_universal_agent_contract(
         "Universal agent operating contract (applies to every agent, without specialty restrictions)",
         *[f"- {principle}" for principle in UNIVERSAL_EXECUTION_PRINCIPLES],
         "Task-relevant capability domains (non-exhaustive routing hints, never a capability limit): "
-        + (", ".join(domains) if domains else "No catalogue label matched; determine from the full task and inspect the complete exposed capability inventory."),
+        + (
+            ", ".join(domains)
+            if domains
+            else (
+                "No task text supplied; determine from the full task and available context before selecting capabilities."
+                if not normalized_task
+                else "No catalogue label matched; determine from the full task and inspect the complete exposed capability inventory."
+            )
+        ),
         (
             "Agent collaboration: automatic child-agent creation is enabled within runtime limits; "
             "decide whether delegation materially improves this task."
