@@ -1420,6 +1420,16 @@ def _normalize_work_unit_delegation_review(value: object) -> dict | None:
             review_status = str(child.get("review_status") or "not_assessed").casefold()
             if review_status not in {"met", "not_met", "unverifiable", "not_assessed"}:
                 review_status = "not_assessed"
+            revision_status = str(child.get("revision_status") or "not_requested").casefold()
+            if revision_status not in {
+                "completed", "partial", "attempt_limit_reached", "not_requested"
+            }:
+                revision_status = "not_requested"
+            revision_attempts = bounded_count(child.get("revision_attempts"))
+            revision_criteria_count = bounded_count(child.get("revision_criteria_count"))
+            re_review_status = str(child.get("re_review_status") or "not_run").casefold()
+            if re_review_status not in {"met", "not_met", "unverifiable", "not_assessed", "not_run"}:
+                re_review_status = "not_run"
             criteria_count = bounded_count(child.get("criteria_count"))
             met_criteria_count = min(
                 criteria_count, bounded_count(child.get("met_criteria_count"))
@@ -1431,17 +1441,27 @@ def _normalize_work_unit_delegation_review(value: object) -> dict | None:
                 "review_status": review_status,
                 "criteria_count": criteria_count,
                 "met_criteria_count": met_criteria_count,
+                "revision_attempts": min(1, revision_attempts),
+                "revision_status": revision_status,
+                "revision_criteria_count": revision_criteria_count,
+                "re_review_status": re_review_status,
             })
     child_count = len(children)
     accepted_count = min(child_count, bounded_count(value.get("accepted_child_count")))
     criteria_count = bounded_count(value.get("criteria_count"))
     met_criteria_count = min(criteria_count, bounded_count(value.get("met_criteria_count")))
+    revision_attempts = sum(child["revision_attempts"] for child in children)
+    revised_child_count = sum(1 for child in children if child["revision_attempts"] > 0)
+    revision_criteria_count = sum(child["revision_criteria_count"] for child in children)
     return {
         "status": status,
         "child_count": child_count,
         "accepted_child_count": accepted_count,
         "criteria_count": criteria_count,
         "met_criteria_count": met_criteria_count,
+        "revision_attempts": revision_attempts,
+        "revised_child_count": revised_child_count,
+        "revision_criteria_count": revision_criteria_count,
         "children": children,
     }
 
@@ -1809,6 +1829,18 @@ def apply_delegation_acceptance_to_work_unit_progress(
             review_status = str(child.get("review_status") or "not_assessed").casefold()
             if review_status not in {"met", "not_met", "unverifiable", "not_assessed"}:
                 review_status = "not_assessed"
+            revision_status = str(child.get("revision_status") or "not_requested").casefold()
+            if revision_status not in {
+                "completed", "partial", "attempt_limit_reached", "not_requested"
+            }:
+                revision_status = "not_requested"
+            revision_attempts = child.get("revision_attempts")
+            revision_attempts = max(0, min(1, revision_attempts)) if type(revision_attempts) is int else 0
+            revision_criteria_count = child.get("revision_criteria_count")
+            revision_criteria_count = max(0, min(10000, revision_criteria_count)) if type(revision_criteria_count) is int else 0
+            re_review_status = str(child.get("re_review_status") or "not_run").casefold()
+            if re_review_status not in {"met", "not_met", "unverifiable", "not_assessed", "not_run"}:
+                re_review_status = "not_run"
             criteria_count = child.get("criteria_count")
             criteria_count = max(0, min(10000, criteria_count)) if type(criteria_count) is int else 0
             met_count = child.get("met_criteria_count")
@@ -1820,6 +1852,10 @@ def apply_delegation_acceptance_to_work_unit_progress(
                 "review_status": review_status,
                 "criteria_count": criteria_count,
                 "met_criteria_count": met_count,
+                "revision_attempts": revision_attempts,
+                "revision_status": revision_status,
+                "revision_criteria_count": revision_criteria_count,
+                "re_review_status": re_review_status,
             })
         if not children:
             continue
@@ -1853,6 +1889,9 @@ def apply_delegation_acceptance_to_work_unit_progress(
             "accepted_child_count": accepted_count,
             "criteria_count": criteria_count,
             "met_criteria_count": met_criteria_count,
+            "revision_attempts": sum(child["revision_attempts"] for child in children),
+            "revised_child_count": sum(1 for child in children if child["revision_attempts"] > 0),
+            "revision_criteria_count": sum(child["revision_criteria_count"] for child in children),
             "children": children,
         })
         if summary is None:
@@ -1935,8 +1974,22 @@ def render_work_unit_progress(progress: dict | None) -> str:
                 f"{delegation_review['accepted_child_count']}/"
                 f"{delegation_review['child_count']} child(s) accepted; "
                 f"{delegation_review['met_criteria_count']}/"
-                f"{delegation_review['criteria_count']} criterion(s) met."
+                f"{delegation_review['criteria_count']} criterion(s) met; "
+                f"{delegation_review['revision_attempts']} bounded revision(s) across "
+                f"{delegation_review['revised_child_count']} specialist(s)."
             )
+            for child in delegation_review["children"]:
+                if child["revision_attempts"]:
+                    lines.append(
+                        "  Specialist revision: "
+                        f"{child['agent_id']} [{child['revision_status']}]; "
+                        f"re-review={child['re_review_status']}; "
+                        f"{child['revision_criteria_count']} correction criterion(ia)."
+                    )
+                elif child["revision_status"] == "attempt_limit_reached":
+                    lines.append(
+                        f"  Specialist revision limit reached for {child['agent_id']}."
+                    )
         delegated_id = str(unit.get("delegated_agent_id") or "").strip()
         if delegated_id:
             lines.append(f"  Delegated agent reference: {delegated_id}.")
