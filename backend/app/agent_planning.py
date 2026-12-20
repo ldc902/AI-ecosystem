@@ -1261,22 +1261,22 @@ def build_execution_capability_routes(
                     })
                     domain_has_tool = True
 
-            # Custom connected services need not have a hard-coded tool-group
-            # entry. Infer additional routes from their actual, permission-filtered
-            # operation descriptions, but never from a repository-wide registry
-            # candidate or a tool that is not exposed to this agent.
-            if not domain_has_tool:
-                live_matches = _connected_operation_domain_matches(
-                    domain,
-                    connected,
-                    available_tool_descriptions,
+            # Always inspect this agent's connected operations, even when a
+            # built-in tool group already covers the domain. A built-in route may
+            # handle modelling while a connected service supplies current data,
+            # publishing, or another domain-specific operation. Only exact
+            # permission-filtered operations exposed in this run are considered.
+            live_matches = _connected_operation_domain_matches(
+                domain,
+                connected,
+                available_tool_descriptions,
+            )
+            if live_matches:
+                direct_tool_matches_by_domain[domain] = live_matches
+                direct_match_tool_names.update(
+                    item["tool_name"] for item in live_matches
                 )
-                if live_matches:
-                    direct_tool_matches_by_domain[domain] = live_matches
-                    direct_match_tool_names.update(
-                        item["tool_name"] for item in live_matches
-                    )
-                    domain_has_tool = True
+                domain_has_tool = True
 
             if domain_has_tool:
                 mapped_domains.append(domain)

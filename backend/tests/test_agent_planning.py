@@ -1877,3 +1877,52 @@ def test_unclassified_long_tail_work_still_exposes_proactive_capability_discover
         for item in unit["capability_discovery_tools"]
     )
     assert "proactively inspect" in unit["next_action"]
+
+
+def test_connected_operations_are_routed_alongside_builtin_domain_tools():
+    from app.agent_planning import build_execution_capability_routes
+
+    plan = {
+        "work_units": [{
+            "unit_id": "work-01",
+            "sequence": 1,
+            "objective": "Evaluate an investment and compare it with current stock market data.",
+            "capability_domains": ["finance"],
+        }]
+    }
+    builtin_tool = "analyze_investment_case"
+    connected_tool = "mcp_market_data_quotes"
+    route = build_execution_capability_routes(
+        plan,
+        {builtin_tool, connected_tool},
+        capability_group_catalog={
+            "Financial research and scenario modelling": {builtin_tool},
+        },
+        capability_domain_tool_group_hints={
+            "finance": ["Financial research and scenario modelling"],
+        },
+        connected_tool_names={connected_tool},
+        available_tool_descriptions={
+            builtin_tool: "Calculate NPV, IRR, payback, and investment scenarios.",
+            connected_tool: (
+                "Retrieve current stock prices, financial statements, and investment "
+                "portfolio market data from the connected market-data service."
+            ),
+        },
+    )["work_units"][0]
+
+    assert route["status"] == "mapped"
+    assert route["mapped_domains"] == ["finance"]
+    assert route["missing_domains"] == []
+    assert route["direct_tool_matches_by_domain"]["finance"][0]["tool_name"] == connected_tool
+    assert any(
+        group["name"] == "Financial research and scenario modelling"
+        and builtin_tool in group["tool_names"]
+        for group in route["mapped_tool_groups"]
+    )
+    assert any(
+        group["name"] == "Live connected-operation description matches"
+        and connected_tool in group["tool_names"]
+        for group in route["mapped_tool_groups"]
+    )
+    assert "inspect each exact schema" in route["next_action"]
