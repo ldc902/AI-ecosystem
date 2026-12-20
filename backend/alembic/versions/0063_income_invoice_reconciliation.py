@@ -20,7 +20,7 @@ def upgrade() -> None:
             sa.Column(
                 "income_opportunity_id",
                 sa.String(length=64),
-                sa.ForeignKey("income_opportunity_leads.id", ondelete="RESTRICT"),
+                sa.ForeignKey("income_opportunity_leads.id", name="fk_income_ledger_income_opportunity", ondelete="RESTRICT"),
                 nullable=True,
             )
         )

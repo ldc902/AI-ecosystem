@@ -697,7 +697,7 @@ class IncomeLedgerEntry(Base):
     # A verified receipt can be allocated to one opportunity invoice only.
     invoice_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
     income_opportunity_id: Mapped[str | None] = mapped_column(
-        ForeignKey("income_opportunity_leads.id", ondelete="RESTRICT"),
+        ForeignKey("income_opportunity_leads.id", name="fk_income_ledger_income_opportunity", ondelete="RESTRICT"),
         nullable=True,
     )
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)

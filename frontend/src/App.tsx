@@ -56,6 +56,7 @@ import {
   Film,
   FileAudio,
   Search,
+  Save,
   Upload,
   Pencil
 } from 'lucide-react'
@@ -2237,12 +2238,11 @@ function IncomeInvoiceForm ({
   const [payments, setPayments] = useState<IncomeOpportunityAvailablePayment[]>([])
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const [savedHash, setSavedHash] = useState(invoice?.invoice_hash ?? '')
 
   useEffect(() => {
-    if (invoice?.invoice_hash) setSavedHash(invoice.invoice_hash)
-    else setSavedHash('')
+    setSavedHash(invoice?.invoice_hash ?? '')
   }, [invoice?.invoice_hash])
-  const [savedHash, setSavedHash] = useState(invoice?.invoice_hash ?? '')
   const draftDirty = Boolean(invoice && (
     invoiceNumber.trim() !== invoice.invoice_number ||
     client.trim() !== invoice.client_name ||
