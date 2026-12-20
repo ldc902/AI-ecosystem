@@ -4229,10 +4229,6 @@ class AgentOrchestrator:
                     "\n\nProactive work-unit specialist dispatch recommendations:\n"
                     + dispatch_context
                 )
-                model_context.append((
-                    "Mandatory pre-action analysis and execution plan",
-                    execution_context_plan,
-                ))
                 research_notes.append(
                     "Generated work-unit-specific specialist recommendations for "
                     f"{specialist_dispatch['recommended_existing_specialist_count']} existing direct child agent(s)."
