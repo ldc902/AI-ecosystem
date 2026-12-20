@@ -1408,6 +1408,74 @@ function IncomeAssessmentForm ({
   )
 }
 
+
+function IncomeQualificationForm ({
+  lead,
+  onQualify
+}: {
+  lead: IncomeOpportunityLead
+  onQualify: (payload: IncomeOpportunityQualificationInput) => Promise<void>
+}) {
+  const [confirmed, setConfirmed] = useState(false)
+  const [evidence, setEvidence] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+
+  const submit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    setError('')
+    if (!confirmed) {
+      setError('Confirm that you reviewed eligibility and payment access on the original source.')
+      return
+    }
+    if (evidence.trim().length < 20) {
+      setError('Record at least 20 characters of source-review evidence.')
+      return
+    }
+    setBusy(true)
+    try {
+      await onQualify({ owner_confirmed: confirmed, evidence_note: evidence.trim() })
+    } catch (issue) {
+      setError(issue instanceof Error ? issue.message : 'Could not qualify this opportunity.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <details className='income-qualification-details'>
+      <summary>Review and mark eligible</summary>
+      <form className='income-assessment-form' onSubmit={event => void submit(event)}>
+        <p>
+          This records a qualification decision only. Review applicant-country eligibility,
+          payout-country restrictions, withdrawal rails, fees, deadlines and required work.
+          Nothing will be submitted or sent.
+        </p>
+        <label className='income-assessment-evidence'>Source-review evidence
+          <textarea
+            rows={3}
+            maxLength={2000}
+            value={evidence}
+            onChange={event => setEvidence(event.target.value)}
+            placeholder='Record the original source sections that confirm this opportunity is accessible and how payment can be received.'
+          />
+        </label>
+        <label className='income-assessment-confirm'>
+          <input type='checkbox' checked={confirmed} onChange={event => setConfirmed(event.target.checked)} />
+          I personally reviewed the source and confirm the eligibility and payout-access checks above.
+        </label>
+        {error && <div className='inline-error'>{error}</div>}
+        <div className='income-schedule-actions'>
+          <button className='button button-primary button-small' type='submit' disabled={busy}>
+            {busy ? <LoaderCircle className='spin' size={13} /> : <ShieldCheck size={13} />}
+            Mark eligible
+          </button>
+        </div>
+      </form>
+    </details>
+  )
+}
+
 function IncomePage ({
   agents,
   schedules,
@@ -1799,6 +1867,25 @@ function IncomePage ({
                     await refresh()
                   }}
                 />
+                {lead.status === 'assessed' &&
+                  lead.assessment?.assessment_status === 'scored' &&
+                  lead.assessment.score?.eligible_for_consideration === true && (
+                    <IncomeQualificationForm
+                      lead={lead}
+                      onQualify={async payload => {
+                        await api.qualifyIncomeOpportunity(lead.id, payload)
+                        await refresh()
+                      }}
+                    />
+                  )}
+                {lead.assessment?.qualification && (
+                  <div className='income-qualification-record'>
+                    <strong>Owner qualification recorded</strong>
+                    <span>{new Date(lead.assessment.qualification.qualified_at).toLocaleString()}</span>
+                    <p>{lead.assessment.qualification.evidence_note}</p>
+                    <small>This does not mean an application was submitted or income was earned.</small>
+                  </div>
+                )}
                 <div className='income-lead-footer'>
                   <span>Last seen {new Date(lead.last_seen_at).toLocaleDateString()}</span>
                   <a href={lead.source_url} target='_blank' rel='noopener noreferrer'>
