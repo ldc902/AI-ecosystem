@@ -35,6 +35,7 @@ MAX_SPECIALIST_CAPABILITY_DOMAINS = 10
 MAX_SPECIALIST_WORK_UNIT_ID_LENGTH = 48
 MAX_SPECIALIST_WORK_UNIT_OBJECTIVE_LENGTH = 1200
 MAX_SPECIALIST_WORK_UNIT_DEPENDENCIES = 5
+MAX_SPECIALIST_WORK_UNIT_INTERFACE_LENGTH = 600
 
 
 def normalize_delegation_contract(
@@ -45,6 +46,9 @@ def normalize_delegation_contract(
     work_unit_objective: str = "",
     work_unit_dependencies: list[str] | None = None,
     parallel_wave: int | None = None,
+    work_unit_inputs: str | None = None,
+    work_unit_outputs: str | None = None,
+    work_unit_acceptance_checks: str | None = None,
 ) -> dict:
     """Normalize a parent's bounded, evidence-oriented specialist deliverable contract."""
     if acceptance_criteria is None:
@@ -154,13 +158,35 @@ def normalize_delegation_contract(
     ):
         raise ValueError("A specialist parallel-ready wave must be an integer from 1 to 5 or null.")
 
+    def normalize_interface_field(value: str | None, field_name: str) -> str | None:
+        if value is None:
+            return None
+        if not isinstance(value, str):
+            raise ValueError(f"The specialist {field_name} must be text or null.")
+        cleaned = " ".join(value.split())
+        if not cleaned or len(cleaned) > MAX_SPECIALIST_WORK_UNIT_INTERFACE_LENGTH:
+            raise ValueError(
+                f"The specialist {field_name} must contain 1-{MAX_SPECIALIST_WORK_UNIT_INTERFACE_LENGTH} characters when supplied."
+            )
+        return cleaned
+
+    cleaned_work_unit_inputs = normalize_interface_field(work_unit_inputs, "work-unit inputs")
+    cleaned_work_unit_outputs = normalize_interface_field(work_unit_outputs, "work-unit outputs")
+    cleaned_work_unit_acceptance_checks = normalize_interface_field(
+        work_unit_acceptance_checks,
+        "work-unit acceptance checks",
+    )
+
     return {
-        "version": 3,
+        "version": 4,
         "work_unit_id": cleaned_work_unit_id,
         "work_unit_objective": cleaned_work_unit_objective,
         "capability_domains": cleaned_domains,
         "work_unit_dependencies": cleaned_dependencies,
         "parallel_wave": parallel_wave,
+        "work_unit_inputs": cleaned_work_unit_inputs,
+        "work_unit_outputs": cleaned_work_unit_outputs,
+        "work_unit_acceptance_checks": cleaned_work_unit_acceptance_checks,
         "acceptance_criteria": cleaned_criteria,
         "deliverable_format": cleaned_format,
     }
@@ -179,7 +205,10 @@ def _render_delegation_contract_instruction(contract: dict) -> str:
         if isinstance(raw_dependencies, list) else None
     )
     parallel_wave = contract.get("parallel_wave")
-    if not criteria and not deliverable_format and not work_unit_id and not work_unit_objective and not capability_domains and work_unit_dependencies is None and parallel_wave is None:
+    work_unit_inputs = contract.get("work_unit_inputs")
+    work_unit_outputs = contract.get("work_unit_outputs")
+    work_unit_acceptance_checks = contract.get("work_unit_acceptance_checks")
+    if not criteria and not deliverable_format and not work_unit_id and not work_unit_objective and not capability_domains and work_unit_dependencies is None and parallel_wave is None and work_unit_inputs is None and work_unit_outputs is None and work_unit_acceptance_checks is None:
         return ""
     lines = [
         "## Parent-issued delegation contract",
@@ -216,6 +245,12 @@ def _render_delegation_contract_instruction(contract: dict) -> str:
             f"Parent-plan parallel-ready wave (planning metadata only): {parallel_wave}. "
             "This does not prove that another agent has completed its work."
         )
+    if work_unit_inputs:
+        lines.append("Parent-plan work-unit inputs: " + str(work_unit_inputs))
+    if work_unit_outputs:
+        lines.append("Required parent-plan output deliverable: " + str(work_unit_outputs))
+    if work_unit_acceptance_checks:
+        lines.append("Parent-plan work-unit acceptance checks: " + str(work_unit_acceptance_checks))
     if criteria:
         lines.append("Every acceptance criterion must be addressed:")
         lines.extend(f"- {criterion}" for criterion in criteria)
@@ -1447,6 +1482,9 @@ async def create_specialist_agent(
     work_unit_objective: str = "",
     work_unit_dependencies: list[str] | None = None,
     parallel_wave: int | None = None,
+    work_unit_inputs: str | None = None,
+    work_unit_outputs: str | None = None,
+    work_unit_acceptance_checks: str | None = None,
     budget_limit=None,
 ) -> tuple[Agent, bool]:
     """Create a specialist with a durable acceptance contract and optional expense cap."""
@@ -1462,6 +1500,9 @@ async def create_specialist_agent(
         work_unit_objective=work_unit_objective,
         work_unit_dependencies=work_unit_dependencies,
         parallel_wave=parallel_wave,
+        work_unit_inputs=work_unit_inputs,
+        work_unit_outputs=work_unit_outputs,
+        work_unit_acceptance_checks=work_unit_acceptance_checks,
     )
     requested_budget_limit = None
     if budget_limit is not None:
