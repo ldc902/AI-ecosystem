@@ -118,7 +118,7 @@ def build_universal_agent_contract(
             ", ".join(domains)
             if domains
             else (
-                "No task text supplied; determine from the full task and available context before selecting capabilities."
+                "No task text supplied. Determine from the full task and available context before selecting capabilities."
                 if not normalized_task
                 else "No catalogue label matched; determine from the full task and inspect the complete exposed capability inventory."
             )
