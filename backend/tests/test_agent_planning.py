@@ -1362,3 +1362,74 @@ def test_work_unit_progress_distinguishes_delegation_from_completion():
     verified = finalize_work_unit_progress(progress, verification_status="verified")
     assert verified["verification_status"] == "verified"
     assert verified["units"][0]["status"] == "delegated"
+
+
+
+def test_work_unit_failures_receive_safe_recovery_guidance_without_raw_error_storage():
+    from app.agent_planning import (
+        build_work_unit_progress,
+        record_work_unit_tool_result,
+        render_work_unit_progress,
+    )
+
+    cases = [
+        ({"status_code": 403, "error": "forbidden token=PRIVATE_VALUE"}, "authorization_required"),
+        ({"status_code": 429, "message": "too many requests"}, "rate_limited"),
+        ({"status_code": 504, "error": "upstream timeout"}, "outcome_uncertain"),
+        ({"status_code": 409, "error": "version conflict"}, "state_conflict"),
+        ({"status_code": 422, "error": "invalid request"}, "invalid_request"),
+        ({"status_code": 404, "error": "resource not found"}, "resource_missing"),
+        ({"status_code": 503, "error": "service unavailable"}, "transient_service"),
+        ({"error": "provider failed unexpectedly"}, "tool_failure"),
+    ]
+    plan = {
+        "work_units": [{"unit_id": "work-01", "objective": "Update the service."}],
+        "capability_routing": {"work_units": [{
+            "work_unit_id": "work-01",
+            "recommended_tools": [{"tool_name": "update_service", "rank": 1}],
+        }]},
+    }
+
+    for index, (failure, expected_category) in enumerate(cases):
+        progress = record_work_unit_tool_result(
+            plan,
+            build_work_unit_progress(plan),
+            tool_name="update_service",
+            tool_call_id=f"call-failure-{index}",
+            result=failure,
+            failed=True,
+        )
+        unit = progress["units"][0]
+        assert unit["status"] == "needs_attention"
+        assert unit["failure_category"] == expected_category
+        assert unit["recovery_guidance"]
+        assert "PRIVATE_VALUE" not in str(progress)
+        assert "PRIVATE_VALUE" not in render_work_unit_progress(progress)
+        assert "no automatic retry" in render_work_unit_progress(progress).casefold()
+
+
+def test_new_tool_action_invalidates_previous_task_verification_marker():
+    from app.agent_planning import (
+        build_work_unit_progress,
+        finalize_work_unit_progress,
+        record_work_unit_tool_result,
+    )
+
+    plan = {
+        "work_units": [{"unit_id": "work-01", "objective": "Inspect the service."}],
+        "capability_routing": {"work_units": [{
+            "work_unit_id": "work-01",
+            "recommended_tools": [{"tool_name": "inspect_service", "rank": 1}],
+        }]},
+    }
+    progress = build_work_unit_progress(plan)
+    verified = finalize_work_unit_progress(progress, verification_status="verified")
+    updated = record_work_unit_tool_result(
+        plan,
+        verified,
+        tool_name="inspect_service",
+        tool_call_id="call-after-verification",
+        result={"status": "inspected"},
+        failed=False,
+    )
+    assert updated["verification_status"] == "pending"
