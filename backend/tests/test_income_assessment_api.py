@@ -624,3 +624,19 @@ def test_submission_result_requires_matching_attempt_and_owner_confirmation():
     assert confirmation_error.value.status_code == 422
     assert lead.status == "prepared"
     assert lead.actual_income_verified is False
+
+
+def test_active_submission_handoff_locks_draft_from_revision():
+    lead, session, draft = _prepared_and_approved()
+    asyncio.run(main.start_income_opportunity_submission(
+        lead.id, _start_submission_payload(lead), session
+    ))
+    commits_before_edit = session.commits
+
+    with pytest.raises(HTTPException) as error:
+        asyncio.run(main.prepare_income_opportunity(lead.id, draft, session))
+
+    assert error.value.status_code == 409
+    assert session.commits == commits_before_edit
+    assert lead.assessment["preparation"]["submission_attempt"]["status"] == "ready_for_manual_submission"
+    assert lead.assessment["preparation"]["draft_hash"] == lead.assessment["preparation"]["submission_attempt"]["draft_hash"]
