@@ -475,12 +475,40 @@ export type IncomeOpportunityPreparationApprovalInput = {
   evidence_note: string;
 };
 
+export type IncomeOpportunitySubmissionStartInput = {
+  draft_hash: string;
+  owner_confirmed: boolean;
+  evidence_note: string;
+};
+
+export type IncomeOpportunitySubmissionResultInput = {
+  attempt_id: string;
+  outcome: "submitted" | "not_submitted" | "outcome_unknown";
+  owner_confirmed: boolean;
+  evidence_note: string;
+};
+
+export type IncomeOpportunitySubmissionAttempt = {
+  attempt_id: string;
+  draft_hash: string;
+  destination_url: string;
+  status: "ready_for_manual_submission" | "owner_reported_submitted" | "owner_reported_not_submitted" | "outcome_unknown";
+  started_at: string;
+  owner_confirmed: true;
+  evidence_note: string;
+  external_submission_performed: boolean;
+  outcome: "submitted" | "not_submitted" | "outcome_unknown" | null;
+  reported_at: string | null;
+  outcome_evidence: string | null;
+  outcome_source?: "owner_attestation";
+};
+
 export type IncomeOpportunityPreparation = IncomeOpportunityPreparationInput & {
   version: number;
   draft_hash: string;
   prepared_at: string;
   approval: {
-    status: "approved_for_submission";
+    status: "approved_for_submission" | "consumed_for_handoff";
     owner_confirmed: true;
     draft_hash: string;
     destination_url: string;
@@ -488,7 +516,12 @@ export type IncomeOpportunityPreparation = IncomeOpportunityPreparationInput & {
     approved_at: string;
     scope: string;
     submission_performed: false;
+    consumed_at?: string | null;
+    attempt_id?: string | null;
   } | null;
+  approval_history?: Array<Record<string, unknown>>;
+  submission_attempt?: IncomeOpportunitySubmissionAttempt | null;
+  submission_attempts?: IncomeOpportunitySubmissionAttempt[];
 };
 
 export type IncomeOpportunityAssessment = {
@@ -643,6 +676,16 @@ export const api = {
     }),
   approveIncomeOpportunityPreparation: (id: string, body: IncomeOpportunityPreparationApprovalInput) =>
     request<IncomeOpportunityLead>("/income-opportunities/" + encodeURIComponent(id) + "/prepare/approve", {
+      method: "POST",
+      body: JSON.stringify(body)
+    }),
+  startIncomeOpportunitySubmission: (id: string, body: IncomeOpportunitySubmissionStartInput) =>
+    request<IncomeOpportunityLead>("/income-opportunities/" + encodeURIComponent(id) + "/prepare/start-submission", {
+      method: "POST",
+      body: JSON.stringify(body)
+    }),
+  recordIncomeOpportunitySubmissionResult: (id: string, body: IncomeOpportunitySubmissionResultInput) =>
+    request<IncomeOpportunityLead>("/income-opportunities/" + encodeURIComponent(id) + "/submission-result", {
       method: "POST",
       body: JSON.stringify(body)
     }),
