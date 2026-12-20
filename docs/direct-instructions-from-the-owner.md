@@ -24,7 +24,7 @@
 
 - The project's main objective revolves around making money: allowing the creation of agents, or agent processes, or allowing the creation of a self-sufficient, fully self-operating AI ecosystem with minimal human intervention. Both aim to meet all user requirements:
 - Each agent must be able to operate independently and proactively when receiving a query.
-- Each agent must be multitasking, meaning it must be able to perform most tasks, such as: analysis, evaluation, planning, strategy, investment, monetization, construction, business, design, creation, linking and connecting source code, software, plugins, documentation research, software creation, websites, games, services, images, films, videos, sending emails, etc.
+- Each agent must be multitasking, meaning it must be able to perform any task, such as: analysis, evaluation, planning, strategy, investment, monetization, construction, business, design, creation, linking and connecting source code, software, plugins, documentation research, software creation, websites, games, services, images, films, videos, sending emails, etc...
 - When an agent receives a query, it must first analyze, evaluate, plan, and strategize for the purpose, requirements, and problems of the query, and only then will the agent perform subsequent actions.
 - Each agent remembers the context and query history of its flow and session.
 - In a workflow, the (query, context, response, memory) of an agent will be added to the context of the agent (if any) immediately following it. It.
