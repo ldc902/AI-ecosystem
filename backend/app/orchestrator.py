@@ -7036,7 +7036,7 @@ class AgentOrchestrator:
                 async def persist_agent_execution_checkpoint(
                     pending_calls: list[dict],
                 ) -> None:
-                    """Commit confirmed tool progress before another action can begin."""
+                    """Commit resumable agent state before another action can begin."""
                     await persist_usage_events()
                     agent_pause_state = build_pause_state(
                         pending_calls,
@@ -7075,6 +7075,12 @@ class AgentOrchestrator:
                         checkpoint["agent_runtime_snapshot"] = agent_runtime_snapshot
                         persisted_run.execution_state = checkpoint
                         await session.commit()
+
+                # Persist the validated pre-action plan, invocation context, and
+                # empty action ledger before entering task execution. A worker
+                # interruption before the first tool result can now resume from
+                # the same agent plan instead of losing the planning stage.
+                await persist_agent_execution_checkpoint([])
 
                 if (
                     resume_state is None

@@ -900,12 +900,27 @@ def test_worker_interruption_retains_the_latest_confirmed_agent_tool_checkpoint(
         )
 
         class InterruptedToolLLM:
-            def __init__(self):
+            def __init__(self, session_factory):
+                self.session_factory = session_factory
                 self.turn = 0
 
             async def complete_with_tools(self, **kwargs):
                 self.turn += 1
                 if self.turn == 1:
+                    # The validated fallback plan must already be durable before
+                    # the first tool-selection/action turn is allowed to proceed.
+                    async with self.session_factory() as observer:
+                        pre_action_run = await observer.scalar(
+                            select(RunRecord).where(RunRecord.status == "running")
+                        )
+                        assert pre_action_run is not None
+                        pre_action_state = (
+                            pre_action_run.execution_state or {}
+                        ).get("current_agent_state") or {}
+                        assert pre_action_state["task_plan"]
+                        assert pre_action_state["task_plan_source"] == "kernel_fallback"
+                        assert pre_action_state["tool_call_count"] == 0
+                        assert pre_action_state["tool_history"] == []
                     call = {
                         "id": "checkpoint-list-products",
                         "name": "analyze_investment_sensitivity",
@@ -932,7 +947,7 @@ def test_worker_interruption_retains_the_latest_confirmed_agent_tool_checkpoint(
                     }
                 raise RunExecutionLeaseLost("simulated worker interruption after a confirmed tool result")
 
-        llm = InterruptedToolLLM()
+        llm = InterruptedToolLLM(sessions)
         async with sessions() as session:
             session.add(agent)
             await session.commit()
