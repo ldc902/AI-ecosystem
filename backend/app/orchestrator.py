@@ -64,7 +64,6 @@ from app.agent_planning import (
     record_work_unit_tool_result,
     finalize_work_unit_progress,
     render_work_unit_progress,
-    is_low_risk_text_only_request,
 )
 from app.agent_runtime_snapshot import (
     apply_agent_runtime_snapshot,
@@ -4076,23 +4075,6 @@ class AgentOrchestrator:
                 feedback_text
                 and (not feedback_targets or agent.id in feedback_targets)
             )
-            local_provider = provider_for(agent)
-            lightweight_text_only = bool(
-                len(request.agent_ids) == 1
-                and not context
-                and not isinstance(assignment, dict)
-                and not resume_state
-                and not feedback_applies_to_agent
-                and local_provider is not None
-                and local_provider.provider_type.strip().lower() == "ollama"
-                and is_low_risk_text_only_request(actual_prompt)
-            )
-            if lightweight_text_only:
-                research_notes.append(
-                    "Adaptive local-model mode: this short, low-risk request needs no current research, "
-                    "external operation, or saved artifact. It will use one text inference; substantive "
-                    "and action-oriented tasks retain the full execution kernel."
-                )
             private_memory_context_sections = (
                 [("User feedback for this revision", feedback_text[:12000])]
                 if feedback_applies_to_agent else []
@@ -4111,30 +4093,26 @@ class AgentOrchestrator:
                         ),
                     )
                 return saved_context
-            workflow_memory = ""
-            if not lightweight_text_only:
-                workflow_memory = await load_workflow_memory(
-                    session,
-                    workflow_id="workspace",
-                    session_id=request.session_id,
-                    agent_ids=request.agent_ids,
-                    exclude_run_id=run.id,
-                    query=actual_prompt,
-                )
+            workflow_memory = await load_workflow_memory(
+                session,
+                workflow_id="workspace",
+                session_id=request.session_id,
+                agent_ids=request.agent_ids,
+                exclude_run_id=run.id,
+                query=actual_prompt,
+            )
             if workflow_memory:
                 model_context.append((
                     "Shared workflow memory from earlier sessions",
                     workflow_memory,
                 ))
-            private_memory = ""
-            if not lightweight_text_only:
-                private_memory = await load_agent_memory(
-                    session,
-                    agent_id=agent.id,
-                    session_id=request.session_id,
-                    exclude_run_id=run.id,
-                    query=actual_prompt,
-                )
+            private_memory = await load_agent_memory(
+                session,
+                agent_id=agent.id,
+                session_id=request.session_id,
+                exclude_run_id=run.id,
+                query=actual_prompt,
+            )
             if private_memory:
                 model_context.append(("Private working memory from your own prior sessions", private_memory))
             if isinstance(assignment, dict):
@@ -4152,7 +4130,7 @@ class AgentOrchestrator:
                         ),
                     }, ensure_ascii=False)[:10000],
                 ))
-            if request.allow_auto_spawn and not lightweight_text_only:
+            if request.allow_auto_spawn:
                 active_run_records = list((await session.scalars(
                     select(RunRecord).where(RunRecord.status.in_(SPECIALIST_RESERVATION_RUN_STATUSES))
                 )).all())
@@ -4226,12 +4204,11 @@ class AgentOrchestrator:
                         "guarantee. Availability and reservations are rechecked under database locks.\n"
                         + json.dumps(roster, ensure_ascii=False)[:9000],
                     ))
-            if not lightweight_text_only:
-                research_notes.append(
-                    "Workflow automatic child-agent creation mode: "
-                    + ("enabled; specialist fan-out remains bounded." if request.allow_auto_spawn
-                       else "disabled; only existing workflow agents may be used.")
-                )
+            research_notes.append(
+                "Workflow automatic child-agent creation mode: "
+                + ("enabled; specialist fan-out remains bounded." if request.allow_auto_spawn
+                   else "disabled; only existing workflow agents may be used.")
+            )
             if feedback_applies_to_agent:
                 model_context.append((
                     "User feedback for this revision (address this before continuing)",
@@ -4262,39 +4239,35 @@ class AgentOrchestrator:
             # checkpointed so an auth pause cannot discard it or repeat it on resume.
             # The planner must distinguish the work required from capabilities that
             # will need discovery, credentials, or approval in the subsequent phase.
-            if not lightweight_text_only:
-                model_context.append((
-                    "Independent execution capability assessment",
-                    "Plan toward the user's requested end state, not merely a conversational answer. "
-                    "Do not treat this agent's display name or specialty as a capability ceiling; "
-                    "plan to use any relevant permitted capability exposed in the execution phase. "
-                    "Consider research, evaluation, software and product building, design and media "
-                    "creation, writing and documentation (including complete email drafts), code "
-                    "integration, connected services, verification, and durable artifact delivery where "
-                    "relevant. Distinguish a requested draft from an explicitly requested external send. "
-                    "This is a no-tools planning phase: do not assume that a "
-                    "specific tool, credential, service, budget, or permission is available. Identify "
-                    "dependencies and verification criteria, and specify a safe fallback for any "
-                    "capability that may be unavailable. The execution phase will expose the exact "
-                    "tools and permissions that this agent can actually use."
-                ))
-                model_context.append((
-                    "Universal general-purpose execution contract",
-                    build_universal_agent_contract(
-                        actual_prompt,
-                        allow_auto_spawn=request.allow_auto_spawn,
-                    ),
-                ))
+            model_context.append((
+                "Independent execution capability assessment",
+                "Plan toward the user's requested end state, not merely a conversational answer. "
+                "Do not treat this agent's display name or specialty as a capability ceiling; "
+                "plan to use any relevant permitted capability exposed in the execution phase. "
+                "Consider research, evaluation, software and product building, design and media "
+                "creation, writing and documentation (including complete email drafts), code "
+                "integration, connected services, verification, and durable artifact delivery where "
+                "relevant. Distinguish a requested draft from an explicitly requested external send. "
+                "This is a no-tools planning phase: do not assume that a "
+                "specific tool, credential, service, budget, or permission is available. Identify "
+                "dependencies and verification criteria, and specify a safe fallback for any "
+                "capability that may be unavailable. The execution phase will expose the exact "
+                "tools and permissions that this agent can actually use."
+            ))
+            model_context.append((
+                "Universal general-purpose execution contract",
+                build_universal_agent_contract(
+                    actual_prompt,
+                    allow_auto_spawn=request.allow_auto_spawn,
+                ),
+            ))
             task_plan = str((resume_state or {}).get("task_plan") or "").strip()
             task_plan_source = str(
                 (resume_state or {}).get("task_plan_source")
                 or ("checkpoint" if task_plan else "model")
             )
             planner = getattr(self.llm, "plan_task", None)
-            if lightweight_text_only and not task_plan:
-                task_plan = build_fallback_task_plan(actual_prompt)
-                task_plan_source = "kernel_adaptive_text"
-            elif not task_plan:
+            if not task_plan:
                 if callable(planner):
                     try:
                         async with self._llm_semaphore:
@@ -4334,13 +4307,6 @@ class AgentOrchestrator:
             execution_plan = build_task_plan_record(task_plan, source=task_plan_source)
             if execution_plan is None:
                 raise ValueError("The kernel could not create a validated pre-action execution plan.")
-            if lightweight_text_only:
-                execution_plan["work_units"] = []
-                execution_plan["work_execution_graph"] = {
-                    "dependency_status": "not_applicable",
-                    "parallelism_policy": "not_applicable",
-                    "parallel_waves": [],
-                }
             # Keep the structured work breakdown inside the existing plan context
             # envelope. This makes the new planning data available to the work model
             # and downstream handoffs without changing the shape/count of upstream
@@ -4359,11 +4325,7 @@ class AgentOrchestrator:
                     f"Prepared {len(execution_plan.get('work_units') or [])} structured work units "
                     "with capability-domain mapping and workflow-aware delegation guidance."
                 )
-            if (
-                request.allow_auto_spawn
-                and not lightweight_text_only
-                and len(execution_plan.get("work_units") or []) > 1
-            ):
+            if request.allow_auto_spawn and len(execution_plan.get("work_units") or []) > 1:
                 assigned_work_unit_ids = set()
                 for saved_assignment in specialist_assignments.values():
                     if not isinstance(saved_assignment, dict):
@@ -4408,13 +4370,12 @@ class AgentOrchestrator:
                 )
             # The deterministic fallback is still the kernel's mandatory analysis
             # when an LLM adapter does not expose plan_task or planning is unavailable.
-            if not lightweight_text_only:
-                model_context.append((
-                    "Mandatory pre-action analysis and execution plan",
-                    execution_context_plan,
-                ))
-                research_notes.append("Completed the mandatory pre-action analysis and strategy phase before research or tools.")
-                research_notes.append("Pre-action plan excerpt:\n" + task_plan[:500])
+            model_context.append((
+                "Mandatory pre-action analysis and execution plan",
+                execution_context_plan,
+            ))
+            research_notes.append("Completed the mandatory pre-action analysis and strategy phase before research or tools.")
+            research_notes.append("Pre-action plan excerpt:\n" + task_plan[:500])
 
             if explicit_local_git_pdf_task is not None and resume_state is None:
                 web_search_status = (
@@ -6785,11 +6746,6 @@ class AgentOrchestrator:
                             continue
                     permission_scoped_tools.append(definition)
                 available_tools = permission_scoped_tools
-                if lightweight_text_only:
-                    # This classification is limited to short text-only tasks.
-                    # Do not expose tool schemas or side-effect routes in this mode.
-                    available_tools = []
-                    tool_lookup.clear()
                 # A recurring scheduler is not a general-purpose task tool.
                 # Hide it entirely for one-off work so smaller/local models
                 # cannot misroute artifact requests (for example, video creation)
@@ -6883,51 +6839,45 @@ class AgentOrchestrator:
                             value=inventory,
                         )
 
-                if not lightweight_text_only:
-                    refresh_agent_capability_context()
+                refresh_agent_capability_context()
                 work_unit_progress = build_work_unit_progress(
                     execution_plan,
                     (resume_state or {}).get("work_unit_progress"),
                 )
                 progress_context_label = "Live work-unit execution progress"
-                if not lightweight_text_only:
-                    _upsert_agent_context_section(
-                        tool_context,
-                        label=progress_context_label,
-                        value=render_work_unit_progress(work_unit_progress),
-                    )
+                _upsert_agent_context_section(
+                    tool_context,
+                    label=progress_context_label,
+                    value=render_work_unit_progress(work_unit_progress),
+                )
                 # Every agent receives its own isolated persistent repository.
                 # Ensure it exists before the model is called and expose only that
                 # agent's file manifest in its private context; neither file bytes
                 # nor another agent's repository metadata enter the shared handoff.
-                private_repository = (
-                    None if lightweight_text_only
-                    else await agent_private_repository_operation(
-                        session,
-                        agent_id=agent.id,
-                        operation="list",
-                    )
+                private_repository = await agent_private_repository_operation(
+                    session,
+                    agent_id=agent.id,
+                    operation="list",
                 )
-                if not lightweight_text_only:
-                    private_repository_context = [
-                        "Your own private file repository (single-agent scope):",
-                        f"- Repository: {private_repository['name']}",
-                        f"- Existing files: {len(private_repository['files'])}",
-                    ]
-                    private_repository_context.extend(
-                        f"- {item['path']} ({item['size_bytes']} bytes, {item['source_type']})"
-                        for item in private_repository["files"][:100]
-                    )
-                    private_repository_context.append(
-                        "Use agent_private_repository_operation to create, list, read, write, or delete your own files. "
-                        "This private repository is not the shared workspace repository or a subgroup repository; "
-                        "never include its private file content in a workflow handoff unless the user explicitly asks to share it."
-                    )
-                    tool_context.append((
-                        "Your private agent repository",
-                        "\n".join(private_repository_context)[:7000],
-                    ))
-                if not local_only_powershell_task and not lightweight_text_only:
+                private_repository_context = [
+                    "Your own private file repository (single-agent scope):",
+                    f"- Repository: {private_repository['name']}",
+                    f"- Existing files: {len(private_repository['files'])}",
+                ]
+                private_repository_context.extend(
+                    f"- {item['path']} ({item['size_bytes']} bytes, {item['source_type']})"
+                    for item in private_repository["files"][:100]
+                )
+                private_repository_context.append(
+                    "Use agent_private_repository_operation to create, list, read, write, or delete your own files. "
+                    "This private repository is not the shared workspace repository or a subgroup repository; "
+                    "never include its private file content in a workflow handoff unless the user explicitly asks to share it."
+                )
+                tool_context.append((
+                    "Your private agent repository",
+                    "\n".join(private_repository_context)[:7000],
+                ))
+                if not local_only_powershell_task:
                     # Build context from the same live, locked membership
                     # snapshot used by repository tool authorization. A cached
                     # WorkflowDiagram can outlive a checkpoint commit and must
@@ -11761,12 +11711,7 @@ class AgentOrchestrator:
                 verification_failed = False
                 verifier = getattr(self.llm, "verify_task_result", None)
                 verification_provider = provider_for(agent)
-                if lightweight_text_only:
-                    research_notes.append(
-                        "Independent verification inference was skipped: this bounded text-only task has "
-                        "no tool action, current evidence, or saved artifact to independently verify."
-                    )
-                elif callable(verifier) and verification_provider is not None:
+                if callable(verifier) and verification_provider is not None:
                     try:
                         async with self._llm_semaphore:
                             verification = await verifier(
@@ -11879,8 +11824,7 @@ class AgentOrchestrator:
                         + verification_report
                     )
                 progress_verification_status = (
-                    "not_required" if lightweight_text_only
-                    else "verified" if not verification_failed and verification_report
+                    "verified" if not verification_failed and verification_report
                     else "incomplete" if verification_report
                     else "unavailable"
                 )
@@ -11924,9 +11868,7 @@ class AgentOrchestrator:
                     session_id=request.session_id,
                     run_id=run.id,
                     task=actual_prompt,
-                    context=memory_context_with_plan(
-                        None if lightweight_text_only else execution_context_plan
-                    ),
+                    context=memory_context_with_plan(execution_context_plan),
                     tool_history=locals().get("tool_history", []),
                     private_context_sections=private_memory_context_sections,
                     response=output,
@@ -12008,9 +11950,7 @@ class AgentOrchestrator:
                     run_id=run.id,
                     task=actual_prompt,
                     context=memory_context_with_plan(
-                        None if lightweight_text_only else (
-                            locals().get("execution_context_plan") or locals().get("task_plan")
-                        )
+                        locals().get("execution_context_plan") or locals().get("task_plan")
                     ),
                     tool_history=locals().get("tool_history", []),
                     private_context_sections=private_memory_context_sections,
@@ -13440,43 +13380,8 @@ class AgentOrchestrator:
                 review_started = time.perf_counter()
                 review_plan_usage_events: list[dict] = []
                 review_plan = ""
-                review_plan_source = "reviewer_model"
-                adaptive_text_review = bool(
-                    len(request.agent_ids) == 1
-                    and any(
-                        isinstance(getattr(step, "execution_plan", None), dict)
-                        and step.execution_plan.get("source") == "kernel_adaptive_text"
-                        for step in steps
-                        if str(getattr(step, "phase", "") or "").casefold() == "work"
-                    )
-                )
                 review_planner = getattr(self.llm, "plan_task", None)
-                if adaptive_text_review:
-                    # The producing agent already used a bounded deterministic plan.
-                    # Keep the independent supervised review, but do not pay for a
-                    # second model-generated plan immediately before the verdict.
-                    review_plan_source = "kernel_fallback"
-                    review_plan = (
-                        "Goal: Independently assess whether the short text deliverable "
-                        "satisfies the user's original request.\n"
-                        "Acceptance criteria: Compare the response with the original task; "
-                        "confirm it is responsive, coherent, and does not assert unsupported "
-                        "external actions or current facts.\n"
-                        "Known constraints and context: Use only the original task, candidate "
-                        "response, and supplied execution trace; do not assume tools were used.\n"
-                        "Unknowns and prerequisites: Identify any ambiguity or material missing "
-                        "context that prevents a reliable response assessment.\n"
-                        "Ordered strategy: 1. Identify the user's requested conversational outcome. "
-                        "2. Compare the candidate response with that outcome. "
-                        "3. Check factual claims, safety, privacy, and unsupported assertions. "
-                        "4. Issue the required structured review verdict.\n"
-                        "Risks, permissions and approval gates: This review has no tools or "
-                        "authority to change external state. Never infer that an external action "
-                        "occurred without execution evidence.\n"
-                        "Verification and completion criteria: Approve only when the response "
-                        "satisfies the request and the execution trace contains no integrity failure."
-                    )
-                elif callable(review_planner):
+                if callable(review_planner):
                     try:
                         async with self._llm_semaphore:
                             review_plan = await review_planner(
@@ -13625,12 +13530,12 @@ class AgentOrchestrator:
                         status="completed",
                         input_summary=(
                             "Independent agent supervisor review. No tools or external side effects were available.\n"
-                            "Completed a bounded no-tools review plan before issuing a verdict.\n\n"
+                            "Completed a mandatory no-tools review plan before issuing a verdict.\n\n"
                             "Mandatory independent review analysis and plan:\n"
                             + str(review_plan or "")
                             + f"\n\nReviewed {len(steps)} execution trace step(s) against the original task."
                         ),
-                        execution_plan=build_task_plan_record(review_plan, source=review_plan_source),
+                        execution_plan=build_task_plan_record(review_plan, source="reviewer_model"),
                         output=str(review_output or "").strip()[:12000],
                         duration_ms=int((time.perf_counter() - review_started) * 1000),
                     )
@@ -13709,7 +13614,7 @@ class AgentOrchestrator:
                             "Mandatory independent review analysis and plan:\n"
                             + str(locals().get("review_plan") or "")
                         ),
-                        execution_plan=build_task_plan_record(review_plan, source=review_plan_source),
+                        execution_plan=build_task_plan_record(review_plan, source="reviewer_model"),
                         error=str(review_error)[:1000],
                         duration_ms=int((time.perf_counter() - review_started) * 1000),
                     )
