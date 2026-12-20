@@ -879,6 +879,27 @@ _CAPABILITY_GAP_DISCOVERY_TOOLS = {
 }
 
 
+def _is_email_sending_operation(tool_name: str, description: str) -> bool:
+    """Recognize connected operations whose primary action dispatches messages."""
+    descriptor = re.sub(
+        r"[_/-]+",
+        " ",
+        f"{tool_name or ''} {description or ''}".casefold(),
+    )
+    return bool(
+        re.search(
+            r"\b(?:send|sending|dispatch|deliver|distribute|reply|respond)\b"
+            r".{0,60}\b(?:e\s?mail|mail|message|newsletter|recipient|subscriber)\b",
+            descriptor,
+        )
+        or re.search(
+            r"\b(?:e\s?mail|mail|message|newsletter)\b"
+            r".{0,60}\b(?:send|sending|dispatch|deliver|distribute|reply|respond)\b",
+            descriptor,
+        )
+    )
+
+
 def _rank_work_unit_tools(
     task_text: str,
     available_tool_names: set[str],
@@ -937,6 +958,12 @@ def _rank_work_unit_tools(
             if len(token) >= 3 and token not in _TOOL_SELECTION_STOPWORDS
         }
         matched_description_terms = sorted(task_tokens.intersection(description_tokens))
+
+        if (
+            _is_email_sending_operation(name, str(descriptions.get(name) or ""))
+            and not _has_explicit_send_intent(normalized_task)
+        ):
+            continue
 
         score = (
             len(matched_intents) * 5

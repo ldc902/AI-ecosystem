@@ -1179,3 +1179,35 @@ def test_send_tool_ranking_recognizes_explicit_requests_without_promoting_drafts
         available,
     )
     assert negated == []
+
+
+
+def test_connected_email_sender_is_not_recommended_for_draft_only_work():
+    from app.agent_planning import _rank_work_unit_tools
+
+    available = {"mcp_gmail_send_message", "mcp_zendesk_search_tickets"}
+    descriptions = {
+        "mcp_gmail_send_message": (
+            "Send an email message to specified recipients using Gmail."
+        ),
+        "mcp_zendesk_search_tickets": (
+            "Search support tickets and customer conversations."
+        ),
+    }
+    draft = _rank_work_unit_tools(
+        "Draft an email newsletter for the product launch.",
+        available,
+        descriptions,
+    )
+    assert "mcp_gmail_send_message" not in {
+        item["tool_name"] for item in draft
+    }
+
+    explicit = _rank_work_unit_tools(
+        "Send the approved product launch newsletter by email to subscribers.",
+        available,
+        descriptions,
+    )
+    assert "mcp_gmail_send_message" in {
+        item["tool_name"] for item in explicit
+    }
