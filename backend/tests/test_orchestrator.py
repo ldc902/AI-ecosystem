@@ -12356,3 +12356,85 @@ def test_single_agent_local_ollama_text_request_uses_one_inference():
         await engine.dispose()
 
     asyncio.run(scenario())
+
+
+
+def test_supervised_local_ollama_text_request_keeps_review_but_skips_redundant_planning():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        class CountingSupervisedLocalLLM:
+            def __init__(self):
+                self.complete_calls = []
+                self.plan_calls = 0
+                self.verification_calls = 0
+
+            async def complete(self, **kwargs):
+                self.complete_calls.append(kwargs)
+                agent = kwargs["agent"]
+                if (agent.config or {}).get("ecosystem_system_agent") == "workflow_reviewer":
+                    return (
+                        "Review decision: APPROVE\n"
+                        "Strengths: The response directly answers the user's conceptual question.\n"
+                        "Acceptance criteria assessment: The concise text response satisfies the original request.\n"
+                        "Evidence reviewed: The candidate response and the single-agent execution trace.\n"
+                        "Findings and evidence gaps: None material for this low-risk text-only request.\n"
+                        "Required changes: None required.\n"
+                        "User-facing caveats: No external actions or current factual claims were required."
+                    )
+                return "An AI agent is software that pursues a goal."
+
+            async def plan_task(self, **kwargs):
+                self.plan_calls += 1
+                raise AssertionError("Adaptive local text mode should not issue separate plan inferences.")
+
+            async def verify_task_result(self, **kwargs):
+                self.verification_calls += 1
+                raise AssertionError("This low-risk text-only task has no external deliverable to verify.")
+
+        llm = CountingSupervisedLocalLLM()
+        agent = Agent(
+            id="ollama-supervised-text-agent",
+            name="General agent",
+            model="ollama/llama3.1:8b",
+            system_prompt="You are a capable general-purpose agent.",
+            query="What is an AI agent?",
+            web_research_enabled=False,
+        )
+        provider = Provider(
+            id="ollama-supervised-text-provider",
+            provider_type="ollama",
+            name="Local Ollama",
+            api_base="http://localhost:11434",
+            api_key_encrypted=None,
+            enabled=True,
+        )
+
+        async with sessions() as session:
+            session.add_all([agent, provider])
+            await session.commit()
+
+            run = await AgentOrchestrator(llm).execute(
+                session,
+                RunCreate(
+                    agent_ids=[agent.id],
+                    operating_mode="supervised",
+                ),
+            )
+
+            assert run.status == "awaiting_user_approval"
+            assert len(llm.complete_calls) == 2
+            assert llm.plan_calls == 0
+            assert llm.verification_calls == 0
+            assert llm.complete_calls[0]["agent"].id == agent.id
+            assert (llm.complete_calls[1]["agent"].config or {}).get("ecosystem_system_agent") == "workflow_reviewer"
+            assert len(run.steps) == 2
+            review_step = next(step for step in run.steps if step.phase == "review")
+            assert review_step.execution_plan["source"] == "kernel_fallback"
+            assert "Completed a bounded no-tools review plan" in review_step.input_summary
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
