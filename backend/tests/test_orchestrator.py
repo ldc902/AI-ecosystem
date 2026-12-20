@@ -621,16 +621,19 @@ def test_one_general_purpose_agent_can_analyze_build_and_verify_a_product_in_one
             assert run.steps
             work_step = next(step for step in run.steps if step.phase == "work")
             assert work_step.status == "completed"
-            action_names = {
-                action.operation_id
-                for action in (await session.scalars(
-                    select(AgentToolAction).where(AgentToolAction.run_id == run.id)
-                )).all()
-            }
+            recorded_actions = list((await session.scalars(
+                select(AgentToolAction).where(AgentToolAction.run_id == run.id)
+            )).all())
             assert {
                 "create_or_update_workspace_product",
                 "run_workspace_product_check",
-            } <= action_names
+            } <= {action.tool_name for action in recorded_actions}
+            assert any(
+                action.tool_name == "run_workspace_product_check"
+                and action.operation_id == "node_check"
+                and action.status == "executed"
+                for action in recorded_actions
+            )
 
         await engine.dispose()
 
