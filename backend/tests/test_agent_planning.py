@@ -569,6 +569,27 @@ def test_execution_capability_routes_identify_partial_and_missing_capabilities()
     assert unmapped["status"] == "capability_gap"
     assert unmapped["missing_domains"] == ["finance", "marketing"]
     assert "Discover or connect" in unmapped["next_action"]
+    assert unmapped["capability_discovery_tools"] == []
+
+    discovery = build_execution_capability_routes(
+        plan,
+        {
+            "browser_open_public_page",
+            "discover_mcp_servers",
+            "connect_mcp_server",
+            "discover_public_apis",
+            "connect_public_api",
+        },
+        capability_group_catalog=groups,
+        capability_domain_tool_group_hints=hints,
+    )["work_units"][0]
+    assert [item["tool_name"] for item in discovery["capability_discovery_tools"]] == [
+        "discover_mcp_servers", "discover_public_apis",
+    ]
+    assert all(item["connection_requires_candidate"] for item in discovery["capability_discovery_tools"])
+    assert "connect_mcp_server" not in {
+        item["tool_name"] for item in discovery["capability_discovery_tools"]
+    }
 
     connected = build_execution_capability_routes(
         plan,

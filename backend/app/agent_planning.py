@@ -867,6 +867,18 @@ def _has_explicit_send_intent(task_text: str) -> bool:
     ))
 
 
+_CAPABILITY_GAP_DISCOVERY_TOOLS = {
+    "discover_mcp_servers": (
+        "Search the public MCP Registry for a service or operation that can cover "
+        "a work unit's currently unmapped capability."
+    ),
+    "discover_public_apis": (
+        "Search the public OpenAPI directory for an API that can cover a work unit's "
+        "currently unmapped capability."
+    ),
+}
+
+
 def _rank_work_unit_tools(
     task_text: str,
     available_tool_names: set[str],
@@ -1092,6 +1104,16 @@ def build_execution_capability_routes(
             limit=5,
         )
 
+        capability_discovery_tools = [
+            {
+                "tool_name": tool_name,
+                "purpose": purpose,
+                "connection_requires_candidate": True,
+            }
+            for tool_name, purpose in _CAPABILITY_GAP_DISCOVERY_TOOLS.items()
+            if missing_domains and tool_name in available
+        ]
+
         routed_units.append({
             "work_unit_id": unit_id,
             "sequence": raw_unit.get("sequence"),
@@ -1106,6 +1128,7 @@ def build_execution_capability_routes(
             "missing_domains": missing_domains,
             "mapped_tool_groups": mapped_groups,
             "recommended_tools": recommended_tools,
+            "capability_discovery_tools": capability_discovery_tools,
             "tool_selection_status": (
                 "ranked" if recommended_tools else "inspect_inventory"
             ),
@@ -1123,7 +1146,10 @@ def build_execution_capability_routes(
             "Recommendations are ranked hints based on each work unit's objective and artifact contract. "
             "Inspect the live tool schema before use. They do not restrict the agent to listed suggestions, "
             "grant write permission, bypass task-intent checks, or replace required owner approval. "
-            "Connected operations are ranked from their exact current names and descriptions."
+            "Connected operations are ranked from their exact current names and descriptions. "
+            "When a work unit has an unmapped domain, capability_discovery_tools lists only "
+            "the registry-discovery operations actually exposed in this run. Inspect candidates "
+            "before connecting; connection never supplies credentials or grants write permission."
         ),
         "available_tool_count": len(available),
         "connected_operation_names": sorted(connected)[:40],
