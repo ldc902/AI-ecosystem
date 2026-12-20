@@ -32,12 +32,16 @@ async def next_repository_file_version(
     session: AsyncSession, *, repository_id: str, path: str
 ) -> int:
     safe_path = _safe_repository_path(path)
-    latest = await session.scalar(
-        select(func.max(WorkspaceRepositoryFileVersion.version_number)).where(
-            WorkspaceRepositoryFileVersion.repository_id == repository_id,
-            WorkspaceRepositoryFileVersion.path == safe_path,
+    # New live-file rows are sometimes pending in the session when callers
+    # assign their first version. Do not autoflush them before required fields
+    # (notably data) have been populated.
+    with session.no_autoflush:
+        latest = await session.scalar(
+            select(func.max(WorkspaceRepositoryFileVersion.version_number)).where(
+                WorkspaceRepositoryFileVersion.repository_id == repository_id,
+                WorkspaceRepositoryFileVersion.path == safe_path,
+            )
         )
-    )
     return int(latest or 0) + 1
 
 
