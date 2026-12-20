@@ -1857,6 +1857,7 @@ def test_low_risk_text_only_classifier_accepts_general_short_text_requests():
         "Translate 'good morning' into Vietnamese.",
         "Summarize this: the meeting is at noon and lunch follows.",
         "Tell me a short story.",
+        "Make me laugh.",
     ):
         assert is_low_risk_text_only_request(prompt), prompt
 
