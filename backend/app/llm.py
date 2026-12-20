@@ -753,7 +753,6 @@ class LLMService:
         usage_callback: Callable[[dict], None] | None = None,
         usage_operation: str = "completion",
         system_mode_instructions: str | None = None,
-        minimal_system_prompt: bool = False,
     ) -> str:
         provider_prefix = agent.model.split("/", 1)[0]
         if provider is None or not provider.enabled:
@@ -763,15 +762,8 @@ class LLMService:
         if provider.provider_type == "ollama" and not provider.api_base:
             raise RuntimeError("Set the Ollama API base URL, for example http://localhost:11434.")
 
-        system_content = (
-            "You are a friendly, concise conversational assistant. Respond directly to the user's "
-            "standalone greeting or brief social message. Do not invoke tools, access integrations, "
-            "or perform external actions. Respect safety and privacy."
-            if minimal_system_prompt
-            else _system_content(agent, system_prompt_override, system_mode_instructions)
-        )
         messages = [
-            {"role": "system", "content": system_content},
+            {"role": "system", "content": _system_content(agent, system_prompt_override, system_mode_instructions)},
             {"role": "user", "content": user_content},
         ]
         response = None
@@ -791,15 +783,6 @@ class LLMService:
                     # the request instead of repeating the same oversized payload.
                     "num_retries": 0,
                 }
-                ollama_model_name = agent.model.split("/", 1)[-1].lower()
-                if (
-                    provider.provider_type.lower() == "ollama"
-                    and ollama_model_name.startswith("qwen3")
-                ):
-                    # Qwen3 enables extended thinking by default in Ollama. Planning,
-                    # verification, and ordinary text turns should use the same
-                    # low-latency setting as the tool-enabled path.
-                    completion_kwargs["think"] = False
                 if (
                     provider.provider_type.lower() == "groq"
                     and "openai/gpt-oss-" in agent.model.lower()
@@ -1550,27 +1533,5 @@ class LLMService:
                 web_evidence,
                 web_search_status,
                 max_chars=budget,
-            ),
-        )
-
-    async def complete_conversational(
-        self,
-        agent: Agent,
-        provider: ProviderRuntime | None,
-        prompt: str,
-        max_tokens: int = 96,
-        usage_callback: Callable[[dict], None] | None = None,
-    ) -> str:
-        """Answer a standalone greeting without loading the full execution contract."""
-        return await self._request_text(
-            agent=agent,
-            provider=provider,
-            user_content=_user_content(prompt, None, None, None, max_chars=512),
-            max_tokens=max(32, min(int(max_tokens or 96), 128)),
-            usage_callback=usage_callback,
-            usage_operation="conversational_fast_path",
-            minimal_system_prompt=True,
-            user_content_builder=lambda budget: _user_content(
-                prompt, None, None, None, max_chars=min(512, budget)
             ),
         )
