@@ -52,6 +52,7 @@ from app.schemas import (
 )
 from app.agent_planning import (
     TASK_PLAN_REQUIRED_SECTIONS,
+    apply_delegation_acceptance_to_work_unit_progress,
     _task_plan_has_required_sections,
     build_execution_capability_routes,
     build_fallback_task_plan,
@@ -249,6 +250,11 @@ def _attach_delegation_trace_to_execution_plan(
 
     result = dict(execution_plan)
     result["work_units"] = traced_units
+    result["execution_progress"] = apply_delegation_acceptance_to_work_unit_progress(
+        result,
+        result.get("execution_progress")
+        if isinstance(result.get("execution_progress"), dict) else None,
+    )
     return result
 
 
