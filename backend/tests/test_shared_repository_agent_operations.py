@@ -1139,6 +1139,7 @@ def test_member_agent_can_inspect_read_restore_and_delete_shared_file_versions()
                     "operation": "list_versions",
                     "repository_id": repository_id,
                     "path": "reports/brief.md",
+                    "version_limit": 19,
                 },
                 {
                     "operation": "restore_version",
