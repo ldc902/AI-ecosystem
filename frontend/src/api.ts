@@ -437,6 +437,46 @@ export type Metrics = {
   runs: number;
 };
 
+export type IncomeOpportunityLead = {
+  id: string;
+  name: string;
+  category: string;
+  source_name: string;
+  source_url: string;
+  evidence_id: string | null;
+  evidence_title: string;
+  evidence_excerpt: string;
+  published_at: string | null;
+  expires_at: string | null;
+  gross_payout: number | string | null;
+  payout_currency: string | null;
+  estimated_hours: number | string | null;
+  payment_terms: string | null;
+  payment_timing: string | null;
+  eligibility: string | null;
+  location: string | null;
+  required_capabilities: string[];
+  economics_complete: boolean;
+  status: string;
+  actual_income_verified: boolean;
+  first_run_id: string | null;
+  last_run_id: string | null;
+  discovered_at: string;
+  last_seen_at: string;
+  created_at: string;
+  updated_at: string;
+};
+
+export type IncomeOpportunitySummary = {
+  total_leads: number;
+  leads_by_status: Record<string, number>;
+  leads_with_incomplete_economics: number;
+  last_discovery_at: string | null;
+  verified_cash_received_by_currency: Record<string, string>;
+  pending_payment_events: number;
+  cash_and_lead_totals_are_separate: boolean;
+};
+
 const TOKEN_KEY = "ai-ecosystem-app-key";
 const WORKFLOW_SESSION_KEY = "ai-ecosystem-workflow-session-id";
 
@@ -502,6 +542,8 @@ export const api = {
   checkApplicationKey: () => request<{ authenticated: boolean }>("/auth/check"),
   capabilities: () => request<Capabilities>("/capabilities"),
   metrics: () => request<Metrics>("/metrics"),
+  incomeOpportunities: () => request<IncomeOpportunityLead[]>("/income-opportunities?limit=100"),
+  incomeOpportunitySummary: () => request<IncomeOpportunitySummary>("/income-opportunities/summary"),
   agentConfiguration: () => request<WorkspaceAgentConfiguration>("/agent-configuration"),
   updateAgentConfiguration: (body: { common_context: string }) =>
     request<WorkspaceAgentConfiguration>("/agent-configuration", {
