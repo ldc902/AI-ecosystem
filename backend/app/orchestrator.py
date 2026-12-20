@@ -80,6 +80,7 @@ from app.income_discovery_runtime import (
     build_income_evidence_context,
     normalize_income_leads_from_evidence,
 )
+from app.income_opportunity_store import persist_income_discovery_leads
 from app.agent_core import (
     allocate_agent_budget, create_specialist_agent, ecosystem_budget_snapshot,
     load_agent_memory, load_workflow_memory, search_workflow_memory,
@@ -4543,6 +4544,17 @@ class AgentOrchestrator:
                             web_evidence,
                         )
                         income_leads = normalize_income_leads_from_evidence(web_evidence)
+                        if income_leads:
+                            persistence = await persist_income_discovery_leads(
+                                session,
+                                run_id=str(run.id),
+                                leads=income_leads,
+                            )
+                            research_notes.append(
+                                f"Persisted {persistence['created']} new and "
+                                f"{persistence['refreshed']} refreshed income lead(s); "
+                                f"{persistence['rejected']} invalid source record(s) were excluded."
+                            )
                         if income_evidence_context:
                             model_context.append((
                                 "Evidence-backed income opportunity discovery",
