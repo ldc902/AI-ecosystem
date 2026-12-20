@@ -4336,6 +4336,11 @@ class AgentOrchestrator:
                 raise ValueError("The kernel could not create a validated pre-action execution plan.")
             if lightweight_text_only:
                 execution_plan["work_units"] = []
+                execution_plan["work_execution_graph"] = {
+                    "dependency_status": "not_applicable",
+                    "parallelism_policy": "not_applicable",
+                    "parallel_waves": [],
+                }
             # Keep the structured work breakdown inside the existing plan context
             # envelope. This makes the new planning data available to the work model
             # and downstream handoffs without changing the shape/count of upstream
