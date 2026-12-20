@@ -1915,3 +1915,195 @@ Verification and completion criteria: Confirm every required result.
     assert result["verified"] is False
     assert result["decision"] == "INCOMPLETE"
     assert "500 characters" in result["blockers"][0]
+
+
+
+def test_ollama_plain_completion_uses_compact_system_and_bounded_context(monkeypatch):
+    captured = {}
+
+    async def fake_acompletion(**kwargs):
+        captured.update(kwargs)
+        return SimpleNamespace(
+            choices=[
+                SimpleNamespace(
+                    message=SimpleNamespace(content="A concise answer."),
+                    finish_reason="stop",
+                )
+            ]
+        )
+
+    monkeypatch.setattr("app.llm.acompletion", fake_acompletion)
+    agent = Agent(
+        id="ollama-compact-plain",
+        name="General agent",
+        model="ollama/llama3.1:8b",
+        system_prompt="Detailed agent instructions. " * 200,
+    )
+    provider = ProviderRuntime(
+        provider_type="ollama",
+        api_base="http://localhost:11434",
+        api_key=None,
+        enabled=True,
+    )
+
+    result = asyncio.run(
+        LLMService().complete(
+            agent=agent,
+            provider=provider,
+            prompt="Explain the key idea.",
+            context=[("Prior working notes", "Context detail. " * 2500)],
+            max_tokens=256,
+        )
+    )
+
+    assert result == "A concise answer."
+    assert len(captured["messages"][0]["content"]) <= 4200
+    assert len(captured["messages"][1]["content"]) <= 16000
+    assert "Agent kernel initialization directive" in captured["messages"][0]["content"]
+
+
+def test_ollama_planning_mode_survives_system_prompt_compaction(monkeypatch):
+    captured = {}
+
+    async def fake_acompletion(**kwargs):
+        captured.update(kwargs)
+        return SimpleNamespace(
+            choices=[
+                SimpleNamespace(
+                    message=SimpleNamespace(content="Goal: explain the concept safely."),
+                    finish_reason="stop",
+                )
+            ]
+        )
+
+    monkeypatch.setattr("app.llm.acompletion", fake_acompletion)
+    agent = Agent(
+        id="ollama-compact-planner",
+        name="Planning agent",
+        model="ollama/llama3.1:8b",
+        system_prompt="Detailed agent role and operating instructions.",
+    )
+    provider = ProviderRuntime(
+        provider_type="ollama",
+        api_base="http://localhost:11434",
+        api_key=None,
+        enabled=True,
+    )
+
+    result = asyncio.run(
+        LLMService()._request_text(
+            agent=agent,
+            provider=provider,
+            user_content="Task: explain a basic concept.",
+            max_tokens=128,
+            system_mode_instructions=(
+                "PLANNING MODE: analyse and plan only; do not execute tools or answer the task."
+            ),
+            usage_operation="task_plan",
+        )
+    )
+
+    assert result.startswith("Goal:")
+    assert "PLANNING MODE" in captured["messages"][0]["content"]
+    assert len(captured["messages"][0]["content"]) <= 4200
+
+
+def test_ollama_qwen3_disables_extended_thinking_for_plain_completion(monkeypatch):
+    captured = {}
+
+    async def fake_acompletion(**kwargs):
+        captured.update(kwargs)
+        return SimpleNamespace(
+            choices=[
+                SimpleNamespace(
+                    message=SimpleNamespace(content="Hello."),
+                    finish_reason="stop",
+                )
+            ]
+        )
+
+    monkeypatch.setattr("app.llm.acompletion", fake_acompletion)
+    agent = Agent(
+        id="ollama-qwen3-plain",
+        name="General agent",
+        model="ollama/qwen3:8b",
+        system_prompt="Respond clearly.",
+    )
+    provider = ProviderRuntime(
+        provider_type="ollama",
+        api_base="http://localhost:11434",
+        api_key=None,
+        enabled=True,
+    )
+
+    result = asyncio.run(
+        LLMService().complete(
+            agent=agent,
+            provider=provider,
+            prompt="Say hello.",
+            max_tokens=64,
+        )
+    )
+
+    assert result == "Hello."
+    assert captured["think"] is False
+
+
+def test_non_qwen_ollama_tool_schemas_are_compacted(monkeypatch):
+    captured = {}
+
+    async def fake_acompletion(**kwargs):
+        captured.update(kwargs)
+        return SimpleNamespace(
+            choices=[
+                SimpleNamespace(
+                    message=SimpleNamespace(content="No operation was needed.", tool_calls=[]),
+                    finish_reason="stop",
+                )
+            ]
+        )
+
+    monkeypatch.setattr("app.llm.acompletion", fake_acompletion)
+    agent = Agent(
+        id="ollama-tool-schema-budget",
+        name="Tool-using agent",
+        model="ollama/llama3.1:8b",
+        system_prompt="Choose tools carefully.",
+    )
+    provider = ProviderRuntime(
+        provider_type="ollama",
+        api_base="http://localhost:11434",
+        api_key=None,
+        enabled=True,
+    )
+    tools = [
+        {
+            "type": "function",
+            "function": {
+                "name": f"workspace_operation_{index}",
+                "description": "Operate on a workspace resource. " * 100,
+                "parameters": {
+                    "type": "object",
+                    "properties": {"resource_id": {"type": "string"}},
+                    "required": ["resource_id"],
+                    "additionalProperties": False,
+                },
+            },
+        }
+        for index in range(60)
+    ]
+
+    result = asyncio.run(
+        LLMService().complete_with_tools(
+            agent=agent,
+            provider=provider,
+            prompt="Review the request and choose a relevant operation if needed.",
+            context=None,
+            tools=tools,
+            max_tokens=128,
+        )
+    )
+
+    assert result["content"] == "No operation was needed."
+    assert len(json.dumps(captured["tools"])) <= 12000
+    assert "parallel_tool_calls" not in captured
