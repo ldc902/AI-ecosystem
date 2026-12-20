@@ -73,6 +73,8 @@ import {
   type IncomeOpportunityQualificationInput,
   type IncomeOpportunityPreparationInput,
   type IncomeOpportunityPreparationApprovalInput,
+  type IncomeOpportunitySubmissionStartInput,
+  type IncomeOpportunitySubmissionResultInput,
   type AgentRunHistoryDeleteResult,
   type IntegrationConnection,
   type IntegrationAccess,
@@ -1481,11 +1483,15 @@ function IncomeQualificationForm ({
 function IncomePreparationForm ({
   lead,
   onSave,
-  onApprove
+  onApprove,
+  onStartSubmission,
+  onReportSubmission
 }: {
   lead: IncomeOpportunityLead
   onSave: (payload: IncomeOpportunityPreparationInput) => Promise<void>
   onApprove: (payload: IncomeOpportunityPreparationApprovalInput) => Promise<void>
+  onStartSubmission: (payload: IncomeOpportunitySubmissionStartInput) => Promise<void>
+  onReportSubmission: (payload: IncomeOpportunitySubmissionResultInput) => Promise<void>
 }) {
   const saved = lead.assessment?.preparation
   const [destination, setDestination] = useState(saved?.destination_url ?? lead.source_url)
@@ -1500,7 +1506,14 @@ function IncomePreparationForm ({
   const [approvalEvidence, setApprovalEvidence] = useState('')
   const [busy, setBusy] = useState(false)
   const [copied, setCopied] = useState(false)
+  const [handoffEvidence, setHandoffEvidence] = useState('')
+  const [handoffConfirmed, setHandoffConfirmed] = useState(false)
+  const [submissionOutcome, setSubmissionOutcome] = useState<'submitted' | 'not_submitted' | 'outcome_unknown' | ''>('')
+  const [submissionEvidence, setSubmissionEvidence] = useState('')
+  const [submissionConfirmed, setSubmissionConfirmed] = useState(false)
   const [error, setError] = useState('')
+  const currentAttempt = saved?.submission_attempt
+  const handoffLocked = currentAttempt?.status === 'ready_for_manual_submission' || currentAttempt?.status === 'outcome_unknown'
   const draftDirty = Boolean(saved && (
     destination.trim() !== saved.destination_url ||
     recipient.trim() !== saved.recipient_name ||
@@ -1559,6 +1572,72 @@ function IncomePreparationForm ({
     }
   }
 
+  const startSubmission = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    setError('')
+    if (!saved?.draft_hash) {
+      setError('Save and approve a proposal before starting its submission handoff.')
+      return
+    }
+    if (!handoffConfirmed) {
+      setError('Confirm that you are starting a one-time handoff for this exact draft and destination.')
+      return
+    }
+    if (handoffEvidence.trim().length < 20) {
+      setError('Record at least 20 characters describing your final review.')
+      return
+    }
+    setBusy(true)
+    try {
+      await onStartSubmission({
+        draft_hash: saved.draft_hash,
+        owner_confirmed: handoffConfirmed,
+        evidence_note: handoffEvidence.trim()
+      })
+    } catch (issue) {
+      setError(issue instanceof Error ? issue.message : 'Could not start the submission handoff.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const reportSubmission = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    setError('')
+    if (!currentAttempt?.attempt_id) {
+      setError('There is no active submission attempt to resolve.')
+      return
+    }
+    if (!submissionOutcome) {
+      setError('Select the actual outcome of the external submission.')
+      return
+    }
+    if (!submissionConfirmed) {
+      setError('Confirm that this outcome is based on your direct review of the destination.')
+      return
+    }
+    if (submissionEvidence.trim().length < 20) {
+      setError('Record at least 20 characters of outcome evidence.')
+      return
+    }
+    setBusy(true)
+    try {
+      await onReportSubmission({
+        attempt_id: currentAttempt.attempt_id,
+        outcome: submissionOutcome,
+        owner_confirmed: submissionConfirmed,
+        evidence_note: submissionEvidence.trim()
+      })
+      setSubmissionOutcome('')
+      setSubmissionEvidence('')
+      setSubmissionConfirmed(false)
+    } catch (issue) {
+      setError(issue instanceof Error ? issue.message : 'Could not record the submission outcome.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
   const approveDraft = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
     setError('')
@@ -1596,6 +1675,8 @@ function IncomePreparationForm ({
           Build a tailored draft using only claims you can support. Review the exact destination
           page before saving. Saving does not send, submit, or publish anything.
         </p>
+        {handoffLocked && <div className='income-draft-dirty'>Draft editing is locked while a manual submission is active or its outcome is uncertain.</div>}
+        <fieldset className='income-preparation-fieldset' disabled={handoffLocked}>
         <div className='income-assessment-fields'>
           <label>Submission destination URL
             <input type='url' required maxLength={2000} value={destination} onChange={event => setDestination(event.target.value)} />
@@ -1632,6 +1713,7 @@ function IncomePreparationForm ({
             <Copy size={13} /> {copied ? 'Copied' : 'Copy draft'}
           </button>
         </div>
+        </fieldset>
       </form>
       {saved?.draft_hash && (
         <div className='income-draft-approval'>
@@ -1641,14 +1723,88 @@ function IncomePreparationForm ({
             <small>Prepared {new Date(saved.prepared_at).toLocaleString()}</small>
           </div>
           {saved.approval?.status === 'approved_for_submission' ? (
-            <div className='income-approval-record'>
-              <strong>Approved for this exact destination and draft</strong>
-              <span>{saved.approval.destination_url}</span>
-              <small>Approved {new Date(saved.approval.approved_at).toLocaleString()} · Submission has not been performed.</small>
-              <p>{saved.approval.evidence_note}</p>
+            <>
+              <div className='income-approval-record'>
+                <strong>Approved for this exact destination and draft</strong>
+                <span>{saved.approval.destination_url}</span>
+                <small>Approved {new Date(saved.approval.approved_at).toLocaleString()} · No external submission has occurred.</small>
+                <p>{saved.approval.evidence_note}</p>
+              </div>
+              <form className='income-assessment-form' onSubmit={event => void startSubmission(event)}>
+                <p>Starting this handoff consumes the approval once. It will open no browser or submit anything automatically; you will copy the draft and submit it yourself at the destination.</p>
+                <label className='income-assessment-evidence'>Final handoff review evidence
+                  <textarea rows={3} maxLength={2000} value={handoffEvidence} onChange={event => setHandoffEvidence(event.target.value)} placeholder='Confirm the exact content and destination are ready for your manual submission.' />
+                </label>
+                <label className='income-assessment-confirm'>
+                  <input type='checkbox' checked={handoffConfirmed} onChange={event => setHandoffConfirmed(event.target.checked)} />
+                  Consume this one-time approval and prepare a manual submission handoff.
+                </label>
+                {error && <div className='inline-error'>{error}</div>}
+                <div className='income-schedule-actions'>
+                  <button className='button button-primary button-small' type='submit' disabled={busy || draftDirty || !handoffConfirmed}>
+                    {busy ? <LoaderCircle className='spin' size={13} /> : <ArrowRight size={13} />}
+                    Start one-time handoff
+                  </button>
+                </div>
+              </form>
+            </>
+          ) : saved.approval?.status === 'consumed_for_handoff' && currentAttempt && (
+            currentAttempt.status === 'ready_for_manual_submission' || currentAttempt.status === 'outcome_unknown'
+          ) ? (
+            <div className='income-handoff-panel'>
+              <div className='income-approval-record'>
+                <strong>{currentAttempt.status === 'outcome_unknown' ? 'Submission outcome needs confirmation' : 'One-time handoff ready'}</strong>
+                <span>{currentAttempt.destination_url}</span>
+                <small>Handoff {new Date(currentAttempt.started_at).toLocaleString()} · Approval consumed · Nothing was submitted by this system.</small>
+                <p>{currentAttempt.evidence_note}</p>
+                <div className='income-schedule-actions'>
+                  <a className='button button-secondary button-small' href={currentAttempt.destination_url} target='_blank' rel='noopener noreferrer'>
+                    <ArrowRight size={13} /> Open destination
+                  </a>
+                  <button className='button button-secondary button-small' type='button' onClick={() => void copyDraft()}>
+                    <Copy size={13} /> {copied ? 'Copied' : 'Copy approved draft'}
+                  </button>
+                </div>
+              </div>
+              <form className='income-assessment-form' onSubmit={event => void reportSubmission(event)}>
+                <p>
+                  {currentAttempt.status === 'outcome_unknown'
+                    ? 'Do not retry while the result is uncertain. Check the destination first, then resolve this exact attempt.'
+                    : 'After you finish at the destination, record what actually happened. An “unknown” result blocks another attempt until it is resolved.'}
+                </p>
+                <label>External submission outcome
+                  <select value={submissionOutcome} onChange={event => setSubmissionOutcome(event.target.value as typeof submissionOutcome)}>
+                    <option value=''>Choose the outcome after checking the destination</option>
+                    <option value='submitted'>I submitted it</option>
+                    <option value='not_submitted'>I did not submit it</option>
+                    {currentAttempt.status === 'ready_for_manual_submission' && <option value='outcome_unknown'>I cannot confirm what happened</option>}
+                  </select>
+                </label>
+                <label className='income-assessment-evidence'>Outcome evidence
+                  <textarea rows={3} maxLength={2000} value={submissionEvidence} onChange={event => setSubmissionEvidence(event.target.value)} placeholder='Describe the confirmation screen, reference number, error, or what you checked. Do not paste passwords or private credentials.' />
+                </label>
+                <label className='income-assessment-confirm'>
+                  <input type='checkbox' checked={submissionConfirmed} onChange={event => setSubmissionConfirmed(event.target.checked)} />
+                  I personally checked the destination and confirm this outcome report.
+                </label>
+                {error && <div className='inline-error'>{error}</div>}
+                <div className='income-schedule-actions'>
+                  <button className='button button-primary button-small' type='submit' disabled={busy || !submissionOutcome || !submissionConfirmed}>
+                    {busy ? <LoaderCircle className='spin' size={13} /> : <CheckCircle2 size={13} />}
+                    Record submission outcome
+                  </button>
+                </div>
+              </form>
             </div>
           ) : (
-            <form className='income-assessment-form' onSubmit={event => void approveDraft(event)}>
+            <>
+              {currentAttempt?.status === 'owner_reported_not_submitted' && (
+                <div className='income-submission-record'>
+                  The previous approved attempt was reported not submitted. A fresh approval is required before retrying.
+                  <p>{currentAttempt.outcome_evidence}</p>
+                </div>
+              )}
+              <form className='income-assessment-form' onSubmit={event => void approveDraft(event)}>
               <p>Approval is bound to the complete draft and destination fingerprint above. Editing either one invalidates this approval. This records permission only; it does not perform a submission.</p>
               {draftDirty && <small className='income-draft-dirty'>The visible proposal has unsaved edits. Save the new version before approving it.</small>}
               <label className='income-assessment-evidence'>Approval review evidence
@@ -1665,7 +1821,8 @@ function IncomePreparationForm ({
                   Approve exact draft
                 </button>
               </div>
-            </form>
+              </form>
+            </>
           )}
         </div>
       )}
@@ -2082,6 +2239,14 @@ function IncomePage ({
                     <small>This does not mean an application was submitted or income was earned.</small>
                   </div>
                 )}
+                {lead.assessment?.preparation?.submission_attempt?.status === 'owner_reported_submitted' && (
+                  <div className='income-submission-record'>
+                    <strong>Owner reported application submitted</strong>
+                    <span>{new Date(lead.assessment.preparation.submission_attempt.reported_at || '').toLocaleString()}</span>
+                    <p>{lead.assessment.preparation.submission_attempt.outcome_evidence}</p>
+                    <small>Recorded by owner attestation; this is not a verified payment or acceptance.</small>
+                  </div>
+                )}
                 {(lead.status === 'eligible' || lead.status === 'prepared') && (
                   <IncomePreparationForm
                     key={lead.id + ':' + (lead.assessment?.preparation?.draft_hash ?? 'new')}
@@ -2092,6 +2257,14 @@ function IncomePage ({
                     }}
                     onApprove={async payload => {
                       await api.approveIncomeOpportunityPreparation(lead.id, payload)
+                      await refresh()
+                    }}
+                    onStartSubmission={async payload => {
+                      await api.startIncomeOpportunitySubmission(lead.id, payload)
+                      await refresh()
+                    }}
+                    onReportSubmission={async payload => {
+                      await api.recordIncomeOpportunitySubmissionResult(lead.id, payload)
                       await refresh()
                     }}
                   />
