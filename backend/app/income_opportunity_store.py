@@ -158,7 +158,7 @@ async def persist_income_discovery_leads(
                 "published_at": excluded.published_at,
                 "expires_at": excluded.expires_at,
                 "gross_payout": excluded.gross_payout if payout is not None else IncomeOpportunityLead.gross_payout,
-                "payout_currency": excluded.payout_currency if payout is not None else IncomeOpportunityLead.payout_currency,
+                "payout_currency": excluded.payout_currency if normalized.get("payout_currency") else IncomeOpportunityLead.payout_currency,
                 "estimated_hours": excluded.estimated_hours if hours is not None else IncomeOpportunityLead.estimated_hours,
                 "payment_terms": excluded.payment_terms,
                 "payment_timing": excluded.payment_timing,
