@@ -481,7 +481,7 @@ def _parse_work_unit_contracts(
     "1: inputs=task brief | outputs=research memo | checks=three dated sources".
     Incomplete contracts are ignored as a set; they are never partially trusted.
     """
-    if not 1 <= work_unit_count <= MAX_TASK_PLAN_WORK_UNITS
+    if not 1 <= work_unit_count <= MAX_TASK_PLAN_WORK_UNITS:
         return {}
     raw_lines = section_lines.get("Work-unit contracts", [])
     if not raw_lines:
