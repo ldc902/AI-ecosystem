@@ -1184,6 +1184,12 @@ function App () {
                     setTab('runs')
                     flash('Workflow ' + formatRunStatus(created.status) + '.')
                   }}
+                  onRunAgent={async (agentId, body) => {
+                    const created = await api.runAgent(agentId, body)
+                    await load(true)
+                    setTab('runs')
+                    flash('Agent task ' + formatRunStatus(created.status) + '.')
+                  }}
                 />
               )}
               {tab === 'income' && (
@@ -3410,9 +3416,16 @@ function WorkflowPage ({
   onRun: (body: {
     agent_ids: string[]
     connections: WorkflowConnection[]
+    agent_queries?: Record<string, string>
     operating_mode: 'supervised' | 'unsupervised'
     allow_auto_spawn: boolean
     session_id: string
+  }) => Promise<void>
+  onRunAgent: (agentId: string, body: {
+    query: string
+    session_id: string
+    operating_mode: 'supervised' | 'unsupervised'
+    allow_auto_spawn: boolean
   }) => Promise<void>
 }) {
   const [commonAgentConfigurationDraft, setCommonAgentConfigurationDraft] = useState(commonAgentConfiguration)
@@ -3439,6 +3452,7 @@ function WorkflowPage ({
   const [running, setRunning] = useState(false)
   const [workflowMode, setWorkflowMode] = useState<'supervised' | 'unsupervised'>('supervised')
   const [autoSpawnEnabled, setAutoSpawnEnabled] = useState(true)
+  const [invocationQueries, setInvocationQueries] = useState<Record<string, string>>({})
   const [sessionId, setSessionId] = useState(() => getWorkflowSessionId())
   const [workflowSessions, setWorkflowSessions] = useState<WorkflowSession[]>([])
   const [sessionRuns, setSessionRuns] = useState<Run[]>([])
@@ -4450,13 +4464,34 @@ function WorkflowPage ({
       const activeSessionId = sessionId || getWorkflowSessionId()
       setSessionId(activeSessionId)
       saveWorkflowSessionId(activeSessionId)
-      await onRun({
-        agent_ids: workflowIds,
-        connections: workflowConnections,
-        operating_mode: workflowMode,
-        allow_auto_spawn: autoSpawnEnabled,
-        session_id: activeSessionId
-      })
+      const agentQueries = Object.fromEntries(
+        workflowAgents
+          .map(agent => [agent.id, String(invocationQueries[agent.id] ?? '').trim()] as const)
+          .filter(([, value]) => value.length > 0)
+      )
+      if (
+        workflowAgents.length === 1 &&
+        workflowConnections.length === 0 &&
+        agentQueries[workflowAgents[0].id]
+      ) {
+        // A single unconnected agent with a fresh task uses the independent
+        // endpoint; saved agent configuration remains unchanged.
+        await onRunAgent(workflowAgents[0].id, {
+          query: agentQueries[workflowAgents[0].id],
+          session_id: activeSessionId,
+          operating_mode: workflowMode,
+          allow_auto_spawn: autoSpawnEnabled
+        })
+      } else {
+        await onRun({
+          agent_ids: workflowIds,
+          connections: workflowConnections,
+          agent_queries: Object.keys(agentQueries).length ? agentQueries : undefined,
+          operating_mode: workflowMode,
+          allow_auto_spawn: autoSpawnEnabled,
+          session_id: activeSessionId
+        })
+      }
       setWorkflowSessions(await api.workflowSessions())
       setSessionHistoryVersion(version => version + 1)
     } catch (issue) {
@@ -5259,6 +5294,38 @@ function WorkflowPage ({
                 {sessionHistoryError && <small role='alert'>{sessionHistoryError}</small>}
               </div>
             </div>
+            <details
+              className='workflow-run-inputs'
+              open={workflowAgents.length === 1}
+            >
+              <summary>
+                <span>RUN-SPECIFIC TASK INPUTS</span>
+                <small>
+                  {workflowAgents.filter(agent => String(invocationQueries[agent.id] ?? '').trim()).length} overrides
+                </small>
+              </summary>
+              <p>
+                Give each selected agent a fresh task for this run. Blank fields use the saved agent query; entered tasks apply only to this invocation and do not change agent profiles.
+              </p>
+              <div className='workflow-run-input-grid'>
+                {workflowAgents.map(agent => (
+                  <label className='workflow-run-input-field' key={agent.id}>
+                    <span>{agent.name}</span>
+                    <textarea
+                      rows={2}
+                      maxLength={20000}
+                      value={invocationQueries[agent.id] ?? ''}
+                      disabled={running || !diagramLoaded}
+                      placeholder='Leave blank to use this agent’s saved query.'
+                      onChange={event => setInvocationQueries(current => ({
+                        ...current,
+                        [agent.id]: event.target.value
+                      }))}
+                    />
+                  </label>
+                ))}
+              </div>
+            </details>
             <div className='form-footer'>
               <small>Private and shared agent memory is retained within this session across workflow runs.</small>
               <button
