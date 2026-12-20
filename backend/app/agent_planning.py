@@ -851,7 +851,7 @@ _TOOL_SELECTION_STOPWORDS = frozenset({
 
 
 def _has_explicit_send_intent(task_text: str) -> bool:
-    """Recognize a clear send request without turning drafts or negation into sends."""
+    """Recognize a clear send request without turning email drafts into sends."""
     normalized = re.sub(r"[_/-]+", " ", str(task_text or "").casefold())
     normalized = re.sub(r"\s+", " ", normalized).strip()
     if re.search(
@@ -860,11 +860,25 @@ def _has_explicit_send_intent(task_text: str) -> bool:
         normalized,
     ):
         return False
-    return bool(re.search(
-        r"\b(?:send|sending|deliver|distribute|email)\b"
+
+    dispatch_request = re.search(
+        r"\b(?:send|sending|dispatch|deliver|distribute)\b"
         r".{0,120}\b(?:e\s?mail|newsletter|mail|message|recipient|recipients|subscriber|subscribers)\b",
         normalized,
-    ))
+    )
+    email_recipient_request = (
+        re.search(
+            r"\bemail\b.{0,100}\b(?:to|for)\s+"
+            r"(?:the\s+)?(?:recipients|subscribers|customers|contacts|users|team)\b",
+            normalized,
+        )
+        or re.search(
+            r"\bemail\s+(?:the\s+)?"
+            r"(?:recipients|subscribers|customers|contacts|users|team)\b",
+            normalized,
+        )
+    )
+    return bool(dispatch_request or email_recipient_request)
 
 
 _CAPABILITY_GAP_DISCOVERY_TOOLS = {
