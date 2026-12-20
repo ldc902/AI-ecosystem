@@ -144,6 +144,12 @@ def test_short_capability_terms_do_not_match_common_proper_nouns():
     )
     assert "engineering" in application_task
 
+    api_implementation = classify_capability_domains(
+        "Build an application with working API interfaces."
+    )
+    assert "engineering" in api_implementation
+    assert "integrations" not in api_implementation
+
     api_connection = classify_capability_domains(
         "Connect the product to multiple external APIs."
     )
