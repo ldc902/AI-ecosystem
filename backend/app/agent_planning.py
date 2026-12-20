@@ -21,6 +21,7 @@ TASK_PLAN_REQUIRED_SECTIONS = (
 TASK_PLAN_OPTIONAL_SECTIONS = (
     "Evaluation and decision rationale",
     "Work-unit dependencies",
+    "Work-unit contracts",
 )
 _TASK_PLAN_SECTIONS = TASK_PLAN_REQUIRED_SECTIONS + TASK_PLAN_OPTIONAL_SECTIONS
 
@@ -309,6 +310,58 @@ def enforce_verification_coverage(
     }
 
 
+def _parse_work_unit_contracts(
+    section_lines: dict[str, list[str]],
+    work_unit_count: int,
+) -> dict[int, dict[str, str]]:
+    """Parse a complete per-step input/output/check contract, or fail closed.
+
+    Each strategy step must have exactly one declaration in this form:
+    "1: inputs=task brief | outputs=research memo | checks=three dated sources".
+    Incomplete contracts are ignored as a set; they are never partially trusted.
+    """
+    if not 1 <= work_unit_count <= 5:
+        return {}
+    raw_lines = section_lines.get("Work-unit contracts", [])
+    if not raw_lines:
+        return {}
+
+    contracts: dict[int, dict[str, str]] = {}
+    pattern = re.compile(
+        r"(?:work[-\s]?)?0*(\d+)\s*:\s*"
+        r"inputs\s*=\s*(.*?)\s*\|\s*"
+        r"outputs\s*=\s*(.*?)\s*\|\s*"
+        r"checks\s*=\s*(.+)",
+        re.IGNORECASE,
+    )
+    for raw_line in raw_lines:
+        entry = re.sub(r"^\s*[-*+]\s+", "", str(raw_line or "")).strip()
+        if not entry:
+            continue
+        match = pattern.fullmatch(entry)
+        if match is None:
+            return {}
+        step_number = int(match.group(1))
+        if not 1 <= step_number <= work_unit_count or step_number in contracts:
+            return {}
+        values = [" ".join(str(value or "").split()) for value in match.groups()[1:]]
+        if any(not value or len(value) > 600 for value in values):
+            return {}
+        if values[1].casefold() in {"none", "n/a", "unknown"}:
+            return {}
+        if values[2].casefold() in {"none", "n/a", "unknown"}:
+            return {}
+        contracts[step_number] = {
+            "input_artifacts": values[0],
+            "output_deliverables": values[1],
+            "acceptance_checks": values[2],
+        }
+
+    if set(contracts) != set(range(1, work_unit_count + 1)):
+        return {}
+    return contracts
+
+
 def _parse_work_unit_dependency_map(
     section_lines: dict[str, list[str]],
     work_unit_count: int,
@@ -503,6 +556,19 @@ def build_task_plan_record(
         }
         for index, step in enumerate(strategy_steps[:5], start=1)
     ]
+    work_unit_contracts = _parse_work_unit_contracts(
+        section_lines,
+        len(work_units),
+    )
+    for index, unit in enumerate(work_units, start=1):
+        unit_contract = work_unit_contracts.get(index, {})
+        unit.update(unit_contract)
+        if not unit_contract:
+            unit.update({
+                "input_artifacts": None,
+                "output_deliverables": None,
+                "acceptance_checks": None,
+            })
     dependency_map = _parse_work_unit_dependency_map(
         section_lines,
         len(work_units),
@@ -594,6 +660,9 @@ def build_execution_capability_routes(
         unit_id = " ".join(str(raw_unit.get("unit_id") or "").split())[:48]
         objective = " ".join(str(raw_unit.get("objective") or "").split())[:1200]
         raw_dependencies = raw_unit.get("depends_on")
+        input_artifacts = " ".join(str(raw_unit.get("input_artifacts") or "").split())[:600] or None
+        output_deliverables = " ".join(str(raw_unit.get("output_deliverables") or "").split())[:600] or None
+        acceptance_checks = " ".join(str(raw_unit.get("acceptance_checks") or "").split())[:600] or None
         dependencies = (
             [str(item).strip() for item in raw_dependencies if str(item).strip()]
             if isinstance(raw_dependencies, list) else None
@@ -663,6 +732,9 @@ def build_execution_capability_routes(
             "work_unit_id": unit_id,
             "sequence": raw_unit.get("sequence"),
             "objective": objective,
+            "input_artifacts": input_artifacts,
+            "output_deliverables": output_deliverables,
+            "acceptance_checks": acceptance_checks,
             "depends_on": dependencies,
             "parallel_wave": parallel_wave,
             "capability_domains": domains,
@@ -777,6 +849,21 @@ def render_execution_work_breakdown(
             + (f" | capability domains: {domain_text}" if domain_text else " | capability domains: determine from the objective")
             + f" | depends on: {dependency_text}"
         )
+        for label, key in (
+            ("Inputs", "input_artifacts"),
+            ("Expected outputs", "output_deliverables"),
+            ("Work-unit acceptance checks", "acceptance_checks"),
+        ):
+            value = " ".join(str(item.get(key) or "").split())
+            if value:
+                lines.append(f"  {label}: {value[:600]}")
+        if not any(item.get(key) for key in (
+            "input_artifacts", "output_deliverables", "acceptance_checks",
+        )):
+            lines.append(
+                "  Inputs, outputs and unit-level checks: not explicitly specified; "
+                "derive them from the objective, verified prerequisites, and parent acceptance criteria."
+            )
 
     lines.extend((
         "Keep end-to-end ownership with the current agent unless delegation creates a distinct expertise benefit, genuinely independent work, or meaningful parallel progress.",

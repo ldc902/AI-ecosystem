@@ -776,6 +776,9 @@ def test_capability_routes_preserve_work_unit_dependency_metadata():
             "sequence": 2,
             "objective": "Build the application.",
             "capability_domains": ["engineering"],
+            "input_artifacts": "Verified feature requirements",
+            "output_deliverables": "Runnable application source",
+            "acceptance_checks": "Source files pass the application build.",
             "depends_on": ["work-01"],
             "parallel_wave": 2,
         }]
@@ -794,5 +797,72 @@ def test_capability_routes_preserve_work_unit_dependency_metadata():
     )
 
     unit = routes["work_units"][0]
+    assert unit["input_artifacts"] == "Verified feature requirements"
+    assert unit["output_deliverables"] == "Runnable application source"
+    assert unit["acceptance_checks"] == "Source files pass the application build."
     assert unit["depends_on"] == ["work-01"]
     assert unit["parallel_wave"] == 2
+
+
+
+def test_work_unit_contracts_capture_inputs_outputs_and_acceptance_checks():
+    from app.agent_planning import build_task_plan_record, render_execution_work_breakdown
+
+    plan = """Goal: Produce a decision-ready market entry assessment.
+Acceptance criteria:
+- Compare at least three viable entry options.
+- Include dated evidence and explicit assumptions.
+Known constraints and context: Use supplied brief and verified external evidence.
+Unknowns and prerequisites: Confirm market size, regulatory constraints and customer demand.
+Ordered strategy:
+1. Research customer demand and competitor positioning.
+2. Build the market-entry comparison and recommendation.
+Work-unit dependencies:
+1: none
+2: 1
+Work-unit contracts:
+1: inputs=User brief and verified public sources | outputs=Research brief with dated customer and competitor evidence | checks=At least three dated sources; distinguish facts from assumptions
+2: inputs=work-01 research brief and owner constraints | outputs=Decision-ready market-entry comparison | checks=Compare at least three options; show assumptions, costs and downside risks
+Risks, permissions and approval gates: No external commitments without authorization.
+Verification and completion criteria: Verify each output and assess the global acceptance criteria.
+"""
+    record = build_task_plan_record(plan)
+    assert record is not None
+    first, second = record["work_units"]
+
+    assert first["input_artifacts"] == "User brief and verified public sources"
+    assert first["output_deliverables"] == "Research brief with dated customer and competitor evidence"
+    assert first["acceptance_checks"] == "At least three dated sources; distinguish facts from assumptions"
+    assert second["input_artifacts"] == "work-01 research brief and owner constraints"
+    assert second["output_deliverables"] == "Decision-ready market-entry comparison"
+    assert second["acceptance_checks"].startswith("Compare at least three options")
+
+    breakdown = render_execution_work_breakdown(record, allow_auto_spawn=True)
+    assert "Inputs: User brief and verified public sources" in breakdown
+    assert "Expected outputs: Research brief with dated customer and competitor evidence" in breakdown
+    assert "Work-unit acceptance checks: At least three dated sources" in breakdown
+
+
+def test_incomplete_work_unit_contracts_are_ignored_as_a_set():
+    from app.agent_planning import build_task_plan_record
+
+    plan = """Goal: Build and verify a small application.
+Acceptance criteria:
+- Save source code and verify the relevant build.
+Known constraints and context: Use only tools exposed to the current agent.
+Unknowns and prerequisites: Check available product and runtime state.
+Ordered strategy:
+1. Prepare the source files.
+2. Build and verify the application.
+Work-unit contracts:
+1: inputs=user brief | outputs=source files | checks=files saved
+Risks, permissions and approval gates: Do not publish without permission.
+Verification and completion criteria: Inspect source and build results.
+"""
+    record = build_task_plan_record(plan)
+    assert record is not None
+    assert all(
+        unit[key] is None
+        for unit in record["work_units"]
+        for key in ("input_artifacts", "output_deliverables", "acceptance_checks")
+    )
