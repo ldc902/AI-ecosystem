@@ -1491,7 +1491,7 @@ def test_full_income_lifecycle_reaches_received_only_after_verified_receipt():
     invoice = lead.assessment["invoice"]
     assert lead.actual_income_verified is False
 
-    # This is deliberately a test double, not a real bank or payment-provider event.
+    # This simulated receipt is a test double; it is not a bank or provider event.
     receipt = _fake_verified_ledger_entry(
         "10000000-0000-0000-0000-000000000099", invoice["total_amount"]
     )
