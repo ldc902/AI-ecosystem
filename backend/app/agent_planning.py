@@ -41,9 +41,10 @@ _CAPABILITY_OPERATION_SIGNALS = {
         "decision support", "risk analysis", "due diligence", "strategic planning",
     ),
     "engineering": (
-        "source code", "programming", "software development", "application development",
-        "website", "web app", "api development", "debugging", "software architecture",
-        "code generation", "build software", "deployment",
+        "source code", "programming", "software", "software development",
+        "application development", "website", "web app", "api development",
+        "debugging", "software architecture", "code generation", "build software",
+        "deployment",
     ),
     "games": (
         "game development", "gameplay", "game engine", "multiplayer", "level design",
@@ -54,9 +55,10 @@ _CAPABILITY_OPERATION_SIGNALS = {
         "rest api", "api integration", "service connection",
     ),
     "creation": (
-        "image generation", "image editing", "video generation", "video editing",
-        "film production", "motion graphics", "animation", "audio production",
-        "graphic design", "content creation", "presentation creation", "document creation",
+        "image", "images", "image generation", "image editing", "video", "videos",
+        "video generation", "video editing", "film", "film production", "motion graphics",
+        "animation", "audio", "audio production", "design", "graphic design",
+        "content creation", "presentation creation", "document creation",
     ),
     "communications": (
         "email", "email sending", "newsletter", "outreach", "messaging",
@@ -76,9 +78,10 @@ _CAPABILITY_OPERATION_SIGNALS = {
         "conversion optimization", "order management", "quote generation",
     ),
     "finance": (
-        "financial statements", "financial analysis", "investment analysis",
-        "investment modeling", "portfolio", "asset allocation", "stock", "securities",
-        "trading", "payment processing", "cash flow", "invoice", "accounting",
+        "finance", "financial", "financial statements", "financial analysis",
+        "investment", "investing", "investment analysis", "investment modeling",
+        "portfolio", "asset allocation", "stock", "securities", "trading",
+        "payment processing", "cash flow", "invoice", "accounting",
         "financial forecast", "valuation", "tax calculation", "budgeting",
     ),
     "operations": (
@@ -158,10 +161,13 @@ def _connected_operation_domain_matches(
         description = descriptions.get(name)
         if not isinstance(description, str) or not description.strip():
             continue
+        # The description is the evidence. The generated tool name often
+        # contains protocol or vendor tokens (for example, "mcp_") that say
+        # nothing about what the operation can actually do.
         normalized = re.sub(
             r"[^a-z0-9]+",
             " ",
-            f"{name} {description}".casefold(),
+            description.casefold(),
         ).strip()
         padded = f" {normalized} "
         score = 0
