@@ -336,7 +336,7 @@ def _attach_delegation_trace_to_execution_plan(
                 "completed", "partial", "attempt_limit_reached", "not_requested"
             }:
                 revision_status = "not_requested"
-            delegated_children.append({
+            delegated_child = {
                 "agent_id": child_id,
                 "agent_name": str(getattr(specialist, "name", "") or "Specialist")[:120],
                 "execution_status": str(execution_statuses.get(child_id) or "unknown")[:30],
@@ -368,7 +368,7 @@ def _attach_delegation_trace_to_execution_plan(
                     revision.get("changed_criteria_count")
                     if type(revision.get("changed_criteria_count")) is int else 0
                 )
-            delegated_children.append(delegated_child)
+            delegated_children.append(delegated_child)ren.append(delegated_child)
         unit["delegated_children"] = delegated_children
         traced_units.append(unit)
 
