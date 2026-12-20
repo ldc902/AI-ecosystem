@@ -7019,11 +7019,19 @@ Verification and completion criteria: Verify each unit output and assess all glo
             assert root_aggregation_step.execution_plan["status"] == "incomplete"
             root_delegation_criteria = root_aggregation_step.execution_plan["items"][0]["criteria"]
             assert [item["status"] for item in root_delegation_criteria] == [
-                "unverifiable", "unverifiable", "unverifiable", "unverifiable"
+                "unverifiable", "unverifiable", "unverifiable", "unverifiable", "unverifiable"
             ]
             assert root_delegation_criteria[0]["criterion"] == (
                 "Complete assigned parent-plan work unit work-02: "
                 + planned_unit["objective"]
+            )
+            assert root_delegation_criteria[3]["criterion"] == (
+                "Required parent-plan output deliverable: "
+                + planned_unit["output_deliverables"]
+            )
+            assert root_delegation_criteria[4]["criterion"] == (
+                "Parent-plan work-unit acceptance checks: "
+                + planned_unit["acceptance_checks"]
             )
             assert "delegated work synthesis" in run.result
             assert "UNVERIFIABLE" in root_aggregation_step.output
@@ -7064,7 +7072,7 @@ Verification and completion criteria: Verify each unit output and assess all glo
             assert delegated_trace[0]["agent_name"] == "First specialist"
             assert delegated_trace[0]["execution_status"] == "completed"
             assert delegated_trace[0]["review_status"] == "unverifiable"
-            assert delegated_trace[0]["criteria_count"] == 4
+            assert delegated_trace[0]["criteria_count"] == 5
             assert delegated_trace[0]["met_criteria_count"] == 0
             assert root_work_step.execution_plan["work_units"][0]["delegated_children"] == []
             assert first.config["delegation_contract"]["acceptance_criteria"] == [

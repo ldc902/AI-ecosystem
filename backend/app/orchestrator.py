@@ -12293,6 +12293,11 @@ class AgentOrchestrator:
                                 + str(child_contract["work_unit_objective"])
                             )
                             assessment_criteria.insert(0, objective_criterion)
+                        unit_output = str(child_contract.get("work_unit_outputs") or "").strip()
+                        if unit_output:
+                            assessment_criteria.append(
+                                "Required parent-plan output deliverable: " + unit_output
+                            )
                         unit_checks = str(child_contract.get("work_unit_acceptance_checks") or "").strip()
                         if unit_checks:
                             assessment_criteria.append(
@@ -12330,8 +12335,9 @@ class AgentOrchestrator:
                         "compatible work, identify contradictions and unresolved "
                         "dependencies, and distinguish completed results from partial "
                         "or failed work. For every specialist, evaluate each parent-issued "
-                        "acceptance criterion, mapped parent-plan work-unit objective, and "
-                        "work-unit acceptance checks as met, not met, or unverifiable, citing "
+                        "acceptance criterion, mapped parent-plan work-unit objective, required "
+                        "work-unit output deliverable, and work-unit acceptance checks as met, "
+                        "not met, or unverifiable, citing "
                         "specific evidence from the supplied deliverable. Respect the "
                         "requested deliverable format where practical. Do not invent missing "
                         "evidence or describe a failed assignment as complete. Produce one coherent, user-facing "
