@@ -963,12 +963,6 @@ def test_execution_capability_routes_rank_concrete_tools_for_each_work_unit():
             {
                 "unit_id": "work-05",
                 "sequence": 5,
-                "objective": "Draft an email newsletter for the launch campaign.",
-                "capability_domains": ["communications", "marketing"],
-            },
-            {
-                "unit_id": "work-06",
-                "sequence": 6,
                 "objective": "Search Linear issues related to the launch backlog.",
                 "capability_domains": ["operations"],
             },
@@ -983,6 +977,7 @@ def test_execution_capability_routes_rank_concrete_tools_for_each_work_unit():
         "analyze_investment_sensitivity",
         "compare_investment_scenarios",
         "send_workspace_email",
+        "send_email",
         "google_workspace_operation",
         "mcp_linear_search_issues",
         "format_report",
@@ -1001,6 +996,7 @@ def test_execution_capability_routes_rank_concrete_tools_for_each_work_unit():
         "Image, animation and video creation": {"generate_workspace_image"},
         "Communications and connected workspace applications": {
             "send_workspace_email",
+            "send_email",
             "google_workspace_operation",
         },
     }
@@ -1040,9 +1036,20 @@ def test_execution_capability_routes_rank_concrete_tools_for_each_work_unit():
     assert "compare_investment_scenarios" in recommended("work-03")
     assert "analyze_investment_sensitivity" in recommended("work-03")
     assert "send_workspace_email" in recommended("work-04")
-    assert "send_workspace_email" not in recommended("work-05")
-    assert recommended("work-06")[0] == "mcp_linear_search_issues"
-    assert by_id["work-06"]["recommended_tools"][0]["connected_operation"] is True
+    assert recommended("work-05")[0] == "mcp_linear_search_issues"
+    assert by_id["work-05"]["recommended_tools"][0]["connected_operation"] is True
+
+    draft_only = build_execution_capability_routes(
+        {"work_units": [{
+            "unit_id": "draft",
+            "objective": "Draft an email newsletter for the launch campaign.",
+            "capability_domains": ["communications"],
+        }]},
+        {"send_workspace_email", "send_email"},
+        capability_group_catalog=groups,
+        capability_domain_tool_group_hints=hints,
+    )["work_units"][0]
+    assert draft_only["recommended_tools"] == []
     assert "does not restrict the agent" in routes["tool_selection_policy"]
     assert all(
         item["tool_name"] in available
