@@ -1293,7 +1293,9 @@ def build_execution_capability_routes(
         if not domains:
             status = "no_domain_specific_route"
             next_action = (
-                "Inspect the complete exposed tool inventory and select tools from the task's actual requirements."
+                "Inspect the complete exposed tool inventory and ranked task-fit candidates. "
+                "If none covers the requested outcome, proactively inspect the available MCP Registry "
+                "or public API discovery tools before reporting a capability blocker."
             )
         elif not missing_domains:
             status = "mapped"
@@ -1344,7 +1346,7 @@ def build_execution_capability_routes(
                 "connection_requires_candidate": True,
             }
             for tool_name, purpose in _CAPABILITY_GAP_DISCOVERY_TOOLS.items()
-            if missing_domains and tool_name in available
+            if (missing_domains or not domains) and tool_name in available
         ]
 
         routed_units.append({
