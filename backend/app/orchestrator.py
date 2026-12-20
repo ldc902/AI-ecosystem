@@ -4225,9 +4225,13 @@ class AgentOrchestrator:
                     "Do not delegate merely to increase the agent count.\n"
                     + json.dumps(specialist_dispatch, ensure_ascii=False, default=str)[:9000]
                 )
+                execution_context_plan += (
+                    "\n\nProactive work-unit specialist dispatch recommendations:\n"
+                    + dispatch_context
+                )
                 model_context.append((
-                    "Proactive work-unit specialist dispatch recommendations",
-                    dispatch_context,
+                    "Mandatory pre-action analysis and execution plan",
+                    execution_context_plan,
                 ))
                 research_notes.append(
                     "Generated work-unit-specific specialist recommendations for "
