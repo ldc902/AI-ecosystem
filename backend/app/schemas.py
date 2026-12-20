@@ -1,4 +1,5 @@
 import hashlib
+import ipaddress
 import json
 import re
 from datetime import datetime, timezone
@@ -1500,6 +1501,80 @@ class IncomeOpportunityQualificationIn(BaseModel):
     @classmethod
     def clean_qualification_evidence(cls, value: str) -> str:
         return _clean_text(value, "Qualification evidence", 20)
+
+
+class IncomeOpportunityPreparationIn(BaseModel):
+    destination_url: str = Field(min_length=8, max_length=2000)
+    recipient_name: str = Field(default="", max_length=160)
+    subject: str = Field(min_length=3, max_length=240)
+    opening: str = Field(min_length=20, max_length=2000)
+    proposal_body: str = Field(min_length=80, max_length=12000)
+    delivery_plan: str = Field(min_length=20, max_length=5000)
+    milestones: list[str] = Field(default_factory=list, max_length=12)
+    risks_and_assumptions: str = Field(min_length=20, max_length=4000)
+
+    @field_validator("destination_url")
+    @classmethod
+    def validate_public_destination(cls, value: str) -> str:
+        cleaned = value.strip()
+        try:
+            parsed = urlsplit(cleaned)
+            hostname = (parsed.hostname or "").rstrip(".").casefold()
+            _ = parsed.port
+        except ValueError as exc:
+            raise ValueError("Destination must be a valid public HTTP(S) URL.") from exc
+        if (
+            parsed.scheme not in {"http", "https"}
+            or not hostname
+            or parsed.username
+            or parsed.password
+        ):
+            raise ValueError("Destination must be a public HTTP(S) URL without embedded credentials.")
+        if hostname == "localhost" or hostname.endswith((".localhost", ".local", ".internal")):
+            raise ValueError("Private or local destinations are not accepted.")
+        try:
+            address = ipaddress.ip_address(hostname)
+        except ValueError:
+            address = None
+        if address is not None and (
+            address.is_private or address.is_loopback or address.is_link_local
+            or address.is_multicast or address.is_reserved or address.is_unspecified
+        ):
+            raise ValueError("Private or non-public destination IP addresses are not accepted.")
+        return cleaned
+
+    @field_validator("recipient_name", "subject", "opening", "proposal_body", "delivery_plan", "risks_and_assumptions")
+    @classmethod
+    def trim_preparation_text(cls, value: str, info) -> str:
+        cleaned = value.strip()
+        minimums = {"subject": 3, "opening": 20, "proposal_body": 80, "delivery_plan": 20, "risks_and_assumptions": 20}
+        if len(cleaned) < minimums.get(info.field_name, 0):
+            raise ValueError(f"{info.field_name} must contain at least {minimums[info.field_name]} non-space characters.")
+        return cleaned
+
+    @field_validator("milestones")
+    @classmethod
+    def clean_milestones(cls, value: list[str]) -> list[str]:
+        cleaned = [" ".join(item.split()) for item in value if isinstance(item, str) and item.strip()]
+        if len(cleaned) > 12 or any(len(item) > 240 for item in cleaned):
+            raise ValueError("Provide at most 12 milestones, each no longer than 240 characters.")
+        return cleaned
+
+
+class IncomeOpportunityPreparationApprovalIn(BaseModel):
+    draft_hash: str = Field(pattern=r"^[a-fA-F0-9]{64}$")
+    owner_confirmed: bool
+    evidence_note: str = Field(min_length=20, max_length=2000)
+
+    @field_validator("draft_hash")
+    @classmethod
+    def normalize_draft_hash(cls, value: str) -> str:
+        return value.lower()
+
+    @field_validator("evidence_note")
+    @classmethod
+    def clean_preparation_approval_evidence(cls, value: str) -> str:
+        return _clean_text(value, "Approval evidence", 20)
 
 
 class IncomeOpportunityLeadOut(BaseModel):
