@@ -1218,6 +1218,7 @@ export const api = {
   run: (body: {
     agent_ids: string[];
     connections: WorkflowConnection[];
+    agent_queries?: Record<string, string>;
     operating_mode?: "supervised" | "unsupervised";
     allow_auto_spawn?: boolean;
     session_id?: string;

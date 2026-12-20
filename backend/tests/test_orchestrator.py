@@ -12339,6 +12339,8 @@ def test_workflow_agents_accept_independent_invocation_queries_and_keep_saved_de
             await connection.run_sync(Base.metadata.create_all)
 
         source, downstream = _create_agents()[:2]
+        source.query = "Saved baseline query for the source agent."
+        downstream.query = "Saved baseline query for the downstream agent."
         source_saved_query = source.query
         downstream_saved_query = downstream.query
         source_task = "Research the market and identify validated user segments."
