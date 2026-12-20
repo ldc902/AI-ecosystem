@@ -368,7 +368,7 @@ def _attach_delegation_trace_to_execution_plan(
                     revision.get("changed_criteria_count")
                     if type(revision.get("changed_criteria_count")) is int else 0
                 )
-            delegated_children.append(delegated_child)ren.append(delegated_child)
+            delegated_children.append(delegated_child)
         unit["delegated_children"] = delegated_children
         traced_units.append(unit)
 
