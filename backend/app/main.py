@@ -85,6 +85,7 @@ from app.schemas import (
     ProviderOut,
     ProviderUpdate,
     RunCreate,
+    IndependentAgentRunCreate,
     RunDecision,
     RunOut,
     WorkflowSessionCreate,
@@ -3862,11 +3863,12 @@ async def _validate_workflow_request(
         for agent_id in payload.agent_ids
         if not incoming[agent_id]
     ]
-    prompt_parts = [
-        (agent.name, " ".join(str(agent.query or "").split()))
-        for agent in source_agents
-        if str(agent.query or "").strip()
-    ]
+    prompt_parts = []
+    for agent in source_agents:
+        invocation_query = str((payload.agent_queries or {}).get(agent.id) or "").strip()
+        source_query = invocation_query or str(agent.query or "").strip()
+        if source_query:
+            prompt_parts.append((agent.name, " ".join(source_query.split())))
     if not prompt_parts:
         raise HTTPException(
             status_code=400,
@@ -4375,6 +4377,32 @@ async def start_run(payload: RunCreate, session: AsyncSession = Depends(get_sess
     """Create a durable queued run and return immediately; execution continues in a managed task."""
     try:
         return await _queue_workflow_run(session, payload)
+    except HTTPException:
+        await session.rollback()
+        raise
+
+
+@app.post(
+    "/api/v1/agents/{agent_id}/run",
+    response_model=RunOut,
+    status_code=202,
+)
+async def start_independent_agent_run(
+    agent_id: str,
+    payload: IndependentAgentRunCreate,
+    session: AsyncSession = Depends(get_session),
+):
+    """Queue one agent with a fresh task, using the ordinary kernel and session memory."""
+    request = RunCreate(
+        agent_ids=[agent_id],
+        connections=[],
+        agent_queries={agent_id: payload.query},
+        session_id=payload.session_id,
+        operating_mode=payload.operating_mode,
+        allow_auto_spawn=payload.allow_auto_spawn,
+    )
+    try:
+        return await _queue_workflow_run(session, request)
     except HTTPException:
         await session.rollback()
         raise
