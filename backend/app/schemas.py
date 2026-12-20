@@ -544,6 +544,8 @@ class WorkflowSessionHandoffOut(BaseModel):
 
 class RunCreate(BaseModel):
     agent_ids: list[str] = Field(min_length=1, max_length=MAX_WORKFLOW_AGENTS)
+    # Invocation-scoped task inputs override saved defaults without mutating agent configuration.
+    agent_queries: dict[str, str] = Field(default_factory=dict, max_length=MAX_WORKFLOW_AGENTS)
     # None preserves compatibility with older clients that sent an ordered chain.
     # New diagram clients always send the explicit list, including an empty list.
     connections: list[WorkflowConnection] | None = Field(default=None, max_length=MAX_WORKFLOW_CONNECTIONS)
@@ -569,6 +571,22 @@ class RunCreate(BaseModel):
             raise ValueError("Session ID may contain only letters, numbers, periods, underscores, colons, and hyphens.")
         return normalized
 
+    @field_validator("agent_queries")
+    @classmethod
+    def agent_queries_are_nonblank_and_bounded(cls, value: dict[str, str]) -> dict[str, str]:
+        cleaned: dict[str, str] = {}
+        for agent_id, query in value.items():
+            normalized_id = str(agent_id).strip()
+            if not normalized_id or len(normalized_id) > 36:
+                raise ValueError("Invocation query keys must be valid agent IDs.")
+            if not isinstance(query, str):
+                raise ValueError("Every invocation query must be text.")
+            normalized_query = query.strip()
+            if not normalized_query or len(normalized_query) > 20000:
+                raise ValueError("Every invocation query must contain 1-20000 characters.")
+            cleaned[normalized_id] = normalized_query
+        return cleaned
+
     @field_validator("agent_ids")
     @classmethod
     def agent_ids_are_unique_and_nonblank(cls, value: list[str]) -> list[str]:
@@ -583,6 +601,8 @@ class RunCreate(BaseModel):
     @model_validator(mode="after")
     def validate_workflow_connections(self):
         allowed = set(self.agent_ids)
+        if not set(self.agent_queries).issubset(allowed):
+            raise ValueError("Invocation queries can only target agents included in this run.")
         targets = self.user_feedback_target_agent_ids
         if any(not str(item).strip() for item in targets):
             raise ValueError("Revision feedback target agent IDs cannot be blank.")
@@ -604,6 +624,30 @@ class RunCreate(BaseModel):
             seen.add(pair)
         _require_acyclic_workflow_connections(self.agent_ids, self.connections)
         return self
+
+
+class IndependentAgentRunCreate(BaseModel):
+    """One agent's fresh task input, independent of its saved default query."""
+
+    query: str = Field(min_length=1, max_length=20000)
+    session_id: str | None = Field(default=None, min_length=1, max_length=128)
+    operating_mode: Literal["supervised", "unsupervised"] = "unsupervised"
+    allow_auto_spawn: bool = True
+
+    @field_validator("query")
+    @classmethod
+    def independent_query_is_clean(cls, value: str) -> str:
+        return _clean_text(value, "Agent task query")
+
+    @field_validator("session_id")
+    @classmethod
+    def independent_session_id_is_safe(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        normalized = _clean_text(value, "Session ID")
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}", normalized):
+            raise ValueError("Session ID may contain only letters, numbers, periods, underscores, colons, and hyphens.")
+        return normalized
 
 
 class WorkflowExecutionSnapshot(BaseModel):
