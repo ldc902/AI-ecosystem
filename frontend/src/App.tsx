@@ -3401,7 +3401,8 @@ function WorkflowPage ({
   onChanged,
   onToggle,
   onDelete,
-  onRun
+  onRun,
+  onRunAgent
 }: {
   agents: Agent[]
   providers: Provider[]
