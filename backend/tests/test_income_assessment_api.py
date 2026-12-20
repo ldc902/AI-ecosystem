@@ -889,7 +889,7 @@ def test_milestone_updates_enforce_state_order_and_keep_evidence_history():
 
     with pytest.raises(HTTPException) as wrong_order:
         asyncio.run(main.update_income_opportunity_delivery_milestone(
-            lead.id, _milestone_update_payload(delivery, milestone, "blocked"), session
+            lead.id, _milestone_update_payload(delivery, milestone, "completed"), session
         ))
     assert wrong_order.value.status_code == 409
 
@@ -969,7 +969,16 @@ def test_delivery_cannot_complete_until_all_milestones_are_complete_and_owner_co
     for item in list(lead.assessment["delivery"]["milestones"]):
         asyncio.run(main.update_income_opportunity_delivery_milestone(
             lead.id,
-            _milestone_update_payload(lead.assessment["delivery"], item, "completed"),
+            _milestone_update_payload(lead.assessment["delivery"], item, "started"),
+            session,
+        ))
+        current = next(
+            milestone for milestone in lead.assessment["delivery"]["milestones"]
+            if milestone["milestone_id"] == item["milestone_id"]
+        )
+        asyncio.run(main.update_income_opportunity_delivery_milestone(
+            lead.id,
+            _milestone_update_payload(lead.assessment["delivery"], current, "completed"),
             session,
         ))
 
@@ -996,7 +1005,11 @@ def test_completed_milestone_cannot_be_rewritten_and_delivery_hash_is_guarded():
     lead, session, _, delivery = _accepted_and_started_delivery()
     milestone = delivery["milestones"][0]
     asyncio.run(main.update_income_opportunity_delivery_milestone(
-        lead.id, _milestone_update_payload(delivery, milestone, "completed"), session
+        lead.id, _milestone_update_payload(delivery, milestone, "started"), session
+    ))
+    milestone = lead.assessment["delivery"]["milestones"][0]
+    asyncio.run(main.update_income_opportunity_delivery_milestone(
+        lead.id, _milestone_update_payload(lead.assessment["delivery"], milestone, "completed"), session
     ))
     completed = lead.assessment["delivery"]["milestones"][0]
     with pytest.raises(HTTPException) as locked:

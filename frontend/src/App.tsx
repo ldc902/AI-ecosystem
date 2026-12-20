@@ -1961,12 +1961,16 @@ function IncomeDeliveryMilestoneForm ({
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
 
-  const availableActions: IncomeOpportunityMilestoneUpdateInput['action'][] = {
-    pending: ['started', 'completed', 'blocked'],
+  const actionsByStatus: Record<
+    IncomeOpportunityDeliveryMilestone['status'],
+    IncomeOpportunityMilestoneUpdateInput['action'][]
+  > = {
+    pending: ['started', 'blocked'],
     in_progress: ['completed', 'blocked'],
     blocked: ['started', 'completed'],
     completed: []
-  }[milestone.status]
+  }
+  const availableActions = actionsByStatus[milestone.status]
 
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()

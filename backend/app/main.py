@@ -2231,7 +2231,7 @@ async def update_income_opportunity_delivery_milestone(
     milestone = milestones[milestone_index]
     current_state = milestone.get("status")
     allowed_actions = {
-        "pending": {"started", "completed", "blocked"},
+        "pending": {"started", "blocked"},
         "in_progress": {"completed", "blocked"},
         "blocked": {"started", "completed"},
         "completed": set(),
