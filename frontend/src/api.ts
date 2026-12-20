@@ -453,6 +453,11 @@ export type IncomeOpportunityAssessmentInput = {
   evidence_note: string;
 };
 
+export type IncomeOpportunityQualificationInput = {
+  owner_confirmed: boolean;
+  evidence_note: string;
+};
+
 export type IncomeOpportunityAssessment = {
   version: number;
   assessment_status: "incomplete" | "scored";
@@ -469,6 +474,12 @@ export type IncomeOpportunityAssessment = {
   } | null;
   actual_income_verified: false;
   score_is_not_authorization: true;
+  qualification?: {
+    owner_confirmed: true;
+    evidence_note: string;
+    qualified_at: string;
+    status_evidence: string;
+  };
 };
 
 export type IncomeOpportunityLead = {
@@ -583,6 +594,11 @@ export const api = {
   incomeOpportunitySummary: () => request<IncomeOpportunitySummary>("/income-opportunities/summary"),
   assessIncomeOpportunity: (id: string, body: IncomeOpportunityAssessmentInput) =>
     request<IncomeOpportunityLead>("/income-opportunities/" + encodeURIComponent(id) + "/assess", {
+      method: "POST",
+      body: JSON.stringify(body)
+    }),
+  qualifyIncomeOpportunity: (id: string, body: IncomeOpportunityQualificationInput) =>
+    request<IncomeOpportunityLead>("/income-opportunities/" + encodeURIComponent(id) + "/qualify", {
       method: "POST",
       body: JSON.stringify(body)
     }),
