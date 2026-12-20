@@ -29,11 +29,15 @@ from app.agent_repository import (
     lock_agent_private_repository,
     workspace_repository_lock_statement,
 )
+from app.repository_versions import (
+    archive_and_advance_repository_file,
+    next_repository_file_version,
+)
 from app.database import SessionLocal, engine, get_session
 from app.models import (
     Agent, AgentAutonomySchedule, AgentBudgetAllocation, AgentExecution, AgentIntegrationAccess, AgentToolAction,
     Base, BudgetTransaction, EcosystemBudget, IntegrationConnection, Provider, RunRecord,
-    ServiceNotification, WorkflowDiagram, WorkspaceAgentConfiguration, WorkspaceAsset,
+    ServiceNotification, WorkflowDiagram, WorkflowSession, WorkspaceAgentConfiguration, WorkspaceAsset,
     WorkspaceProduct, WorkspaceRepository, WorkspaceRepositoryFile, WorkspaceOAuthAccount,
 )
 from app.orchestrator import (
@@ -64,6 +68,7 @@ from app.schemas import (
     AgentIntegrationAccessUpsert,
     IntegrationCreate,
     IntegrationCredentialUpdate,
+    ToolCatalogEntryOut,
     IntegrationOut,
     MCPRegistryConnect,
     MCPRegistryServerOut,
@@ -79,8 +84,13 @@ from app.schemas import (
     RunCreate,
     RunDecision,
     RunOut,
+    WorkflowSessionCreate,
+    WorkflowSessionOut,
+    WorkflowSessionUpdate,
     WorkflowExecutionSnapshot,
     WorkflowHandoffEnvelope,
+    WorkflowHandoffOut,
+    WorkflowSessionHandoffOut,
     WorkflowDiagramOut,
     WorkflowDiagramUpdate,
     WorkspaceAgentConfigurationOut,
@@ -549,6 +559,7 @@ def _as_utc(value: datetime) -> datetime:
 def _autonomy_schedule_payload(schedule: AgentAutonomySchedule) -> dict:
     return {
         "id": schedule.id,
+        "session_id": schedule.session_id,
         "name": schedule.name,
         "workflow_request": schedule.workflow_request,
         "interval_seconds": schedule.interval_seconds,
@@ -564,6 +575,34 @@ def _autonomy_schedule_payload(schedule: AgentAutonomySchedule) -> dict:
         "created_at": schedule.created_at,
         "updated_at": schedule.updated_at,
     }
+
+
+async def _ensure_autonomy_workflow_session(
+    session: AsyncSession,
+    schedule: AgentAutonomySchedule,
+    *,
+    now: datetime | None = None,
+) -> str:
+    """Bind one recurring objective to a stable, isolated workflow memory session."""
+    session_id = schedule.session_id or f"autonomy-{schedule.id}"
+    schedule.session_id = session_id
+    existing = await session.get(WorkflowSession, session_id)
+    if existing is None:
+        request_data = schedule.workflow_request if isinstance(schedule.workflow_request, dict) else {}
+        agent_ids = request_data.get("agent_ids", [])
+        existing = WorkflowSession(
+            id=session_id,
+            name=schedule.name,
+            agent_ids=list(dict.fromkeys(
+                item for item in agent_ids if isinstance(item, str) and item
+            )),
+            run_count=0,
+            created_at=now or datetime.now(timezone.utc),
+            updated_at=now or datetime.now(timezone.utc),
+        )
+        session.add(existing)
+        await session.flush()
+    return session_id
 
 
 async def process_due_autonomy_schedules(
@@ -668,7 +707,15 @@ async def process_due_autonomy_schedules(
                 continue
 
             try:
-                payload = RunCreate.model_validate(schedule.workflow_request)
+                session_id = await _ensure_autonomy_workflow_session(
+                    session, schedule, now=current
+                )
+                request_data = dict(schedule.workflow_request)
+                # Every recurring objective owns its memory boundary. Caller-supplied
+                # session IDs are deliberately replaced so schedules cannot leak
+                # context into interactive sessions or other recurring objectives.
+                request_data["session_id"] = session_id
+                payload = RunCreate.model_validate(request_data)
                 run = await _queue_workflow_run(session, payload, commit=False)
             except Exception as exc:
                 # Invalid or no-longer-authorized objectives back off and eventually
@@ -2333,6 +2380,50 @@ async def _validate_workflow_request(
     )
 
 
+async def _touch_workflow_session(
+    session: AsyncSession,
+    *,
+    session_id: str | None,
+    prompt: str,
+    agent_ids: list[str],
+    run_id: str,
+) -> WorkflowSession | None:
+    """Create or update durable workflow session metadata before queue commit."""
+    if not session_id:
+        return None
+
+    item = await session.scalar(
+        select(WorkflowSession)
+        .where(WorkflowSession.id == session_id)
+        .with_for_update()
+    )
+    now = datetime.now(timezone.utc)
+    clean_prompt = " ".join(str(prompt or "").split())
+    display_name = clean_prompt[:177] + ("..." if len(clean_prompt) > 180 else "")
+    if item is None:
+        item = WorkflowSession(
+            id=session_id,
+            name=display_name or "New session",
+            agent_ids=list(dict.fromkeys(agent_ids)),
+            run_count=0,
+            created_at=now,
+            updated_at=now,
+        )
+        session.add(item)
+    else:
+        if item.name.strip().casefold() in {"new session", "workflow session"} and display_name:
+            item.name = display_name
+        item.agent_ids = list(dict.fromkeys([*(item.agent_ids or []), *agent_ids]))
+        item.archived = False
+
+    item.run_count = int(item.run_count or 0) + 1
+    item.last_run_id = run_id
+    item.last_run_at = now
+    item.updated_at = now
+    await session.flush()
+    return item
+
+
 async def _queue_workflow_run(
     session: AsyncSession,
     payload: RunCreate,
@@ -2384,6 +2475,7 @@ async def _queue_workflow_run(
     saved_payload = payload.model_copy(update={"connections": workflow_snapshot.connections})
     run = RunRecord(
         id=run_id,
+        session_id=saved_payload.session_id,
         prompt=prompt,
         strategy="workflow",
         status="queued",
@@ -2403,6 +2495,13 @@ async def _queue_workflow_run(
         },
     )
     session.add(run)
+    await _touch_workflow_session(
+        session,
+        session_id=saved_payload.session_id,
+        prompt=prompt,
+        agent_ids=list(saved_payload.agent_ids),
+        run_id=run_id,
+    )
     if commit:
         await session.commit()
         await session.refresh(run, attribute_names=["steps"])
@@ -2677,6 +2776,99 @@ async def resume_interrupted_run(
     await session.refresh(run, attribute_names=["steps"])
     schedule_queued_run(run.id, saved_request)
     return run
+
+
+@app.get("/api/v1/workflow-sessions", response_model=list[WorkflowSessionOut])
+async def list_workflow_sessions(
+    limit: int = 50,
+    include_archived: bool = False,
+    session: AsyncSession = Depends(get_session),
+):
+    statement = select(WorkflowSession)
+    if not include_archived:
+        statement = statement.where(WorkflowSession.archived.is_(False))
+    return list((await session.scalars(
+        statement.order_by(
+            WorkflowSession.updated_at.desc(),
+            WorkflowSession.id.desc(),
+        ).limit(max(1, min(limit, 100)))
+    )).all())
+
+
+@app.post(
+    "/api/v1/workflow-sessions",
+    response_model=WorkflowSessionOut,
+    status_code=201,
+)
+async def create_workflow_session(
+    payload: WorkflowSessionCreate,
+    session: AsyncSession = Depends(get_session),
+):
+    session_id = payload.id or str(uuid4())
+    existing = await session.get(WorkflowSession, session_id)
+    if existing is not None:
+        raise HTTPException(status_code=409, detail="A workflow session with this ID already exists.")
+    now = datetime.now(timezone.utc)
+    item = WorkflowSession(
+        id=session_id,
+        name=payload.name,
+        agent_ids=[],
+        run_count=0,
+        created_at=now,
+        updated_at=now,
+    )
+    session.add(item)
+    await session.commit()
+    await session.refresh(item)
+    return item
+
+
+@app.patch(
+    "/api/v1/workflow-sessions/{session_id}",
+    response_model=WorkflowSessionOut,
+)
+async def update_workflow_session(
+    session_id: str,
+    payload: WorkflowSessionUpdate,
+    session: AsyncSession = Depends(get_session),
+):
+    item = await session.scalar(
+        select(WorkflowSession)
+        .where(WorkflowSession.id == session_id)
+        .with_for_update()
+    )
+    if item is None:
+        raise HTTPException(status_code=404, detail="Workflow session not found.")
+    if payload.name is not None:
+        item.name = payload.name
+    if payload.archived is not None:
+        item.archived = payload.archived
+    item.updated_at = datetime.now(timezone.utc)
+    await session.commit()
+    await session.refresh(item)
+    return item
+
+
+@app.get(
+    "/api/v1/workflow-sessions/{session_id}/runs",
+    response_model=list[RunOut],
+)
+async def list_workflow_session_runs(
+    session_id: str,
+    limit: int = 20,
+    session: AsyncSession = Depends(get_session),
+):
+    """Return the newest execution records belonging to one durable session."""
+    item = await session.get(WorkflowSession, session_id)
+    if item is None:
+        raise HTTPException(status_code=404, detail="Workflow session not found.")
+    return list((await session.scalars(
+        select(RunRecord)
+        .options(selectinload(RunRecord.steps))
+        .where(RunRecord.session_id == session_id)
+        .order_by(RunRecord.created_at.desc(), RunRecord.id.desc())
+        .limit(max(1, min(limit, 100)))
+    )).all())
 
 
 @app.post("/api/v1/runs/start", response_model=RunOut, status_code=202)
@@ -2957,8 +3149,11 @@ async def create_autonomy_schedule(
         await session.rollback()
         raise
     now = datetime.now(timezone.utc)
+    schedule_id = str(uuid4())
+    session_id = f"autonomy-{schedule_id}"
     schedule = AgentAutonomySchedule(
-        id=str(uuid4()),
+        id=schedule_id,
+        session_id=session_id,
         name=payload.name,
         workflow_request=payload.workflow_request.model_dump(mode="json"),
         interval_seconds=payload.interval_seconds,
@@ -2970,6 +3165,7 @@ async def create_autonomy_schedule(
         next_run_at=now + timedelta(seconds=payload.interval_seconds),
     )
     session.add(schedule)
+    await _ensure_autonomy_workflow_session(session, schedule, now=now)
     await session.commit()
     await session.refresh(schedule)
     return _autonomy_schedule_payload(schedule)
@@ -3017,6 +3213,11 @@ async def update_autonomy_schedule(
         schedule.workflow_request = new_request.model_dump(mode="json")
     if "name" in changes and changes["name"] is not None:
         schedule.name = changes["name"]
+        if schedule.session_id:
+            workflow_session = await session.get(WorkflowSession, schedule.session_id)
+            if workflow_session is not None:
+                workflow_session.name = schedule.name
+                workflow_session.updated_at = datetime.now(timezone.utc)
     interval_changed = (
         "interval_seconds" in changes
         and changes["interval_seconds"] is not None
@@ -3099,6 +3300,117 @@ async def get_run(run_id: str, session: AsyncSession = Depends(get_session)):
     if not run:
         raise HTTPException(status_code=404, detail="Run not found.")
     return run
+
+
+def _validated_run_workflow_handoffs(run: RunRecord) -> list[WorkflowHandoffOut]:
+    """Validate provenance and the privacy contract before exposing archived handoffs."""
+    raw_envelopes = run.workflow_handoffs or {}
+    if not isinstance(raw_envelopes, dict):
+        raise ValueError("The saved workflow handoff archive is malformed.")
+
+    handoffs: list[WorkflowHandoffOut] = []
+    for source_agent_id, raw_envelope in raw_envelopes.items():
+        try:
+            envelope = WorkflowHandoffEnvelope.model_validate(raw_envelope)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(
+                "A saved workflow handoff failed schema or privacy validation."
+            ) from exc
+
+        if (
+            not isinstance(source_agent_id, str)
+            or envelope.source_agent_id != source_agent_id
+            or envelope.run_id != run.id
+            or envelope.handoff_id != f"{run.id}:{source_agent_id}:v1"
+        ):
+            raise ValueError(
+                "A saved workflow handoff failed run or source provenance validation."
+            )
+
+        handoffs.append(
+            WorkflowHandoffOut.model_validate(
+                envelope.model_dump(exclude={"rendered"})
+            )
+        )
+
+    return sorted(handoffs, key=lambda item: (item.created_at, item.source_agent_id))
+
+
+@app.get(
+    "/api/v1/runs/{run_id}/handoffs",
+    response_model=list[WorkflowHandoffOut],
+)
+async def list_run_workflow_handoffs(
+    run_id: str,
+    session: AsyncSession = Depends(get_session),
+):
+    """Return the validated, privacy-filtered handoff archive for one run."""
+    run = await session.get(RunRecord, run_id)
+    if run is None:
+        raise HTTPException(status_code=404, detail="Run not found.")
+    try:
+        return _validated_run_workflow_handoffs(run)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@app.get(
+    "/api/v1/workflow-sessions/{session_id}/handoffs",
+    response_model=list[WorkflowSessionHandoffOut],
+)
+async def list_workflow_session_handoffs(
+    session_id: str,
+    limit: int = 100,
+    session: AsyncSession = Depends(get_session),
+):
+    """Return recent handoffs across runs in one session, newest run first.
+
+    At most the newest 100 runs are inspected and at most 200 handoffs are
+    returned. The session ID is applied in the database query before any
+    archive is read, so another session's context cannot enter the response.
+    """
+    workflow_session = await session.get(WorkflowSession, session_id)
+    if workflow_session is None:
+        raise HTTPException(status_code=404, detail="Workflow session not found.")
+
+    safe_limit = max(1, min(int(limit), 200))
+    runs = list((await session.scalars(
+        select(RunRecord)
+        .where(RunRecord.session_id == session_id)
+        .order_by(RunRecord.created_at.desc(), RunRecord.id.desc())
+        .limit(100)
+    )).all())
+
+    records: list[WorkflowSessionHandoffOut] = []
+    for run in runs:
+        try:
+            handoffs = _validated_run_workflow_handoffs(run)
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=409,
+                detail=str(exc),
+            ) from exc
+
+        for handoff in handoffs:
+            records.append(
+                WorkflowSessionHandoffOut(
+                    run_id=run.id,
+                    run_prompt=str(run.prompt or "")[:2000],
+                    run_created_at=run.created_at,
+                    handoff=handoff,
+                )
+            )
+
+    records.sort(
+        key=lambda item: (
+            item.run_created_at,
+            item.handoff.created_at,
+            item.run_id,
+            item.handoff.source_agent_id,
+        ),
+        reverse=True,
+    )
+    return records[:safe_limit]
 
 
 
@@ -3828,6 +4140,11 @@ async def _upsert_workspace_repository_file(
     )
     if existing is None:
         session.add(row)
+        row.version_number = await next_repository_file_version(
+            session, repository_id=repository.id, path=safe_path
+        )
+    else:
+        await archive_and_advance_repository_file(session, row)
     row.mime_type = mimetypes.guess_type(safe_path)[0] or "application/octet-stream"
     row.data = data
     row.size_bytes = len(data)
@@ -3905,6 +4222,11 @@ async def upload_workspace_shared_repository_files(
                 created_at=now,
             )
             session.add(row)
+            row.version_number = await next_repository_file_version(
+                session, repository_id=repository.id, path=path
+            )
+        else:
+            await archive_and_advance_repository_file(session, row)
         row.mime_type = mimetypes.guess_type(path)[0] or "application/octet-stream"
         row.data = data
         row.size_bytes = len(data)
@@ -4412,6 +4734,11 @@ async def upload_shared_group_repository_files(
                 created_at=now,
             )
             session.add(row)
+            row.version_number = await next_repository_file_version(
+                session, repository_id=repository.id, path=path
+            )
+        else:
+            await archive_and_advance_repository_file(session, row)
         row.mime_type = mimetypes.guess_type(path)[0] or "application/octet-stream"
         row.data = data
         row.size_bytes = len(data)
@@ -4634,6 +4961,133 @@ async def list_integrations(session: AsyncSession = Depends(get_session)):
         integration_output(item, by_integration.get(item.id, []), names)
         for item in integrations
     ]
+
+
+@app.get(
+    "/api/v1/tools/catalog",
+    response_model=list[ToolCatalogEntryOut],
+)
+async def list_tool_catalog(
+    q: str | None = None,
+    agent_id: str | None = None,
+    limit: int = 250,
+    session: AsyncSession = Depends(get_session),
+):
+    """Search the shared connected-tool inventory with explicit per-agent grant status."""
+    search = str(q or "").strip().casefold()
+    if len(search) > 200:
+        raise HTTPException(status_code=422, detail="Tool catalogue search cannot exceed 200 characters.")
+    safe_limit = max(1, min(limit, 500))
+
+    selected_agent = None
+    if agent_id is not None:
+        selected_agent = await session.get(Agent, agent_id)
+        if selected_agent is None:
+            raise HTTPException(status_code=404, detail="Agent not found.")
+
+    google_account = await session.get(WorkspaceOAuthAccount, GOOGLE_PROVIDER)
+    if google_account is not None:
+        google_integration = await ensure_google_workspace_integration(session)
+        await ensure_workspace_agent_accesses(session, google_integration)
+    await ensure_provider_tool_integrations(session)
+
+    integrations = list((await session.scalars(
+        select(IntegrationConnection).order_by(IntegrationConnection.name.asc())
+    )).all())
+    for integration in integrations:
+        if integration.enabled or integration.connector_type == "builtin":
+            await ensure_workspace_agent_accesses(session, integration)
+    await session.commit()
+
+    integration_ids = [item.id for item in integrations]
+    accesses = (
+        list((await session.scalars(
+            select(AgentIntegrationAccess).where(
+                AgentIntegrationAccess.integration_id.in_(integration_ids)
+            )
+        )).all())
+        if integration_ids else []
+    )
+    agents = [selected_agent] if selected_agent is not None else list(
+        (await session.scalars(select(Agent).order_by(Agent.name.asc()))).all()
+    )
+    agent_names = {item.id: item.name for item in agents}
+    access_by_pair = {
+        (item.integration_id, item.agent_id): item
+        for item in accesses
+    }
+
+    catalogue: list[ToolCatalogEntryOut] = []
+    for integration in integrations:
+        try:
+            operations = integration_operation_details(integration)
+            write_ids = set(integration_write_operation_ids(integration))
+        except ValueError:
+            # A stale/invalid connector document must not break discovery for
+            # the other healthy services in the shared inventory.
+            continue
+
+        for operation in operations:
+            operation_id = str(operation.get("operation_id") or "")
+            if not operation_id:
+                continue
+            if search:
+                searchable = " ".join((
+                    integration.name or "",
+                    integration.registry_name or "",
+                    integration.connector_type or "",
+                    operation_id,
+                    str(operation.get("method") or ""),
+                    str(operation.get("path") or ""),
+                    str(operation.get("summary") or ""),
+                    str(operation.get("permission") or ""),
+                )).casefold()
+                if search not in searchable:
+                    continue
+
+            permission = str(operation.get("permission") or "read")
+            is_write = operation_id in write_ids
+            grants: list[dict[str, Any]] = []
+            for agent in agents:
+                access = access_by_pair.get((integration.id, agent.id))
+                allowed_operations = set(access.allowed_operations or []) if access else set()
+                operation_granted = bool(
+                    integration.enabled
+                    and access is not None
+                    and ("*" in allowed_operations or operation_id in allowed_operations)
+                )
+                write_authorized = bool(
+                    operation_granted
+                    and is_write
+                    and has_integration_write_permission(access, operation_id)
+                )
+                grants.append({
+                    "agent_id": agent.id,
+                    "agent_name": agent_names.get(agent.id, "Unknown agent"),
+                    "operation_granted": operation_granted,
+                    "write_authorized": write_authorized,
+                    "requires_owner_approval": bool(
+                        operation_granted and is_write and not write_authorized
+                    ),
+                })
+
+            catalogue.append(ToolCatalogEntryOut(
+                integration_id=integration.id,
+                integration_name=integration.name,
+                connector_type=integration.connector_type,
+                registry_name=integration.registry_name,
+                enabled=integration.enabled,
+                connection_status=integration.connection_status,
+                operation_id=operation_id,
+                method=str(operation.get("method") or ""),
+                path=str(operation.get("path") or ""),
+                summary=str(operation.get("summary") or operation_id)[:1200],
+                permission=permission,
+                agent_grants=grants,
+            ))
+            if len(catalogue) >= safe_limit:
+                return catalogue
+    return catalogue
 
 
 @app.post(

@@ -6,6 +6,8 @@ analysis contract can be tested without running workflow side effects.
 
 import re
 
+from app.universal_agent import classify_capability_domains
+
 
 TASK_PLAN_REQUIRED_SECTIONS = (
     "Goal",
@@ -16,6 +18,12 @@ TASK_PLAN_REQUIRED_SECTIONS = (
     "Risks, permissions and approval gates",
     "Verification and completion criteria",
 )
+TASK_PLAN_OPTIONAL_SECTIONS = (
+    "Evaluation and decision rationale",
+    "Work-unit dependencies",
+    "Work-unit contracts",
+)
+_TASK_PLAN_SECTIONS = TASK_PLAN_REQUIRED_SECTIONS + TASK_PLAN_OPTIONAL_SECTIONS
 
 
 def _has_sequential_strategy_steps(body: str) -> bool:
@@ -49,7 +57,7 @@ def _has_sequential_strategy_steps(body: str) -> bool:
 def _task_plan_section_lines(plan: str | None) -> dict[str, list[str]]:
     """Extract recognized plan sections while preserving their line structure."""
     section_bodies: dict[str, list[str]] = {
-        heading: [] for heading in TASK_PLAN_REQUIRED_SECTIONS
+        heading: [] for heading in _TASK_PLAN_SECTIONS
     }
     current_section: str | None = None
     for raw_line in str(plan or "").splitlines():
@@ -63,7 +71,7 @@ def _task_plan_section_lines(plan: str | None) -> dict[str, list[str]]:
             candidate,
         ).strip()
         matched_heading = False
-        for heading in TASK_PLAN_REQUIRED_SECTIONS:
+        for heading in _TASK_PLAN_SECTIONS:
             match = re.match(
                 rf"^{re.escape(heading)}\s*:?\s*(.*)$",
                 candidate,
@@ -302,6 +310,243 @@ def enforce_verification_coverage(
     }
 
 
+def _parse_work_unit_contracts(
+    section_lines: dict[str, list[str]],
+    work_unit_count: int,
+) -> dict[int, dict[str, str]]:
+    """Parse a complete per-step input/output/check contract, or fail closed.
+
+    Each strategy step must have exactly one declaration in this form:
+    "1: inputs=task brief | outputs=research memo | checks=three dated sources".
+    Incomplete contracts are ignored as a set; they are never partially trusted.
+    """
+    if not 1 <= work_unit_count <= 5:
+        return {}
+    raw_lines = section_lines.get("Work-unit contracts", [])
+    if not raw_lines:
+        return {}
+
+    contracts: dict[int, dict[str, str]] = {}
+    pattern = re.compile(
+        r"(?:work[-\s]?)?0*(\d+)\s*:\s*"
+        r"inputs\s*=\s*(.*?)\s*\|\s*"
+        r"outputs\s*=\s*(.*?)\s*\|\s*"
+        r"checks\s*=\s*(.+)",
+        re.IGNORECASE,
+    )
+    for raw_line in raw_lines:
+        entry = re.sub(r"^\s*[-*+]\s+", "", str(raw_line or "")).strip()
+        if not entry:
+            continue
+        match = pattern.fullmatch(entry)
+        if match is None:
+            return {}
+        step_number = int(match.group(1))
+        if not 1 <= step_number <= work_unit_count or step_number in contracts:
+            return {}
+        values = [" ".join(str(value or "").split()) for value in match.groups()[1:]]
+        if any(not value or len(value) > 600 for value in values):
+            return {}
+        if values[1].casefold() in {"none", "n/a", "unknown"}:
+            return {}
+        if values[2].casefold() in {"none", "n/a", "unknown"}:
+            return {}
+        contracts[step_number] = {
+            "input_artifacts": values[0],
+            "output_deliverables": values[1],
+            "acceptance_checks": values[2],
+        }
+
+    if set(contracts) != set(range(1, work_unit_count + 1)):
+        return {}
+    return contracts
+
+
+def _merge_work_unit_input_dependencies(
+    dependency_map: dict[int, list[int]] | None,
+    work_unit_contracts: dict[int, dict[str, str]],
+    work_unit_count: int,
+) -> tuple[dict[int, list[int]] | None, dict[int, dict[str, str]]]:
+    """Make explicit upstream artifact references real scheduler prerequisites.
+
+    A valid work-XX input reference must point to an earlier work unit.
+    Such references are merged into a complete declared dependency map. If an
+    input points forward or outside the plan, both the interface contract and
+    speculative parallel graph are rejected; execution falls back to the
+    conservative sequential chain.
+    """
+    if not work_unit_contracts:
+        return dependency_map, work_unit_contracts
+
+    inferred: dict[int, list[int]] = {}
+    for step_number, contract in work_unit_contracts.items():
+        input_text = str(contract.get("input_artifacts") or "")
+        references = sorted({
+            int(match)
+            for match in re.findall(
+                r"\bwork[-\s]0*(\d+)\b",
+                input_text,
+                flags=re.IGNORECASE,
+            )
+        })
+        if any(
+            reference < 1
+            or reference >= step_number
+            or reference > work_unit_count
+            for reference in references
+        ):
+            return None, {}
+        inferred[step_number] = references
+
+    if dependency_map is None:
+        # An absent or incomplete dependency section already forces sequential
+        # scheduling. Keep valid artifact descriptions; the sequential chain
+        # guarantees any preceding work-unit inputs are ready before use.
+        return None, work_unit_contracts
+
+    merged = {
+        step_number: list(dependencies)
+        for step_number, dependencies in dependency_map.items()
+    }
+    for step_number, references in inferred.items():
+        merged[step_number] = sorted(
+            set(merged.get(step_number, [])) | set(references)
+        )
+    return merged, work_unit_contracts
+
+
+def _parse_work_unit_dependency_map(
+    section_lines: dict[str, list[str]],
+    work_unit_count: int,
+) -> dict[int, list[int]] | None:
+    """Parse complete, conservative dependencies for numbered strategy steps."""
+    if not 1 <= work_unit_count <= 5:
+        return None
+    raw_lines = section_lines.get("Work-unit dependencies", [])
+    if not raw_lines:
+        return None
+
+    dependencies: dict[int, list[int]] = {}
+    for raw_line in raw_lines:
+        for raw_entry in str(raw_line or "").split(";"):
+            entry = re.sub(r"^\s*[-*+]\s+", "", raw_entry).strip()
+            if not entry:
+                continue
+            match = re.fullmatch(
+                r"(?:work[-\s]?)?0*(\d+)\s*:\s*(.+)",
+                entry,
+                re.IGNORECASE,
+            )
+            if match is None:
+                return None
+            step_number = int(match.group(1))
+            expression = match.group(2).strip()
+            if not 1 <= step_number <= work_unit_count or step_number in dependencies:
+                return None
+
+            if expression.casefold() in {
+                "none", "independent", "no dependencies", "no dependency",
+            }:
+                dependencies[step_number] = []
+                continue
+
+            normalized = re.sub(
+                r"\b(?:depends?|dependent)\s+on\b|\bafter\b",
+                "",
+                expression,
+                flags=re.IGNORECASE,
+            )
+            references = re.findall(
+                r"(?:work[-\s]?)?0*(\d+)",
+                normalized,
+                flags=re.IGNORECASE,
+            )
+            residue = re.sub(
+                r"(?:work[-\s]?)?0*\d+",
+                "",
+                normalized,
+                flags=re.IGNORECASE,
+            )
+            residue = re.sub(r"[,;&\s]+", "", residue)
+            if not references or residue:
+                return None
+            referenced_steps = [int(value) for value in references]
+            if (
+                len(set(referenced_steps)) != len(referenced_steps)
+                or any(reference < 1 or reference >= step_number for reference in referenced_steps)
+            ):
+                return None
+            dependencies[step_number] = sorted(referenced_steps)
+
+    if set(dependencies) != set(range(1, work_unit_count + 1)):
+        return None
+    return dependencies
+
+
+def _build_work_execution_graph(
+    work_units: list[dict],
+    dependency_map: dict[int, list[int]] | None,
+) -> dict:
+    """Attach dependency metadata and derive safe topological execution waves."""
+    if not work_units:
+        return {
+            "dependency_status": "unspecified",
+            "parallelism_policy": "sequential_when_unspecified",
+            "parallel_waves": [],
+        }
+
+    if dependency_map is None:
+        # The graph is intentionally serial unless the planner supplied a
+        # complete, kernel-validated dependency map. Materialize the ordering
+        # as actual edges so delegated siblings cannot accidentally fan out.
+        for index, unit in enumerate(work_units, start=1):
+            unit["depends_on"] = (
+                [] if index == 1 else [f"work-{index - 1:02d}"]
+            )
+            unit["parallel_wave"] = index
+        return {
+            "dependency_status": "unspecified",
+            "parallelism_policy": "sequential_when_unspecified",
+            "parallel_waves": [
+                [str(unit.get("unit_id") or "")]
+                for unit in work_units
+            ],
+        }
+
+    remaining = set(range(1, len(work_units) + 1))
+    completed: set[int] = set()
+    waves: list[list[str]] = []
+    wave_by_step: dict[int, int] = {}
+    while remaining:
+        ready = sorted(
+            step for step in remaining
+            if set(dependency_map.get(step, [])) <= completed
+        )
+        if not ready:
+            return _build_work_execution_graph(work_units, None)
+        wave_number = len(waves) + 1
+        wave = []
+        for step in ready:
+            wave.append(str(work_units[step - 1].get("unit_id") or ""))
+            wave_by_step[step] = wave_number
+        waves.append(wave)
+        completed.update(ready)
+        remaining.difference_update(ready)
+
+    for step, unit in enumerate(work_units, start=1):
+        unit["depends_on"] = [
+            f"work-{dependency:02d}"
+            for dependency in dependency_map.get(step, [])
+        ]
+        unit["parallel_wave"] = wave_by_step.get(step)
+
+    return {
+        "dependency_status": "declared",
+        "parallelism_policy": "declared_dependencies_only",
+        "parallel_waves": waves,
+    }
+
+
 def build_task_plan_record(
     plan: str | None,
     *,
@@ -331,16 +576,82 @@ def build_task_plan_record(
     if normalized_source not in allowed_sources:
         normalized_source = "model"
 
+    goal = section_text("Goal")
+    acceptance_criteria = extract_acceptance_criteria(raw, max_items=24)
+    evaluation = section_text("Evaluation and decision rationale")
+    evaluation_source = (
+        "kernel_fallback" if normalized_source == "kernel_fallback"
+        else "checkpoint" if normalized_source == "checkpoint"
+        else "planner"
+    )
+    if not evaluation:
+        evaluation_source = "kernel_derived"
+        criteria_summary = "; ".join(acceptance_criteria[:3]) or goal or "the stated task outcome"
+        prerequisite_summary = section_text("Unknowns and prerequisites") or (
+            "No material prerequisites were identified in the supplied plan; confirm runtime availability."
+        )
+        risk_summary = section_text("Risks, permissions and approval gates") or (
+            "Use only capabilities and permissions actually available at execution time."
+        )
+        evaluation = "\n".join((
+            "Feasibility: provisional; validate runtime capabilities, prerequisites, and evidence before dependent actions.",
+            f"Expected value and success measures: deliver {criteria_summary[:900]} and measure completion against the explicit acceptance criteria.",
+            f"Dependencies and uncertainty: {prerequisite_summary[:900]}",
+            f"Trade-offs and risk posture: {risk_summary[:900]}",
+            "Decision rationale: preserve the requested scope, follow the ordered strategy, and revise the sequence when verified evidence materially changes feasibility, expected benefit, effort, or risk.",
+        ))
+    work_units = [
+        {
+            "unit_id": f"work-{index:02d}",
+            "sequence": index,
+            "objective": step,
+            "capability_domains": classify_capability_domains(step),
+        }
+        for index, step in enumerate(strategy_steps[:5], start=1)
+    ]
+    work_unit_contracts = _parse_work_unit_contracts(
+        section_lines,
+        len(work_units),
+    )
+    dependency_map = _parse_work_unit_dependency_map(
+        section_lines,
+        len(work_units),
+    )
+    dependency_map, work_unit_contracts = _merge_work_unit_input_dependencies(
+        dependency_map,
+        work_unit_contracts,
+        len(work_units),
+    )
+    for index, unit in enumerate(work_units, start=1):
+        unit_contract = work_unit_contracts.get(index, {})
+        unit.update(unit_contract)
+        if not unit_contract:
+            unit.update({
+                "input_artifacts": None,
+                "output_deliverables": None,
+                "acceptance_checks": None,
+            })
+    work_execution_graph = _build_work_execution_graph(
+        work_units,
+        dependency_map,
+    )
+    required_domains = classify_capability_domains(" ".join([goal, *strategy_steps]))
+
     return {
-        "version": 1,
+        "version": 3,
         "source": normalized_source,
         "phase": "pre_action",
         "analysis_completed_before_actions": True,
-        "goal": section_text("Goal"),
-        "acceptance_criteria": extract_acceptance_criteria(raw, max_items=24),
+        "goal": goal,
+        "acceptance_criteria": acceptance_criteria,
+        "evaluation_and_decision_rationale": evaluation[:3000],
+        "evaluation_source": evaluation_source,
         "known_constraints_and_context": section_text("Known constraints and context"),
         "unknowns_and_prerequisites": section_text("Unknowns and prerequisites"),
         "ordered_strategy": strategy_steps[:5],
+        "required_capability_domains": required_domains,
+        "work_units": work_units,
+        "work_execution_graph": work_execution_graph,
         "risks_permissions_and_approval_gates": section_text(
             "Risks, permissions and approval gates"
         ),
@@ -349,6 +660,285 @@ def build_task_plan_record(
         ),
         "raw": raw,
     }
+
+
+
+
+def build_execution_capability_routes(
+    execution_plan: dict | None,
+    available_tool_names: list[str] | set[str] | tuple[str, ...],
+    *,
+    capability_group_catalog: dict[str, list[str] | set[str] | tuple[str, ...]],
+    capability_domain_tool_group_hints: dict[str, list[str] | tuple[str, ...]],
+    connected_tool_names: list[str] | set[str] | tuple[str, ...] = (),
+) -> dict:
+    """Map every planned work unit to this agent's live, permission-filtered tools.
+
+    Tool presence means that a schema is exposed to this execution. It does not
+    authorize an external write, bypass task-intent checks, or satisfy owner
+    approval requirements.
+    """
+    available = {
+        str(name).strip()
+        for name in available_tool_names
+        if isinstance(name, str) and str(name).strip()
+    }
+    connected = available.intersection({
+        str(name).strip()
+        for name in connected_tool_names
+        if isinstance(name, str) and str(name).strip()
+    })
+    catalog = {
+        str(label): {
+            str(name).strip()
+            for name in names
+            if isinstance(name, str) and str(name).strip()
+        }
+        for label, names in (capability_group_catalog or {}).items()
+    }
+    hints = {
+        str(domain): [
+            str(label).strip()
+            for label in labels
+            if isinstance(label, str) and str(label).strip()
+        ]
+        for domain, labels in (capability_domain_tool_group_hints or {}).items()
+    }
+    catalogued = set().union(*catalog.values()) if catalog else set()
+    unclassified_tools = sorted(available - catalogued - connected)
+
+    raw_units = execution_plan.get("work_units") if isinstance(execution_plan, dict) else []
+    if not isinstance(raw_units, list):
+        raw_units = []
+
+    routed_units: list[dict] = []
+    for raw_unit in raw_units[:5]:
+        if not isinstance(raw_unit, dict):
+            continue
+        unit_id = " ".join(str(raw_unit.get("unit_id") or "").split())[:48]
+        objective = " ".join(str(raw_unit.get("objective") or "").split())[:1200]
+        raw_dependencies = raw_unit.get("depends_on")
+        input_artifacts = " ".join(str(raw_unit.get("input_artifacts") or "").split())[:600] or None
+        output_deliverables = " ".join(str(raw_unit.get("output_deliverables") or "").split())[:600] or None
+        acceptance_checks = " ".join(str(raw_unit.get("acceptance_checks") or "").split())[:600] or None
+        dependencies = (
+            [str(item).strip() for item in raw_dependencies if str(item).strip()]
+            if isinstance(raw_dependencies, list) else None
+        )
+        parallel_wave = raw_unit.get("parallel_wave")
+        if type(parallel_wave) is not int or parallel_wave < 1:
+            parallel_wave = None
+        raw_domains = raw_unit.get("capability_domains")
+        domains = list(dict.fromkeys(
+            str(domain).strip().casefold()
+            for domain in raw_domains
+            if isinstance(domain, str) and str(domain).strip()
+        )) if isinstance(raw_domains, list) else []
+
+        mapped_groups: list[dict] = []
+        mapped_domains: list[str] = []
+        missing_domains: list[str] = []
+        seen_groups: set[str] = set()
+        for domain in domains:
+            domain_groups = hints.get(domain, [])
+            domain_has_tool = False
+            for label in domain_groups:
+                if label in seen_groups:
+                    if any(item["name"] == label and item["tool_names"] for item in mapped_groups):
+                        domain_has_tool = True
+                    continue
+                seen_groups.add(label)
+                matched_tools = sorted(available.intersection(catalog.get(label, set())))
+                if matched_tools:
+                    mapped_groups.append({
+                        "name": label,
+                        "tool_names": matched_tools[:20],
+                    })
+                    domain_has_tool = True
+            if domain_has_tool:
+                mapped_domains.append(domain)
+            else:
+                missing_domains.append(domain)
+
+        if not domains:
+            status = "no_domain_specific_route"
+            next_action = (
+                "Inspect the complete exposed tool inventory and select tools from the task's actual requirements."
+            )
+        elif not missing_domains:
+            status = "mapped"
+            next_action = (
+                "Execute this work unit with the mapped tools, then verify its deliverable against the acceptance criteria."
+            )
+        elif connected:
+            status = "inspect_connected_operations"
+            next_action = (
+                "Inspect connected operation schemas for the missing domains; discover or connect another capability only if no suitable authorized operation exists."
+            )
+        elif mapped_domains:
+            status = "partially_mapped"
+            next_action = (
+                "Execute the mapped portion and discover a fit-for-purpose capability for the missing domains; preserve and report any safe partial result."
+            )
+        else:
+            status = "capability_gap"
+            next_action = (
+                "Discover or connect a fit-for-purpose tool, API, or service; if none is available, provide the best safe partial deliverable and state the exact blocker."
+            )
+
+        routed_units.append({
+            "work_unit_id": unit_id,
+            "sequence": raw_unit.get("sequence"),
+            "objective": objective,
+            "input_artifacts": input_artifacts,
+            "output_deliverables": output_deliverables,
+            "acceptance_checks": acceptance_checks,
+            "depends_on": dependencies,
+            "parallel_wave": parallel_wave,
+            "capability_domains": domains,
+            "mapped_domains": mapped_domains,
+            "missing_domains": missing_domains,
+            "mapped_tool_groups": mapped_groups,
+            "status": status,
+            "next_action": next_action,
+        })
+
+    return {
+        "version": 1,
+        "inventory_scope": (
+            "The exact tools currently exposed to this agent after runtime permission filtering. "
+            "Tool presence is not write authorization or owner approval."
+        ),
+        "available_tool_count": len(available),
+        "connected_operation_names": sorted(connected)[:40],
+        "other_available_tool_names": unclassified_tools[:40],
+        "work_units": routed_units,
+    }
+
+
+def find_execution_work_unit(
+    execution_plan: dict | None,
+    work_unit_id: str | None,
+) -> dict | None:
+    """Resolve one exact work-unit reference from the current structured plan."""
+    requested_id = str(work_unit_id or "").strip()
+    if not requested_id or not isinstance(execution_plan, dict):
+        return None
+    units = execution_plan.get("work_units")
+    if not isinstance(units, list):
+        return None
+    for unit in units:
+        if (
+            isinstance(unit, dict)
+            and str(unit.get("unit_id") or "").strip() == requested_id
+        ):
+            return dict(unit)
+    return None
+
+
+def render_execution_work_breakdown(
+    execution_plan: dict | None,
+    *,
+    allow_auto_spawn: bool,
+) -> str:
+    """Render the validated work breakdown into actionable orchestration guidance."""
+    if not isinstance(execution_plan, dict):
+        return ""
+    units = execution_plan.get("work_units")
+    if not isinstance(units, list) or not units:
+        return ""
+
+    lines = [
+        "Kernel-generated execution work breakdown",
+        "The work units are derived from the validated pre-action strategy. Preserve their intent and planned order while adapting to evidence and real dependencies.",
+    ]
+    evaluation = " ".join(
+        str(execution_plan.get("evaluation_and_decision_rationale") or "").split()
+    )
+    if evaluation:
+        lines.extend((
+            "Pre-action evaluation (provisional; not an execution result):",
+            evaluation[:2200],
+        ))
+    overall_domains = execution_plan.get("required_capability_domains")
+    if isinstance(overall_domains, list) and overall_domains:
+        lines.append("Overall capability domains: " + ", ".join(
+            str(item) for item in overall_domains if str(item).strip()
+        ))
+    graph = execution_plan.get("work_execution_graph")
+    if isinstance(graph, dict):
+        dependency_status = str(graph.get("dependency_status") or "unspecified")
+        waves = graph.get("parallel_waves")
+        if dependency_status == "declared" and isinstance(waves, list):
+            lines.append(
+                "Dependency graph: explicit, kernel-validated dependencies; work units in one "
+                "parallel-ready wave may proceed concurrently when runtime limits, resources, "
+                "permissions, and task semantics allow. Never start a later wave before its prerequisites."
+            )
+            for wave_index, wave in enumerate(waves, start=1):
+                if isinstance(wave, list) and wave:
+                    lines.append(
+                        f"Parallel-ready wave {wave_index}: "
+                        + ", ".join(str(unit_id) for unit_id in wave)
+                    )
+        else:
+            lines.append(
+                "Dependency graph: unspecified or incomplete. Independence has not been established; "
+                "preserve strategy order and resolve prerequisites before parallelizing work units."
+            )
+
+    for item in units[:5]:
+        if not isinstance(item, dict):
+            continue
+        unit_id = str(item.get("unit_id") or "work")
+        objective = " ".join(str(item.get("objective") or "").split())[:1200]
+        domains = item.get("capability_domains")
+        domain_text = ", ".join(
+            str(domain) for domain in domains
+            if isinstance(domain, str) and domain.strip()
+        ) if isinstance(domains, list) else ""
+        dependencies = item.get("depends_on")
+        dependency_text = (
+            ", ".join(str(value) for value in dependencies)
+            if isinstance(dependencies, list) else "unspecified; preserve strategy order"
+        )
+        lines.append(
+            f"{unit_id} (sequence {item.get('sequence', '?')}, wave {item.get('parallel_wave', '?')}): {objective}"
+            + (f" | capability domains: {domain_text}" if domain_text else " | capability domains: determine from the objective")
+            + f" | depends on: {dependency_text}"
+        )
+        for label, key in (
+            ("Inputs", "input_artifacts"),
+            ("Expected outputs", "output_deliverables"),
+            ("Work-unit acceptance checks", "acceptance_checks"),
+        ):
+            value = " ".join(str(item.get(key) or "").split())
+            if value:
+                lines.append(f"  {label}: {value[:600]}")
+        if not any(item.get(key) for key in (
+            "input_artifacts", "output_deliverables", "acceptance_checks",
+        )):
+            lines.append(
+                "  Inputs, outputs and unit-level checks: not explicitly specified; "
+                "derive them from the objective, verified prerequisites, and parent acceptance criteria."
+            )
+
+    lines.extend((
+        "Keep end-to-end ownership with the current agent unless delegation creates a distinct expertise benefit, genuinely independent work, or meaningful parallel progress.",
+        "Use capability-domain labels as planning hints only. They do not grant tools, credentials, budget, permissions, or approval.",
+    ))
+    if allow_auto_spawn:
+        lines.append(
+            "When a work unit is a good specialist assignment, create a focused child with a concrete query, operating instructions, the relevant subset of acceptance criteria, and a clear deliverable format. Do not delegate the entire parent task, duplicate work, or spawn agents merely to appear autonomous."
+        )
+        lines.append(
+            "Connect child agents or child-to-child dependencies only when a real handoff or prerequisite exists; otherwise preserve independent operation. Evaluate each child deliverable against its assigned acceptance criteria before synthesis."
+        )
+    else:
+        lines.append(
+            "Automatic child-agent creation is disabled for this run. Complete the work through this agent and the existing workflow participants without attempting to spawn children."
+        )
+    return "\n".join(lines)[:6000]
 
 
 def _task_plan_has_required_sections(plan: str | None) -> bool:
@@ -393,6 +983,7 @@ def build_fallback_task_plan(prompt: str | None) -> str:
 Acceptance criteria:
 - Produce every explicit deliverable in the requested format and satisfy every stated constraint.
 - Report unsupported items and evidence gaps rather than fabricating results or claiming incomplete work is complete.
+Evaluation and decision rationale: Preliminary evaluation only; feasibility remains conditional on confirming prerequisites and runtime capability availability. Estimate expected benefit and effort against the acceptance criteria, compare material alternatives and trade-offs, and revise the approach when evidence changes the risk or feasibility assessment.
 Known constraints and context: Use the configured agent role, the current task, and explicitly shareable workflow context. Select only capabilities actually supplied at execution time. Keep private working memory agent-local; keep private-repository contents and private tool transcripts local to their owning agent.
 Unknowns and prerequisites: Identify missing inputs, uncertain or time-sensitive facts, dependency state, service availability, and permissions not already granted. Resolve uncertainty with read-only inspection where possible; do not infer credentials, consent, or authority.
 Ordered strategy: 1. Decompose the assigned task into concrete deliverables and observable acceptance checks. 2. Map dependencies and identify the facts, files, services, and permissions required for each deliverable. 3. Verify prerequisites and gather current evidence before relying on assumptions. 4. Execute the smallest authorized sequence incrementally, preserving completed work and recording outcomes. 5. Validate every deliverable against its acceptance checks and revise incomplete items.

@@ -19,6 +19,8 @@ def test_fallback_plan_is_task_specific_and_contains_all_analysis_sections():
     assert "commit the changes to eco32" in plan
     assert "Decompose the assigned task into concrete deliverables" in plan
     assert "Validate every deliverable against its acceptance checks" in plan
+    assert "Evaluation and decision rationale:" in plan
+    assert "feasibility remains conditional" in plan
     for heading in TASK_PLAN_REQUIRED_SECTIONS:
         assert f"{heading}:" in plan
 
@@ -345,7 +347,9 @@ Verification and completion criteria: Confirm the plan is persisted and returned
     record = build_task_plan_record(plan, source="model")
 
     assert record is not None
-    assert record["version"] == 1
+    assert record["version"] == 3
+    assert record["evaluation_source"] == "kernel_derived"
+    assert "Feasibility: provisional" in record["evaluation_and_decision_rationale"]
     assert record["source"] == "model"
     assert record["phase"] == "pre_action"
     assert record["analysis_completed_before_actions"] is True
@@ -363,3 +367,564 @@ def test_invalid_plan_is_not_promoted_to_a_durable_execution_artifact():
     from app.agent_planning import build_task_plan_record
 
     assert build_task_plan_record("Goal: do it.") is None
+
+
+
+def test_execution_plan_builds_capability_tagged_work_units_and_delegation_guidance():
+    from app.agent_planning import (
+        build_task_plan_record,
+        render_execution_work_breakdown,
+    )
+
+    plan = """Goal: Build a secure education product and validate its market fit.
+Acceptance criteria:
+- Deliver a working API and a deployment plan.
+- Provide evidence for the market assessment and launch recommendations.
+Known constraints and context: Use existing authorized services and preserve agent-private data.
+Unknowns and prerequisites: Confirm available cloud services, data access, and required approvals.
+Ordered strategy:
+1. Research the education market and compare provider options.
+2. Build a secure cloud API for course delivery.
+3. Validate product analytics and write the launch playbook.
+Risks, permissions and approval gates: Do not infer credentials, permission, or customer consent.
+Verification and completion criteria: Verify the API, evidence, and final launch deliverables independently.
+"""
+
+    record = build_task_plan_record(plan, source="model")
+
+    assert record is not None
+    assert len(record["work_units"]) == 3
+    assert [unit["sequence"] for unit in record["work_units"]] == [1, 2, 3]
+    assert record["work_units"][0]["capability_domains"]
+    assert "research" in record["work_units"][0]["capability_domains"]
+    assert "engineering" in record["work_units"][1]["capability_domains"]
+    assert "security" in record["work_units"][1]["capability_domains"]
+    assert "data" in record["work_units"][2]["capability_domains"]
+    assert "education" in record["required_capability_domains"]
+
+    enabled = render_execution_work_breakdown(record, allow_auto_spawn=True)
+    assert "Pre-action evaluation (provisional" in enabled
+    assert "create a focused child" in enabled
+    assert "relevant subset of acceptance criteria" in enabled
+    assert "real handoff or prerequisite" in enabled
+
+    disabled = render_execution_work_breakdown(record, allow_auto_spawn=False)
+    assert "Automatic child-agent creation is disabled" in disabled
+    assert "without attempting to spawn children" in disabled
+
+
+
+def test_exact_work_unit_lookup_supports_traceable_delegation():
+    from app.agent_planning import build_task_plan_record, find_execution_work_unit
+
+    plan = """Goal: Research and build a small training platform.
+Acceptance criteria:
+- Document the market and its target users.
+- Deliver a working platform prototype.
+Known constraints and context: Use available tools only.
+Unknowns and prerequisites: Confirm data sources and service access.
+Ordered strategy:
+1. Research the education market and user needs.
+2. Build and test the training platform prototype.
+Risks, permissions and approval gates: Do not assume credentials or permission.
+Verification and completion criteria: Verify the research and prototype independently.
+"""
+    record = build_task_plan_record(plan)
+
+    unit = find_execution_work_unit(record, "work-02")
+    assert unit is not None
+    assert unit["unit_id"] == "work-02"
+    assert unit["objective"] == "Build and test the training platform prototype."
+    assert "engineering" in unit["capability_domains"]
+    assert find_execution_work_unit(record, "work-99") is None
+    assert find_execution_work_unit(None, "work-01") is None
+
+
+
+def test_planner_evaluation_is_preserved_as_a_separate_structured_stage():
+    from app.agent_planning import build_fallback_task_plan, build_task_plan_record
+
+    plan = build_fallback_task_plan("Assess and implement a new integration.")
+    plan = plan.replace(
+        "Evaluation and decision rationale: Preliminary evaluation only; feasibility remains conditional on confirming prerequisites and runtime capability availability. Estimate expected benefit and effort against the acceptance criteria, compare material alternatives and trade-offs, and revise the approach when evidence changes the risk or feasibility assessment.",
+        "Evaluation and decision rationale: The integration is feasible using the confirmed API, offers measurable workflow-time savings, and has lower maintenance effort than a custom connector. Proceed with the existing API after validating its write permissions.",
+    )
+    record = build_task_plan_record(plan, source="model")
+
+    assert record is not None
+    assert record["evaluation_source"] == "planner"
+    assert "measurable workflow-time savings" in record["evaluation_and_decision_rationale"]
+
+    kernel_record = build_task_plan_record(
+        build_fallback_task_plan("Prepare a verified project plan."),
+        source="kernel_fallback",
+    )
+    assert kernel_record is not None
+    assert kernel_record["evaluation_source"] == "kernel_fallback"
+
+
+
+
+def test_execution_capability_routes_map_each_work_unit_to_live_agent_tools():
+    from app.agent_planning import build_execution_capability_routes, build_task_plan_record
+
+    plan = """Goal: Deliver a product launch package.
+Acceptance criteria:
+- Research the relevant SaaS documentation.
+- Build an application with working API interfaces.
+- Create visual launch assets.
+Evaluation and decision rationale: Use the existing product workflow where it provides the requested outputs; validate each capability before execution.
+Known constraints and context: Use only tools exposed to this agent at runtime.
+Unknowns and prerequisites: Confirm the connected services and their current permissions.
+Ordered strategy:
+1. Research SaaS documentation.
+2. Build the application software and validate API interfaces.
+3. Create image brand assets for the launch campaign.
+Risks, permissions and approval gates: Connected writes remain subject to task intent and owner approval.
+Verification and completion criteria: Verify the research sources, application files, and generated image assets.
+"""
+    record = build_task_plan_record(plan)
+    assert record is not None
+
+    groups = {
+        "Research, public browsing and service discovery": {"browser_open_public_page"},
+        "Software, code and digital-product engineering": {"create_or_update_workspace_product"},
+        "Image, animation and video creation": {"generate_workspace_image"},
+        "Communications and connected workspace applications": {"send_workspace_email"},
+    }
+    hints = {
+        "research": ["Research, public browsing and service discovery"],
+        "engineering": ["Software, code and digital-product engineering"],
+        "creation": ["Image, animation and video creation"],
+        "marketing": [
+            "Image, animation and video creation",
+            "Communications and connected workspace applications",
+        ],
+    }
+    routes = build_execution_capability_routes(
+        record,
+        {
+            "browser_open_public_page",
+            "create_or_update_workspace_product",
+            "generate_workspace_image",
+            "send_workspace_email",
+            "format_report",
+        },
+        capability_group_catalog=groups,
+        capability_domain_tool_group_hints=hints,
+    )
+
+    by_id = {item["work_unit_id"]: item for item in routes["work_units"]}
+    assert by_id["work-01"]["status"] == "mapped"
+    assert "browser_open_public_page" in by_id["work-01"]["mapped_tool_groups"][0]["tool_names"]
+    assert by_id["work-02"]["status"] == "mapped"
+    assert by_id["work-03"]["status"] == "mapped"
+    assert "generate_workspace_image" in {
+        name
+        for group in by_id["work-03"]["mapped_tool_groups"]
+        for name in group["tool_names"]
+    }
+    assert routes["other_available_tool_names"] == ["format_report"]
+    assert "permission filtering" in routes["inventory_scope"]
+
+
+def test_execution_capability_routes_identify_partial_and_missing_capabilities():
+    from app.agent_planning import build_execution_capability_routes
+
+    plan = {
+        "work_units": [
+            {
+                "unit_id": "work-01",
+                "sequence": 1,
+                "objective": "Model investment risk and returns.",
+                "capability_domains": ["finance", "marketing"],
+            }
+        ]
+    }
+    groups = {
+        "Research, public browsing and service discovery": {"browser_open_public_page"},
+        "Financial research and scenario modelling": {"analyze_investment_case"},
+        "Business development, sales and lawful monetization": {"analyze_business_unit_economics"},
+        "Image, animation and video creation": {"generate_workspace_image"},
+        "Communications and connected workspace applications": {"send_workspace_email"},
+    }
+    hints = {
+        "finance": [
+            "Financial research and scenario modelling",
+            "Business development, sales and lawful monetization",
+        ],
+        "marketing": [
+            "Business development, sales and lawful monetization",
+            "Image, animation and video creation",
+            "Communications and connected workspace applications",
+        ],
+    }
+
+    unmapped = build_execution_capability_routes(
+        plan,
+        {"browser_open_public_page"},
+        capability_group_catalog=groups,
+        capability_domain_tool_group_hints=hints,
+    )["work_units"][0]
+    assert unmapped["status"] == "capability_gap"
+    assert unmapped["missing_domains"] == ["finance", "marketing"]
+    assert "Discover or connect" in unmapped["next_action"]
+
+    connected = build_execution_capability_routes(
+        plan,
+        {"browser_open_public_page", "mcp_123_analyze_financial_model"},
+        capability_group_catalog=groups,
+        capability_domain_tool_group_hints=hints,
+        connected_tool_names={"mcp_123_analyze_financial_model"},
+    )["work_units"][0]
+    assert connected["status"] == "inspect_connected_operations"
+    assert "Inspect connected operation schemas" in connected["next_action"]
+
+    partial = build_execution_capability_routes(
+        plan,
+        {"browser_open_public_page", "analyze_investment_case"},
+        capability_group_catalog=groups,
+        capability_domain_tool_group_hints=hints,
+    )["work_units"][0]
+    assert partial["status"] == "partially_mapped"
+    assert partial["mapped_domains"] == ["finance"]
+    assert partial["missing_domains"] == ["marketing"]
+
+
+def test_execution_capability_routes_do_not_mutate_the_saved_execution_plan():
+    from app.agent_planning import build_execution_capability_routes
+
+    plan = {"work_units": [{"unit_id": "work-01", "capability_domains": ["research"]}]}
+    routes = build_execution_capability_routes(
+        plan,
+        set(),
+        capability_group_catalog={},
+        capability_domain_tool_group_hints={},
+    )
+
+    assert "capability_routing" not in plan
+    assert routes["work_units"][0]["status"] == "capability_gap"
+
+
+
+def test_execution_capability_routes_cover_games_plugins_investments_and_email():
+    from app.agent_planning import build_execution_capability_routes, build_task_plan_record
+
+    plan = """Goal: Build and launch a connected multiplayer game.
+Acceptance criteria:
+- The game prototype has playable levels.
+- Required plugin operations are connected and inspected.
+- Investment analysis compares portfolio scenarios.
+- Launch email content is prepared for authorized recipients.
+Evaluation and decision rationale: Reuse exposed tools before discovering new services and keep external actions permission-scoped.
+Known constraints and context: Only runtime-exposed tool schemas may be selected.
+Unknowns and prerequisites: Confirm connector availability and task authorization before external writes.
+Ordered strategy:
+1. Build the multiplayer game prototype and implement game levels.
+2. Connect the required MCP plugin and inspect OpenAPI integration operations.
+3. Evaluate stock portfolio scenarios and venture capital valuation assumptions.
+4. Prepare the launch email newsletter for the specified recipients.
+Risks, permissions and approval gates: Sending email and external connector writes require task intent and all applicable approvals.
+Verification and completion criteria: Verify game files, connector schemas, scenario calculations, and the prepared email.
+"""
+    record = build_task_plan_record(plan)
+    assert record is not None
+
+    software = "Software, code and digital-product engineering"
+    source_control = "Source control and GitHub delivery"
+    media = "Image, animation and video creation"
+    discovery = "Research, public browsing and service discovery"
+    finance = "Financial research and scenario modelling"
+    communications = "Communications and connected workspace applications"
+    repository = "Repositories, shared knowledge and generated assets"
+    groups = {
+        software: {"create_or_update_workspace_product"},
+        source_control: {"github_repository_operation"},
+        media: {"generate_workspace_image"},
+        discovery: {"discover_mcp_servers", "connect_mcp_server", "discover_public_apis", "connect_public_api"},
+        finance: {"analyze_investment_case", "compare_investment_scenarios"},
+        communications: {"send_workspace_email"},
+        repository: {"search_workflow_memory"},
+    }
+    hints = {
+        "analysis": [finance],
+        "engineering": [software, source_control],
+        "operations": [software],
+        "games": [software, source_control, media],
+        "integrations": [discovery, software, source_control],
+        "finance": [finance],
+        "communications": [communications, repository],
+    }
+    available = {
+        "create_or_update_workspace_product",
+        "github_repository_operation",
+        "discover_mcp_servers",
+        "connect_mcp_server",
+        "discover_public_apis",
+        "connect_public_api",
+        "analyze_investment_case",
+        "compare_investment_scenarios",
+        "send_workspace_email",
+    }
+    routes = build_execution_capability_routes(
+        record,
+        available,
+        capability_group_catalog=groups,
+        capability_domain_tool_group_hints=hints,
+    )
+    by_id = {item["work_unit_id"]: item for item in routes["work_units"]}
+
+    assert "games" in by_id["work-01"]["mapped_domains"]
+    assert by_id["work-01"]["status"] == "mapped"
+    assert "integrations" in by_id["work-02"]["mapped_domains"]
+    assert by_id["work-02"]["status"] == "mapped"
+    assert "finance" in by_id["work-03"]["mapped_domains"]
+    assert by_id["work-03"]["status"] == "mapped"
+    assert "communications" in by_id["work-04"]["mapped_domains"]
+    assert by_id["work-04"]["status"] == "mapped"
+
+
+
+def test_execution_plan_derives_parallel_waves_only_from_complete_dependencies():
+    from app.agent_planning import build_task_plan_record, render_execution_work_breakdown
+
+    plan = """Goal: Launch a software service with research, design, implementation, and release.
+Acceptance criteria:
+- Research and design can progress independently.
+- Implementation integrates both research and design outputs.
+- Release occurs after implementation is verified.
+Known constraints and context: Work only with available tools and confirmed evidence.
+Unknowns and prerequisites: Confirm environment and release permissions before publishing.
+Ordered strategy:
+1. Research target users and technical requirements.
+2. Create the service design and interface specification.
+3. Build the service using the research and design outputs.
+4. Verify and prepare the release package.
+Work-unit dependencies:
+1: none
+2: none
+3: 1, 2
+4: 3
+Risks, permissions and approval gates: External release actions require explicit task authorization.
+Verification and completion criteria: Verify research evidence, design artifacts, integrated implementation, and release checks.
+"""
+    record = build_task_plan_record(plan)
+    assert record is not None
+    graph = record["work_execution_graph"]
+    assert graph["dependency_status"] == "declared"
+    assert graph["parallelism_policy"] == "declared_dependencies_only"
+    assert graph["parallel_waves"] == [
+        ["work-01", "work-02"],
+        ["work-03"],
+        ["work-04"],
+    ]
+    assert record["work_units"][0]["depends_on"] == []
+    assert record["work_units"][2]["depends_on"] == ["work-01", "work-02"]
+    assert record["work_units"][2]["parallel_wave"] == 2
+
+    breakdown = render_execution_work_breakdown(record, allow_auto_spawn=True)
+    assert "Parallel-ready wave 1: work-01, work-02" in breakdown
+    assert "Never start a later wave before its prerequisites" in breakdown
+    assert "depends on: work-01, work-02" in breakdown
+
+
+def test_incomplete_or_forward_dependency_declarations_fail_closed_to_sequential():
+    from app.agent_planning import build_task_plan_record
+
+    base = """Goal: Produce and verify a small software deliverable.
+Acceptance criteria:
+- Deliver the implementation and verification evidence.
+Known constraints and context: Use only available tools.
+Unknowns and prerequisites: Confirm required inputs.
+Ordered strategy:
+1. Research the required implementation.
+2. Build the implementation.
+3. Verify the implementation.
+{dependency_section}
+Risks, permissions and approval gates: Do not bypass tool permissions.
+Verification and completion criteria: Confirm the implementation and checks.
+"""
+    incomplete = build_task_plan_record(base.format(
+        dependency_section="Work-unit dependencies:\n1: none\n2: 1"
+    ))
+    assert incomplete is not None
+    assert incomplete["work_execution_graph"]["dependency_status"] == "unspecified"
+    assert [unit["depends_on"] for unit in incomplete["work_units"]] == [
+        [], ["work-01"], ["work-02"],
+    ]
+    assert [unit["parallel_wave"] for unit in incomplete["work_units"]] == [1, 2, 3]
+    assert incomplete["work_execution_graph"]["parallel_waves"] == [
+        ["work-01"], ["work-02"], ["work-03"],
+    ]
+
+    forward = build_task_plan_record(base.format(
+        dependency_section="Work-unit dependencies:\n1: 2\n2: none\n3: 2"
+    ))
+    assert forward is not None
+    assert forward["work_execution_graph"]["dependency_status"] == "unspecified"
+    assert [unit["depends_on"] for unit in forward["work_units"]] == [
+        [], ["work-01"], ["work-02"],
+    ]
+
+
+def test_capability_routes_preserve_work_unit_dependency_metadata():
+    from app.agent_planning import build_execution_capability_routes
+
+    plan = {
+        "work_units": [{
+            "unit_id": "work-02",
+            "sequence": 2,
+            "objective": "Build the application.",
+            "capability_domains": ["engineering"],
+            "input_artifacts": "Verified feature requirements",
+            "output_deliverables": "Runnable application source",
+            "acceptance_checks": "Source files pass the application build.",
+            "depends_on": ["work-01"],
+            "parallel_wave": 2,
+        }]
+    }
+    routes = build_execution_capability_routes(
+        plan,
+        {"create_or_update_workspace_product"},
+        capability_group_catalog={
+            "Software, code and digital-product engineering": {
+                "create_or_update_workspace_product",
+            }
+        },
+        capability_domain_tool_group_hints={
+            "engineering": ["Software, code and digital-product engineering"],
+        },
+    )
+
+    unit = routes["work_units"][0]
+    assert unit["input_artifacts"] == "Verified feature requirements"
+    assert unit["output_deliverables"] == "Runnable application source"
+    assert unit["acceptance_checks"] == "Source files pass the application build."
+    assert unit["depends_on"] == ["work-01"]
+    assert unit["parallel_wave"] == 2
+
+
+
+def test_work_unit_contracts_capture_inputs_outputs_and_acceptance_checks():
+    from app.agent_planning import build_task_plan_record, render_execution_work_breakdown
+
+    plan = """Goal: Produce a decision-ready market entry assessment.
+Acceptance criteria:
+- Compare at least three viable entry options.
+- Include dated evidence and explicit assumptions.
+Known constraints and context: Use supplied brief and verified external evidence.
+Unknowns and prerequisites: Confirm market size, regulatory constraints and customer demand.
+Ordered strategy:
+1. Research customer demand and competitor positioning.
+2. Build the market-entry comparison and recommendation.
+Work-unit dependencies:
+1: none
+2: 1
+Work-unit contracts:
+1: inputs=User brief and verified public sources | outputs=Research brief with dated customer and competitor evidence | checks=At least three dated sources; distinguish facts from assumptions
+2: inputs=work-01 research brief and owner constraints | outputs=Decision-ready market-entry comparison | checks=Compare at least three options; show assumptions, costs and downside risks
+Risks, permissions and approval gates: No external commitments without authorization.
+Verification and completion criteria: Verify each output and assess the global acceptance criteria.
+"""
+    record = build_task_plan_record(plan)
+    assert record is not None
+    first, second = record["work_units"]
+
+    assert first["input_artifacts"] == "User brief and verified public sources"
+    assert first["output_deliverables"] == "Research brief with dated customer and competitor evidence"
+    assert first["acceptance_checks"] == "At least three dated sources; distinguish facts from assumptions"
+    assert second["input_artifacts"] == "work-01 research brief and owner constraints"
+    assert second["output_deliverables"] == "Decision-ready market-entry comparison"
+    assert second["acceptance_checks"].startswith("Compare at least three options")
+
+    breakdown = render_execution_work_breakdown(record, allow_auto_spawn=True)
+    assert "Inputs: User brief and verified public sources" in breakdown
+    assert "Expected outputs: Research brief with dated customer and competitor evidence" in breakdown
+    assert "Work-unit acceptance checks: At least three dated sources" in breakdown
+
+
+def test_incomplete_work_unit_contracts_are_ignored_as_a_set():
+    from app.agent_planning import build_task_plan_record
+
+    plan = """Goal: Build and verify a small application.
+Acceptance criteria:
+- Save source code and verify the relevant build.
+Known constraints and context: Use only tools exposed to the current agent.
+Unknowns and prerequisites: Check available product and runtime state.
+Ordered strategy:
+1. Prepare the source files.
+2. Build and verify the application.
+Work-unit contracts:
+1: inputs=user brief | outputs=source files | checks=files saved
+Risks, permissions and approval gates: Do not publish without permission.
+Verification and completion criteria: Inspect source and build results.
+"""
+    record = build_task_plan_record(plan)
+    assert record is not None
+    assert all(
+        unit[key] is None
+        for unit in record["work_units"]
+        for key in ("input_artifacts", "output_deliverables", "acceptance_checks")
+    )
+
+
+
+def test_upstream_work_unit_input_references_become_scheduler_dependencies():
+    from app.agent_planning import build_task_plan_record
+
+    plan = """Goal: Build a market assessment from verified research inputs.
+Acceptance criteria:
+- Deliver a decision-ready market comparison.
+- Cite dated evidence and explicit assumptions.
+Known constraints and context: Use the supplied brief and verified sources.
+Unknowns and prerequisites: Confirm market size and customer segment definitions.
+Ordered strategy:
+1. Research customer demand and competitor positioning.
+2. Build the market comparison using the research brief.
+Work-unit dependencies:
+1: none
+2: none
+Work-unit contracts:
+1: inputs=User brief and supplied business context | outputs=Research brief with dated competitor and customer evidence | checks=Three dated sources and explicit facts versus assumptions
+2: inputs=work-01 research brief and owner constraints | outputs=Decision-ready market comparison | checks=Compare at least three viable options and quantify material trade-offs
+Risks, permissions and approval gates: No external commitments without authorization.
+Verification and completion criteria: Verify the research and final comparison.
+"""
+    record = build_task_plan_record(plan)
+    assert record is not None
+    assert record["work_execution_graph"]["dependency_status"] == "declared"
+    assert record["work_units"][1]["depends_on"] == ["work-01"]
+    assert record["work_execution_graph"]["parallel_waves"] == [
+        ["work-01"], ["work-02"],
+    ]
+
+
+def test_forward_or_unknown_work_unit_input_reference_invalidates_parallel_contract():
+    from app.agent_planning import build_task_plan_record
+
+    plan = """Goal: Build and verify a small application from a planned input.
+Acceptance criteria:
+- Save the source code and confirm the build succeeds.
+- Verify the requested functionality.
+Known constraints and context: Use the available runtime tools.
+Unknowns and prerequisites: Confirm the build environment.
+Ordered strategy:
+1. Prepare the source files.
+2. Build and verify the application.
+Work-unit dependencies:
+1: none
+2: none
+Work-unit contracts:
+1: inputs=work-02 future artifact | outputs=Source files | checks=All required files are present
+2: inputs=work-01 source files | outputs=Runnable application | checks=The application build passes
+Risks, permissions and approval gates: Do not publish without authorization.
+Verification and completion criteria: Inspect source and build results.
+"""
+    record = build_task_plan_record(plan)
+    assert record is not None
+    assert record["work_execution_graph"]["dependency_status"] == "unspecified"
+    assert record["work_units"][0]["input_artifacts"] is None
+    assert record["work_units"][1]["input_artifacts"] is None
+    assert [unit["depends_on"] for unit in record["work_units"]] == [
+        [], ["work-01"],
+    ]

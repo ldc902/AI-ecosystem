@@ -41,6 +41,12 @@ from app.orchestrator import (
     _AGENT_CAPABILITY_TOOL_GROUPS,
     _upsert_agent_context_section,
     _checkpoint_agent_execution_state,
+    _attach_delegation_trace_to_execution_plan,
+    _active_workflow_agent_ids,
+    _load_reusable_specialist_performance,
+    _rank_reusable_specialists,
+    _planned_specialist_dependency_edges,
+    _apply_planned_specialist_dependencies,
     _persist_external_action_start,
     _prior_invocation_blocks_permission_prompt,
     RunExecutionLeaseLost,
@@ -1681,8 +1687,18 @@ def test_handoff_shares_task_and_result_without_exposing_agent_private_configura
             assert source_step is not None
             assert source_step.execution_plan["analysis_completed_before_actions"] is True
             assert source_step.execution_plan["phase"] == "pre_action"
-            assert source_step.execution_plan["version"] == 1
+            assert source_step.execution_plan["version"] == 3
+            assert source_step.execution_plan["evaluation_and_decision_rationale"]
             assert len(source_step.execution_plan["acceptance_criteria"]) >= 1
+            assert len(source_step.execution_plan["work_units"]) >= 2
+            assert source_step.execution_plan["work_units"][0]["unit_id"] == "work-01"
+            structured_handoff_plan = next(
+                item["content"]
+                for item in source_envelope["context"]
+                if item["kind"] == "execution_plan"
+            )
+            assert "work-01" in structured_handoff_plan
+            assert "capability domains" in structured_handoff_plan
             assert source_envelope["version"] == 1
             assert source_envelope["run_id"] == run.id
             assert source_envelope["source_agent_id"] == "question-1"
@@ -6884,6 +6900,28 @@ def test_specialists_spawned_by_agents_execute_recursively_in_the_same_run():
                 self.calls = []
                 self.spawned = set()
 
+            async def plan_task(self, **kwargs):
+                if kwargs["agent"].id != root.id:
+                    return ""
+                return """Goal: Coordinate a market assessment with specialist execution.
+Acceptance criteria:
+- Quantify at least three customer segments.
+- Provide dated sources for all market-size estimates.
+Known constraints and context: Use supplied customer scope and verified public evidence.
+Unknowns and prerequisites: Confirm segment definitions and market-size assumptions.
+Ordered strategy:
+1. Define evidence scope and the target customer segments.
+2. Research market demand and synthesize the specialist market brief.
+Work-unit dependencies:
+1: none
+2: 1
+Work-unit contracts:
+1: inputs=User request and supplied business context | outputs=Research scope naming three customer segments and evidence needs | checks=At least three distinct segments are defined with comparable evidence requirements
+2: inputs=work-01 research scope, owner constraints and verified public evidence | outputs=Markdown market brief with three quantified customer segments and dated sources | checks=Three customer segments are quantified; market-size claims cite dated sources
+Risks, permissions and approval gates: Research only; no external commitments without authorization.
+Verification and completion criteria: Verify each unit output and assess all global criteria.
+"""
+
             async def complete_with_tools(self, **kwargs):
                 agent = kwargs["agent"]
                 self.calls.append({
@@ -6904,6 +6942,7 @@ def test_specialists_spawned_by_agents_execute_recursively_in_the_same_run():
                             "Provide dated sources for all market-size estimates.",
                         ],
                         "deliverable_format": "Markdown market brief with an evidence table",
+                        "work_unit_id": "work-02",
                         "budget_limit": 30.00,
                     },
                     "First specialist": {
@@ -6969,12 +7008,31 @@ def test_specialists_spawned_by_agents_execute_recursively_in_the_same_run():
                 step for step in aggregation_steps
                 if step.agent_name.endswith("Market brief")
             )
+            root_work_step = next(
+                step for step in work_steps if step.agent_id == root.id
+            )
+            planned_unit = next(
+                unit for unit in root_work_step.execution_plan["work_units"]
+                if unit["unit_id"] == "work-02"
+            )
             assert root_aggregation_step.execution_plan["kind"] == "delegation_acceptance_assessment"
             assert root_aggregation_step.execution_plan["status"] == "incomplete"
-            assert [
-                item["status"]
-                for item in root_aggregation_step.execution_plan["items"][0]["criteria"]
-            ] == ["unverifiable", "unverifiable"]
+            root_delegation_criteria = root_aggregation_step.execution_plan["items"][0]["criteria"]
+            assert [item["status"] for item in root_delegation_criteria] == [
+                "unverifiable", "unverifiable", "unverifiable", "unverifiable", "unverifiable"
+            ]
+            assert root_delegation_criteria[0]["criterion"] == (
+                "Complete assigned parent-plan work unit work-02: "
+                + planned_unit["objective"]
+            )
+            assert root_delegation_criteria[3]["criterion"] == (
+                "Required parent-plan output deliverable: "
+                + planned_unit["output_deliverables"]
+            )
+            assert root_delegation_criteria[4]["criterion"] == (
+                "Parent-plan work-unit acceptance checks: "
+                + planned_unit["acceptance_checks"]
+            )
             assert "delegated work synthesis" in run.result
             assert "UNVERIFIABLE" in root_aggregation_step.output
             assert "Completed by Market brief" in run.result
@@ -6999,6 +7057,24 @@ def test_specialists_spawned_by_agents_execute_recursively_in_the_same_run():
             second = next(agent for agent in children if agent.name == "Second specialist")
             assert first.parent_agent_id == root.id
             assert second.parent_agent_id == first.id
+            assert first.config["delegation_contract"]["version"] == 4
+            assert first.config["delegation_contract"]["work_unit_id"] == "work-02"
+            assert first.config["delegation_contract"]["work_unit_objective"] == planned_unit["objective"]
+            assert first.config["delegation_contract"]["work_unit_dependencies"] == ["work-01"]
+            assert first.config["delegation_contract"]["parallel_wave"] == 2
+            assert first.config["delegation_contract"]["work_unit_inputs"] == planned_unit["input_artifacts"]
+            assert first.config["delegation_contract"]["work_unit_outputs"] == planned_unit["output_deliverables"]
+            assert first.config["delegation_contract"]["work_unit_acceptance_checks"] == planned_unit["acceptance_checks"]
+            assert first.config["delegation_contract"]["capability_domains"] == planned_unit["capability_domains"]
+            delegated_trace = root_work_step.execution_plan["work_units"][1]["delegated_children"]
+            assert len(delegated_trace) == 1
+            assert delegated_trace[0]["agent_id"] == first.id
+            assert delegated_trace[0]["agent_name"] == "First specialist"
+            assert delegated_trace[0]["execution_status"] == "completed"
+            assert delegated_trace[0]["review_status"] == "unverifiable"
+            assert delegated_trace[0]["criteria_count"] == 5
+            assert delegated_trace[0]["met_criteria_count"] == 0
+            assert root_work_step.execution_plan["work_units"][0]["delegated_children"] == []
             assert first.config["delegation_contract"]["acceptance_criteria"] == [
                 "Quantify at least three customer segments.",
                 "Provide dated sources for all market-size estimates.",
@@ -7019,12 +7095,25 @@ def test_specialists_spawned_by_agents_execute_recursively_in_the_same_run():
             assert "expense-recording ceiling" in first.system_prompt
             assert "Parent-issued delegation contract" in first.system_prompt
             assert "Quantify at least three customer segments." in first.system_prompt
+            assert "Parent-plan prerequisite work units: work-01" in first.system_prompt
+            assert "parallel-ready wave (planning metadata only): 2" in first.system_prompt
+            assert "Parent-plan work-unit inputs: work-01 research scope, owner constraints and verified public evidence" in first.system_prompt
+            assert "Required parent-plan output deliverable: Markdown market brief with three quantified customer segments and dated sources" in first.system_prompt
+            assert "Parent-plan work-unit acceptance checks: Three customer segments are quantified; market-size claims cite dated sources" in first.system_prompt
 
             root_aggregation = next(
                 step.output for step in aggregation_steps
                 if step.agent_name.endswith("Market brief")
             )
             assert "Delegation contract:" in root_aggregation
+            assert "Parent plan work unit: work-02" in root_aggregation
+            assert "Parent plan objective: " + planned_unit["objective"] in root_aggregation
+            assert "Capability domains: " + ", ".join(planned_unit["capability_domains"]) in root_aggregation
+            assert "Parent-plan prerequisite work units: work-01" in root_aggregation
+            assert "Parent plan parallel-ready wave: 2" in root_aggregation
+            assert "Parent-plan work-unit inputs: work-01 research scope, owner constraints and verified public evidence" in root_aggregation
+            assert "Required parent-plan output deliverable: Markdown market brief with three quantified customer segments and dated sources" in root_aggregation
+            assert "Parent-plan work-unit acceptance checks: Three customer segments are quantified; market-size claims cite dated sources" in root_aggregation
             assert "Provide dated sources for all market-size estimates." in root_aggregation
             assert "Markdown market brief with an evidence table" in root_aggregation
             assert "Maximum actual-expense ledger allocation: 30.000000 USD" in root_aggregation
@@ -10598,3 +10687,1273 @@ def test_independent_dag_branches_execute_concurrently_before_fan_in(tmp_path, m
             await engine.dispose()
 
     asyncio.run(scenario())
+
+
+
+def test_auto_spawned_independent_specialists_execute_in_parallel_after_parent_commits(tmp_path):
+    class ParallelSpawnLLM(StubLLM):
+        def __init__(self):
+            super().__init__()
+            self.spawned_parent_ids = set()
+            self.child_names = {"Research specialist A", "Research specialist B"}
+            self.active_child_calls = 0
+            self.max_active_child_calls = 0
+            self.child_calls = set()
+            self.active_lock = asyncio.Lock()
+
+        async def complete_with_tools(self, **kwargs):
+            agent = kwargs["agent"]
+            if agent.name == "Market brief" and agent.id not in self.spawned_parent_ids:
+                self.spawned_parent_ids.add(agent.id)
+                specifications = [
+                    {
+                        "name": "Research specialist A",
+                        "query": "Assess the commercial opportunity independently.",
+                        "system_prompt": "You are a specialist focused on commercial research.",
+                    },
+                    {
+                        "name": "Research specialist B",
+                        "query": "Assess the technical feasibility independently.",
+                        "system_prompt": "You are a specialist focused on technical research.",
+                    },
+                ]
+                calls = [
+                    {
+                        "id": f"spawn-{index}",
+                        "name": "create_specialist_agent",
+                        "arguments": json.dumps(specification),
+                    }
+                    for index, specification in enumerate(specifications, start=1)
+                ]
+                return {
+                    "tool_calls": calls,
+                    "assistant_message": {
+                        "role": "assistant",
+                        "content": None,
+                        "tool_calls": [
+                            {
+                                "id": call["id"],
+                                "type": "function",
+                                "function": {
+                                    "name": call["name"],
+                                    "arguments": call["arguments"],
+                                },
+                            }
+                            for call in calls
+                        ],
+                    },
+                }
+
+            if agent.name in self.child_names:
+                self.child_calls.add(agent.name)
+                async with self.active_lock:
+                    self.active_child_calls += 1
+                    self.max_active_child_calls = max(
+                        self.max_active_child_calls,
+                        self.active_child_calls,
+                    )
+                try:
+                    await asyncio.sleep(0.08)
+                finally:
+                    async with self.active_lock:
+                        self.active_child_calls -= 1
+
+            answer = f"Completed by {agent.name}"
+            return {
+                "tool_calls": [],
+                "content": answer,
+                "assistant_message": {"role": "assistant", "content": answer},
+            }
+
+    async def scenario():
+        database_path = tmp_path / "parallel-specialists.db"
+        engine, sessions = _database(f"sqlite+aiosqlite:///{database_path}")
+        try:
+            async with engine.begin() as connection:
+                await connection.run_sync(Base.metadata.create_all)
+
+            root = _create_agents()[0]
+            root.query = "Coordinate the work and delegate independent specialist subtasks."
+            root.web_research_enabled = False
+            llm = ParallelSpawnLLM()
+
+            async with sessions() as session:
+                session.add(root)
+                await session.commit()
+                request = RunCreate(
+                    agent_ids=[root.id],
+                    allow_auto_spawn=True,
+                    operating_mode="unsupervised",
+                )
+                run = await AgentOrchestrator(
+                    llm,
+                    max_concurrent_calls=4,
+                ).execute(session, request)
+
+                assert run.status == "completed", (
+                    run.result,
+                    [
+                        (step.agent_name, step.status, step.error, step.output)
+                        for step in run.steps
+                    ],
+                )
+                assert llm.child_calls == llm.child_names
+                assert llm.max_active_child_calls >= 2
+                assert len(request.agent_ids) == 3
+
+                work_steps = [step for step in run.steps if step.phase == "work"]
+                assert len(work_steps) == 3
+                assert {step.agent_name for step in work_steps} == {
+                    "Market brief",
+                    "Research specialist A",
+                    "Research specialist B",
+                }
+                assert all(step.status == "completed" for step in work_steps)
+
+                stored_agents = list((await session.scalars(select(Agent))).all())
+                children = [
+                    agent for agent in stored_agents
+                    if agent.parent_agent_id == root.id
+                ]
+                assert {child.name for child in children} == llm.child_names
+
+                child_memory = list((await session.scalars(
+                    select(AgentMemoryEntry).where(
+                        AgentMemoryEntry.agent_id.in_([child.id for child in children])
+                    )
+                )).all())
+                assert {entry.agent_id for entry in child_memory} == {
+                    child.id for child in children
+                }
+        finally:
+            await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_independent_coordinators_spawn_specialists_concurrently_in_the_same_workflow(tmp_path):
+    class MultiCoordinatorSpawnLLM(StubLLM):
+        def __init__(self):
+            super().__init__()
+            self.spawned_parent_ids = set()
+            self.child_names = {"Commercial specialist", "Engineering specialist"}
+            self.active_parent_spawns = 0
+            self.max_active_parent_spawns = 0
+            self.active_child_calls = 0
+            self.max_active_child_calls = 0
+            self.child_calls = set()
+            self.lock = asyncio.Lock()
+
+        async def complete_with_tools(self, **kwargs):
+            agent = kwargs["agent"]
+            specifications = {
+                "Coordinator A": {
+                    "name": "Commercial specialist",
+                    "query": "Assess the commercial opportunity and customer segments.",
+                    "system_prompt": "You are a commercial strategy specialist.",
+                },
+                "Coordinator B": {
+                    "name": "Engineering specialist",
+                    "query": "Assess engineering feasibility and delivery risks.",
+                    "system_prompt": "You are a software engineering specialist.",
+                },
+            }
+            specification = specifications.get(agent.name)
+            if specification and agent.id not in self.spawned_parent_ids:
+                self.spawned_parent_ids.add(agent.id)
+                async with self.lock:
+                    self.active_parent_spawns += 1
+                    self.max_active_parent_spawns = max(
+                        self.max_active_parent_spawns,
+                        self.active_parent_spawns,
+                    )
+                try:
+                    await asyncio.sleep(0.08)
+                finally:
+                    async with self.lock:
+                        self.active_parent_spawns -= 1
+                call = {
+                    "id": f"spawn-{agent.id}",
+                    "name": "create_specialist_agent",
+                    "arguments": json.dumps(specification),
+                }
+                return {
+                    "tool_calls": [call],
+                    "assistant_message": {
+                        "role": "assistant",
+                        "content": None,
+                        "tool_calls": [{
+                            "id": call["id"],
+                            "type": "function",
+                            "function": {
+                                "name": call["name"],
+                                "arguments": call["arguments"],
+                            },
+                        }],
+                    },
+                }
+
+            if agent.name in self.child_names:
+                self.child_calls.add(agent.name)
+                async with self.lock:
+                    self.active_child_calls += 1
+                    self.max_active_child_calls = max(
+                        self.max_active_child_calls,
+                        self.active_child_calls,
+                    )
+                try:
+                    await asyncio.sleep(0.08)
+                finally:
+                    async with self.lock:
+                        self.active_child_calls -= 1
+
+            answer = f"Completed by {agent.name}"
+            return {
+                "tool_calls": [],
+                "content": answer,
+                "assistant_message": {"role": "assistant", "content": answer},
+            }
+
+    async def scenario():
+        database_path = tmp_path / "multi-coordinator-specialists.db"
+        engine, sessions = _database(f"sqlite+aiosqlite:///{database_path}")
+        try:
+            async with engine.begin() as connection:
+                await connection.run_sync(Base.metadata.create_all)
+
+            coordinators = _create_agents()[:2]
+            coordinators[0].name = "Coordinator A"
+            coordinators[0].query = "Coordinate commercial planning and delegate specialist work."
+            coordinators[0].web_research_enabled = False
+            coordinators[1].name = "Coordinator B"
+            coordinators[1].query = "Coordinate engineering planning and delegate specialist work."
+            coordinators[1].web_research_enabled = False
+            llm = MultiCoordinatorSpawnLLM()
+
+            async with sessions() as session:
+                session.add_all(coordinators)
+                await session.commit()
+                request = RunCreate(
+                    agent_ids=[agent.id for agent in coordinators],
+                    connections=[],
+                    allow_auto_spawn=True,
+                    operating_mode="unsupervised",
+                )
+                run = await AgentOrchestrator(
+                    llm,
+                    max_concurrent_calls=4,
+                ).execute(session, request)
+
+                assert run.status == "completed", (
+                    run.result,
+                    [
+                        (step.agent_name, step.status, step.error, step.output)
+                        for step in run.steps
+                    ],
+                )
+                assert llm.max_active_parent_spawns >= 2
+                assert llm.child_calls == llm.child_names
+                assert llm.max_active_child_calls >= 2
+                assert len(request.agent_ids) == 4
+
+                work_steps = [step for step in run.steps if step.phase == "work"]
+                assert len(work_steps) == 4
+                assert all(step.status == "completed" for step in work_steps)
+                assert {step.agent_name for step in work_steps} == {
+                    "Coordinator A",
+                    "Coordinator B",
+                    "Commercial specialist",
+                    "Engineering specialist",
+                }
+
+                stored_agents = list((await session.scalars(select(Agent))).all())
+                children = [agent for agent in stored_agents if agent.parent_agent_id]
+                assert {child.name for child in children} == llm.child_names
+                assert {
+                    (edge.source_id, edge.target_id)
+                    for edge in request.connections
+                } == {
+                    (coordinators[0].id, next(child.id for child in children if child.name == "Commercial specialist")),
+                    (coordinators[1].id, next(child.id for child in children if child.name == "Engineering specialist")),
+                }
+
+                child_memory = list((await session.scalars(
+                    select(AgentMemoryEntry).where(
+                        AgentMemoryEntry.agent_id.in_([child.id for child in children])
+                    )
+                )).all())
+                assert {entry.agent_id for entry in child_memory} == {
+                    child.id for child in children
+                }
+        finally:
+            await engine.dispose()
+
+    asyncio.run(scenario())
+
+def test_agent_capability_inventory_routes_task_domains_to_only_exposed_tool_groups():
+    available_tools = [
+        {"type": "function", "function": {
+            "name": "browser_open_public_page",
+            "description": "Read a public web page.",
+        }},
+        {"type": "function", "function": {
+            "name": "create_or_update_workspace_product",
+            "description": "Build or revise a software product.",
+        }},
+        {"type": "function", "function": {
+            "name": "generate_workspace_video",
+            "description": "Generate an MP4 video.",
+        }},
+    ]
+
+    inventory = _agent_capability_inventory(
+        available_tools,
+        task="Research competitors, build a secure software product, and create a launch video.",
+    )
+
+    assert "Task-specific capability routing hints" in inventory
+    assert "research:" in inventory
+    assert "browser_open_public_page" in inventory
+    assert "engineering:" in inventory
+    assert "create_or_update_workspace_product" in inventory
+    assert "creation:" in inventory
+    assert "generate_workspace_video" in inventory
+    assert "capability" in inventory.lower()
+    assert "not a restriction on tool use" in inventory
+    assert "analyze_investment_case" not in inventory
+
+
+
+def test_delegation_trace_is_attached_only_to_the_exact_parent_plan_work_unit():
+    from types import SimpleNamespace
+
+    execution_plan = {
+        "version": 2,
+        "work_units": [
+            {"unit_id": "work-01", "sequence": 1, "objective": "Research the market."},
+            {"unit_id": "work-02", "sequence": 2, "objective": "Build the prototype."},
+        ],
+    }
+    specialists = [
+        SimpleNamespace(
+            id="child-research",
+            name="Research specialist",
+            config={"delegation_contract": {"work_unit_id": "work-01"}},
+        ),
+        SimpleNamespace(
+            id="child-builder",
+            name="Build specialist",
+            config={"delegation_contract": {"work_unit_id": "work-02"}},
+        ),
+        SimpleNamespace(
+            id="child-unlinked",
+            name="Unlinked specialist",
+            config={"delegation_contract": {"work_unit_id": "work-99"}},
+        ),
+    ]
+    assessment = {
+        "items": [
+            {
+                "agent_id": "child-research",
+                "overall_status": "met",
+                "criteria": [
+                    {"criterion": "Provide market evidence.", "status": "met"},
+                    {"criterion": "Quantify three segments.", "status": "met"},
+                ],
+            },
+            {
+                "agent_id": "child-builder",
+                "overall_status": "unverifiable",
+                "criteria": [
+                    {"criterion": "Build the prototype.", "status": "unverifiable"},
+                    {"criterion": "Add tests.", "status": "met"},
+                ],
+            },
+        ],
+    }
+
+    traced = _attach_delegation_trace_to_execution_plan(
+        execution_plan,
+        specialists=specialists,
+        execution_statuses={
+            "child-research": "completed",
+            "child-builder": "partial",
+            "child-unlinked": "completed",
+        },
+        acceptance_assessment=assessment,
+    )
+
+    assert traced is not None
+    assert traced["work_units"][0]["delegated_children"] == [{
+        "agent_id": "child-research",
+        "agent_name": "Research specialist",
+        "execution_status": "completed",
+        "review_status": "met",
+        "criteria_count": 2,
+        "met_criteria_count": 2,
+    }]
+    assert traced["work_units"][1]["delegated_children"] == [{
+        "agent_id": "child-builder",
+        "agent_name": "Build specialist",
+        "execution_status": "partial",
+        "review_status": "unverifiable",
+        "criteria_count": 2,
+        "met_criteria_count": 1,
+    }]
+    assert execution_plan["work_units"][0].get("delegated_children") is None
+    assert _attach_delegation_trace_to_execution_plan(
+        None,
+        specialists=specialists,
+        execution_statuses={},
+        acceptance_assessment=None,
+    ) is None
+
+
+
+def test_active_workflow_agent_ids_includes_saved_participants_and_reservations():
+    active = RunRecord(
+        id="active-agent-reservation-run",
+        prompt="ongoing workflow",
+        strategy="workflow",
+        status="running",
+        execution_state={
+            "request": {"agent_ids": ["root-agent", "existing-child"]},
+            "specialist_assignments": {
+                "reserved-child": {
+                    "parent_agent_id": "root-agent",
+                    "query": "new run-specific task",
+                },
+            },
+            "current_agent_id": "current-agent",
+            "active_agent_states": {"parallel-agent": {"phase": "work"}},
+        },
+    )
+    queued = RunRecord(
+        id="queued-agent-reservation-run",
+        prompt="queued workflow",
+        strategy="workflow",
+        status="queued",
+        execution_state={"request": {"agent_ids": ["queued-agent"]}},
+    )
+
+    assert _active_workflow_agent_ids([active, queued]) == {
+        "root-agent",
+        "existing-child",
+        "reserved-child",
+        "current-agent",
+        "parallel-agent",
+        "queued-agent",
+    }
+
+
+def test_parent_auto_selects_best_fit_reusable_specialist_without_mutating_profile(tmp_path):
+    parent = _create_agents()[0]
+    parent.id = "specialist-reuse-parent"
+    parent.name = "Research coordinator"
+    parent.query = "Coordinate a market assessment and delegate a specialist task."
+    parent.web_research_enabled = False
+    child = Agent(
+        id="persistent-market-specialist",
+        parent_agent_id=parent.id,
+        name="Market research specialist",
+        description="Long-lived specialist for market sizing and industry analysis.",
+        query="Historical default task for this specialist.",
+        model=parent.model,
+        system_prompt=(
+            "You are a durable market research specialist. Preserve your role and "
+            "independently evaluate market evidence."
+        ),
+        web_research_enabled=False,
+        config={
+            "agent": "Persistent market research role.",
+            "delegation_contract": {
+                "version": 2,
+                "work_unit_id": None,
+                "work_unit_objective": "",
+                "capability_domains": ["research", "analysis"],
+                "acceptance_criteria": ["Historical criterion that must not leak into this run."],
+                "deliverable_format": "Historical report",
+            },
+        },
+    )
+    decoy = Agent(
+        id="persistent-engineering-specialist",
+        parent_agent_id=parent.id,
+        name="Engineering specialist",
+        description="Long-lived specialist for software engineering and deployment.",
+        query="Historical engineering task.",
+        model=parent.model,
+        system_prompt="You are a durable software engineering specialist.",
+        web_research_enabled=False,
+        config={
+            "agent": "Persistent engineering role.",
+            "delegation_contract": {
+                "version": 2,
+                "capability_domains": ["engineering"],
+                "acceptance_criteria": [],
+                "deliverable_format": "Engineering report",
+            },
+        },
+    )
+    original_profile = {
+        "query": child.query,
+        "system_prompt": child.system_prompt,
+        "config": json.loads(json.dumps(child.config)),
+    }
+    assigned_query = (
+        "Prepare a concise market assessment for second-hand battery pack refurbishment, "
+        "including market segments and major regulatory barriers."
+    )
+    assigned_criteria = [
+        "Quantify the addressable customer segments using concrete evidence.",
+        "Identify the major regulatory barriers and explain their market impact.",
+    ]
+
+    class SpecialistReuseLLM(VerifiedTestLLMMixin, StubLLM):
+        def __init__(self):
+            super().__init__()
+            self.delegation_sent = False
+            self.parent_roster = ""
+            self.child_prompt = ""
+            self.child_context = []
+            self.child_call_count = 0
+            self.acceptance_targets = []
+
+        @staticmethod
+        def tool_call(call_id, name, arguments):
+            return {
+                "tool_calls": [{
+                    "id": call_id,
+                    "name": name,
+                    "arguments": json.dumps(arguments),
+                }],
+                "assistant_message": {
+                    "role": "assistant",
+                    "content": None,
+                    "tool_calls": [{
+                        "id": call_id,
+                        "type": "function",
+                        "function": {
+                            "name": name,
+                            "arguments": json.dumps(arguments),
+                        },
+                    }],
+                },
+            }
+
+        async def complete_with_tools(self, **kwargs):
+            agent = kwargs["agent"]
+            context = list(kwargs.get("context") or [])
+            if agent.id == parent.id:
+                roster_entries = [
+                    value for name, value in context
+                    if name == "Reusable direct specialist roster"
+                ]
+                if roster_entries:
+                    self.parent_roster = "\n".join(roster_entries)
+                tool_names = {
+                    item["function"]["name"] for item in kwargs.get("tools") or []
+                }
+                assert "delegate_to_existing_specialist" in tool_names
+                if not self.delegation_sent:
+                    self.delegation_sent = True
+                    return self.tool_call(
+                        "reuse-persistent-specialist",
+                        "delegate_to_existing_specialist",
+                        {
+                            "query": assigned_query,
+                            "acceptance_criteria": assigned_criteria,
+                            "deliverable_format": "Evidence-based market assessment",
+                        },
+                    )
+                return {
+                    "tool_calls": [],
+                    "content": "The coordinator completed its own research.",
+                    "assistant_message": {
+                        "role": "assistant",
+                        "content": "The coordinator completed its own research.",
+                    },
+                }
+
+            if agent.id == child.id:
+                self.child_call_count += 1
+                self.child_prompt = str(kwargs.get("prompt") or "")
+                self.child_context = context
+                answer = (
+                    "Market assessment: evidence-based customer segments were quantified. "
+                    "Regulatory barriers include battery transport, safety certification, "
+                    "and extended producer responsibility obligations."
+                )
+                return {
+                    "tool_calls": [],
+                    "content": answer,
+                    "assistant_message": {"role": "assistant", "content": answer},
+                }
+
+            raise AssertionError(f"Unexpected agent invoked: {agent.id}")
+
+        async def complete(self, **kwargs):
+            prompt = str(kwargs.get("prompt") or "")
+            if "Return only one valid JSON object with a top-level assessments array" in prompt:
+                raw_targets = (kwargs.get("context") or [("", "[]")])[0][1]
+                targets = json.loads(raw_targets)
+                self.acceptance_targets = targets
+                return json.dumps({
+                    "assessments": [{
+                        "agent_id": target["agent_id"],
+                        "criteria": [{
+                            "criterion": criterion,
+                            "status": "met",
+                            "evidence": "The recorded specialist deliverable explicitly addresses this requirement.",
+                            "revision_request": "",
+                        } for criterion in target["criteria"]],
+                    } for target in targets],
+                })
+            return await super().complete(**kwargs)
+
+    async def scenario():
+        database_path = tmp_path / "persistent-specialist-reuse.db"
+        engine, sessions = _database(f"sqlite+aiosqlite:///{database_path}")
+        try:
+            async with engine.begin() as connection:
+                await connection.run_sync(Base.metadata.create_all)
+
+            async with sessions() as session:
+                session.add_all([
+                    parent,
+                    child,
+                    decoy,
+                    Provider(
+                        id="specialist-reuse-stub-provider",
+                        provider_type="stub",
+                        name="Stub provider",
+                        api_key_encrypted=None,
+                        enabled=True,
+                    ),
+                    AgentMemoryEntry(
+                        id="persistent-specialist-private-memory",
+                        agent_id=child.id,
+                        run_id=None,
+                        task="Prior market assessment",
+                        context_summary="Private research continuity.",
+                        response="Private specialist insight: prior customer interviews indicate strong refurbisher demand.",
+                        status="completed",
+                    ),
+                ])
+                await session.commit()
+
+                llm = SpecialistReuseLLM()
+                request = RunCreate(
+                    agent_ids=[parent.id],
+                    allow_auto_spawn=True,
+                    operating_mode="unsupervised",
+                )
+                run = await AgentOrchestrator(llm).execute(session, request)
+
+                assert run.status == "completed", (
+                    run.result,
+                    [(step.agent_name, step.phase, step.status, step.error) for step in run.steps],
+                )
+                assert llm.delegation_sent is True
+                assert llm.child_call_count >= 1
+                child_work_steps = [
+                    step for step in run.steps
+                    if step.agent_id == child.id and step.phase == "work"
+                ]
+                assert len(child_work_steps) == 1
+                assert child.id in request.agent_ids
+                assert len(request.agent_ids) == 2
+                assert any(
+                    edge.source_id == parent.id and edge.target_id == child.id
+                    for edge in request.connections
+                )
+                assert llm.parent_roster
+                assert child.id in llm.parent_roster
+                assert child.name in llm.parent_roster
+                assert decoy.id in llm.parent_roster
+                assert decoy.name in llm.parent_roster
+                assert "recent_workload_30d" in llm.parent_roster
+                assert "completion_reliability_percent" in llm.parent_roster
+                assert "review_acceptance_percent" in llm.parent_roster
+                assert "average_completed_duration_seconds" in llm.parent_roster
+                assert "Private specialist insight" not in llm.parent_roster
+                assert llm.child_prompt == assigned_query
+                assert "Current parent-issued specialist assignment for this run" in [
+                    name for name, _ in llm.child_context
+                ]
+                private_memory = "\n".join(
+                    value for name, value in llm.child_context
+                    if name == "Private working memory from your own prior sessions"
+                )
+                assert "Private specialist insight" in private_memory
+                assignment_context = "\n".join(
+                    value for name, value in llm.child_context
+                    if name == "Current parent-issued specialist assignment for this run"
+                )
+                assert all(criterion in assignment_context for criterion in assigned_criteria)
+                assert "Historical criterion that must not leak into this run." not in assignment_context
+                assert {target["agent_id"] for target in llm.acceptance_targets} == {child.id}
+                assert llm.acceptance_targets[0]["criteria"] == assigned_criteria
+
+                stored_child = await session.get(Agent, child.id)
+                assert stored_child is not None
+                assert stored_child.query == original_profile["query"]
+                assert stored_child.system_prompt == original_profile["system_prompt"]
+                assert stored_child.config == original_profile["config"]
+
+                stored_agents = list((await session.scalars(select(Agent))).all())
+                assert {item.id for item in stored_agents} == {parent.id, child.id, decoy.id}
+                child_memory_entries = list((await session.scalars(
+                    select(AgentMemoryEntry).where(AgentMemoryEntry.agent_id == child.id)
+                )).all())
+                assert any(
+                    entry.response.startswith("Private specialist insight")
+                    for entry in child_memory_entries
+                )
+                assert any(entry.task == assigned_query for entry in child_memory_entries)
+
+                child_work_step = child_work_steps[0]
+                assert child_work_step.status == "completed"
+                assert assigned_query in child_work_step.input_summary
+                assert any(
+                    step.phase == "aggregation"
+                    and step.execution_plan.get("items", [{}])[0].get("overall_status") == "met"
+                    for step in run.steps
+                    if isinstance(step.execution_plan, dict)
+                )
+        finally:
+            await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+
+def test_reusable_specialist_ranking_prefers_task_fit_then_lower_workload_and_recency():
+    from types import SimpleNamespace
+
+    now = datetime(2026, 12, 19, 12, 0, tzinfo=timezone.utc)
+    exact_fit_busy = SimpleNamespace(
+        id="exact-fit-busy",
+        name="Research and analysis specialist (busy history)",
+        description="",
+        config={"delegation_contract": {"capability_domains": ["research", "analysis"]}},
+    )
+    exact_fit_light = SimpleNamespace(
+        id="exact-fit-light",
+        name="Research and analysis specialist (light history)",
+        description="",
+        config={"delegation_contract": {"capability_domains": ["research", "analysis"]}},
+    )
+    partial_fit_idle = SimpleNamespace(
+        id="partial-fit-idle",
+        name="Research specialist",
+        description="",
+        config={"delegation_contract": {"capability_domains": ["research"]}},
+    )
+    unrelated_idle = SimpleNamespace(
+        id="unrelated-idle",
+        name="Engineering specialist",
+        description="",
+        config={"delegation_contract": {"capability_domains": ["engineering"]}},
+    )
+
+    ranked = _rank_reusable_specialists(
+        [exact_fit_busy, partial_fit_idle, unrelated_idle, exact_fit_light],
+        requested_domains=["research", "analysis"],
+        recent_workload_by_agent_id={
+            "exact-fit-busy": 9,
+            "exact-fit-light": 1,
+            "partial-fit-idle": 0,
+            "unrelated-idle": 0,
+        },
+        last_worked_at_by_agent_id={
+            "exact-fit-busy": now - timedelta(days=1),
+            "exact-fit-light": now - timedelta(days=15),
+        },
+        now=now,
+    )
+
+    assert [item["agent"].id for item in ranked] == [
+        "exact-fit-light",
+        "exact-fit-busy",
+        "partial-fit-idle",
+        "unrelated-idle",
+    ]
+    assert ranked[0]["rank"] == 1
+    assert ranked[0]["capability_fit_percent"] == 100
+    assert ranked[0]["matched_capability_domains"] == ["research", "analysis"]
+    assert ranked[0]["recent_workload_30d"] == 1
+    assert ranked[0]["last_work_days_ago"] == 15
+    assert ranked[2]["capability_fit_percent"] == 50
+    assert ranked[2]["recent_workload_30d"] == 0
+    assert ranked[3]["capability_fit_percent"] == 0
+
+
+def test_reusable_specialist_ranking_uses_workload_when_task_has_no_known_domain():
+    from types import SimpleNamespace
+
+    now = datetime(2026, 12, 19, 12, 0, tzinfo=timezone.utc)
+    candidates = [
+        SimpleNamespace(
+            id="frequent",
+            name="Frequent specialist",
+            description="",
+            config={"delegation_contract": {"capability_domains": ["research"]}},
+        ),
+        SimpleNamespace(
+            id="light",
+            name="Light-use specialist",
+            description="",
+            config={"delegation_contract": {"capability_domains": ["engineering"]}},
+        ),
+        SimpleNamespace(
+            id="unused",
+            name="No recent work specialist",
+            description="",
+            config={"delegation_contract": {"capability_domains": ["analysis"]}},
+        ),
+    ]
+
+    ranked = _rank_reusable_specialists(
+        candidates,
+        requested_domains=[],
+        recent_workload_by_agent_id={"frequent": 12, "light": 2, "unused": 0},
+        last_worked_at_by_agent_id={"frequent": now - timedelta(days=1)},
+        now=now,
+    )
+
+    assert [item["agent"].id for item in ranked] == ["unused", "light", "frequent"]
+    assert all(item["capability_fit_percent"] == 0 for item in ranked)
+
+
+
+def test_reusable_specialist_ranking_uses_review_outcomes_reliability_and_duration_before_load():
+    from types import SimpleNamespace
+
+    candidates = [
+        SimpleNamespace(
+            id="outcome-strong",
+            name="Research specialist with strong reviews",
+            description="",
+            config={"delegation_contract": {"capability_domains": ["research", "analysis"]}},
+        ),
+        SimpleNamespace(
+            id="reliability-strong",
+            name="Research specialist with reliable execution",
+            description="",
+            config={"delegation_contract": {"capability_domains": ["research", "analysis"]}},
+        ),
+        SimpleNamespace(
+            id="duration-fast",
+            name="Research specialist with fast delivery",
+            description="",
+            config={"delegation_contract": {"capability_domains": ["research", "analysis"]}},
+        ),
+        SimpleNamespace(
+            id="no-history",
+            name="Research specialist without history",
+            description="",
+            config={"delegation_contract": {"capability_domains": ["research", "analysis"]}},
+        ),
+    ]
+    outcomes = {
+        "outcome-strong": {
+            "work_steps_90d": 10,
+            "completed_work_steps_90d": 5,
+            "reviewed_deliverables_90d": 10,
+            "accepted_deliverables_90d": 8,
+            "average_completed_duration_ms_90d": 50000,
+        },
+        "reliability-strong": {
+            "work_steps_90d": 10,
+            "completed_work_steps_90d": 9,
+            "reviewed_deliverables_90d": 2,
+            "accepted_deliverables_90d": 1,
+            "average_completed_duration_ms_90d": 90000,
+        },
+        "duration-fast": {
+            "work_steps_90d": 10,
+            "completed_work_steps_90d": 9,
+            "reviewed_deliverables_90d": 2,
+            "accepted_deliverables_90d": 1,
+            "average_completed_duration_ms_90d": 20000,
+        },
+    }
+
+    ranked = _rank_reusable_specialists(
+        candidates,
+        requested_domains=["research", "analysis"],
+        recent_workload_by_agent_id={
+            "outcome-strong": 10,
+            "reliability-strong": 5,
+            "duration-fast": 4,
+        },
+        performance_by_agent_id=outcomes,
+    )
+
+    assert [item["agent"].id for item in ranked] == [
+        "outcome-strong",
+        "duration-fast",
+        "reliability-strong",
+        "no-history",
+    ]
+    assert ranked[0]["review_acceptance_percent"] == 75
+    assert ranked[0]["completion_reliability_percent"] == 50
+    assert ranked[0]["reviewed_deliverables_90d"] == 10
+    assert ranked[1]["completion_reliability_percent"] == 83
+    assert ranked[1]["average_completed_duration_ms_90d"] == 20000
+    assert ranked[2]["average_completed_duration_ms_90d"] == 90000
+    assert ranked[3]["review_acceptance_percent"] == 50
+    assert ranked[3]["completion_reliability_percent"] == 50
+    assert ranked[3]["average_completed_duration_ms_90d"] is None
+
+
+def test_reusable_specialist_performance_loader_aggregates_bounded_execution_and_reviews(tmp_path):
+    async def scenario():
+        now = datetime.now(timezone.utc)
+        engine, sessions = _database(f"sqlite+aiosqlite:///{tmp_path / 'specialist-performance.db'}")
+        try:
+            async with engine.begin() as connection:
+                await connection.run_sync(Base.metadata.create_all)
+
+            async with sessions() as session:
+                session.add(RunRecord(
+                    id="specialist-performance-run",
+                    prompt="historical specialist performance",
+                    strategy="workflow",
+                    status="completed",
+                    created_at=now,
+                ))
+                session.add_all([
+                    AgentExecution(
+                        id="perf-a-completed-1",
+                        run_id="specialist-performance-run",
+                        agent_id="specialist-a",
+                        agent_name="Specialist A",
+                        model="test-model",
+                        phase="work",
+                        status="completed",
+                        input_summary="completed work",
+                        duration_ms=1000,
+                        created_at=now - timedelta(days=1),
+                    ),
+                    AgentExecution(
+                        id="perf-a-completed-2",
+                        run_id="specialist-performance-run",
+                        agent_id="specialist-a",
+                        agent_name="Specialist A",
+                        model="test-model",
+                        phase="work",
+                        status="completed",
+                        input_summary="completed work",
+                        duration_ms=3000,
+                        created_at=now - timedelta(days=10),
+                    ),
+                    AgentExecution(
+                        id="perf-a-partial",
+                        run_id="specialist-performance-run",
+                        agent_id="specialist-a",
+                        agent_name="Specialist A",
+                        model="test-model",
+                        phase="work",
+                        status="partial",
+                        input_summary="partial work",
+                        duration_ms=9000,
+                        created_at=now - timedelta(days=40),
+                    ),
+                    AgentExecution(
+                        id="perf-b-partial",
+                        run_id="specialist-performance-run",
+                        agent_id="specialist-b",
+                        agent_name="Specialist B",
+                        model="test-model",
+                        phase="work",
+                        status="partial",
+                        input_summary="partial work",
+                        duration_ms=7000,
+                        created_at=now - timedelta(days=2),
+                    ),
+                    AgentExecution(
+                        id="perf-a-review",
+                        run_id="specialist-performance-run",
+                        agent_id=None,
+                        agent_name="Delegation synthesis",
+                        model="test-model",
+                        phase="aggregation",
+                        status="completed",
+                        input_summary="aggregate review",
+                        execution_plan={
+                            "version": 1,
+                            "kind": "delegation_acceptance_assessment",
+                            "items": [
+                                {"agent_id": "specialist-a", "overall_status": "met"},
+                                {"agent_id": "specialist-a", "overall_status": "not_met"},
+                                {"agent_id": "specialist-b", "overall_status": "not_met"},
+                                {"agent_id": "specialist-b", "overall_status": "unverifiable"},
+                                {"agent_id": "unrelated-agent", "overall_status": "met"},
+                            ],
+                        },
+                        duration_ms=50,
+                        created_at=now - timedelta(days=1),
+                    ),
+                    AgentExecution(
+                        id="perf-a-future-work",
+                        run_id="specialist-performance-run",
+                        agent_id="specialist-a",
+                        agent_name="Specialist A",
+                        model="test-model",
+                        phase="work",
+                        status="completed",
+                        input_summary="future-dated work",
+                        duration_ms=1,
+                        created_at=now + timedelta(days=1),
+                    ),
+                    AgentExecution(
+                        id="perf-a-untyped-review",
+                        run_id="specialist-performance-run",
+                        agent_id=None,
+                        agent_name="Unversioned aggregation",
+                        model="test-model",
+                        phase="aggregation",
+                        status="completed",
+                        input_summary="unversioned aggregation must not affect ranking",
+                        execution_plan={
+                            "items": [
+                                {"agent_id": "specialist-a", "overall_status": "met"},
+                            ],
+                        },
+                        duration_ms=10,
+                        created_at=now - timedelta(days=2),
+                    ),
+                    AgentExecution(
+                        id="perf-b-wrong-kind-review",
+                        run_id="specialist-performance-run",
+                        agent_id=None,
+                        agent_name="Unrelated aggregation",
+                        model="test-model",
+                        phase="aggregation",
+                        status="completed",
+                        input_summary="unrelated aggregation must not affect ranking",
+                        execution_plan={
+                            "version": 1,
+                            "kind": "unrelated_summary",
+                            "items": [
+                                {"agent_id": "specialist-b", "overall_status": "met"},
+                            ],
+                        },
+                        duration_ms=10,
+                        created_at=now - timedelta(days=2),
+                    ),
+                    AgentExecution(
+                        id="perf-b-future-version-review",
+                        run_id="specialist-performance-run",
+                        agent_id=None,
+                        agent_name="Future-version aggregation",
+                        model="test-model",
+                        phase="aggregation",
+                        status="completed",
+                        input_summary="unsupported assessment version must not affect ranking",
+                        execution_plan={
+                            "version": 2,
+                            "kind": "delegation_acceptance_assessment",
+                            "items": [
+                                {"agent_id": "specialist-b", "overall_status": "met"},
+                            ],
+                        },
+                        duration_ms=10,
+                        created_at=now - timedelta(days=2),
+                    ),
+                    AgentExecution(
+                        id="perf-a-future-review",
+                        run_id="specialist-performance-run",
+                        agent_id=None,
+                        agent_name="Future-dated aggregation",
+                        model="test-model",
+                        phase="aggregation",
+                        status="completed",
+                        input_summary="future-dated assessment must not affect ranking",
+                        execution_plan={
+                            "version": 1,
+                            "kind": "delegation_acceptance_assessment",
+                            "items": [
+                                {"agent_id": "specialist-a", "overall_status": "met"},
+                            ],
+                        },
+                        duration_ms=10,
+                        created_at=now + timedelta(days=1),
+                    ),
+                    AgentExecution(
+                        id="perf-a-old-work",
+                        run_id="specialist-performance-run",
+                        agent_id="specialist-a",
+                        agent_name="Specialist A",
+                        model="test-model",
+                        phase="work",
+                        status="completed",
+                        input_summary="out-of-window work",
+                        duration_ms=100,
+                        created_at=now - timedelta(days=120),
+                    ),
+                ])
+                await session.commit()
+
+                workload, last_worked, performance = await _load_reusable_specialist_performance(
+                    session,
+                    ["specialist-a", "specialist-b"],
+                    now=now,
+                )
+
+                assert workload == {"specialist-a": 2, "specialist-b": 1}
+                assert last_worked["specialist-a"].replace(tzinfo=timezone.utc) == now - timedelta(days=1)
+                assert performance["specialist-a"] == {
+                    "work_steps_90d": 3,
+                    "completed_work_steps_90d": 2,
+                    "completion_rate_smoothed": 0.6,
+                    "average_completed_duration_ms_90d": 2000,
+                    "reviewed_deliverables_90d": 2,
+                    "accepted_deliverables_90d": 1,
+                }
+                assert performance["specialist-b"]["work_steps_90d"] == 1
+                assert performance["specialist-b"]["completed_work_steps_90d"] == 0
+                assert performance["specialist-b"]["reviewed_deliverables_90d"] == 1
+                assert performance["specialist-b"]["accepted_deliverables_90d"] == 0
+                assert "unrelated-agent" not in performance
+        finally:
+            await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+
+def test_planned_child_dependency_edges_connect_only_assigned_work_units():
+    from types import SimpleNamespace
+
+    plan = {
+        "work_units": [
+            {"unit_id": "work-01", "depends_on": []},
+            {"unit_id": "work-02", "depends_on": ["work-01"]},
+            {"unit_id": "work-03", "depends_on": ["work-01", "work-02"]},
+        ]
+    }
+    children = [
+        SimpleNamespace(
+            id="child-research",
+            parent_agent_id="parent",
+            config={"delegation_contract": {"work_unit_id": "work-01"}},
+        ),
+        SimpleNamespace(
+            id="child-analysis",
+            parent_agent_id="parent",
+            config={},
+        ),
+        SimpleNamespace(
+            id="other-parent-child",
+            parent_agent_id="different-parent",
+            config={"delegation_contract": {"work_unit_id": "work-01"}},
+        ),
+    ]
+    run_assignments = {
+        "child-analysis": {
+            "delegation_contract": {"work_unit_id": "work-02"},
+        },
+    }
+
+    edges = _planned_specialist_dependency_edges(
+        plan,
+        children,
+        run_assignments,
+        parent_agent_id="parent",
+    )
+
+    assert edges == [("child-research", "child-analysis")]
+
+
+
+
+
+def test_planned_child_dependencies_update_only_the_active_run_graph():
+    from types import SimpleNamespace
+
+    plan = {
+        "work_units": [
+            {"unit_id": "work-01", "depends_on": [], "parallel_wave": 1},
+            {"unit_id": "work-02", "depends_on": ["work-01"], "parallel_wave": 2},
+        ]
+    }
+    parent_id = "dependency-parent"
+    prerequisite = SimpleNamespace(
+        id="dependency-prerequisite",
+        parent_agent_id=parent_id,
+        config={"delegation_contract": {"work_unit_id": "work-01"}},
+    )
+    dependent = SimpleNamespace(
+        id="dependency-dependent",
+        parent_agent_id=parent_id,
+        config={},
+    )
+    agents = [SimpleNamespace(id=parent_id, parent_agent_id=None, config={}), prerequisite, dependent]
+    assignments = {
+        dependent.id: {
+            "delegation_contract": {
+                "work_unit_id": "work-02",
+                "work_unit_dependencies": ["work-01"],
+                "parallel_wave": 2,
+            }
+        }
+    }
+    incoming = {
+        prerequisite.id: [parent_id],
+        dependent.id: [parent_id],
+    }
+    outgoing = {
+        parent_id: [prerequisite.id, dependent.id],
+        prerequisite.id: [],
+        dependent.id: [],
+    }
+    edge_pairs = [
+        (parent_id, prerequisite.id),
+        (parent_id, dependent.id),
+    ]
+    request = RunCreate(
+        agent_ids=[parent_id, prerequisite.id, dependent.id],
+        connections=[
+            WorkflowConnection(source_id=parent_id, target_id=prerequisite.id),
+            WorkflowConnection(source_id=parent_id, target_id=dependent.id),
+        ],
+    )
+
+    added = _apply_planned_specialist_dependencies(
+        execution_plan=plan,
+        agents=agents,
+        specialist_assignments=assignments,
+        parent_agent_id=parent_id,
+        edge_pairs=edge_pairs,
+        incoming=incoming,
+        outgoing=outgoing,
+        request=request,
+    )
+
+    assert added == [(prerequisite.id, dependent.id)]
+    assert incoming[dependent.id] == [parent_id, prerequisite.id]
+    assert outgoing[prerequisite.id] == [dependent.id]
+    assert _workflow_ready_agent_ids(
+        [prerequisite.id, dependent.id],
+        incoming,
+        {parent_id},
+    ) == [prerequisite.id]
+    assert _workflow_ready_agent_ids(
+        [prerequisite.id, dependent.id],
+        incoming,
+        {parent_id, prerequisite.id},
+    ) == [dependent.id]
+    assert (prerequisite.id, dependent.id) in edge_pairs
+    assert [
+        (edge.source_id, edge.target_id)
+        for edge in request.connections
+    ] == [
+        (parent_id, prerequisite.id),
+        (parent_id, dependent.id),
+        (prerequisite.id, dependent.id),
+    ]
+
+

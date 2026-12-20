@@ -72,8 +72,10 @@ class RunRecord(Base):
     __table_args__ = (
         Index("ix_runs_created_at", "created_at"),
         Index("ix_runs_status_lease_expiry", "status", "execution_lease_expires_at"),
+        Index("ix_runs_session_created_at", "session_id", "created_at"),
     )
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
+    session_id: Mapped[str | None] = mapped_column(String(128), nullable=True, index=False)
     prompt: Mapped[str] = mapped_column(Text)
     strategy: Mapped[str] = mapped_column(String(30))
     status: Mapped[str] = mapped_column(String(30), default="queued")
@@ -91,6 +93,28 @@ class RunRecord(Base):
     steps: Mapped[list["AgentExecution"]] = relationship(
         back_populates="run", cascade="all, delete-orphan", order_by="AgentExecution.created_at"
     )
+
+
+class WorkflowSession(Base):
+    """Durable, resumable workspace workflow conversation and memory boundary."""
+
+    __tablename__ = "workflow_sessions"
+    __table_args__ = (
+        Index("ix_workflow_sessions_updated", "updated_at"),
+        Index("ix_workflow_sessions_last_run_at", "last_run_at"),
+    )
+
+    id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    name: Mapped[str] = mapped_column(String(180), nullable=False, default="New session")
+    archived: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false(), nullable=False)
+    agent_ids: Mapped[list[str]] = mapped_column(JSON, default=list, nullable=False)
+    run_count: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
+    last_run_id: Mapped[str | None] = mapped_column(
+        ForeignKey("runs.id", ondelete="SET NULL"), nullable=True
+    )
+    last_run_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
 
 class AgentExecution(Base):
     __tablename__ = "agent_executions"
@@ -388,6 +412,7 @@ class WorkspaceRepositoryFile(Base):
     mime_type: Mapped[str] = mapped_column(String(160), default="application/octet-stream", nullable=False)
     data: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
     size_bytes: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    version_number: Mapped[int] = mapped_column(Integer, default=1, server_default="1", nullable=False)
     source_type: Mapped[str] = mapped_column(String(32), default="upload", nullable=False)
     source_url: Mapped[str | None] = mapped_column(Text, nullable=True)
     uploader_name: Mapped[str] = mapped_column(String(180), default="Workspace user", nullable=False)
@@ -396,6 +421,43 @@ class WorkspaceRepositoryFile(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
 
+
+class WorkspaceRepositoryFileVersion(Base):
+    """Immutable snapshot of a prior shared-repository file version."""
+
+    __tablename__ = "workspace_repository_file_versions"
+    __table_args__ = (
+        UniqueConstraint(
+            "repository_id", "path", "version_number",
+            name="uq_workspace_repository_file_version",
+        ),
+        CheckConstraint("version_number >= 1", name="ck_workspace_repository_file_version_positive"),
+        Index(
+            "ix_workspace_repository_file_versions_repository_created",
+            "repository_id", "created_at",
+        ),
+        Index(
+            "ix_workspace_repository_file_versions_repository_path",
+            "repository_id", "path", "version_number",
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
+    repository_id: Mapped[str] = mapped_column(
+        ForeignKey("workspace_repositories.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    path: Mapped[str] = mapped_column(String(500), nullable=False)
+    version_number: Mapped[int] = mapped_column(Integer, nullable=False)
+    mime_type: Mapped[str] = mapped_column(String(160), default="application/octet-stream", nullable=False)
+    data: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    size_bytes: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    source_type: Mapped[str] = mapped_column(String(32), default="upload", nullable=False)
+    source_url: Mapped[str | None] = mapped_column(Text, nullable=True)
+    uploader_name: Mapped[str] = mapped_column(String(180), default="Workspace user", nullable=False)
+    agent_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    agent_name: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
 class AgentMemoryEntry(Base):
@@ -406,11 +468,13 @@ class AgentMemoryEntry(Base):
         UniqueConstraint("agent_id", "run_id", name="uq_agent_memory_agent_run"),
         Index("ix_agent_memory_agent_created", "agent_id", "created_at"),
         Index("ix_agent_memory_agent_updated", "agent_id", "updated_at"),
+        Index("ix_agent_memory_agent_session_updated", "agent_id", "session_id", "updated_at"),
     )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
     agent_id: Mapped[str] = mapped_column(ForeignKey("agents.id", ondelete="CASCADE"), nullable=False)
     run_id: Mapped[str | None] = mapped_column(ForeignKey("runs.id", ondelete="SET NULL"), nullable=True)
+    session_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
     task: Mapped[str] = mapped_column(Text, nullable=False)
     context_summary: Mapped[str] = mapped_column(Text, default="", server_default="", nullable=False)
     response: Mapped[str] = mapped_column(Text, nullable=False)
@@ -432,12 +496,14 @@ class WorkflowMemoryEntry(Base):
         ),
         Index("ix_workflow_memory_workflow_created", "workflow_id", "created_at"),
         Index("ix_workflow_memory_workflow_updated", "workflow_id", "updated_at"),
+        Index("ix_workflow_memory_session_updated", "workflow_id", "session_id", "updated_at"),
     )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
     workflow_id: Mapped[str] = mapped_column(String(36), default="workspace", server_default="workspace", nullable=False)
     agent_id: Mapped[str] = mapped_column(ForeignKey("agents.id", ondelete="CASCADE"), nullable=False)
     run_id: Mapped[str | None] = mapped_column(ForeignKey("runs.id", ondelete="SET NULL"), nullable=True)
+    session_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
     task: Mapped[str] = mapped_column(Text, nullable=False)
     context_summary: Mapped[str] = mapped_column(Text, default="", server_default="", nullable=False)
     response: Mapped[str] = mapped_column(Text, nullable=False)
@@ -500,9 +566,11 @@ class AgentAutonomySchedule(Base):
     __table_args__ = (
         Index("ix_agent_autonomy_schedules_due", "enabled", "next_run_at"),
         Index("uq_agent_autonomy_schedules_creation_key", "creation_key", unique=True),
+        Index("ix_agent_autonomy_schedules_session_id", "session_id"),
     )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
+    session_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
     name: Mapped[str] = mapped_column(String(120), nullable=False)
     workflow_request: Mapped[dict] = mapped_column(JSON, nullable=False)
     creation_key: Mapped[str | None] = mapped_column(String(180), nullable=True)

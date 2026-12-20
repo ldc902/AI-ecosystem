@@ -63,10 +63,26 @@ def test_specialist_delegation_contract_normalizes_and_bounds_acceptance_criteri
             "Cite the source and date for market-size assumptions.",
         ],
         " Markdown decision memo with an assumptions table ",
+        "work-02",
+        ["research", "market_analysis"],
+        "Research the market and compare three providers.",
+        ["work-01"],
+        2,
+        "User brief, market evidence and confirmed constraints",
+        "Markdown market brief with three quantified segments",
+        "All market-size claims cite dated evidence.",
     )
 
     assert contract == {
-        "version": 1,
+        "version": 4,
+        "work_unit_id": "work-02",
+        "work_unit_objective": "Research the market and compare three providers.",
+        "capability_domains": ["research", "market_analysis"],
+        "work_unit_dependencies": ["work-01"],
+        "parallel_wave": 2,
+        "work_unit_inputs": "User brief, market evidence and confirmed constraints",
+        "work_unit_outputs": "Markdown market brief with three quantified segments",
+        "work_unit_acceptance_checks": "All market-size claims cite dated evidence.",
         "acceptance_criteria": [
             "Include three quantified customer segments.",
             "Cite the source and date for market-size assumptions.",
@@ -82,6 +98,38 @@ def test_specialist_delegation_contract_normalizes_and_bounds_acceptance_criteri
         normalize_delegation_contract(["x"])
     with pytest.raises(ValueError, match="cannot exceed 160"):
         normalize_delegation_contract([], "x" * 161)
+    with pytest.raises(ValueError, match="valid 1-48 character identifier"):
+        normalize_delegation_contract([], "", "invalid id")
+    with pytest.raises(ValueError, match="at most 10 capability domains"):
+        normalize_delegation_contract([], "", None, [f"domain_{i}" for i in range(11)])
+    with pytest.raises(ValueError, match="must be unique"):
+        normalize_delegation_contract([], "", None, ["research", "Research"])
+    with pytest.raises(ValueError, match="cannot exceed 1200 characters"):
+        normalize_delegation_contract([], "", None, [], "x" * 1201)
+    with pytest.raises(ValueError, match="at most 5 work-unit dependencies"):
+        normalize_delegation_contract([], "", "work-06", [], "", ["work-01"] * 6)
+    with pytest.raises(ValueError, match="must be unique"):
+        normalize_delegation_contract([], "", "work-06", [], "", ["work-01", "work-01"])
+    with pytest.raises(ValueError, match="cannot depend on itself"):
+        normalize_delegation_contract([], "", "work-02", [], "", ["work-02"])
+    with pytest.raises(ValueError, match="integer from 1 to 5"):
+        normalize_delegation_contract([], "", None, [], "", None, 0)
+    with pytest.raises(ValueError, match="integer from 1 to 5"):
+        normalize_delegation_contract([], "", None, [], "", None, True)
+    with pytest.raises(ValueError, match="1-600 characters when supplied"):
+        normalize_delegation_contract([], "", None, [], "", None, None, " " * 5)
+    with pytest.raises(ValueError, match="must be text or null"):
+        normalize_delegation_contract([], "", None, [], "", None, None, 123)
+    with pytest.raises(ValueError, match="1-600 characters when supplied"):
+        normalize_delegation_contract([], "", None, [], "", None, None, "x" * 601)
+
+    from app.agent_core import _render_delegation_contract_instruction
+    instruction = _render_delegation_contract_instruction(contract)
+    assert "Parent-plan prerequisite work units: work-01" in instruction
+    assert "parallel-ready wave (planning metadata only): 2" in instruction
+    assert "Parent-plan work-unit inputs: User brief, market evidence and confirmed constraints" in instruction
+    assert "Required parent-plan output deliverable: Markdown market brief with three quantified segments" in instruction
+    assert "Parent-plan work-unit acceptance checks: All market-size claims cite dated evidence." in instruction
 
 
 def test_resumed_memory_uses_last_updated_time_for_recall_without_pruning_durable_history():
@@ -1165,6 +1213,11 @@ def test_specialist_agent_inherits_runtime_and_is_linked_to_parent():
                 description="Researches official product documentation.",
                 query="Research the official API documentation and summarize integration steps.",
                 system_prompt="You are a documentation research specialist. Cite official sources.",
+                acceptance_criteria=["Document the official API integration sequence."],
+                deliverable_format="Markdown implementation guide",
+                work_unit_id="work-02",
+                capability_domains=["research", "engineering"],
+                work_unit_objective="Research the official API documentation and summarize integration steps.",
             )
             await session.commit()
             assert child.parent_agent_id == "parent"
@@ -1172,6 +1225,16 @@ def test_specialist_agent_inherits_runtime_and_is_linked_to_parent():
             assert child.max_tokens == 2048
             assert child.web_research_enabled is False
             assert linked is True
+            assert child.config["delegation_contract"]["version"] == 4
+            assert child.config["delegation_contract"]["work_unit_id"] == "work-02"
+            assert child.config["delegation_contract"]["work_unit_objective"] == (
+                "Research the official API documentation and summarize integration steps."
+            )
+            assert child.config["delegation_contract"]["capability_domains"] == [
+                "research", "engineering"
+            ]
+            assert "Parent plan work-unit reference: work-02" in child.system_prompt
+            assert "Task capability-domain labels" in child.system_prompt
             diagram = await session.get(WorkflowDiagram, "workspace")
             assert child.id in diagram.node_ids
             assert {

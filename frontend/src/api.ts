@@ -45,6 +45,29 @@ export type IntegrationOperation = {
   permission: "read" | "generate" | "write" | "update" | "delete";
 };
 
+export type ToolCatalogAgentGrant = {
+  agent_id: string;
+  agent_name: string;
+  operation_granted: boolean;
+  write_authorized: boolean;
+  requires_owner_approval: boolean;
+};
+
+export type ToolCatalogEntry = {
+  integration_id: string;
+  integration_name: string;
+  connector_type: string;
+  registry_name: string | null;
+  enabled: boolean;
+  connection_status: string;
+  operation_id: string;
+  method: string;
+  path: string;
+  summary: string;
+  permission: string;
+  agent_grants: ToolCatalogAgentGrant[];
+};
+
 export type IntegrationConnection = {
   id: string;
   name: string;
@@ -228,6 +251,23 @@ export type Agent = {
   created_at: string;
 };
 
+export type AgentExecutionDelegatedChild = {
+  agent_id: string;
+  agent_name: string;
+  execution_status: string;
+  review_status: string;
+  criteria_count: number;
+  met_criteria_count: number;
+};
+
+export type AgentExecutionWorkUnit = {
+  unit_id: string;
+  sequence: number;
+  objective: string;
+  capability_domains?: string[];
+  delegated_children?: AgentExecutionDelegatedChild[];
+};
+
 export type AgentExecutionPlan = {
   version: number;
   source: 'model' | 'kernel_fallback' | 'checkpoint' | 'reviewer_model';
@@ -238,6 +278,8 @@ export type AgentExecutionPlan = {
   known_constraints_and_context: string;
   unknowns_and_prerequisites: string;
   ordered_strategy: string[];
+  required_capability_domains?: string[];
+  work_units?: AgentExecutionWorkUnit[];
   risks_permissions_and_approval_gates: string;
   verification_and_completion_criteria: string;
   raw: string;
@@ -300,6 +342,7 @@ export type AgentRunHistoryDeleteAllResult = {
 
 export type AgentAutonomySchedule = {
   id: string;
+  session_id: string | null;
   name: string;
   workflow_request: {
     agent_ids: string[];
@@ -320,8 +363,53 @@ export type AgentAutonomySchedule = {
   updated_at: string;
 };
 
+export type WorkflowSession = {
+  id: string;
+  name: string;
+  archived: boolean;
+  agent_ids: string[];
+  run_count: number;
+  last_run_id: string | null;
+  last_run_at: string | null;
+  created_at: string;
+  updated_at: string;
+};
+
+export type WorkflowHandoffContext = {
+  kind: 'upstream' | 'workflow_context' | 'research_queries' | 'research_evidence' | 'execution_plan' | 'execution_status';
+  source_agent_id: string | null;
+  source_agent_name: string | null;
+  content: string;
+};
+
+export type WorkflowHandoffEnvelope = {
+  version: 1;
+  handoff_id: string;
+  run_id: string;
+  source_agent_id: string;
+  source_agent_name: string;
+  recipient_agent_ids: string[];
+  query: string;
+  context: WorkflowHandoffContext[];
+  response: string;
+  memory: string;
+  privacy: {
+    classification: 'workflow_shared';
+    excluded_private_data: string[];
+  };
+  created_at: string;
+};
+
+export type WorkflowSessionHandoff = {
+  run_id: string;
+  run_prompt: string;
+  run_created_at: string;
+  handoff: WorkflowHandoffEnvelope;
+};
+
 export type Run = {
   id: string;
+  session_id: string | null;
   prompt: string;
   strategy: string;
   status: string;
@@ -350,6 +438,22 @@ export type Metrics = {
 };
 
 const TOKEN_KEY = "ai-ecosystem-app-key";
+const WORKFLOW_SESSION_KEY = "ai-ecosystem-workflow-session-id";
+
+export function createWorkflowSession() {
+  const sessionId = crypto.randomUUID();
+  sessionStorage.setItem(WORKFLOW_SESSION_KEY, sessionId);
+  return sessionId;
+}
+
+export function getWorkflowSessionId() {
+  const existing = sessionStorage.getItem(WORKFLOW_SESSION_KEY);
+  return existing || createWorkflowSession();
+}
+
+export function saveWorkflowSessionId(value: string) {
+  sessionStorage.setItem(WORKFLOW_SESSION_KEY, value);
+}
 
 export function saveAppKey(value: string) {
   if (value.trim()) sessionStorage.setItem(TOKEN_KEY, value.trim());
@@ -413,6 +517,7 @@ export const api = {
   deleteProvider: (id: string) => request<void>("/providers/" + id, { method: "DELETE" }),
 
   integrations: () => request<IntegrationConnection[]>("/integrations"),
+  toolCatalog: () => request<ToolCatalogEntry[]>("/tools/catalog?limit=500"),
   searchMcpRegistry: (query: string, limit = 8) =>
     request<MCPRegistryServer[]>(
       "/mcp-registry/search?query=" + encodeURIComponent(query) + "&limit=" + encodeURIComponent(String(limit))
@@ -497,7 +602,25 @@ export const api = {
     request<AgentRunHistoryDeleteResult>("/agents/" + encodeURIComponent(id) + "/run-history", { method: "DELETE" }),
   clearAllRunHistory: () =>
     request<AgentRunHistoryDeleteAllResult>("/run-history", { method: "DELETE" }),
+  workflowSessions: (includeArchived = false) =>
+    request<WorkflowSession[]>(
+      "/workflow-sessions?limit=100&include_archived=" + String(includeArchived)
+    ),
+  createWorkflowSession: (body: { id?: string; name?: string } = {}) =>
+    request<WorkflowSession>("/workflow-sessions", {
+      method: "POST",
+      body: JSON.stringify(body)
+    }),
+  updateWorkflowSession: (id: string, body: { name?: string; archived?: boolean }) =>
+    request<WorkflowSession>("/workflow-sessions/" + encodeURIComponent(id), {
+      method: "PATCH",
+      body: JSON.stringify(body)
+    }),
   runs: () => request<Run[]>("/runs?limit=100"),
+  workflowSessionRuns: (id: string, limit = 12) =>
+    request<Run[]>(
+      "/workflow-sessions/" + encodeURIComponent(id) + "/runs?limit=" + String(limit)
+    ),
   autonomySchedules: () => request<AgentAutonomySchedule[]>("/autonomy/schedules"),
   createAutonomySchedule: (body: {
     name: string;
@@ -526,6 +649,10 @@ export const api = {
   deleteAutonomySchedule: (id: string) =>
     request<void>("/autonomy/schedules/" + encodeURIComponent(id), { method: "DELETE" }),
   runToolActions: (runId: string) => request<ToolAction[]>("/runs/" + runId + "/tool-actions"),
+  runHandoffs: (runId: string) => request<WorkflowHandoffEnvelope[]>("/runs/" + encodeURIComponent(runId) + "/handoffs"),
+  workflowSessionHandoffs: (sessionId: string, limit = 100) => request<WorkflowSessionHandoff[]>(
+    "/workflow-sessions/" + encodeURIComponent(sessionId) + "/handoffs?limit=" + encodeURIComponent(String(limit))
+  ),
   assets: () => request<WorkspaceAssetSummary[]>("/assets?limit=200"),
   assetContent: async (id: string): Promise<Blob> => {
     const headers = new Headers();
@@ -692,6 +819,7 @@ export const api = {
     connections: WorkflowConnection[];
     operating_mode?: "supervised" | "unsupervised";
     allow_auto_spawn?: boolean;
+    session_id?: string;
   }) => request<Run>("/runs/start", { method: "POST", body: JSON.stringify(body) }),
   decideRun: (id: string, body: RunDecision) =>
     request<Run>("/runs/" + encodeURIComponent(id) + "/decision", {

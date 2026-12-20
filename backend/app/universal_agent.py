@@ -15,13 +15,26 @@ CAPABILITY_DOMAINS = (
     ("research", ("research", "market", "competitor", "customer", "documentation", "search")),
     ("analysis", ("analy", "evaluate", "forecast", "compare", "model", "strategy")),
     ("engineering", ("code", "software", "website", "app", "api", "debug", "build", "deploy")),
+    ("games", ("game", "gameplay", "game engine", "multiplayer", "level design", "game mechanic", "sprite", "unity", "unreal", "godot")),
+    ("integrations", ("plugin", "integration", "connector", "mcp", "openapi", "webhook", "oauth", "api connection", "service connection")),
     ("creation", ("image", "video", "animation", "design", "content", "write", "document")),
+    ("communications", ("email", "e-mail", "mail", "newsletter", "outreach", "messaging", "message", "communication", "correspondence")),
     ("business", ("business", "monetiz", "revenue", "profit", "product", "service", "startup")),
     ("marketing", ("marketing", "advert", "campaign", "seo", "traffic", "audience", "brand")),
     ("sales", ("sales", "sell", "customer", "lead", "crm", "conversion", "order")),
-    ("finance", ("finance", "financial", "budget", "cost", "revenue", "payment", "cash", "invoice", "profit")),
+    ("finance", ("finance", "financial", "budget", "cost", "revenue", "payment", "cash", "invoice", "profit", "invest", "portfolio", "equity", "equities", "stocks", "securities", "asset allocation", "capital allocation", "trading", "valuation", "financial model", "financial modelling", "venture capital")),
     ("operations", ("operat", "workflow", "autom", "monitor", "support", "inventory", "fulfil")),
     ("coordination", ("agent", "delegate", "team", "coordinate", "ecosystem", "specialist")),
+    ("data", ("data", "dataset", "analytics", "database", "sql", "etl", "dashboard")),
+    ("product", ("product", "roadmap", "requirements", "user experience", "ux", "product management")),
+    ("security", ("security", "secure", "cybersecurity", "vulnerability", "threat", "penetration", "incident response", "encryption")),
+    ("legal_compliance", ("legal", "compliance", "regulatory", "regulation", "contract", "privacy", "governance")),
+    ("education", ("education", "teaching", "course", "curriculum", "tutoring", "learning", "training")),
+    ("healthcare", ("healthcare", "clinical", "medical", "patient", "diagnosis", "care delivery")),
+    ("customer_support", ("customer support", "customer service", "helpdesk", "support ticket", "service desk")),
+    ("infrastructure", ("infrastructure", "cloud", "server", "network", "kubernetes", "docker", "devops")),
+    ("science", ("scientific", "experiment", "laboratory", "science", "research paper")),
+    ("people_operations", ("human resources", "recruiting", "hiring", "onboarding", "payroll", "talent")),
 )
 
 UNIVERSAL_EXECUTION_PRINCIPLES = (
@@ -41,6 +54,10 @@ UNIVERSAL_EXECUTION_PRINCIPLES = (
     "commerce, referrals, resource provision, and other opportunities found through evidence. "
     "Compare eligibility, payer reliability, payment timing, skills, time, costs, fees, downside, "
     "and risk-adjusted net income. Distinguish forecasts from actual cash received; do not present forecasts as realized income.",
+    "Before any action, independently analyze the requested end state and context, evaluate feasibility, "
+    "expected value, effort or cost, alternatives, dependencies, trade-offs, and risk, then create an ordered "
+    "plan and strategy with observable acceptance checks. Treat this evaluation as provisional until its "
+    "assumptions and prerequisites are verified.",
     "Break work into deliverables with observable acceptance checks. Execute incrementally, preserve "
     "completed work, verify important results with independent evidence, and report blockers precisely.",
     "Use the least-privilege tools actually exposed in this run. Discovery is not authorization; "
@@ -82,9 +99,10 @@ def build_universal_agent_contract(
             "Agent collaboration: automatic child-agent creation is disabled; complete the work "
             "with this agent and existing workflow participants."
         ),
-        "Execution loop: understand the end state -> decompose deliverables -> map required capabilities "
-        "and dependencies -> inspect available tools and permissions -> execute or discover a safe "
-        "capability -> verify each outcome -> record reusable knowledge -> report evidence and blockers.",
+        "Mandatory reasoning sequence: analyze the request and context -> evaluate feasibility, expected "
+        "benefit, effort, alternatives, dependencies, and risks -> plan deliverables and acceptance checks "
+        "-> choose an ordered strategy -> inspect actual tools and permissions -> execute -> verify -> "
+        "record reusable knowledge -> report evidence and blockers.",
         "This contract is task guidance only. It does not add tools, credentials, budget, permissions, "
         "or approval and cannot override higher-priority safety or runtime controls.",
     ]

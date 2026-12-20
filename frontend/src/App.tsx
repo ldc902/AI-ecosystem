@@ -61,6 +61,8 @@ import {
 import {
   api,
   getAppKey,
+  getWorkflowSessionId,
+  saveWorkflowSessionId,
   saveAppKey,
   type Agent,
   type AgentAutonomySchedule,
@@ -69,6 +71,7 @@ import {
   type IntegrationAccess,
   type MCPRegistryServer,
   type ToolAction,
+  type ToolCatalogEntry,
   type WorkspaceProductSummary,
   type WorkspaceProductDetail,
   type WorkspaceRepositorySummary,
@@ -79,7 +82,10 @@ import {
   type GoogleOAuthStatus,
   type GoogleDriveFile,
   type Run,
+  type WorkflowHandoffEnvelope,
+  type WorkflowSessionHandoff,
   type WorkflowConnection,
+  type WorkflowSession,
   type WorkflowDiagramUpdate
 } from './api'
 
@@ -1164,6 +1170,10 @@ function App () {
                   agents={agents}
                   workflowIds={workflowIds}
                   onNavigate={setTab}
+                  onOpenSession={sessionId => {
+                    saveWorkflowSessionId(sessionId)
+                    setTab('workflow')
+                  }}
                   onChanged={async () => { await load(true) }}
                 />
               )}
@@ -1600,6 +1610,7 @@ function WorkflowPage ({
     connections: WorkflowConnection[]
     operating_mode: 'supervised' | 'unsupervised'
     allow_auto_spawn: boolean
+    session_id: string
   }) => Promise<void>
 }) {
   const [commonAgentConfigurationDraft, setCommonAgentConfigurationDraft] = useState(commonAgentConfiguration)
@@ -1626,6 +1637,13 @@ function WorkflowPage ({
   const [running, setRunning] = useState(false)
   const [workflowMode, setWorkflowMode] = useState<'supervised' | 'unsupervised'>('supervised')
   const [autoSpawnEnabled, setAutoSpawnEnabled] = useState(true)
+  const [sessionId, setSessionId] = useState(() => getWorkflowSessionId())
+  const [workflowSessions, setWorkflowSessions] = useState<WorkflowSession[]>([])
+  const [sessionRuns, setSessionRuns] = useState<Run[]>([])
+  const [sessionRunsLoading, setSessionRunsLoading] = useState(false)
+  const [sessionHistoryError, setSessionHistoryError] = useState('')
+  const [sessionHistoryVersion, setSessionHistoryVersion] = useState(0)
+  const [sessionBusy, setSessionBusy] = useState(false)
   const [error, setError] = useState('')
   const [canvasError, setCanvasError] = useState('')
   const [keyDialogProvider, setKeyDialogProvider] = useState<Provider | null>(
@@ -1641,6 +1659,84 @@ function WorkflowPage ({
   useEffect(() => {
     setCommonAgentConfigurationDraft(commonAgentConfiguration)
   }, [commonAgentConfiguration])
+
+  useEffect(() => {
+    let active = true
+    const loadSessions = async () => {
+      try {
+        let items = await api.workflowSessions()
+        if (sessionId && !items.some(item => item.id === sessionId)) {
+          const created = await api.createWorkflowSession({ id: sessionId, name: 'New session' })
+          items = [created, ...items]
+        }
+        if (active) setWorkflowSessions(items)
+      } catch (issue) {
+        if (active) setCanvasError(
+          issue instanceof Error ? issue.message : 'Could not load workflow sessions.'
+        )
+      }
+    }
+    void loadSessions()
+    return () => { active = false }
+  }, [sessionId])
+
+  useEffect(() => {
+    if (!sessionId) {
+      setSessionRuns([])
+      return
+    }
+    let active = true
+    setSessionRuns([])
+    setSessionRunsLoading(true)
+    setSessionHistoryError('')
+    api.workflowSessionRuns(sessionId)
+      .then(items => {
+        if (active) setSessionRuns(items)
+      })
+      .catch(issue => {
+        if (active) setSessionHistoryError(
+          issue instanceof Error ? issue.message : 'Could not load this session’s run history.'
+        )
+      })
+      .finally(() => {
+        if (active) setSessionRunsLoading(false)
+      })
+    return () => { active = false }
+  }, [sessionId, sessionHistoryVersion])
+
+  const sessionHasActiveRuns = sessionRuns.some(run => [
+    'queued',
+    'running',
+    'waiting_for_connection',
+    'waiting_for_auth',
+    'waiting_for_tool_approval',
+    'awaiting_user_approval',
+    'awaiting_agent_revision'
+  ].includes(run.status))
+
+  useEffect(() => {
+    if (!sessionId || !sessionHasActiveRuns) return
+    let active = true
+    let inFlight = false
+    const interval = window.setInterval(() => {
+      if (inFlight) return
+      inFlight = true
+      api.workflowSessionRuns(sessionId)
+        .then(items => {
+          if (active) setSessionRuns(items)
+        })
+        .catch(issue => {
+          if (active) setSessionHistoryError(
+            issue instanceof Error ? issue.message : 'Could not refresh this session’s run history.'
+          )
+        })
+        .finally(() => { inFlight = false })
+    }, 8000)
+    return () => {
+      active = false
+      window.clearInterval(interval)
+    }
+  }, [sessionId, sessionHasActiveRuns])
 
   const saveCommonConfiguration = async () => {
     setSavingCommonAgentConfiguration(true)
@@ -2549,12 +2645,18 @@ function WorkflowPage ({
     }
     setRunning(true)
     try {
+      const activeSessionId = sessionId || getWorkflowSessionId()
+      setSessionId(activeSessionId)
+      saveWorkflowSessionId(activeSessionId)
       await onRun({
         agent_ids: workflowIds,
         connections: workflowConnections,
         operating_mode: workflowMode,
-        allow_auto_spawn: autoSpawnEnabled
+        allow_auto_spawn: autoSpawnEnabled,
+        session_id: activeSessionId
       })
+      setWorkflowSessions(await api.workflowSessions())
+      setSessionHistoryVersion(version => version + 1)
     } catch (issue) {
       setCanvasError(
         issue instanceof Error
@@ -3305,6 +3407,82 @@ function WorkflowPage ({
               <small>{workflowMode === 'supervised'
                 ? 'An independent agent reviews the result; it waits here for your approval or revision feedback.'
                 : 'The workflow returns when its connected agents finish.'}</small>
+            </div>
+            <div className='workflow-mode-control'>
+              <label htmlFor='workflow-session-selector'>WORKFLOW SESSION</label>
+              <select
+                id='workflow-session-selector'
+                value={sessionId}
+                disabled={running || sessionBusy || workflowSessions.length === 0}
+                onChange={event => {
+                  setSessionRuns([])
+                  setSessionHistoryError('')
+                  setSessionId(event.target.value)
+                  saveWorkflowSessionId(event.target.value)
+                  setCanvasError('')
+                }}
+              >
+                {workflowSessions.map(item => (
+                  <option key={item.id} value={item.id}>
+                    {item.name} · {item.run_count} runs
+                  </option>
+                ))}
+              </select>
+              <small>Resume a previous session to continue with its private and shared agent memory.</small>
+              <div className='workflow-session-history' aria-live='polite'>
+                <div className='workflow-session-history-heading'>
+                  <span>SESSION RUN HISTORY</span>
+                  <small>{sessionRuns.length} recent</small>
+                </div>
+                {sessionRunsLoading ? (
+                  <small>Loading session history…</small>
+                ) : sessionRuns.length ? (
+                  <div className='workflow-session-history-list'>
+                    {sessionRuns.slice(0, 8).map(run => (
+                      <div className='workflow-session-history-item' key={run.id}>
+                        <div className='workflow-session-history-prompt'>{run.prompt}</div>
+                        <div className='workflow-session-history-meta'>
+                          <span className={'workflow-session-history-status status-' + (
+                            run.status === 'completed' ? 'good' :
+                            ['failed', 'cancelled', 'review_failed'].includes(run.status) ? 'bad' : 'muted'
+                          )}>{formatRunStatus(run.status)}</span>
+                          <time dateTime={run.created_at}>{new Date(run.created_at).toLocaleString()}</time>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <small>No runs have been recorded in this session yet.</small>
+                )}
+                {sessionHistoryError && <small role='alert'>{sessionHistoryError}</small>}
+              </div>
+            </div>
+            <div className='form-footer'>
+              <small>Private and shared agent memory is retained within this session across workflow runs.</small>
+              <button
+                type='button'
+                className='button button-secondary button-small'
+                disabled={running || sessionBusy}
+                onClick={() => {
+                  setSessionBusy(true)
+                  void api.createWorkflowSession({ name: 'New session' })
+                    .then(created => {
+                      setWorkflowSessions(current => [created, ...current])
+                      setSessionRuns([])
+                      setSessionHistoryError('')
+                      setSessionId(created.id)
+                      saveWorkflowSessionId(created.id)
+                      setCanvasError('')
+                    })
+                    .catch(issue => setCanvasError(
+                      issue instanceof Error ? issue.message : 'Could not create a workflow session.'
+                    ))
+                    .finally(() => setSessionBusy(false))
+                }}
+              >
+                {sessionBusy ? <LoaderCircle className='spin' size={14} /> : <RefreshCw size={14} />}
+                New session
+              </button>
             </div>
             <small>Each box uses its own saved maximum output-token setting.</small>
             <button
@@ -4516,7 +4694,53 @@ function IntegrationsPage ({
   const hasGitHubIntegration = integrations.some(item => getNativeServiceKind(item) === 'github')
   const hasGoogleIntegration = integrations.some(item => getNativeServiceKind(item) === 'google')
   const [refreshing, setRefreshing] = useState(false)
+  const [catalog, setCatalog] = useState<ToolCatalogEntry[]>([])
+  const [catalogLoading, setCatalogLoading] = useState(true)
+  const [catalogError, setCatalogError] = useState('')
+  const [catalogSearch, setCatalogSearch] = useState('')
+  const [catalogAgentId, setCatalogAgentId] = useState('all')
   const pendingCount = pendingActions.length
+
+  useEffect(() => {
+    let active = true
+    setCatalogLoading(true)
+    setCatalogError('')
+    api.toolCatalog()
+      .then(items => {
+        if (active) setCatalog(items)
+      })
+      .catch(issue => {
+        if (active) setCatalogError(
+          issue instanceof Error ? issue.message : 'Could not load the connected-tool catalogue.'
+        )
+      })
+      .finally(() => {
+        if (active) setCatalogLoading(false)
+      })
+    return () => { active = false }
+  }, [integrations])
+
+  const filteredCatalog = useMemo(() => {
+    const search = catalogSearch.trim().toLowerCase()
+    return catalog.filter(item => {
+      if (search) {
+        const searchable = [
+          item.integration_name,
+          item.registry_name || '',
+          item.connector_type,
+          item.operation_id,
+          item.method,
+          item.path,
+          item.summary,
+          item.permission
+        ].join(' ').toLowerCase()
+        if (!searchable.includes(search)) return false
+      }
+      return true
+    })
+  }, [catalog, catalogSearch])
+
+  const visibleCatalog = filteredCatalog.slice(0, 40)
 
   return (
     <>
@@ -4568,6 +4792,99 @@ function IntegrationsPage ({
             {pendingCount} tool action{pendingCount === 1 ? '' : 's'} need owner review. Permission requests appear automatically.
           </div>
         )}
+
+        <div className='panel tool-capability-catalog'>
+          <div className='tool-capability-catalog-heading'>
+            <div>
+              <div className='eyebrow'>UNIFIED CAPABILITY INVENTORY</div>
+              <h3>Search connected tools</h3>
+              <p>Search every installed operation and inspect the grants available to each agent.</p>
+            </div>
+            <span className='count-bubble'>{catalog.length}</span>
+          </div>
+          <div className='tool-capability-catalog-controls'>
+            <label>
+              <span>SEARCH CAPABILITIES</span>
+              <input
+                type='search'
+                value={catalogSearch}
+                onChange={event => setCatalogSearch(event.target.value)}
+                placeholder='Service, operation, description, method…'
+              />
+            </label>
+            <label>
+              <span>AGENT PERMISSIONS</span>
+              <select value={catalogAgentId} onChange={event => setCatalogAgentId(event.target.value)}>
+                <option value='all'>All agents</option>
+                {agents.map(agent => <option key={agent.id} value={agent.id}>{agent.name}</option>)}
+              </select>
+            </label>
+          </div>
+          {catalogLoading ? (
+            <small className='tool-catalog-feedback'>Loading connected capabilities…</small>
+          ) : catalogError ? (
+            <small className='inline-error' role='alert'>{catalogError}</small>
+          ) : visibleCatalog.length ? (
+            <>
+              <div className='tool-capability-catalog-list'>
+                {visibleCatalog.map(item => {
+                  const grants = catalogAgentId === 'all'
+                    ? item.agent_grants
+                    : item.agent_grants.filter(grant => grant.agent_id === catalogAgentId)
+                  const grantedCount = grants.filter(grant => grant.operation_granted).length
+                  const approvalCount = grants.filter(grant => grant.requires_owner_approval).length
+                  return (
+                    <article className='tool-capability-catalog-item' key={item.integration_id + ':' + item.operation_id}>
+                      <div className='tool-capability-catalog-operation'>
+                        <strong>{item.integration_name} <span>/</span> {item.operation_id}</strong>
+                        <small>{item.method}{item.path ? ' · ' + item.path : ''} · {item.permission}{item.connection_status !== 'connected' ? ' · connection ' + item.connection_status.replace(/_/g, ' ') : ''}</small>
+                        <p>{item.summary}</p>
+                      </div>
+                      <div className='tool-capability-catalog-grants'>
+                        {!item.enabled ? (
+                          <span className='tool-catalog-grant unavailable'>Service disabled</span>
+                        ) : grants.length ? (
+                          grants.map(grant => (
+                            <span
+                              className={'tool-catalog-grant ' + (
+                                !grant.operation_granted ? 'blocked' :
+                                grant.write_authorized ? 'write' :
+                                grant.requires_owner_approval ? 'approval' : 'available'
+                              )}
+                              key={grant.agent_id}
+                            >
+                              {grant.agent_name}: {!grant.operation_granted
+                                ? 'not granted'
+                                : grant.write_authorized
+                                  ? 'write authorized'
+                                  : grant.requires_owner_approval
+                                    ? 'owner approval'
+                                    : 'available'}
+                            </span>
+                          ))
+                        ) : (
+                          <span className='tool-catalog-grant blocked'>No agent grant</span>
+                        )}
+                        {catalogAgentId === 'all' && grants.length > 0 && (
+                          <small>{grantedCount}/{grants.length} agents enabled{approvalCount ? ' · ' + approvalCount + ' require write approval' : ''}</small>
+                        )}
+                      </div>
+                    </article>
+                  )
+                })}
+              </div>
+              {filteredCatalog.length > visibleCatalog.length && (
+                <small className='tool-catalog-feedback'>
+                  Showing {visibleCatalog.length} of {filteredCatalog.length} matches. Refine the search to narrow the inventory.
+                </small>
+              )}
+            </>
+          ) : (
+            <small className='tool-catalog-feedback'>
+              {catalogSearch.trim() ? 'No connected operations match this search.' : 'No connected operations are available yet.'}
+            </small>
+          )}
+        </div>
 
         <div className='integration-grid tool-service-grid'>
           {integrations.map(integration => {
@@ -6982,12 +7299,14 @@ function AutonomyPage ({
   agents,
   workflowIds,
   onNavigate,
+  onOpenSession,
   onChanged
 }: {
   schedules: AgentAutonomySchedule[]
   agents: Agent[]
   workflowIds: string[]
   onNavigate: (tab: Tab) => void
+  onOpenSession: (sessionId: string) => void
   onChanged: () => Promise<void>
 }) {
   const enabledAgents = useMemo(
@@ -7259,8 +7578,19 @@ function AutonomyPage ({
                 <div className='autonomy-last-error'><strong>Last failure</strong><span>{schedule.last_error}</span></div>
               )}
               <div className='autonomy-card-footer'>
-                <span>Created {formatAutonomyDate(schedule.created_at)}</span>
+                <span>
+                  Created {formatAutonomyDate(schedule.created_at)}
+                  <small className='autonomy-session-note'> · Persistent session memory</small>
+                </span>
                 <div>
+                  {schedule.session_id && (
+                    <button
+                      className='button button-secondary button-small'
+                      onClick={() => onOpenSession(schedule.session_id as string)}
+                    >
+                      <Workflow size={12} /> Open session
+                    </button>
+                  )}
                   <button
                     className='button button-secondary button-small'
                     disabled={busyId === schedule.id || (!schedule.enabled && schedule.runs_started >= schedule.max_runs)}
@@ -7331,6 +7661,10 @@ function RunsPage ({
   const [selectedAgentId, setSelectedAgentId] = useState('all')
   const [toolActions, setToolActions] = useState<ToolAction[]>([])
   const [toolActionError, setToolActionError] = useState('')
+  const [workflowHandoffs, setWorkflowHandoffs] = useState<WorkflowHandoffEnvelope[]>([])
+  const [handoffError, setHandoffError] = useState('')
+  const [sessionHandoffs, setSessionHandoffs] = useState<WorkflowSessionHandoff[]>([])
+  const [sessionHandoffError, setSessionHandoffError] = useState('')
   const [resolutionNotes, setResolutionNotes] = useState<Record<string, string>>({})
   const [resolvingActionId, setResolvingActionId] = useState<string | null>(null)
   const [deleteError, setDeleteError] = useState('')
@@ -7357,6 +7691,19 @@ function RunsPage ({
         (!action.agent_id && action.agent_name === selectedAgent.name)
       )
     : toolActions
+  const visibleHandoffs = selectedAgent
+    ? workflowHandoffs.filter(handoff =>
+        handoff.source_agent_id === selectedAgent.id ||
+        handoff.recipient_agent_ids.includes(selectedAgent.id)
+      )
+    : workflowHandoffs
+  const visibleSessionHandoffs = selectedAgent
+    ? sessionHandoffs.filter(item =>
+        item.run_id !== current?.id &&
+        (item.handoff.source_agent_id === selectedAgent.id ||
+          item.handoff.recipient_agent_ids.includes(selectedAgent.id))
+      )
+    : sessionHandoffs.filter(item => item.run_id !== current?.id)
 
   useEffect(() => {
     if (!filteredRuns.some(run => run.id === selectedId))
@@ -7381,6 +7728,44 @@ function RunsPage ({
     }
     return () => { active = false }
   }, [current?.id])
+
+  useEffect(() => {
+    let active = true
+    setWorkflowHandoffs([])
+    setHandoffError('')
+    if (current?.id) {
+      api.runHandoffs(current.id)
+        .then(handoffs => {
+          if (active) setWorkflowHandoffs(handoffs) 
+        })
+        .catch(issue => {
+          if (active)
+            setHandoffError(
+              issue instanceof Error ? issue.message : 'Could not load agent handoffs.'
+            )
+        })
+    }
+    return () => { active = false }
+  }, [current?.id])
+
+  useEffect(() => {
+    let active = true
+    setSessionHandoffs([])
+    setSessionHandoffError('')
+    if (current?.session_id) {
+      api.workflowSessionHandoffs(current.session_id)
+        .then(handoffs => {
+          if (active) setSessionHandoffs(handoffs)
+        })
+        .catch(issue => {
+          if (active)
+            setSessionHandoffError(
+              issue instanceof Error ? issue.message : 'Could not load session handoff history.'
+            )
+        })
+    }
+    return () => { active = false }
+  }, [current?.session_id])
 
   const clearAllHistory = async () => {
     if (deletingHistory) return
@@ -7731,6 +8116,121 @@ function RunsPage ({
                   {new Date(current.created_at).toLocaleString()}
                 </span>
               </div>
+              {(visibleSessionHandoffs.length > 0 || sessionHandoffError) && (
+                <section className='run-handoff-panel run-session-handoff-panel' aria-label='Earlier workflow session handoffs'>
+                  <div className='run-handoff-panel-heading'>
+                    <div className='trace-heading'>EARLIER SESSION HANDOFFS · {visibleSessionHandoffs.length}</div>
+                    <span>Context carried across runs</span>
+                  </div>
+                  {sessionHandoffError && <div className='inline-error'>{sessionHandoffError}</div>}
+                  <div className='run-handoff-list'>
+                    {visibleSessionHandoffs.map(item => {
+                      const handoff = item.handoff
+                      const recipientNames = handoff.recipient_agent_ids.map(id =>
+                        agents.find(agent => agent.id === id)?.name ?? id
+                      )
+                      return (
+                        <details className='run-handoff-item' key={handoff.handoff_id}>
+                          <summary>
+                            <span className='run-session-source'>
+                              {new Date(item.run_created_at).toLocaleString()} · {item.run_prompt}
+                            </span>
+                            <strong>{handoff.source_agent_name}</strong>
+                            <span>→ {recipientNames.length ? recipientNames.join(', ') : 'No downstream agent'}</span>
+                          </summary>
+                          <div className='run-handoff-body'>
+                            <div>
+                              <strong>Task query</strong>
+                              <p>{handoff.query}</p>
+                            </div>
+                            <div>
+                              <strong>Agent response</strong>
+                              <p>{handoff.response}</p>
+                            </div>
+                            {handoff.context.length > 0 && (
+                              <div className='run-handoff-context'>
+                                <strong>Structured context</strong>
+                                {handoff.context.map((contextItem, index) => (
+                                  <div className='run-handoff-context-item' key={index}>
+                                    <small>{contextItem.kind.replace(/_/g, ' ')}</small>
+                                    {contextItem.source_agent_name && <small>from {contextItem.source_agent_name}</small>}
+                                    <p>{contextItem.content}</p>
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+                            {handoff.memory && (
+                              <div>
+                                <strong>Shared workflow memory</strong>
+                                <p>{handoff.memory}</p>
+                              </div>
+                            )}
+                            <small className='run-handoff-privacy'>
+                              Earlier run: {item.run_id}. This archive excludes private agent configuration, system prompts, private repositories, working memory, raw tool transcripts, and credentials.
+                            </small>
+                          </div>
+                        </details>
+                      )
+                    })}
+                  </div>
+                </section>
+              )}
+              {visibleHandoffs.length > 0 && (
+                <section className='run-handoff-panel' aria-label='Agent-to-agent workflow handoffs'>
+                  <div className='run-handoff-panel-heading'>
+                    <div className='trace-heading'>AGENT HANDOFFS · {visibleHandoffs.length}</div>
+                    <span>Validated workflow-shared context</span>
+                  </div>
+                  <div className='run-handoff-list'>
+                    {visibleHandoffs.map(handoff => {
+                      const recipientNames = handoff.recipient_agent_ids.map(id =>
+                        agents.find(agent => agent.id === id)?.name ?? id
+                      )
+                      return (
+                        <details className='run-handoff-item' key={handoff.handoff_id}>
+                          <summary>
+                            <strong>{handoff.source_agent_name}</strong>
+                            <span>→ {recipientNames.length ? recipientNames.join(', ') : 'No downstream agent'}</span>
+                            <small>{handoff.context.length} context items</small>
+                          </summary>
+                          <div className='run-handoff-body'>
+                            <div>
+                              <strong>Task query</strong>
+                              <p>{handoff.query}</p>
+                            </div>
+                            <div>
+                              <strong>Agent response</strong>
+                              <p>{handoff.response}</p>
+                            </div>
+                            {handoff.context.length > 0 && (
+                              <div className='run-handoff-context'>
+                                <strong>Structured context</strong>
+                                {handoff.context.map((item, index) => (
+                                  <div className='run-handoff-context-item' key={index}>
+                                    <small>{item.kind.replace(/_/g, ' ')}</small>
+                                    {item.source_agent_name && <small>from {item.source_agent_name}</small>}
+                                    <p>{item.content}</p>
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+                            {handoff.memory && (
+                              <div>
+                                <strong>Shared workflow memory</strong>
+                                <p>{handoff.memory}</p>
+                              </div>
+                            )}
+                            <small className='run-handoff-privacy'>
+                              Private agent configuration, system prompts, private repositories, working memory, raw tool transcripts, and credentials are excluded.
+                            </small>
+                          </div>
+                        </details>
+                      )
+                    })}
+                  </div>
+                </section>
+              )}
+              {handoffError && <div className='inline-error'>{handoffError}</div>}
               <div className='trace-heading'>
                 {selectedAgent ? selectedAgent.name.toUpperCase() + ' CONTRIBUTIONS' : 'AGENT CONTRIBUTIONS'}
               </div>
@@ -7773,6 +8273,46 @@ function RunsPage ({
                               <li key={strategyIndex}>{strategyStep}</li>
                             ))}
                           </ol>
+                          {step.execution_plan.required_capability_domains?.length ? (
+                            <>
+                              <strong>Capability domains</strong>
+                              <p>{step.execution_plan.required_capability_domains.join(' · ')}</p>
+                            </>
+                          ) : null}
+                          {step.execution_plan.work_units?.length ? (
+                            <>
+                              <strong>Execution work units</strong>
+                              <ol>
+                                {step.execution_plan.work_units.map((unit) => (
+                                  <li key={unit.unit_id}>
+                                    <strong>
+                                      {unit.unit_id} · {(unit.capability_domains ?? []).join(' · ') || 'general capability'}
+                                    </strong>
+                                    <p>{unit.objective}</p>
+                                    {unit.delegated_children?.length ? (
+                                      <div className='trace-input'>
+                                        <small>Delegated specialists</small>
+                                        <ul>
+                                          {unit.delegated_children.map((child) => (
+                                            <li key={child.agent_id}>
+                                              <strong>{child.agent_name}</strong>
+                                              <span>
+                                                {' · '}execution: {child.execution_status}
+                                                {' · '}review: {child.review_status}
+                                                {child.criteria_count > 0
+                                                  ? ` · ${child.met_criteria_count}/${child.criteria_count} criteria met`
+                                                  : ''}
+                                              </span>
+                                            </li>
+                                          ))}
+                                        </ul>
+                                      </div>
+                                    ) : null}
+                                  </li>
+                                ))}
+                              </ol>
+                            </>
+                          ) : null}
                           <strong>Risks and approval gates</strong>
                           <p>{step.execution_plan.risks_permissions_and_approval_gates}</p>
                           <details>

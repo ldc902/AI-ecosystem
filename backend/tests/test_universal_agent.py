@@ -18,6 +18,9 @@ def test_every_agent_gets_the_same_general_purpose_capability_contract():
     assert "marketing" in contract
     assert "finance" in contract
     assert "automatic child-agent creation is disabled" in contract
+    assert "analyze the request and context" in contract
+    assert "evaluate feasibility" in contract
+    assert "ordered strategy" in contract
     assert "does not add tools, credentials, budget, permissions" in contract
 
 
@@ -52,3 +55,34 @@ def test_empty_task_does_not_invent_a_capability_domain():
     contract = build_universal_agent_contract("", allow_auto_spawn=False)
     assert "Determine from the full task" in contract
     assert len(UNIVERSAL_EXECUTION_PRINCIPLES) >= 7
+
+
+
+def test_capability_catalog_covers_additional_real_world_specialties():
+    domains = classify_capability_domains(
+        "Design a product roadmap, secure cloud infrastructure, write a healthcare "
+        "compliance training course, and analyze operational datasets."
+    )
+
+    for expected in (
+        "product",
+        "security",
+        "infrastructure",
+        "healthcare",
+        "legal_compliance",
+        "education",
+        "data",
+    ):
+        assert expected in domains
+
+
+
+def test_capability_catalog_recognizes_games_integrations_communications_and_investments():
+    domains = classify_capability_domains(
+        "Build a multiplayer game with level design, connect an MCP plugin and OpenAPI "
+        "integration, assess a stock portfolio and venture capital valuation, then "
+        "send an email newsletter to the launch audience."
+    )
+
+    for expected in ("engineering", "games", "integrations", "communications", "finance"):
+        assert expected in domains

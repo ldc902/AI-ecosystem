@@ -515,11 +515,39 @@ class WorkflowHandoffEnvelope(BaseModel):
         return self
 
 
+class WorkflowHandoffOut(BaseModel):
+    """Owner-inspectable handoff record without the duplicate prompt-rendered copy."""
+
+    version: Literal[1] = 1
+    handoff_id: str = Field(min_length=1, max_length=128)
+    run_id: str = Field(min_length=1, max_length=36)
+    source_agent_id: str = Field(min_length=1, max_length=36)
+    source_agent_name: str = Field(min_length=1, max_length=120)
+    recipient_agent_ids: list[str] = Field(default_factory=list, max_length=MAX_WORKFLOW_AGENTS)
+    query: str = Field(min_length=1, max_length=12000)
+    context: list[WorkflowHandoffContext] = Field(default_factory=list, max_length=128)
+    response: str = Field(max_length=40000)
+    memory: str = Field(default="", max_length=15000)
+    privacy: WorkflowHandoffPrivacy = Field(default_factory=WorkflowHandoffPrivacy)
+    created_at: datetime
+
+
+class WorkflowSessionHandoffOut(BaseModel):
+    """A structured handoff attributed to its originating run in a session."""
+
+    run_id: str = Field(min_length=1, max_length=36)
+    run_prompt: str = Field(max_length=2000)
+    run_created_at: datetime
+    handoff: WorkflowHandoffOut
+
+
 class RunCreate(BaseModel):
     agent_ids: list[str] = Field(min_length=1, max_length=MAX_WORKFLOW_AGENTS)
     # None preserves compatibility with older clients that sent an ordered chain.
     # New diagram clients always send the explicit list, including an empty list.
     connections: list[WorkflowConnection] | None = Field(default=None, max_length=MAX_WORKFLOW_CONNECTIONS)
+    # Reuse this key to isolate memory across multiple runs in one user flow.
+    session_id: str | None = Field(default=None, min_length=1, max_length=128)
     # Accepted for older clients; current workflow execution uses each Agent.max_tokens.
     max_tokens: int = Field(default=1200, ge=64, le=4096)
     # API/scheduled-workflow compatibility defaults to unsupervised; the primary UI defaults to supervised.
@@ -529,6 +557,16 @@ class RunCreate(BaseModel):
     # Only direct recipients see the feedback; downstream agents receive their
     # updated handoffs through the ordinary workflow graph.
     user_feedback_target_agent_ids: list[str] = Field(default_factory=list, max_length=64)
+
+    @field_validator("session_id")
+    @classmethod
+    def session_id_is_safe(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        normalized = _clean_text(value, "Session ID")
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}", normalized):
+            raise ValueError("Session ID may contain only letters, numbers, periods, underscores, colons, and hyphens.")
+        return normalized
 
     @field_validator("agent_ids")
     @classmethod
@@ -753,6 +791,7 @@ class AgentAutonomyScheduleUpdate(BaseModel):
 
 class AgentAutonomyScheduleOut(BaseModel):
     id: str
+    session_id: str | None = None
     name: str
     workflow_request: RunCreate
     interval_seconds: int
@@ -808,6 +847,7 @@ class AgentRunHistoryDeleteAllOut(BaseModel):
 
 class RunOut(BaseModel):
     id: str
+    session_id: str | None = None
     prompt: str
     strategy: str
     status: str
@@ -816,6 +856,49 @@ class RunOut(BaseModel):
     completed_at: datetime | None
     execution_attempts: int = 0
     steps: list[AgentExecutionOut] = Field(default_factory=list)
+    model_config = ConfigDict(from_attributes=True)
+
+
+class WorkflowSessionCreate(BaseModel):
+    id: str | None = Field(default=None, min_length=1, max_length=128)
+    name: str = Field(default="New session", min_length=1, max_length=180)
+
+    @field_validator("id")
+    @classmethod
+    def session_id_is_safe(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        normalized = _clean_text(value, "Session ID")
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}", normalized):
+            raise ValueError("Session ID may contain only letters, numbers, periods, underscores, colons, and hyphens.")
+        return normalized
+
+    @field_validator("name")
+    @classmethod
+    def session_name_is_clean(cls, value: str) -> str:
+        return _clean_text(" ".join(value.split()), "Session name")
+
+
+class WorkflowSessionUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=180)
+    archived: bool | None = None
+
+    @field_validator("name")
+    @classmethod
+    def session_name_is_clean(cls, value: str | None) -> str | None:
+        return _clean_text(" ".join(value.split()), "Session name") if value is not None else None
+
+
+class WorkflowSessionOut(BaseModel):
+    id: str
+    name: str
+    archived: bool
+    agent_ids: list[str] = Field(default_factory=list)
+    run_count: int
+    last_run_id: str | None = None
+    last_run_at: datetime | None = None
+    created_at: datetime
+    updated_at: datetime
     model_config = ConfigDict(from_attributes=True)
 
 
@@ -994,6 +1077,29 @@ class IntegrationOut(BaseModel):
     last_connected_at: datetime | None = None
     last_health_check_at: datetime | None = None
     last_health_error: str | None = None
+
+
+class ToolCatalogAgentGrantOut(BaseModel):
+    agent_id: str
+    agent_name: str
+    operation_granted: bool
+    write_authorized: bool
+    requires_owner_approval: bool
+
+
+class ToolCatalogEntryOut(BaseModel):
+    integration_id: str
+    integration_name: str
+    connector_type: str
+    registry_name: str | None = None
+    enabled: bool
+    connection_status: str
+    operation_id: str
+    method: str
+    path: str
+    summary: str
+    permission: str
+    agent_grants: list[ToolCatalogAgentGrantOut] = Field(default_factory=list)
 
 
 class AgentIntegrationAccessUpsert(BaseModel):
