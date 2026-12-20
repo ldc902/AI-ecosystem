@@ -46,6 +46,7 @@ from app.orchestrator import (
     _load_reusable_specialist_performance,
     _rank_reusable_specialists,
     _planned_specialist_dependency_edges,
+    _attach_planned_specialist_dependencies,
     _persist_external_action_start,
     _prior_invocation_blocks_permission_prompt,
     RunExecutionLeaseLost,
@@ -11826,5 +11827,126 @@ def test_planned_child_dependency_edges_connect_only_assigned_work_units():
     )
 
     assert edges == [("child-research", "child-analysis")]
+
+
+
+
+
+def test_planned_child_dependencies_update_saved_and_active_workflow_graphs():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        now = datetime.now(timezone.utc)
+        parent = Agent(
+            id="dependency-parent",
+            name="Dependency Parent",
+            role="Workflow coordinator",
+            model="stub/model",
+            system_prompt="Coordinate the assigned workflow.",
+            enabled=True,
+            created_at=now,
+        )
+        prerequisite = Agent(
+            id="dependency-prerequisite",
+            name="Prerequisite specialist",
+            role="Research",
+            model="stub/model",
+            system_prompt="Complete the prerequisite.",
+            parent_agent_id=parent.id,
+            config={"delegation_contract": {"work_unit_id": "work-01"}},
+            enabled=True,
+            created_at=now,
+        )
+        dependent = Agent(
+            id="dependency-dependent",
+            name="Dependent specialist",
+            role="Engineering",
+            model="stub/model",
+            system_prompt="Complete the dependent task.",
+            parent_agent_id=parent.id,
+            config={},
+            enabled=True,
+            created_at=now,
+        )
+
+        incoming = {
+            prerequisite.id: [parent.id],
+            dependent.id: [parent.id],
+        }
+        outgoing = {
+            parent.id: [prerequisite.id, dependent.id],
+            prerequisite.id: [],
+            dependent.id: [],
+        }
+        edge_pairs = [
+            (parent.id, prerequisite.id),
+            (parent.id, dependent.id),
+        ]
+        request = RunCreate(
+            agent_ids=[parent.id, prerequisite.id, dependent.id],
+            connections=[
+                WorkflowConnection(source_id=parent.id, target_id=prerequisite.id),
+                WorkflowConnection(source_id=parent.id, target_id=dependent.id),
+            ],
+        )
+        execution_plan = {
+            "work_units": [
+                {"unit_id": "work-01", "depends_on": [], "parallel_wave": 1},
+                {"unit_id": "work-02", "depends_on": ["work-01"], "parallel_wave": 2},
+            ]
+        }
+        assignments = {
+            dependent.id: {
+                "delegation_contract": {
+                    "work_unit_id": "work-02",
+                    "work_unit_dependencies": ["work-01"],
+                    "parallel_wave": 2,
+                }
+            }
+        }
+
+        async with sessions() as session:
+            session.add_all([parent, prerequisite, dependent])
+            await session.flush()
+            added = await _attach_planned_specialist_dependencies(
+                session,
+                execution_plan=execution_plan,
+                agents=[parent, prerequisite, dependent],
+                specialist_assignments=assignments,
+                parent_agent_id=parent.id,
+                edge_pairs=edge_pairs,
+                incoming=incoming,
+                outgoing=outgoing,
+                request=request,
+            )
+            await session.commit()
+
+            assert added == [(prerequisite.id, dependent.id)]
+            assert incoming[dependent.id] == [parent.id, prerequisite.id]
+            assert outgoing[prerequisite.id] == [dependent.id]
+            assert (prerequisite.id, dependent.id) in edge_pairs
+            assert [
+                (edge.source_id, edge.target_id)
+                for edge in request.connections
+            ] == [
+                (parent.id, prerequisite.id),
+                (parent.id, dependent.id),
+                (prerequisite.id, dependent.id),
+            ]
+
+            diagram = await session.get(WorkflowDiagram, "workspace")
+            assert (
+                prerequisite.id,
+                dependent.id,
+            ) in {
+                (edge["source_id"], edge["target_id"])
+                for edge in diagram.connections
+            }
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
 
 
