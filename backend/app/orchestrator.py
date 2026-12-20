@@ -6819,6 +6819,7 @@ class AgentOrchestrator:
                         capability_domain_tool_group_hints=_CAPABILITY_DOMAIN_TOOL_GROUP_HINTS,
                         connected_tool_names=list(tool_lookup),
                         available_tool_descriptions=available_tool_descriptions,
+                        task_text=actual_prompt,
                     )
                     # Persist the live route map with the execution plan. It is
                     # recomputed after a service is connected so later model turns

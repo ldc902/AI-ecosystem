@@ -1256,6 +1256,7 @@ def build_execution_capability_routes(
     capability_domain_tool_group_hints: dict[str, list[str] | tuple[str, ...]],
     connected_tool_names: list[str] | set[str] | tuple[str, ...] = (),
     available_tool_descriptions: dict[str, str] | None = None,
+    task_text: str = "",
 ) -> dict:
     """Map every planned work unit to this agent's live, permission-filtered tools.
 
@@ -1405,8 +1406,13 @@ def build_execution_capability_routes(
                 "Discover or connect a fit-for-purpose tool, API, or service; if none is available, provide the best safe partial deliverable and state the exact blocker."
             )
 
+        # A model-generated or fallback work-unit objective can be generic
+        # and omit the user's actual deliverable. Keep the original task in the
+        # ranking signal so a connected tool for an unfamiliar task can still
+        # surface as a useful candidate without requiring a catalogue label.
         selection_text = " ".join(
             value for value in (
+                str(task_text or "").strip(),
                 objective,
                 input_artifacts or "",
                 output_deliverables or "",

@@ -1915,6 +1915,47 @@ def test_live_connected_operation_routes_cover_creation_infrastructure_data_and_
         "creation", "infrastructure", "data", "customer_support",
     }
 
+def test_generic_work_unit_uses_original_unknown_task_to_rank_connected_tool():
+    from app.agent_planning import build_execution_capability_routes
+    from app.universal_agent import classify_capability_domains
+
+    task = (
+        "Transcribe the handwritten letters in my family archive and return a "
+        "searchable index of names, dates, and places."
+    )
+    assert classify_capability_domains(task) == []
+
+    connected_tool = "mcp_archive_transcription"
+    route = build_execution_capability_routes(
+        {
+            "work_units": [{
+                "unit_id": "work-01",
+                "sequence": 1,
+                "objective": "Execute the smallest authorized sequence and verify the result.",
+                "capability_domains": [],
+                "output_deliverables": "Completed result with verified evidence.",
+            }]
+        },
+        {connected_tool, "discover_mcp_servers", "discover_public_apis"},
+        capability_group_catalog={},
+        capability_domain_tool_group_hints={},
+        connected_tool_names={connected_tool},
+        available_tool_descriptions={
+            connected_tool: (
+                "Transcribe scanned handwritten family letters into searchable text "
+                "with page-level source provenance."
+            )
+        },
+        task_text=task,
+    )["work_units"][0]
+
+    assert route["status"] == "no_domain_specific_route"
+    assert route["missing_domains"] == []
+    assert route["recommended_tools"][0]["tool_name"] == connected_tool
+    assert route["recommended_tools"][0]["connected_operation"] is True
+    assert "transcribe" in route["recommended_tools"][0]["reason"]
+
+
 def test_unclassified_long_tail_work_still_exposes_proactive_capability_discovery():
     from app.agent_planning import build_execution_capability_routes
 
