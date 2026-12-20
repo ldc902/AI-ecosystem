@@ -1073,6 +1073,7 @@ def test_execution_capability_routes_rank_concrete_tools_for_each_work_unit():
     )["work_units"][0]
     assert draft_only["recommended_tools"] == []
     assert "do not restrict the agent" in routes["tool_selection_policy"]
+    assert "full permission-filtered tool inventory remains available for any task" in routes["tool_selection_policy"]
     assert all(
         item["tool_name"] in available
         for unit in routes["work_units"]
