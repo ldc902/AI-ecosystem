@@ -21,6 +21,7 @@ import {
   CheckCircle2,
   ChevronRight,
   CircleHelp,
+  Clock3,
   GitBranch,
   KeyRound,
   LayoutDashboard,
