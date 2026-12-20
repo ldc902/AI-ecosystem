@@ -1343,7 +1343,7 @@ function IncomeAssessmentForm ({
     <details className='income-assessment-details'>
       <summary>{lead.assessment ? 'Review or update assessment' : 'Assess this opportunity'}</summary>
       <form className='income-assessment-form' onSubmit={event => void submit(event)}>
-        <p>Enter values exactly as supported by the original listing or provider terms. Leave unknown values blank. No currency conversion is applied.</p>
+        <p>Enter advertised payout, hours, fees and terms only when the original source supports them. Success probability, payment reliability, feasibility and downside risk are your estimates. Leave unknown inputs blank. No currency conversion is applied.</p>
         <div className='income-assessment-fields'>
           <label>Gross advertised payout
             <input type='number' min='0' step='any' value={gross} onChange={event => setGross(event.target.value)} placeholder='Unknown' />
@@ -1394,7 +1394,7 @@ function IncomeAssessmentForm ({
         </label>
         <label className='income-assessment-confirm'>
           <input type='checkbox' checked={sourceVerified} onChange={event => setSourceVerified(event.target.checked)} />
-          I checked every entered figure and claim against the original source.
+          I checked advertised terms against the original source; probability and risk inputs are my estimates.
         </label>
         {error && <div className='inline-error'>{error}</div>}
         <div className='income-schedule-actions'>
