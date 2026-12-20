@@ -6,7 +6,7 @@ from fastapi import HTTPException
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app import main
-from app.models import Agent, Base, RunRecord
+from app.models import Agent, Base, RunRecord, WorkflowSession
 from app.schemas import RunOut, WorkflowSessionCreate, WorkflowSessionUpdate
 
 
@@ -271,6 +271,70 @@ def test_workflow_session_handoff_history_is_scoped_ordered_and_bounded():
                     "unknown-session", limit=10, session=session
                 )
             assert missing.value.status_code == 404
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+def test_independent_agent_run_queues_a_fresh_query_without_editing_agent_defaults(monkeypatch):
+    async def scenario():
+        engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+        sessions = async_sessionmaker(engine, expire_on_commit=False)
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        invocation_query = (
+            "Research the market for a Vietnamese language-learning game, "
+            "build an initial business strategy, and identify a testable revenue model."
+        )
+        agent = Agent(
+            id="standalone-agent",
+            name="Independent executor",
+            role="",
+            description="General-purpose agent",
+            query="",
+            model="stub/independent-model",
+            system_prompt="Execute the assigned task using the available authorized capabilities.",
+            max_tokens=1024,
+            node_type="specialist",
+            web_research_enabled=False,
+            max_research_searches=1,
+            research_instructions="",
+            enabled=True,
+            config={"agent": ""},
+        )
+        monkeypatch.setattr(main, "schedule_queued_run", lambda run_id, payload: None)
+
+        async with sessions() as session:
+            session.add(agent)
+            await session.commit()
+
+            queued = await main.start_independent_agent_run(
+                "standalone-agent",
+                main.IndependentAgentRunCreate(
+                    query=invocation_query,
+                    session_id="standalone-session",
+                    operating_mode="unsupervised",
+                ),
+                session,
+            )
+
+            assert queued.status == "queued"
+            assert queued.prompt == invocation_query
+            saved_request = queued.execution_state["request"]
+            assert saved_request["agent_ids"] == ["standalone-agent"]
+            assert saved_request["connections"] == []
+            assert saved_request["agent_queries"] == {
+                "standalone-agent": invocation_query
+            }
+            await session.refresh(agent)
+            assert agent.query == ""
+
+            workflow_session = await session.get(WorkflowSession, "standalone-session")
+            assert workflow_session is not None
+            assert workflow_session.agent_ids == ["standalone-agent"]
+            assert workflow_session.run_count == 1
+            assert workflow_session.last_run_id == queued.id
 
         await engine.dispose()
 
