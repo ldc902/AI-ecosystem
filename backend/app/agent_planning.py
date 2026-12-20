@@ -1384,7 +1384,66 @@ _WORK_UNIT_PROGRESS_STATES = {
     "delegated",
     "awaiting_verification",
     "needs_attention",
+    "verified",
 }
+
+
+def _normalize_work_unit_delegation_review(value: object) -> dict | None:
+    """Retain only bounded, non-sensitive delegated acceptance metadata."""
+    if not isinstance(value, dict):
+        return None
+    allowed_statuses = {
+        "delegated", "awaiting_verification", "needs_attention", "verified"
+    }
+    status = str(value.get("status") or "").casefold()
+    if status not in allowed_statuses:
+        return None
+
+    def bounded_count(raw: object) -> int:
+        return max(0, min(10000, raw)) if type(raw) is int else 0
+
+    children = []
+    raw_children = value.get("children")
+    if isinstance(raw_children, list):
+        for child in raw_children[:5]:
+            if not isinstance(child, dict):
+                continue
+            agent_id = " ".join(str(child.get("agent_id") or "").split())[:64]
+            if not agent_id:
+                continue
+            execution_status = str(child.get("execution_status") or "unknown").casefold()
+            if execution_status not in {
+                "completed", "partial", "failed", "cancelled",
+                "running", "queued", "pending", "unknown",
+            }:
+                execution_status = "unknown"
+            review_status = str(child.get("review_status") or "not_assessed").casefold()
+            if review_status not in {"met", "not_met", "unverifiable", "not_assessed"}:
+                review_status = "not_assessed"
+            criteria_count = bounded_count(child.get("criteria_count"))
+            met_criteria_count = min(
+                criteria_count, bounded_count(child.get("met_criteria_count"))
+            )
+            children.append({
+                "agent_id": agent_id,
+                "agent_name": " ".join(str(child.get("agent_name") or "Specialist").split())[:120],
+                "execution_status": execution_status,
+                "review_status": review_status,
+                "criteria_count": criteria_count,
+                "met_criteria_count": met_criteria_count,
+            })
+    child_count = len(children)
+    accepted_count = min(child_count, bounded_count(value.get("accepted_child_count")))
+    criteria_count = bounded_count(value.get("criteria_count"))
+    met_criteria_count = min(criteria_count, bounded_count(value.get("met_criteria_count")))
+    return {
+        "status": status,
+        "child_count": child_count,
+        "accepted_child_count": accepted_count,
+        "criteria_count": criteria_count,
+        "met_criteria_count": met_criteria_count,
+        "children": children,
+    }
 
 
 def build_work_unit_progress(
@@ -1457,6 +1516,11 @@ def build_work_unit_progress(
         }
         if saved.get("delegated_agent_id"):
             unit_state["delegated_agent_id"] = str(saved["delegated_agent_id"])[:64]
+        saved_delegation_review = _normalize_work_unit_delegation_review(
+            saved.get("delegation_review")
+        )
+        if saved_delegation_review is not None:
+            unit_state["delegation_review"] = saved_delegation_review
         units.append(unit_state)
 
     saved_verification = (
@@ -1695,6 +1759,138 @@ def finalize_work_unit_progress(
     return current
 
 
+
+
+def apply_delegation_acceptance_to_work_unit_progress(
+    execution_plan: dict | None,
+    progress: dict | None = None,
+) -> dict:
+    """Fold the parent's validated child review summaries into matching work units.
+
+    A unit is verified only when every linked child completed, every child has
+    an explicit "met" review, and all non-empty criterion sets are fully met.
+    This is per-unit delegation acceptance, not overall task verification.
+    """
+    current = build_work_unit_progress(execution_plan, progress)
+    if not current["units"] or not isinstance(execution_plan, dict):
+        return current
+
+    ledger_by_id = {
+        item["work_unit_id"]: item
+        for item in current["units"]
+        if isinstance(item, dict) and item.get("work_unit_id")
+    }
+    plan_units = execution_plan.get("work_units")
+    if not isinstance(plan_units, list):
+        return current
+
+    for raw_unit in plan_units[:5]:
+        if not isinstance(raw_unit, dict):
+            continue
+        unit_id = " ".join(str(raw_unit.get("unit_id") or "").split())[:48]
+        target = ledger_by_id.get(unit_id)
+        raw_children = raw_unit.get("delegated_children")
+        if target is None or not isinstance(raw_children, list) or not raw_children:
+            continue
+
+        children = []
+        for child in raw_children[:5]:
+            if not isinstance(child, dict):
+                continue
+            agent_id = " ".join(str(child.get("agent_id") or "").split())[:64]
+            if not agent_id:
+                continue
+            execution_status = str(child.get("execution_status") or "unknown").casefold()
+            if execution_status not in {
+                "completed", "partial", "failed", "cancelled",
+                "running", "queued", "pending", "unknown",
+            }:
+                execution_status = "unknown"
+            review_status = str(child.get("review_status") or "not_assessed").casefold()
+            if review_status not in {"met", "not_met", "unverifiable", "not_assessed"}:
+                review_status = "not_assessed"
+            criteria_count = child.get("criteria_count")
+            criteria_count = max(0, min(10000, criteria_count)) if type(criteria_count) is int else 0
+            met_count = child.get("met_criteria_count")
+            met_count = max(0, min(criteria_count, met_count)) if type(met_count) is int else 0
+            children.append({
+                "agent_id": agent_id,
+                "agent_name": " ".join(str(child.get("agent_name") or "Specialist").split())[:120],
+                "execution_status": execution_status,
+                "review_status": review_status,
+                "criteria_count": criteria_count,
+                "met_criteria_count": met_count,
+            })
+        if not children:
+            continue
+
+        def accepted(child: dict) -> bool:
+            return (
+                child["execution_status"] == "completed"
+                and child["review_status"] == "met"
+                and child["criteria_count"] > 0
+                and child["met_criteria_count"] == child["criteria_count"]
+            )
+
+        accepted_count = sum(1 for child in children if accepted(child))
+        criteria_count = sum(child["criteria_count"] for child in children)
+        met_criteria_count = sum(child["met_criteria_count"] for child in children)
+        if accepted_count == len(children):
+            review_status = "verified"
+        elif any(
+            child["execution_status"] in {"partial", "failed", "cancelled"}
+            or child["review_status"] in {"not_met", "unverifiable"}
+            for child in children
+        ):
+            review_status = "needs_attention"
+        elif any(child["execution_status"] != "completed" for child in children):
+            review_status = "delegated"
+        else:
+            review_status = "awaiting_verification"
+
+        summary = _normalize_work_unit_delegation_review({
+            "status": review_status,
+            "accepted_child_count": accepted_count,
+            "criteria_count": criteria_count,
+            "met_criteria_count": met_criteria_count,
+            "children": children,
+        })
+        if summary is None:
+            continue
+        target["delegation_review"] = summary
+        target["status"] = review_status
+        if len(children) == 1:
+            target["delegated_agent_id"] = children[0]["agent_id"]
+
+        review_call_id = (
+            f"review:{review_status}:{accepted_count}:{criteria_count}:{met_criteria_count}:"
+            + ",".join(child["agent_id"] for child in children)
+        )[:120]
+        events = list(target.get("events") or [])
+        already_recorded = any(
+            isinstance(event, dict)
+            and event.get("tool_name") == "delegation_acceptance_review"
+            and event.get("tool_call_id") == review_call_id
+            for event in events
+        )
+        if not already_recorded:
+            sequence = max(
+                [
+                    int(item.get("sequence") or 0)
+                    for item in events if isinstance(item, dict)
+                ] or [0]
+            ) + 1
+            events.append({
+                "sequence": sequence,
+                "tool_name": "delegation_acceptance_review",
+                "tool_call_id": review_call_id,
+                "outcome": review_status,
+            })
+            target["events"] = events[-8:]
+
+    return current
+
+
 def render_work_unit_progress(progress: dict | None) -> str:
     """Render a concise live execution ledger for the next agent decision."""
     if not isinstance(progress, dict):
@@ -1728,6 +1924,18 @@ def render_work_unit_progress(progress: dict | None) -> str:
             lines.append(
                 "  Recovery guidance (no automatic retry): "
                 + str(unit["recovery_guidance"])[:600]
+            )
+        delegation_review = _normalize_work_unit_delegation_review(
+            unit.get("delegation_review")
+        )
+        if delegation_review is not None:
+            lines.append(
+                "  Delegation acceptance review: "
+                f"{delegation_review['status'].replace('_', ' ')}; "
+                f"{delegation_review['accepted_child_count']}/"
+                f"{delegation_review['child_count']} child(s) accepted; "
+                f"{delegation_review['met_criteria_count']}/"
+                f"{delegation_review['criteria_count']} criterion(s) met."
             )
         delegated_id = str(unit.get("delegated_agent_id") or "").strip()
         if delegated_id:
