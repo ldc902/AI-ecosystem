@@ -227,7 +227,7 @@ def _reduced_context_budget_for_tpm(
     return reduced_budget
 
 
-TPM_RETRY_SYSTEM_PROMPT_CHARS = 3_600
+TPM_RETRY_SYSTEM_PROMPT_CHARS = 4_200
 TPM_RETRY_TOOL_SCHEMA_CHARS = 8_000
 TPM_RETRY_TOOL_HISTORY_CHARS = 4_000
 TPM_RETRY_TOOL_RESULT_CHARS = 1_200
@@ -972,7 +972,10 @@ class LLMService:
             {"role": "system", "content": system_content + "\n\n" + TOOL_EXECUTION_POLICY},
             {"role": "user", "content": current_user_content},
         ]
-        messages.extend(tool_history or [])
+        messages.extend(
+            _compact_tool_history(tool_history)
+            if is_ollama else (tool_history or [])
+        )
         current_max_tokens = max_tokens
         current_tools = (
             _compact_tool_definitions(
