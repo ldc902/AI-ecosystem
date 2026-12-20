@@ -296,6 +296,8 @@ def _preparation_payload(**overrides):
         "destination_url": "https://example.com/apply/remote-research",
         "recipient_name": "Hiring team",
         "subject": "Research analysis support proposal",
+        "proposed_compensation": "USD 500 fixed price",
+        "payment_terms": "50% after kickoff and 50% after accepted final delivery within seven days.",
         "opening": "I reviewed your project brief and can support the requested research workflow.",
         "proposal_body": (
             "I will deliver a documented research dataset, a quality-checked analysis, "
@@ -314,6 +316,36 @@ def _preparation_payload(**overrides):
     }
     values.update(overrides)
     return main.IncomeOpportunityPreparationIn(**values)
+
+
+def test_preparation_requires_explicit_compensation_and_payment_terms():
+    payload = _preparation_payload(
+        proposed_compensation=" USD 500 fixed price ",
+        payment_terms=" 50% after kickoff and 50% after accepted delivery. ",
+    )
+    assert payload.proposed_compensation == "USD 500 fixed price"
+    assert payload.payment_terms == "50% after kickoff and 50% after accepted delivery."
+
+    with pytest.raises(ValueError):
+        _preparation_payload(proposed_compensation=" ")
+    with pytest.raises(ValueError):
+        _preparation_payload(payment_terms="Pay later")
+
+
+def test_changing_compensation_invalidates_the_proposal_fingerprint():
+    lead = _lead(status="eligible", assessment=_qualified_assessment())
+    session = FakeSession(lead)
+    first = _preparation_payload()
+    asyncio.run(main.prepare_income_opportunity(lead.id, first, session))
+    first_hash = lead.assessment["preparation"]["draft_hash"]
+
+    revised = _preparation_payload(proposed_compensation="USD 650 fixed price")
+    asyncio.run(main.prepare_income_opportunity(lead.id, revised, session))
+
+    preparation = lead.assessment["preparation"]
+    assert preparation["proposed_compensation"] == "USD 650 fixed price"
+    assert preparation["draft_hash"] != first_hash
+    assert preparation["draft_hash"] == main._income_opportunity_preparation_hash(preparation)
 
 
 def test_prepare_income_opportunity_saves_hash_bound_draft_and_transitions_status():

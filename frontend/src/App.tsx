@@ -1509,6 +1509,8 @@ function IncomePreparationForm ({
   const [destination, setDestination] = useState(saved?.destination_url ?? lead.source_url)
   const [recipient, setRecipient] = useState(saved?.recipient_name ?? '')
   const [subject, setSubject] = useState(saved?.subject ?? (lead.name + ' — proposal'))
+  const [compensation, setCompensation] = useState(saved?.proposed_compensation ?? '')
+  const [paymentTerms, setPaymentTerms] = useState(saved?.payment_terms ?? '')
   const [opening, setOpening] = useState(saved?.opening ?? '')
   const [proposal, setProposal] = useState(saved?.proposal_body ?? '')
   const [delivery, setDelivery] = useState(saved?.delivery_plan ?? '')
@@ -1530,6 +1532,8 @@ function IncomePreparationForm ({
     destination.trim() !== saved.destination_url ||
     recipient.trim() !== saved.recipient_name ||
     subject.trim() !== saved.subject ||
+    compensation.trim() !== saved.proposed_compensation ||
+    paymentTerms.trim() !== saved.payment_terms ||
     opening.trim() !== saved.opening ||
     proposal.trim() !== saved.proposal_body ||
     delivery.trim() !== saved.delivery_plan ||
@@ -1546,6 +1550,8 @@ function IncomePreparationForm ({
         destination_url: destination.trim(),
         recipient_name: recipient.trim(),
         subject: subject.trim(),
+        proposed_compensation: compensation.trim(),
+        payment_terms: paymentTerms.trim(),
         opening: opening.trim(),
         proposal_body: proposal.trim(),
         delivery_plan: delivery.trim(),
@@ -1565,6 +1571,11 @@ function IncomePreparationForm ({
       subject.trim(),
       recipient.trim() ? 'To: ' + recipient.trim() : '',
       'Destination: ' + destination.trim(),
+      '',
+      'Proposed compensation',
+      compensation.trim(),
+      'Payment terms',
+      paymentTerms.trim(),
       '',
       opening.trim(),
       proposal.trim(),
@@ -1698,6 +1709,15 @@ function IncomePreparationForm ({
           </label>
           <label className='span-two'>Subject / proposal title
             <input type='text' required minLength={3} maxLength={240} value={subject} onChange={event => setSubject(event.target.value)} />
+          </label>
+        </div>
+        <div className='income-assessment-fields'>
+          <label className='span-two'>Proposed compensation (include amount / rate and currency, or state negotiable)
+            <input type='text' required minLength={5} maxLength={240} value={compensation} onChange={event => setCompensation(event.target.value)} placeholder='USD 500 fixed price, USD 25/hour, as listed, or negotiable' />
+            <small>Use the advertised amount where stated. Do not invent a rate or claim a budget is confirmed.</small>
+          </label>
+          <label className='span-two'>Payment terms / schedule
+            <textarea rows={3} required minLength={20} maxLength={1000} value={paymentTerms} onChange={event => setPaymentTerms(event.target.value)} placeholder='State deposit, milestone payments, final acceptance, invoice timing and due date.' />
           </label>
         </div>
         <label className='income-assessment-evidence'>Opening

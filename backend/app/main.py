@@ -1671,6 +1671,8 @@ _INCOME_PREPARATION_CONTENT_FIELDS = (
     "destination_url",
     "recipient_name",
     "subject",
+    "proposed_compensation",
+    "payment_terms",
     "opening",
     "proposal_body",
     "delivery_plan",

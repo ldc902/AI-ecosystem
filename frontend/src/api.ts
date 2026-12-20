@@ -462,6 +462,8 @@ export type IncomeOpportunityPreparationInput = {
   destination_url: string;
   recipient_name: string;
   subject: string;
+  proposed_compensation: string;
+  payment_terms: string;
   opening: string;
   proposal_body: string;
   delivery_plan: string;

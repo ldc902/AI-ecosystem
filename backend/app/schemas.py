@@ -1507,6 +1507,8 @@ class IncomeOpportunityPreparationIn(BaseModel):
     destination_url: str = Field(min_length=8, max_length=2000)
     recipient_name: str = Field(default="", max_length=160)
     subject: str = Field(min_length=3, max_length=240)
+    proposed_compensation: str = Field(min_length=5, max_length=240)
+    payment_terms: str = Field(min_length=20, max_length=1000)
     opening: str = Field(min_length=20, max_length=2000)
     proposal_body: str = Field(min_length=80, max_length=12000)
     delivery_plan: str = Field(min_length=20, max_length=5000)
@@ -1543,11 +1545,11 @@ class IncomeOpportunityPreparationIn(BaseModel):
             raise ValueError("Private or non-public destination IP addresses are not accepted.")
         return cleaned
 
-    @field_validator("recipient_name", "subject", "opening", "proposal_body", "delivery_plan", "risks_and_assumptions")
+    @field_validator("recipient_name", "subject", "proposed_compensation", "payment_terms", "opening", "proposal_body", "delivery_plan", "risks_and_assumptions")
     @classmethod
     def trim_preparation_text(cls, value: str, info) -> str:
         cleaned = value.strip()
-        minimums = {"subject": 3, "opening": 20, "proposal_body": 80, "delivery_plan": 20, "risks_and_assumptions": 20}
+        minimums = {"subject": 3, "proposed_compensation": 5, "payment_terms": 20, "opening": 20, "proposal_body": 80, "delivery_plan": 20, "risks_and_assumptions": 20}
         if len(cleaned) < minimums.get(info.field_name, 0):
             raise ValueError(f"{info.field_name} must contain at least {minimums[info.field_name]} non-space characters.")
         return cleaned
