@@ -158,6 +158,7 @@ def _scored_eligible_assessment():
         "version": 1,
         "assessment_status": "scored",
         "missing_fields": [],
+        "inputs": {"source_verified": True},
         "score": {
             "eligible_for_consideration": True,
             "risk_adjusted_net_estimate": 151.2,
@@ -256,3 +257,21 @@ def test_qualify_income_opportunity_rejects_invalid_lifecycle_and_missing_leads(
     with pytest.raises(HTTPException) as missing_error:
         asyncio.run(main.qualify_income_opportunity("missing", payload, FakeSession(None)))
     assert missing_error.value.status_code == 404
+
+
+def test_qualify_income_opportunity_rejects_score_without_source_verification():
+    assessment = _scored_eligible_assessment()
+    assessment["inputs"]["source_verified"] = False
+    lead = _lead(status="assessed", assessment=assessment)
+    session = FakeSession(lead)
+    payload = main.IncomeOpportunityQualificationIn(
+        owner_confirmed=True,
+        evidence_note="Checked source eligibility, payout country and payment method.",
+    )
+
+    with pytest.raises(HTTPException) as error:
+        asyncio.run(main.qualify_income_opportunity(lead.id, payload, session))
+
+    assert error.value.status_code == 409
+    assert session.commits == 0
+    assert lead.status == "assessed"
