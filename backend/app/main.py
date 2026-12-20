@@ -118,6 +118,8 @@ from app.schemas import (
     IncomeOpportunityLeadOut,
     IncomeOpportunityAssessmentIn,
     IncomeOpportunityQualificationIn,
+    IncomeOpportunityPreparationIn,
+    IncomeOpportunityPreparationApprovalIn,
 )
 from app.agent_core import (
     _get_or_create_locked_workflow_diagram,
@@ -1554,6 +1556,177 @@ async def qualify_income_opportunity(
     }
     # Qualification is a pipeline decision only. It does not submit an application,
     # authorize an external write, or attest that any money has been earned.
+    lead.actual_income_verified = False
+    await session.commit()
+    await session.refresh(lead)
+    return lead
+
+
+_INCOME_PREPARATION_CONTENT_FIELDS = (
+    "destination_url",
+    "recipient_name",
+    "subject",
+    "opening",
+    "proposal_body",
+    "delivery_plan",
+    "milestones",
+    "risks_and_assumptions",
+)
+
+
+def _income_opportunity_preparation_hash(preparation: dict) -> str:
+    """Hash the complete user-visible draft and destination, excluding audit metadata."""
+    content = {key: preparation.get(key) for key in _INCOME_PREPARATION_CONTENT_FIELDS}
+    serialized = json.dumps(
+        content,
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    return hashlib.sha256(serialized.encode("utf-8")).hexdigest()
+
+
+def _income_opportunity_can_prepare(assessment: dict) -> bool:
+    qualification = assessment.get("qualification")
+    inputs = assessment.get("inputs")
+    score = assessment.get("score")
+    return bool(
+        isinstance(qualification, dict)
+        and qualification.get("owner_confirmed") is True
+        and isinstance(inputs, dict)
+        and inputs.get("source_verified") is True
+        and assessment.get("assessment_status") == "scored"
+        and isinstance(score, dict)
+        and score.get("eligible_for_consideration") is True
+    )
+
+
+@app.post(
+    "/api/v1/income-opportunities/{lead_id}/prepare",
+    response_model=IncomeOpportunityLeadOut,
+)
+async def prepare_income_opportunity(
+    lead_id: str,
+    payload: IncomeOpportunityPreparationIn,
+    session: AsyncSession = Depends(get_session),
+):
+    """Save a tailored proposal draft. Saving never submits or sends it."""
+    lead = await session.get(IncomeOpportunityLead, lead_id)
+    if lead is None:
+        raise HTTPException(status_code=404, detail="Income opportunity was not found.")
+    if lead.status not in {"eligible", "prepared"}:
+        raise HTTPException(
+            status_code=409,
+            detail="Only qualified opportunities can have a proposal prepared.",
+        )
+
+    assessment = lead.assessment if isinstance(lead.assessment, dict) else {}
+    if not _income_opportunity_can_prepare(assessment):
+        raise HTTPException(
+            status_code=409,
+            detail="Preparation requires an owner-qualified, source-verified and consideration-eligible assessment.",
+        )
+
+    draft_content = payload.model_dump(mode="json")
+    draft_hash = _income_opportunity_preparation_hash(draft_content)
+    previous = assessment.get("preparation")
+    previous = previous if isinstance(previous, dict) else {}
+    previous_approval = previous.get("approval")
+    # An unchanged draft retains its approval; any content or destination change
+    # invalidates it because the approval is bound to this exact SHA-256 digest.
+    retained_approval = (
+        previous_approval
+        if previous.get("draft_hash") == draft_hash
+        and isinstance(previous_approval, dict)
+        and previous_approval.get("draft_hash") == draft_hash
+        else None
+    )
+    prepared_at = datetime.now(timezone.utc)
+    preparation = {
+        **draft_content,
+        "version": 1,
+        "draft_hash": draft_hash,
+        "prepared_at": prepared_at.isoformat(),
+        "approval": retained_approval,
+    }
+
+    if lead.status == "eligible":
+        try:
+            transition = transition_income_opportunity(
+                {"status": lead.status, "actual_income_verified": lead.actual_income_verified is True},
+                "prepared",
+                evidence=f"Proposal draft saved for destination {payload.destination_url}",
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        lead.status = transition["status"]
+
+    lead.assessment = {
+        **assessment,
+        "preparation": preparation,
+        "actual_income_verified": False,
+    }
+    lead.actual_income_verified = False
+    await session.commit()
+    await session.refresh(lead)
+    return lead
+
+
+@app.post(
+    "/api/v1/income-opportunities/{lead_id}/prepare/approve",
+    response_model=IncomeOpportunityLeadOut,
+)
+async def approve_income_opportunity_preparation(
+    lead_id: str,
+    payload: IncomeOpportunityPreparationApprovalIn,
+    session: AsyncSession = Depends(get_session),
+):
+    """Approve one exact proposal draft for one destination; do not submit it."""
+    lead = await session.get(IncomeOpportunityLead, lead_id)
+    if lead is None:
+        raise HTTPException(status_code=404, detail="Income opportunity was not found.")
+    if lead.status != "prepared":
+        raise HTTPException(
+            status_code=409,
+            detail="Only prepared opportunities can receive a draft approval.",
+        )
+
+    assessment = lead.assessment if isinstance(lead.assessment, dict) else {}
+    preparation = assessment.get("preparation")
+    if not isinstance(preparation, dict):
+        raise HTTPException(status_code=409, detail="No saved proposal draft is available.")
+    recomputed_hash = _income_opportunity_preparation_hash(preparation)
+    stored_hash = str(preparation.get("draft_hash") or "")
+    if (
+        not hmac.compare_digest(recomputed_hash, stored_hash)
+        or not hmac.compare_digest(recomputed_hash, payload.draft_hash)
+    ):
+        raise HTTPException(
+            status_code=409,
+            detail="The saved draft or destination has changed. Review and save the current version before approving it.",
+        )
+    if payload.owner_confirmed is not True:
+        raise HTTPException(status_code=422, detail="Explicit owner confirmation is required.")
+
+    approved_at = datetime.now(timezone.utc)
+    preparation = {
+        **preparation,
+        "approval": {
+            "status": "approved_for_submission",
+            "owner_confirmed": True,
+            "draft_hash": recomputed_hash,
+            "destination_url": preparation["destination_url"],
+            "evidence_note": payload.evidence_note,
+            "approved_at": approved_at.isoformat(),
+            "scope": "Exact saved draft and destination only; one submission intent.",
+            "submission_performed": False,
+        },
+    }
+    lead.assessment = {
+        **assessment,
+        "preparation": preparation,
+        "actual_income_verified": False,
+    }
     lead.actual_income_verified = False
     await session.commit()
     await session.refresh(lead)
