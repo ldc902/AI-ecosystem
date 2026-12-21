@@ -1941,7 +1941,8 @@ def test_post_execution_verifier_repairs_invalid_json_once(monkeypatch):
         captured.append(kwargs)
         content = responses.pop(0)
         return SimpleNamespace(
-            choices=[SimpleNamespace(message=SimpleNamespace(content=content), finish_reason="stop")]
+            choices=[SimpleNamespace(message=SimpleNamespace(content=content), finish_reason="stop")],
+            usage=SimpleNamespace(prompt_tokens=10, completion_tokens=5, total_tokens=15),
         )
 
     monkeypatch.setattr("app.llm.acompletion", fake_acompletion)
