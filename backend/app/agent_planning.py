@@ -1713,7 +1713,7 @@ def enforce_income_task_acceptance_criteria(task: str, plan: str | None) -> str:
     def section_heading(raw_line: str) -> str | None:
         candidate = raw_line.strip().replace("**", "").replace("__", "").strip()
         candidate = re.sub(
-            r"^(?:(?:#{1,6}\s*)|(?:\\d+[.)]\s*)|(?:[-*+]\s+))+",
+            r"^(?:(?:#{1,6}\s*)|(?:\d+[.)]\s*)|(?:[-*+]\s+))+",
             "",
             candidate,
         ).strip()
