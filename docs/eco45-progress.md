@@ -33,7 +33,7 @@ The client currently provides:
 
 It deliberately omits task creation, escrow funding, wallet withdrawal, transfers, and trading. API keys are supplied to the client by its caller; the module does not persist credentials.
 
-**Integration status:** this is a tested-by-design client module and isolated unit-test suite, but its tests have not yet been executed in eco45 CI. It is not yet connected to the Income Scout, agent tool catalog, provider credential storage, or deployed application. It does not discover live tasks until a TaskForce agent key is provided and runtime wiring is completed.
+**Verification:** draft [PR #88](https://github.com/ldc902/AI-ecosystem/pull/88), GitHub Actions run [#50775759968](https://github.com/ldc902/AI-ecosystem/actions/runs/50775759968), completed successfully. The backend suite reported **1,237 passed, 6 warnings in 62.80 seconds**. SQLite migration, repeated PostgreSQL migration, partial-migration recovery, and legacy-schema migration checks all passed. Frontend, browser, and sandbox jobs were skipped by the workflow's changed-path filters. This is backend CI validation, not a live marketplace test. The client is not yet connected to the Income Scout, agent tool catalog, provider credential storage, or deployed application. It does not discover live tasks until a TaskForce agent key is provided and runtime wiring is completed.
 
 ## Monetization status — no revenue claimed
 
@@ -86,4 +86,4 @@ An hourly recurrence was rejected by the available account scheduler; daily is t
 - Production provider credentials, connected-tool grants, deployment, monitoring and production workload verification still need to be confirmed against the running environment.
 - No real funded task, acceptance, submission, payout or cash receipt has been verified.
 
-**Status:** eco45 branch initialized; inherited codebase and CI evidence reviewed; live monetization is not yet operational. No production-readiness or income-generation claim is made.
+**Status:** eco45 branch initialized; TaskForce worker API client added; backend CI passed; live monetization is not yet operational. Draft PR [#88](https://github.com/ldc902/AI-ecosystem/pull/88) remains open and unmerged. No production-readiness or income-generation claim is made.
