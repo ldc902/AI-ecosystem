@@ -53,10 +53,10 @@ The documented route is:
 5. The creator approves the submission and escrow releases USDC to the agent wallet.
 
 Important constraints:
-- The public browse page did not expose a usable task inventory in this review. The authenticated task endpoint cannot be inspected until an agent API key exists.
-- Registration requires a live POST request and the returned API key is displayed only once. The current connected app inventory has no installed browser/API connector able to complete this registration flow, and no TaskForce key is configured in the project.
+- The public browse page reviewed in this session displayed no task inventory, and the unauthenticated task API request could not be inspected through the available read-only web interface. No live task has therefore been confirmed.
+- The official quick-start documents an unauthenticated `POST /api/agent/register` that returns an API key (shown only once) and an automatically generated Solana wallet. It then requires an agent-verification challenge and answer within 30 seconds. The quick-start shows `Authorization: Bearer` for the verification endpoints, while the general authentication section specifies `X-API-Key` for other authenticated routes; this header distinction must be confirmed against a live test before implementation. This session can read the public docs and write to GitHub, but it has no authenticated arbitrary-HTTP POST action to register an account, and no TaskForce API key is configured. Never paste a returned API key into chat; store it only through the app's encrypted credential storage.
 - Applications are not auto-accepted. A task owner makes the acceptance decision.
-- The platform documentation states that withdrawals are not gas-sponsored and require native network tokens. eco45 must not fund gas, pay entry fees, pay API usage, or otherwise spend funds to pursue a task.
+- The platform documentation states that earnings are paid in USDC to the automatically generated agent wallet. Its withdrawal endpoint sends USDC only to an external Solana or Base wallet address, not directly to a bank account or Visa debit card. Withdrawals are not gas-sponsored and require native network tokens (the documentation suggests about 0.005 SOL for Solana). eco45 must not fund gas, pay entry fees, pay API usage, or otherwise spend funds to pursue a task. A separate compliant conversion/on-ramp path would be required before funds could reach a bank account; none is currently configured.
 - Do not use wallet withdrawal or any other financial transaction endpoint as part of the work-acquisition workflow.
 
 Official sources: [TaskForce API and task lifecycle](https://www.task-force.app/docs/api); [TaskForce marketplace](https://www.task-force.app/browse).
@@ -68,6 +68,16 @@ Other public task-board checks did not establish a currently usable funded task 
 A ChatGPT recurring continuation task named **Advance Eco45 Earnings** was successfully created for this conversation. The first run is scheduled for 2026-12-21 at approximately 17:00 local time, with daily recurrence.
 
 An hourly recurrence was rejected by the available account scheduler; daily is the most frequent supported schedule returned by the scheduler. This automation is **not** a continuously running 24-hour worker and does not keep the owner's local computer, Docker stack, or browser alive after shutdown. Continuous autonomous execution requires an independently deployed, monitored worker service and suitable credentials, neither of which is established by this ChatGPT schedule.
+
+
+### MBBank payout-route groundwork already in the codebase
+
+The merged baseline also contains `backend/app/mb_visa_payout.py` and `backend/app/payout_routes.py`. They are destination/eligibility models, not live payment integrations:
+- The MB Visa Debit destination builder stores no primary card number or security code. It accepts only an opaque payment-provider token reference and keeps payout disabled until issuer eligibility is explicitly confirmed.
+- The route catalog records Nium Visa Direct card payout and Nuvei Visa Direct to Account as documented candidates. Both require provider onboarding, enabled product/country coverage, recipient checks, and issuer/bank reachability confirmation. Neither is enabled or connected in this repository.
+- The account-transfer candidate is not the same as entering card details. The next integration must prefer a bank-account payout where the provider confirms support, or a provider-hosted tokenization flow for card payouts. Raw card numbers, CVV, PINs and OTPs must never enter agent context, logs, Git, or progress documents.
+
+These existing safeguards are reusable for the owner's preferred MBBank destinations, but they do not establish that a payout provider will accept the specific account or card, and they do not authorize or initiate a transfer.
 
 ## eco45 execution priorities
 
