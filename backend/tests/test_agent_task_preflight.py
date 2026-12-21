@@ -361,7 +361,7 @@ def test_all_agent_task_preflight_runs_enabled_agents_in_stable_order(monkeypatc
             assert result["passed_agent_count"] == 2
             assert result["partial_agent_count"] == 0
             assert result["failed_agent_count"] == 0
-            assert result["untested_agent_count"] == 0
+            assert result["agents_not_in_batch_count"] == 0
             assert called == [
                 ("agent-a", "Create a short implementation checklist."),
                 ("agent-b", "Create a short implementation checklist."),
@@ -404,7 +404,7 @@ def test_all_agent_task_preflight_is_partial_when_agents_fail_or_are_untested(mo
             assert result["selected_agent_count"] == 2
             assert result["passed_agent_count"] == 1
             assert result["failed_agent_count"] == 1
-            assert result["untested_agent_count"] == 1
+            assert result["agents_not_in_batch_count"] == 1
             assert called == ["agent-a", "agent-b"]
         await engine.dispose()
 
@@ -477,7 +477,7 @@ def test_all_agent_task_preflight_offset_continues_after_the_first_batch(monkeyp
             assert first_batch["batch_status"] == "passed"
             assert first_batch["agents_remaining_after_batch"] == 1
             assert first_batch["next_offset"] == 2
-            assert first_batch["untested_agent_count"] == 1
+            assert first_batch["agents_not_in_batch_count"] == 1
 
             assert second_batch["status"] == "partial"
             assert second_batch["batch_status"] == "passed"
@@ -485,7 +485,7 @@ def test_all_agent_task_preflight_offset_continues_after_the_first_batch(monkeyp
             assert second_batch["selected_agent_count"] == 1
             assert second_batch["agents_remaining_after_batch"] == 0
             assert second_batch["next_offset"] is None
-            assert second_batch["untested_agent_count"] == 2
+            assert second_batch["agents_not_in_batch_count"] == 2
             assert second_batch["usage"] == {
                 "input_tokens": 10,
                 "output_tokens": 5,

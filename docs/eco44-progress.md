@@ -46,7 +46,7 @@ Each result returns `next_offset`. Continue with the exact returned offset:
 docker compose exec backend python -m app.agent_task_preflight --all-agents --offset 10
 ```
 
-The offset is zero-based and the enabled-agent list is ordered by agent ID for stable pagination. Use `--max-agents 1..10` to set a smaller batch. Each invocation reports:
+The offset is zero-based and the enabled-agent list is ordered by agent ID for stable pagination. Complete pages against an unchanged enabled-agent list; restart from offset 0 if agents are added, disabled, or removed between batch invocations. Use `--max-agents 1..10` to set a smaller batch. Each invocation reports:
 - `batch_status`: whether the selected agents passed, were partial, or failed.
 - `status`: whole-population status; it is `passed` only when one invocation covered and passed every enabled agent.
 - `agents_remaining_after_batch` and `next_offset`: pagination information.
