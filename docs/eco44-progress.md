@@ -4,15 +4,16 @@
 **Active branch:** `eco44`  
 **Base branch:** `main`  
 **Base revision:** `e477b07e61f01a6cfeea2e37b9cec3daf1464112`  
-**Revision before this update:** `39dcbaa3b2552e354a834de9cab32e34add761c5`
+**Latest branch head at this refresh:** `82bb9b6b2d6fc4ab9f6ee93499c2dfdee415d8fe`  
+**Latest application-code revision:** `66a2ed28b514108753ed4d22b5151e24300e41f0`
 
-This is the single current progress record for the `eco44` branch. It replaces the superseded status snapshot and historical progress narrative. The mandatory [owner directive](direct-instructions-from-the-owner.md) is the governing specification and is intentionally retained. Historical source changes remain auditable through Git commit history rather than duplicated progress documents.
+This is the single current progress record for the `eco44` branch. The mandatory [owner directive](direct-instructions-from-the-owner.md) remains authoritative and is preserved unchanged. Historical implementation details remain auditable through Git commit history rather than duplicated progress documents.
 
 ## Current assessment
 
-The project has a substantial self-hosted multi-agent application foundation and is suitable for continued integration testing and controlled deployment preparation. It is **not yet verified as production-ready or as a self-sufficient large-scale operation**. Real operation still depends on operator-configured model providers, credentials, connected services, deployment infrastructure, and end-to-end validation.
+The repository has a substantial self-hosted multi-agent application foundation and is suitable for continued integration testing and controlled deployment preparation. It is **not yet verified as production-ready or as a self-sufficient large-scale operation**. Real operation still depends on operator-configured model providers, credentials, connected services, deployment infrastructure, and end-to-end validation.
 
-`eco44` was created from the current `main` revision and is 35 commits ahead of `main`, with no commits behind it at the time of this update. No reset, rebase, or merge was required.
+The branch is based directly on the current `main` revision shown above. It is **37 commits ahead of `main` and zero commits behind it** at this refresh. The existing [pull request #86](https://github.com/ldc902/AI-ecosystem/pull/86) remains open as a draft and has not been merged.
 
 ## Owner-requirement coverage
 
@@ -38,16 +39,17 @@ The current kernel provides:
 - A common agent execution contract covering interpretation, evaluation, planning, strategy, execution, verification, memory, and reporting.
 - Independent agent execution and directed multi-agent workflows, including dependency-aware handoffs.
 - Parent/child delegation with explicit child queries and acceptance criteria, bounded concurrency, and workflow-level limits.
-- Persistent memory, resumable checkpoints, execution history, worker leases, and retry/recovery controls.
+- Durable private and shared memory, workflow sessions, run history, checkpoints, worker leases, and retry/recovery controls.
 - Supervised review and approval/revision handling, including recovery when the reviewer temporarily fails without re-running completed work.
 - Per-agent authorization for connected tools and repository operations; tool discovery does not itself grant permission.
-- An operational readiness endpoint that reports schema/database state and configuration counts without exposing credentials, prompts, integration URLs, or repository contents.
+- Task-specific acceptance criteria, structured reviewer-output repair, task-specific execution planning, and bounded specialist revision/re-review auditing.
+- A metadata-only operational readiness endpoint that reports schema/database state and configuration counts without exposing credentials, prompts, integration URLs, or repository contents.
 
-### Improvement in this update
+### Latest implementation and CI improvement
 
-The readiness report previously treated an unknown provider-credential integrity count as zero when calculating `execution_ready`. That could produce a false-positive execution-ready result while the credential check was explicitly marked `not_checked`.
+The latest application-code change fails closed when provider credential integrity is unknown: `execution_ready` is withheld unless provider credential integrity was actually checked and no unreadable preloaded credentials were found. A regression test covers the unknown-integrity case.
 
-The kernel now fails closed: `execution_ready` requires a known credential-integrity result and a count of zero unreadable credentials. An explicit warning explains when credential integrity was not checked. A regression test covers the unknown-integrity case; existing coverage continues to assert that unreadable credentials block readiness and valid credentials permit it.
+The subsequent CI-only change (`82bb9b6`) adds `backend/app/sandbox.py` to the isolated sandbox smoke-test path filter. Changes to the backend sandbox integration will therefore select the isolated sandbox container smoke test instead of relying only on the worker-directory and test-file filters. This CI change does not alter agent runtime behavior, permissions, or capability scope.
 
 ## Platform and deployment architecture
 
@@ -57,23 +59,23 @@ LangGraph, Dify, n8n, and hosted agent platforms remain candidates for targeted 
 
 ## Verification state
 
-- The latest completed pull-request validation before this code update was [run 50720383883](https://github.com/ldc902/AI-ecosystem/actions/runs/50720383883). Its backend tests and Next.js typecheck/build/runtime smoke test passed.
-- The corresponding [push run 50720377806](https://github.com/ldc902/AI-ecosystem/actions/runs/50720377806) passed change detection; component jobs were skipped because that push contained documentation-only changes.
-- The public-browser and isolated-sandbox smoke jobs were skipped by component filters in the latest pull-request validation. A skipped job is not a passing test; those two runtime paths remain to be explicitly exercised.
-- The new readiness regression test is included in this revision. Its result must be taken from the CI run for this exact revision, not inferred from an earlier successful run.
-- The test suite and migration checks are automated in GitHub Actions. No local container deployment or live external-provider test is claimed by this progress record.
+- The application-code revision immediately before the CI-only change, `66a2ed28b514108753ed4d22b5151e24300e41f0`, passed [push validation 50723117013](https://github.com/ldc902/AI-ecosystem/actions/runs/50723117013) and [pull-request validation 50723121173](https://github.com/ldc902/AI-ecosystem/actions/runs/50723121173).
+- The latest pull-request validation for `82bb9b6`, [run 50724672306](https://github.com/ldc902/AI-ecosystem/actions/runs/50724672306), had passed SQLite migrations, repeated PostgreSQL migrations, PostgreSQL lease-migration recovery, PostgreSQL legacy-version-table upgrade, frontend type-check, frontend production build, API rewrite smoke test, standalone frontend Docker image build, and frontend container/API-proxy smoke test when this record was refreshed.
+- The full backend test suite was still running at the time of this documentation refresh; it is **not recorded as passed here**. The corresponding [push run 50724663615](https://github.com/ldc902/AI-ecosystem/actions/runs/50724663615) was also in progress.
+- Isolated public-browser and sandbox-container smoke jobs were skipped in these runs because their worker/integration paths were not changed in the current diff. The CI filter now includes `backend/app/sandbox.py` so future edits to that integration select the isolated sandbox test.
+- No local container deployment or live external-provider test is claimed by this progress record.
+
+A green readiness `status` indicates database/schema readiness only. `execution_ready` additionally requires at least one enabled agent with a configured matching model provider and successful decryption of every provider credential preloaded by normal workflows. Partial model-provider coverage and private-repository coverage are reported separately; the readiness report does not claim that every enabled agent is runnable. The credential check proves stored Fernet decryptability, not that a remote provider accepts the key or that inference succeeds.
 
 ## Production blockers and next work
 
 1. Configure at least one real model provider (or a reachable local Ollama service), plus the OAuth applications and tools required by each intended workflow.
-2. Explicitly run browser and isolated-sandbox smoke tests; latest filtered CI skipped both.
+2. Explicitly run browser and isolated-sandbox smoke tests; the latest path-filtered validation skipped both runtime paths.
 3. Deploy to a controlled environment with production secrets, HTTPS/reverse proxy, exact CORS origins, backups and restore drills, observability, retention policy, and resource/cost limits.
 4. Exercise independent execution, multi-agent handoffs, agent/group/workspace repository isolation, bounded child-agent creation, supervised review/revision, and checkpoint recovery against a real PostgreSQL deployment.
 5. Verify live OAuth/API permissions, external-write approval gates, recurring schedules, signed payout webhooks, invoice reconciliation, and provider sandbox flows.
 6. Complete tenant-isolation, security, load, disaster-recovery, abuse, and cost testing before enabling customer-facing multi-tenant operation or claiming production-scale autonomy.
 
-A green readiness `status` indicates database/schema readiness only. `execution_ready` additionally checks enabled agents, configured matching model providers, and decryptable credentials in the normal workflow provider preload set. It does not prove that a provider accepts a key, that a remote service is reachable, or that inference/external operations succeed.
-
 ## Documentation hygiene
 
-This file is the sole current progress record on `eco44`. The superseded `docs/current-project-state.md` file has been removed. The owner directive is preserved unchanged. Historical implementation details remain available in Git history instead of being copied into multiple competing status documents.
+The `docs/` directory contains exactly two files: this current progress record and `direct-instructions-from-the-owner.md`. The superseded `docs/current-project-state.md` record had already been removed in an earlier `eco44` commit. No other prior progress documents or records remained to delete. The owner directive is retained verbatim because it is the governing mandatory specification.
