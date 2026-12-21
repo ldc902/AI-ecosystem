@@ -6755,7 +6755,7 @@ def test_read_only_tool_preflight_rejects_multi_agent_or_delegating_requests():
     asyncio.run(scenario())
 
 
-def test_explicit_list_workspace_products_call_bypasses_model_tool_selection():
+def test_explicit_list_workspace_products_call_bypasses_model_tool_selection(monkeypatch):
     async def scenario():
         engine, sessions = _database()
         async with engine.begin() as connection:
@@ -6814,8 +6814,38 @@ def test_explicit_list_workspace_products_call_bypasses_model_tool_selection():
                 )
 
         llm = NoModelCallLLM()
+        async def reject_connected_service_setup(*args, **kwargs):
+            raise AssertionError(
+                "Read-only tool preflight must not initialize connected-service inventories."
+            )
+
+        import app.orchestrator as orchestrator_module
+        monkeypatch.setattr(orchestrator_module, "ensure_provider_tool_integrations", reject_connected_service_setup)
+        monkeypatch.setattr(orchestrator_module, "ensure_workspace_agent_accesses", reject_connected_service_setup)
+        monkeypatch.setattr(orchestrator_module, "ensure_google_workspace_integration", reject_connected_service_setup)
+
+        connected_service = IntegrationConnection(
+            id="preflight-must-not-touch-service",
+            name="Existing Connected Service",
+            base_url="https://example.invalid",
+            connector_type="openapi",
+            openapi_spec={
+                "openapi": "3.0.0",
+                "info": {"title": "Test Service", "version": "1.0.0"},
+                "paths": {
+                    "/status": {
+                        "get": {
+                            "operationId": "getStatus",
+                            "responses": {"200": {"description": "OK"}},
+                        }
+                    }
+                },
+            },
+            connection_status="connected",
+            enabled=True,
+        )
         async with sessions() as session:
-            session.add_all([agent, product, other_agent_product])
+            session.add_all([agent, product, other_agent_product, connected_service])
             await session.commit()
 
             run = await AgentOrchestrator(llm).execute(
@@ -6854,6 +6884,11 @@ def test_explicit_list_workspace_products_call_bypasses_model_tool_selection():
             assert actions[0].status == "executed"
             assert actions[0].arguments == {"limit": 3}
             assert json.loads(actions[0].result) == result
+            assert await session.scalar(
+                select(AgentIntegrationAccess).where(
+                    AgentIntegrationAccess.integration_id == connected_service.id
+                )
+            ) is None
 
         await engine.dispose()
 

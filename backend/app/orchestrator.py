@@ -3895,14 +3895,16 @@ class AgentOrchestrator:
             else None
         )
 
-        github_oauth_integration = next(
-            (
-                item
-                for item in (await session.scalars(select(IntegrationConnection))).all()
-                if is_github_oauth_integration(item)
-            ),
-            None,
-        )
+        github_oauth_integration = None
+        if not tool_preflight_mode:
+            github_oauth_integration = next(
+                (
+                    item
+                    for item in (await session.scalars(select(IntegrationConnection))).all()
+                    if is_github_oauth_integration(item)
+                ),
+                None,
+            )
         github_access_by_agent = {}
         github_operation_permissions = {}
         if github_oauth_integration is not None:
@@ -3936,10 +3938,13 @@ class AgentOrchestrator:
                 return f"GitHub {permission} permission for '{operation_id}' is disabled for this agent."
             return None
 
-        google_workspace_account = await session.get(WorkspaceOAuthAccount, "google")
+        google_workspace_account = (
+            None if tool_preflight_mode
+            else await session.get(WorkspaceOAuthAccount, "google")
+        )
         google_workspace_oauth_integration = (
             await ensure_google_workspace_integration(session)
-            if google_workspace_account is not None
+            if google_workspace_account is not None and not tool_preflight_mode
             else None
         )
         google_workspace_access_by_agent = {}
@@ -3979,7 +3984,7 @@ class AgentOrchestrator:
                 session,
                 provider_overrides=providers,
             )
-            if github_remote_enabled
+            if github_remote_enabled and not tool_preflight_mode
             else []
         )
         provider_tool_integrations_by_id = {
@@ -4793,12 +4798,16 @@ class AgentOrchestrator:
                 web_search_status = resume_state.get("web_search_status")
 
             try:
-                enabled_integrations = list((await session.scalars(
-                    select(IntegrationConnection).where(
-                        IntegrationConnection.enabled.is_(True),
-                        IntegrationConnection.connection_status == "connected",
-                    )
-                )).all())
+                enabled_integrations = (
+                    []
+                    if tool_preflight_mode
+                    else list((await session.scalars(
+                        select(IntegrationConnection).where(
+                            IntegrationConnection.enabled.is_(True),
+                            IntegrationConnection.connection_status == "connected",
+                        )
+                    )).all())
+                )
                 for connected_integration in enabled_integrations:
                     await ensure_workspace_agent_accesses(session, connected_integration)
                 existing_accesses = list((await session.scalars(
