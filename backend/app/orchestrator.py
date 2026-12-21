@@ -2496,6 +2496,46 @@ def _github_pull_request_merge_block_reason(
     return None
 
 
+_UNSUCCESSFUL_TOOL_STATUSES = frozenset({
+    "failed",
+    "error",
+    "conflict",
+    "timeout",
+    "blocked",
+    "denied",
+    "rejected",
+    "not_dispatched",
+    "outcome_unknown",
+    "cancelled",
+    "unavailable",
+    "attempt_limit_reached",
+})
+
+
+def _tool_result_indicates_failure(result: object) -> bool:
+    """Recognize blocked and uncertain results as incomplete tool execution."""
+    payload = result if isinstance(result, dict) else {}
+    status = str(payload.get("status") or "").strip().casefold()
+    raw_status_code = payload.get("status_code")
+    try:
+        status_code = (
+            int(raw_status_code) if raw_status_code is not None else None
+        )
+    except (TypeError, ValueError, OverflowError):
+        status_code = None
+    http_status_failed = (
+        status_code is not None and not 200 <= status_code < 300
+    )
+    return bool(
+        payload.get("error")
+        or payload.get("isError")
+        or payload.get("blocked") is True
+        or status in _UNSUCCESSFUL_TOOL_STATUSES
+        or payload.get("success") is False
+        or http_status_failed
+    )
+
+
 def _tool_call_fingerprint(name: str, arguments: Any) -> str:
     """Return a stable identity for one exact tool invocation."""
     normalized_arguments = arguments
@@ -11531,23 +11571,8 @@ class AgentOrchestrator:
                                 result_payload = (
                                     tool_result if isinstance(tool_result, dict) else {}
                                 )
-                                result_status = str(
-                                    result_payload.get("status") or ""
-                                ).strip().lower()
-                                result_status_code = result_payload.get("status_code")
-                                try:
-                                    http_status_failed = (
-                                        result_status_code is not None
-                                        and not 200 <= int(result_status_code) < 300
-                                    )
-                                except (TypeError, ValueError):
-                                    http_status_failed = False
-                                result_failed = (
-                                    bool(result_payload.get("error"))
-                                    or bool(result_payload.get("isError"))
-                                    or result_status in {"failed", "error", "conflict", "timeout"}
-                                    or result_payload.get("success") is False
-                                    or http_status_failed
+                                result_failed = _tool_result_indicates_failure(
+                                    tool_result
                                 )
                                 if result_failed:
                                     tool_execution_failed = True
