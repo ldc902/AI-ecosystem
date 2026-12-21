@@ -3,7 +3,7 @@
 **As of:** 2026-12-21  
 **Active development branch:** `eco44`  
 **Base:** `main`  
-**Reviewed baseline:** `e4b9550716b82d5564dbce4927f25694f2bae0d2`
+**Latest verified code head:** `7c31f26382ca49296ec1ea11410218b9f6aa1882`
 
 This page is the sole current progress record. It replaces historical progress notes without restoring deleted snapshots. The mandatory owner directive at [direct-instructions-from-the-owner.md](direct-instructions-from-the-owner.md) remains authoritative and is intentionally preserved.
 
@@ -47,22 +47,31 @@ The repository already contains a substantial self-hosted multi-agent applicatio
 
 The codebase reuses established infrastructure rather than claiming that every suggested platform is deployed. LangGraph, Dify, n8n, and hosted agent platforms remain candidates for specific integrations, not asserted runtime dependencies.
 
-## Verification and limitations
+## Latest verified increment — 2026-12-21
 
-At the reviewed baseline, the latest GitHub Actions run on `eco44` reported success for backend tests and the frontend typecheck/production-build/runtime-smoke job. The affected-component detector also passed. Browser and sandbox smoke jobs were skipped by workflow filters in that run; they were not validated by that CI result.
+- Commit `ee47d1b18ed1581935f782182e14f6cb3d6af1c5` introduced exact enabled-agent private-repository coverage in the readiness report.
+- Commit `b5b92e289ec6006ed1900975ce7701dc9a83eca2` added endpoint/middleware tests for API-key protection, stale-schema HTTP 503, database-unavailable HTTP 503, and metadata-only repository coverage.
+- Commit `7c31f26382ca49296ec1ea11410218b9f6aa1882` added a SQLite-backed endpoint test proving that a disabled agent's private repository cannot make enabled-agent coverage appear complete.
+- Both GitHub Actions push validation and pull-request validation for `7c31f263` completed successfully. Backend tests, SQLite/PostgreSQL migration and recovery checks, frontend type-checking, production build, Next.js server/API proxy smoke test, and standalone Docker image validation passed.
+- The public browser and isolated sandbox smoke jobs were skipped by component filters. Their absence is not a passing result.
+
+## Verification and limitations
 
 The current readiness endpoint reports database/schema readiness separately from execution readiness. A green schema status does not prove that live model credentials, external tools, OAuth, payout providers, production networking, backups, monitoring, or business workflows are correctly configured.
 
-This environment could not run a local clone or local test suite because outbound DNS access to GitHub was unavailable. Repository changes are therefore verified through GitHub repository/Actions state; the new commit's CI result must be checked before claiming the newly added tests passed.
+This environment could not run a local clone or local test suite because outbound DNS access to GitHub was unavailable. Verification was performed through the repository state and the two successful GitHub Actions runs linked below. Production and live-provider validation remain outstanding.
 
 ## Remaining work before production operation
 
-1. Run the full CI matrix on the updated `eco44` head, including targeted integration jobs where their change filters permit them.
+1. Run browser and sandbox smoke validation explicitly; the latest component-filtered CI runs skipped those jobs.
 2. Deploy into a controlled environment with production-grade secrets, HTTPS/reverse proxy, exact CORS origins, database backups, restore drills, monitoring, retention controls, and capacity limits.
 3. Configure at least one real model provider, OAuth applications, and the tools required by each workflow. Verify service permissions and credential rotation.
 4. Exercise independent runs, chained handoffs, private/group/shared repository isolation, bounded child-agent creation, supervised review/revision loops, resumable failures, and concurrent workflows against a real database.
 5. Validate external write approvals, recurring schedules, signed payout webhooks, payout reconciliation, and all live payment/provider terms in a sandbox before enabling customer-facing operation.
 6. Conduct load, security, tenant-isolation, disaster-recovery, cost, and abuse testing before describing the ecosystem as large-scale or self-sufficient in production.
+
+Latest successful push validation: [GitHub Actions run 50712110331](https://github.com/ldc902/AI-ecosystem/actions/runs/50712110331).  
+Latest successful pull-request validation: [GitHub Actions run 50712115974](https://github.com/ldc902/AI-ecosystem/actions/runs/50712115974).
 
 ## Documentation hygiene
 
