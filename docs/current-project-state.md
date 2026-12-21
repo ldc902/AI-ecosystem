@@ -3,7 +3,7 @@
 **As of:** 2026-12-21  
 **Active development branch:** `eco44`  
 **Base:** `main`  
-**Latest verified code head:** `faf6f4d6bf429db0065eb0d2011ca4389de3b655`
+**Latest verified code head:** `9549df459da3f9d731fb09dadc55a8d6331c08b7`
 
 This page is the sole current progress record. It replaces historical progress notes without restoring deleted snapshots. The mandatory owner directive at [direct-instructions-from-the-owner.md](direct-instructions-from-the-owner.md) remains authoritative and is intentionally preserved.
 
@@ -36,7 +36,11 @@ The repository already contains a substantial self-hosted multi-agent applicatio
 - Added focused readiness tests for full coverage, stale schema, unknown mode, and cases where repositories belonging to disabled agents would otherwise hide a gap.
 - Aligned `execution_ready` with the runtime's exact model-provider lookup: an enabled agent counts as compatible only when the prefix before the first slash in its selected model matches an enabled provider with the provider-specific configuration required by the runtime.
 - Non-Ollama LLM providers require a non-empty persisted credential field; Ollama requires a non-empty API base URL and does not require an API key. Incomplete mappings are reported as diagnostic counts and warnings; correctly configured agents can still execute. No agent task domains or general-purpose capabilities are restricted.
-- The readiness report remains metadata-only and does not decrypt credentials, contact a model endpoint, or prove that inference will succeed. Added report and SQLite-backed tests for no-match, partial-match, and Ollama's API-base/key behavior.
+- Readiness now decrypt-tests saved credentials for the exact enabled provider records preloaded by the normal workflow orchestrator: enabled-agent model prefixes plus the shared OpenAI, fal.ai, Resend, and GitHub adapters. It never returns or logs plaintext credentials.
+- An unreadable encrypted credential among those preloaded records is reported as a count and integrity status and makes `execution_ready` false, because the orchestrator decrypts all of those records before beginning an ordinary workflow. Model-provider counts still exclude service-only adapters.
+- Ollama requires a non-empty API base URL and may omit its API key. If an optional key is stored, it must be decryptable because the runtime still attempts to decrypt it. For other model providers, a successfully decrypted non-empty key is required.
+- This validates Fernet decryption and stored configuration only; it does not prove a third-party service accepts the credential, that its network endpoint is reachable, or that model inference succeeds. No agent task-domain or general-purpose capability restrictions were added.
+- Added a SQLite-backed recovery test that begins with unreadable model, Ollama, and shared fal.ai credentials, then repairs them independently and verifies that execution readiness remains false until the runtime's entire preload set is decryptable. Privacy assertions confirm that metadata is visible but plaintext keys and test credentials are not.
 
 ## Architecture in the current codebase
 
@@ -57,18 +61,20 @@ The codebase reuses established infrastructure rather than claiming that every s
 - Commit `7c31f26382ca49296ec1ea11410218b9f6aa1882` added a SQLite-backed endpoint test proving that a disabled agent's private repository cannot make enabled-agent coverage appear complete.
 - Commit `3940bcbac375454fa0a4abe4a07af36cfa58c8ce` aligned execution readiness with each enabled agent's selected model-provider prefix and added explicit compatible/unmatched agent diagnostics.
 - Commit `93b0416f2c576dcf6fab953221b16f0ed49c8cc8` corrected endpoint test fixtures for the separate model/provider inventory queries.
-- Commit `faf6f4d6bf429db0065eb0d2011ca4389de3b655` made readiness provider-specific: Ollama needs its API base URL even if a key is stored, while a configured Ollama base works without a key. The SQLite-backed regression now checks both states.
-- Both GitHub Actions push validation and pull-request validation for `faf6f4d` completed successfully. Backend tests, SQLite/PostgreSQL migration and recovery checks, frontend type-checking, production build, Next.js server/API proxy smoke test, and standalone Docker image build/smoke test passed.
+- Commit `faf6f4d6bf429db0065eb0d2011ca4389de3b655` made readiness provider-specific: Ollama needs its API base URL even if no key is stored.
+- Commit `31f6bf5f5c42900e1d5d0ee7da9bc6b9a3bcac78` introduced encrypted-provider credential decryption checks; `b2ba06c6fa943eeab0f00dbd6d86f73ca16df7cd` aligned them with the full provider preload set used by the runtime, including shared adapters, and made unreadable stored credentials block execution readiness.
+- Commits `6012f7ab7295423a2fbf2c45974bfda6c79eb116`, `2a3063be2cdf2636d8fba703d9764995aa61d548`, and `9549df459da3f9d731fb09dadc55a8d6331c08b7` expanded recovery/privacy regression coverage and removed over-broad assertions that confused safe integrity metadata with secret values.
+- Both GitHub Actions push validation and pull-request validation for `9549df` completed successfully. Backend tests, SQLite/PostgreSQL migration and recovery checks, frontend type-checking, production build, Next.js server/API proxy smoke test, and standalone Docker image build/smoke test passed.
 - The public browser and isolated sandbox smoke jobs were skipped by component filters. Their absence is not a passing result.
 
 ## Verification and limitations
 
-The current readiness endpoint reports database/schema readiness separately from execution readiness. The execution check validates stored provider configuration and model-prefix compatibility for at least one enabled agent; it does not validate credential decryption, provider availability, or successful inference. A green schema or execution status does not prove that external tools, OAuth, payout providers, production networking, backups, monitoring, or business workflows are correctly configured.
+The current readiness endpoint reports database/schema readiness separately from execution readiness. Execution readiness validates enabled-agent model-prefix compatibility and Fernet-decryptability of provider credentials in the workflow runtime's preload set. It does not verify third-party credential acceptance, service availability, network reachability, or successful inference. A green schema or execution status does not prove that external tools, OAuth, payout providers, production networking, backups, monitoring, or business workflows are correctly configured.
 
 This environment could not run a local clone or local test suite because outbound DNS access to GitHub was unavailable. Verification was performed through the repository state and the two successful GitHub Actions runs linked below. Production and live-provider validation remain outstanding.
 
-Latest successful push validation: [GitHub Actions run 50713696249](https://github.com/ldc902/AI-ecosystem/actions/runs/50713696249).  
-Latest successful pull-request validation: [GitHub Actions run 50713702089](https://github.com/ldc902/AI-ecosystem/actions/runs/50713702089).
+Latest successful push validation: [GitHub Actions run 50715106799](https://github.com/ldc902/AI-ecosystem/actions/runs/50715106799).  
+Latest successful pull-request validation: [GitHub Actions run 50715113552](https://github.com/ldc902/AI-ecosystem/actions/runs/50715113552).
 
 ## Remaining work before production operation
 
