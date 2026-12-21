@@ -4,7 +4,8 @@
 **Active branch:** `eco44`  
 **Base branch:** `main`  
 **Base revision:** `e477b07e61f01a6cfeea2e37b9cec3daf1464112`  
-**Latest code-bearing revision reviewed:** `6ca1ad143cd04e20512b1d6acc9daa1618ce4ede`
+**Latest code-bearing revision reviewed:** `9e1b08a6bf0e378f4053a6d51d9dcb3090bfc5dd`  
+**Latest fully validated branch revision:** `310f0f94e5f5a0f88994ada5807d12ddbbd20fd3`
 
 This is the single current progress record for the `eco44` branch. The mandatory [owner directive](direct-instructions-from-the-owner.md) remains authoritative and is preserved unchanged. Historical implementation details remain auditable through Git commit history rather than duplicated progress documents.
 
@@ -46,7 +47,7 @@ The current kernel provides:
 
 ### Latest implementation and CI improvement
 
-The latest runtime optimization introduces `task_plan_token_budget` and applies it to the mandatory pre-action planner call:
+The runtime optimization introduces `task_plan_token_budget` and applies it to the mandatory pre-action planner call:
 
 - Very short, simple, unclassified prompts use a 512-token planning ceiling.
 - Short, straightforward tasks in one recognized capability domain use a 768-token ceiling.
@@ -56,7 +57,25 @@ Every task still passes through the planner and the kernel's existing required-s
 
 The readiness hardening also remains in place: `execution_ready` is withheld unless provider credential integrity was checked and no unreadable preloaded credentials were found. A regression test covers the unknown-integrity case.
 
-The CI path filters now run isolated public-browser and sandbox-container smoke tests when changes touch their worker code or tests, the core orchestration/model/tool execution paths (`backend/app/orchestrator.py`, `backend/app/llm.py`, and `backend/app/tooling.py`), or `backend/tests/test_orchestrator.py`. Changes to `.github/workflows/ci.yml` itself also select both isolation suites, so the filter logic is exercised when it is modified. The sandbox adapter path `backend/app/sandbox.py` remains covered. This expands regression coverage without changing agent capabilities, permissions, or service runtime behavior.
+The CI path filters run isolated public-browser and sandbox-container smoke tests when changes touch their worker code or tests, the core orchestration/model/tool execution paths (`backend/app/orchestrator.py`, `backend/app/llm.py`, and `backend/app/tooling.py`), or `backend/tests/test_orchestrator.py`. Changes to `.github/workflows/ci.yml` itself also select both isolation suites, so the filter logic is exercised when it is modified. The sandbox adapter path `backend/app/sandbox.py` remains covered. This expands regression coverage without changing agent capabilities, permissions, or service runtime behavior.
+
+### Explicit live model-provider preflight
+
+Added `backend/app/provider_preflight.py` and five regression tests. An operator can explicitly test one enabled agent's selected model using:
+
+```bash
+docker compose exec backend python -m app.provider_preflight --agent-id YOUR_AGENT_ID
+```
+
+The command:
+
+- Selects the requested enabled agent and only its matching enabled model provider; without `--agent-id`, it chooses the first enabled agent with a matching provider.
+- Decrypts only that provider's saved credential. Ollama may omit an API key but must have an API base URL.
+- Sends exactly one small, tool-free completion request with a 32-token output ceiling. It does not invoke integrations, initiate external writes, or change agent/workflow records.
+- Returns safe status metadata (including the selected model/provider and latency on success) rather than the raw provider response or credential.
+- Fails closed for missing/disabled agents, missing providers, unreadable credentials, missing Ollama configuration, empty responses, and inference errors.
+
+A real provider may apply its normal usage charge for the one request. A successful result verifies only that the selected model completed one request; it does not establish that all agents, connected tools, multi-agent workflows, OAuth, payout flows, or deployment controls are working. The normal `GET /api/v1/readiness` route remains a configuration and credential-decryptability diagnostic and does not perform live inference.
 
 ## Platform and deployment architecture
 
@@ -66,25 +85,25 @@ LangGraph, Dify, n8n, and hosted agent platforms remain candidates for targeted 
 
 ## Verification state
 
-The latest runtime and CI-filter revision, `6ca1ad143cd04e20512b1d6acc9daa1618ce4ede`, passed both GitHub Actions workflows:
+The latest fully validated branch revision, `310f0f94e5f5a0f88994ada5807d12ddbbd20fd3`, passed both GitHub Actions workflows:
 
-- [Push validation 50728216266](https://github.com/ldc902/AI-ecosystem/actions/runs/50728216266) — **1,155 backend tests passed, 6 warnings**, in 57.83 seconds. The isolated sandbox-container and public-browser smoke tests also passed.
-- [Pull-request validation 50728222356](https://github.com/ldc902/AI-ecosystem/actions/runs/50728222356) — **1,155 backend tests passed, 6 warnings**, in 58.89 seconds. The isolated sandbox and browser tests passed. Frontend type-check, Next.js production build, server/API rewrite smoke test, standalone Docker image build, and Docker container/API-proxy smoke test also passed.
-- Both workflows passed SQLite migrations, repeated PostgreSQL migrations, PostgreSQL recovery from a partially applied lease migration, and PostgreSQL upgrade from a legacy 32-character version table.
-- Browser isolation verified that public-page access used the DNS-pinned egress proxy while direct browser egress was blocked. Sandbox isolation verified that the worker runs non-root, cannot escalate to root, cannot inspect the job queue, and cannot use direct external networking.
-- The prior adaptive-planning orchestration test revision remains in [push validation 50727853671](https://github.com/ldc902/AI-ecosystem/actions/runs/50727853671) and [PR validation 50727858422](https://github.com/ldc902/AI-ecosystem/actions/runs/50727858422), both successful with 1,155 tests.
-- No local production deployment, live external-provider inference, live OAuth connection, or real-money payout test is claimed by this progress record.
+- [Push validation 50729910784](https://github.com/ldc902/AI-ecosystem/actions/runs/50729910784) — **1,160 backend tests passed, 6 warnings**, in 62.27 seconds. SQLite and PostgreSQL migration/recovery checks passed. The frontend, browser, and sandbox suites were skipped by the push path filters because the latest change was limited to the backend preflight and its tests.
+- [Pull-request validation 50729915419](https://github.com/ldc902/AI-ecosystem/actions/runs/50729915419) — **1,160 backend tests passed, 6 warnings**, in 64.17 seconds. SQLite and PostgreSQL migration/recovery checks passed. Frontend type-check, Next.js production build, standalone Docker image build, and Docker container/API-proxy smoke test passed. The isolated browser test verified DNS-pinned public browsing through the egress proxy with direct browser egress blocked. The isolated sandbox test verified a non-root worker that cannot escalate privileges, inspect the job queue, or use direct external networking.
+- All five new provider-preflight tests passed, covering a successful single inference request with no data writes, Ollama without an API key, unreadable credentials, safe handling of provider errors, and missing/disabled agent/provider configuration.
+- The earlier runtime and CI-filter revision, `6ca1ad143cd04e20512b1d6acc9daa1618ce4ede`, also passed [push validation 50728216266](https://github.com/ldc902/AI-ecosystem/actions/runs/50728216266) and [PR validation 50728222356](https://github.com/ldc902/AI-ecosystem/actions/runs/50728222356), with 1,155 backend tests and six warnings in each run.
+- No local production deployment, successful live provider-preflight invocation using an operator's real credentials, live OAuth connection, or real-money payout test is claimed by this progress record.
 
-A green readiness `status` indicates database/schema readiness only. `execution_ready` additionally requires at least one enabled agent with a configured matching model provider and successful decryption of every provider credential preloaded by normal workflows. Partial model-provider coverage and private-repository coverage are reported separately; the readiness report does not claim that every enabled agent is runnable. The credential check proves stored Fernet decryptability, not that a remote provider accepts the key or that inference succeeds.
+A green readiness `status` indicates database/schema readiness only. `execution_ready` additionally requires at least one enabled agent with a configured matching model provider and successful decryption of every provider credential preloaded by normal workflows. Partial model-provider coverage and private-repository coverage are reported separately; the readiness report does not claim that every enabled agent is runnable. The credential check proves stored Fernet decryptability, not that a remote provider accepts the key or that inference succeeds. The new explicit provider-preflight command can perform a single real inference when an operator runs it, but that live invocation remains outstanding.
 
 ## Production blockers and next work
 
-1. Configure at least one real model provider (or a reachable local Ollama service), plus the OAuth applications and tools required by each intended workflow.
-2. Continue exercising browser and sandbox paths as they change; the expanded CI filters now run both isolation suites for orchestration, model/tool execution, orchestration tests, and CI workflow changes.
+1. Run the new provider preflight with a real configured agent/model and record the actual result; then validate multiple agents and the real tools required by intended workflows.
+2. Configure OAuth applications and connected services needed for real workflows, and verify their live scopes, credentials, health, and permission boundaries.
 3. Deploy to a controlled environment with production secrets, HTTPS/reverse proxy, exact CORS origins, backups and restore drills, observability, retention policy, and resource/cost limits.
 4. Exercise independent execution, multi-agent handoffs, agent/group/workspace repository isolation, bounded child-agent creation, supervised review/revision, and checkpoint recovery against a real PostgreSQL deployment.
-5. Verify live OAuth/API permissions, external-write approval gates, recurring schedules, signed payout webhooks, invoice reconciliation, and provider sandbox flows.
+5. Verify external-write approval gates, recurring schedules, signed payout webhooks, invoice reconciliation, and payment-provider sandbox flows; reconcile a real test payout before claiming money-flow readiness.
 6. Complete tenant-isolation, security, load, disaster-recovery, abuse, and cost testing before enabling customer-facing multi-tenant operation or claiming production-scale autonomy.
+7. Continue exercising browser and sandbox paths as they change; the expanded CI filters now run both isolation suites for orchestration, model/tool execution, orchestration tests, and CI workflow changes.
 
 ## Documentation hygiene
 
