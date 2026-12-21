@@ -213,7 +213,7 @@ def test_readiness_endpoint_reports_real_private_repository_coverage(monkeypatch
             ]),
             SimpleNamespace(all=lambda: ["openai", "ollama"]),
         ]),
-        scalar=AsyncMock(return_value=3),
+        scalar=AsyncMock(side_effect=[2, 3]),
         get=AsyncMock(return_value=SimpleNamespace(
             operating_mode="supervised",
             auto_spawn_enabled=True,
