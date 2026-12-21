@@ -41,4 +41,4 @@
     
     - Supervised mode: This is the main mode of the system. Agents in a workflow form an AI ecosystem. Results must be evaluated, checked, and approved by the agents (manually created by the user or automatically created by parent agents) before being sent to the user for approval. If the user agrees, the workflow stops. If the user disagrees, they will enter comments, the agent will analyze them, and return the results to the correct agent performing that role.
 
-- Some suggested technologies: langchain, langgraph, langsmith, OpenStack, n8n.io, railway.com, dify.ai, fal.ai, OpenHands, litellm.ai, claude, cloud, Higgsfield, etc...
+- Build an AI ecosystem using existing, established platforms, then develop only the capabilities that make the project unique (suggested technologies: langchain, langgraph, langsmith, OpenStack, n8n.io, railway.com, dify.ai, fal.ai, OpenHands, litellm.ai, claude, cloud, Higgsfield, etc...)
