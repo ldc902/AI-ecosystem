@@ -69,6 +69,7 @@ import {
   saveAppKey,
   type Agent,
   type AgentAutonomySchedule,
+  type Run,
   type IncomeOpportunityLead,
   type IncomeOpportunitySummary,
   type IncomeOpportunityAssessmentInput,
@@ -2561,6 +2562,9 @@ function IncomePage ({
   const [scheduleNotice, setScheduleNotice] = useState('')
   const [reviewBusyLeadId, setReviewBusyLeadId] = useState<string | null>(null)
   const [reviewError, setReviewError] = useState<{ leadId: string; message: string } | null>(null)
+  const [reviewHistoryByLead, setReviewHistoryByLead] = useState<Record<string, Run[]>>({})
+  const [reviewHistoryLoadingLeadId, setReviewHistoryLoadingLeadId] = useState<string | null>(null)
+  const [reviewHistoryError, setReviewHistoryError] = useState<{ leadId: string; message: string } | null>(null)
 
   const refresh = useCallback(async () => {
     setRefreshing(true)
@@ -2591,6 +2595,26 @@ function IncomePage ({
   const existingScout = agents.find(agent =>
     agent.enabled && agent.query.includes('[income-discovery-scout:v1]')
   )
+
+  const loadIncomeReviewHistory = async (lead: IncomeOpportunityLead) => {
+    setReviewHistoryLoadingLeadId(lead.id)
+    setReviewHistoryError(null)
+    try {
+      const runs = await api.workflowSessionRuns('income-' + lead.id, 8)
+      setReviewHistoryByLead(previous => ({ ...previous, [lead.id]: runs }))
+    } catch (issue) {
+      const message = issue instanceof Error ? issue.message : 'Could not load the agent review history.'
+      setReviewHistoryByLead(previous => ({ ...previous, [lead.id]: [] }))
+      setReviewHistoryError({
+        leadId: lead.id,
+        message: message.toLowerCase().includes('not found') || message.includes('404')
+          ? 'No saved agent review exists for this opportunity yet.'
+          : message
+      })
+    } finally {
+      setReviewHistoryLoadingLeadId(null)
+    }
+  }
 
   const reviewIncomeLead = async (lead: IncomeOpportunityLead) => {
     setReviewBusyLeadId(lead.id)
@@ -3035,6 +3059,42 @@ function IncomePage ({
                   </button>
                   <p>Opens a supervised, persistent agent session with bounded delegation. The review cannot qualify the lead or perform external actions.</p>
                   {reviewError?.leadId === lead.id && <div className='inline-error'>{reviewError.message}</div>}
+                </div>
+                <div className='income-lead-review-history'>
+                  <button
+                    className='button button-secondary button-small'
+                    type='button'
+                    disabled={reviewHistoryLoadingLeadId !== null}
+                    onClick={() => void loadIncomeReviewHistory(lead)}
+                  >
+                    {reviewHistoryLoadingLeadId === lead.id
+                      ? <LoaderCircle className='spin' size={13} />
+                      : <FileText size={13} />}
+                    {reviewHistoryLoadingLeadId === lead.id ? 'Loading review history…' : 'Load saved review reports'}
+                  </button>
+                  {reviewHistoryError?.leadId === lead.id && (
+                    <div className={reviewHistoryError.message.startsWith('No saved') ? 'muted-note' : 'inline-error'}>
+                      {reviewHistoryError.message}
+                    </div>
+                  )}
+                  {(reviewHistoryByLead[lead.id] ?? []).map((run, index) => (
+                    <details className='income-review-report' key={run.id} open={index === 0}>
+                      <summary>
+                        <span>{index === 0 ? 'Latest review' : 'Earlier review'} · {run.status.replaceAll('_', ' ')}</span>
+                        <time>{new Date(run.created_at).toLocaleString()}</time>
+                      </summary>
+                      {run.result
+                        ? <pre>{run.result}</pre>
+                        : <p className='muted-note'>No final report is available yet. Current run status: {run.status.replaceAll('_', ' ')}.</p>}
+                      {run.steps.some(step => step.error) && (
+                        <ul>
+                          {run.steps.filter(step => step.error).map(step => (
+                            <li key={step.id}>{step.agent_name}: {step.error}</li>
+                          ))}
+                        </ul>
+                      )}
+                    </details>
+                  ))}
                 </div>
                 {lead.assessment?.assessment_status === 'scored' && lead.assessment.score && (
                   <div className='income-assessment-result'>

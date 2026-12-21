@@ -34,6 +34,12 @@ The `eco44` branch includes:
 - Explicit provider inference checks and bounded latency benchmarks through `app.provider_preflight`.
 - A tool-free task-path diagnostic through `app.agent_task_preflight`, which exercises plan, generate, and verify stages without invoking tools or persisting task output.
 
+## This update: persisted agent-review reports in the income dashboard
+
+The income dashboard can now reopen the recent run history for each opportunity's dedicated review session. **Load saved review reports** retrieves only that opportunity's newest eight workflow runs and shows their status, creation time, final report, and any agent-step errors. Loading is on demand rather than issuing a request for every lead when the dashboard opens.
+
+This makes the agent's research deliverable visible after navigating back from the supervised workflow. In-progress reviews are shown as in progress rather than presented as completed reports; failed agent-step errors remain visible for follow-up. Reports remain workflow outputs and do not update the opportunity's assessment, lifecycle, qualification, or cash ledger.
+
 ## This update: lead-specific agent research and review
 
 The income dashboard now offers **Review with an agent** for each saved opportunity. It launches the existing general-purpose agent runtime in a dedicated persistent workflow session keyed to the lead, so follow-up research for that source retains its own context instead of mixing unrelated opportunities.
@@ -85,3 +91,6 @@ The project is not being represented as production-ready or as already generatin
 The previous code head `3d1699c4e2d9a4720a8206b38845b0658260f995` passed push validation `50744023632`, including frontend type-check, production build, and runtime smoke tests. Full pull-request validation `50744030721` was still running backend, isolated-browser, and sandbox suites when this progress update was prepared; this note does not mark those suites as passed.
 
 No capability-domain allowlist, agent-role restriction, tool permission, external-action approval rule, or money-movement authority was added by the batch preflight. The owner directive is preserved verbatim.
+
+
+The lead-review implementation at `41ea22b234bb884f168caad6fbc5ca9b0d83d2cf` passed both push validation [50744700473](https://github.com/ldc902/AI-ecosystem/actions/runs/50744700473) and full pull-request validation [50744706941](https://github.com/ldc902/AI-ecosystem/actions/runs/50744706941), including frontend type-check/build/runtime/Docker smoke tests, backend tests, isolated browser smoke tests, and isolated sandbox image checks.
