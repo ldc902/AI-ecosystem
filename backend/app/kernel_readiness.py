@@ -71,7 +71,7 @@ def build_kernel_readiness_report(
     )
     if schema_current and (unreadable_provider_credentials or 0) > 0:
         warnings.append(
-            "One or more enabled language-model providers have credentials that cannot be decrypted with the current ENCRYPTION_KEY."
+            "One or more enabled providers loaded by normal workflows have credentials that cannot be decrypted with the current ENCRYPTION_KEY."
         )
 
     model_compatibility_known = (

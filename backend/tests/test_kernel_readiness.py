@@ -144,7 +144,8 @@ def test_kernel_readiness_reports_all_core_subsystems_without_leaking_data():
     serialized = str(report).lower()
     assert "api_key" not in serialized
     assert "system_prompt" not in serialized
-    assert "credential" not in serialized
+    assert "readiness-token" not in serialized
+    assert "encrypted-test-value" not in serialized
 
 
 def test_readiness_reports_provider_credentials_that_cannot_be_decrypted():
