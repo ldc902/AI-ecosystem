@@ -321,6 +321,30 @@ def test_income_assessment_rejects_unverified_or_invalid_economic_inputs(overrid
         build_income_opportunity_assessment(inputs)
 
 
+def test_income_assessment_rejects_crypto_symbol_without_crypto_asset_type():
+    from app.income_discovery_runtime import build_income_opportunity_assessment
+
+    base = {
+        "source_verified": True,
+        "evidence_note": "Official source confirms payment method, fees, and eligibility.",
+        "payout_currency": "USDC",
+        "gross_payout": 100,
+        "estimated_hours": 4,
+        "direct_cost": 0,
+        "platform_fees": 0,
+        "success_probability": 0.8,
+        "payment_reliability": 0.9,
+        "execution_feasibility": 0.8,
+        "downside_risk": 0.1,
+        "lawful": True,
+        "platform_compliant": True,
+        "upfront_cost": 0,
+        "payout_method": "bank transfer",
+    }
+    with pytest.raises(ValueError, match="three-letter fiat code"):
+        build_income_opportunity_assessment(base)
+
+
 def test_income_assessment_integrates_owner_payout_compatibility():
     from app.income_discovery_runtime import build_income_opportunity_assessment
 
