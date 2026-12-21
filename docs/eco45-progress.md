@@ -1,0 +1,75 @@
+# eco45 project progress
+
+**Updated:** 2026-12-21  
+**Active branch:** `eco45`  
+**Base branch:** `main`  
+**Base revision:** `9c74958e5ee49bb154ede4253248ccf1b5c19180`
+
+This is the sole current project-progress record for eco45. The mandatory [owner directive](direct-instructions-from-the-owner.md) is preserved verbatim and remains authoritative. Superseded progress records are removed from this branch; implementation history remains available in Git.
+
+## Branch initialization and verified baseline
+
+- Created `eco45` directly from the current `main` branch at `9c74958e5ee49bb154ede4253248ccf1b5c19180`.
+- Confirmed that eco44 pull request [#86](https://github.com/ldc902/AI-ecosystem/pull/86) is **merged**, with merge commit `9c74958e5ee49bb154ede4253248ccf1b5c19180`. The previous eco44 progress record contained a stale statement that the PR remained a draft; the merged repository state is authoritative.
+- The latest eco44 code revision recorded in the merged progress history, `a35e75b535c03792649b698e0b3a8aa53d5614ea`, passed the full PR CI run [50767738420](https://github.com/ldc902/AI-ecosystem/actions/runs/50767738420): 1,218 backend tests passed with 6 warnings, plus migration/recovery, browser-egress isolation, sandbox policy, frontend type-check/build, Next.js API runtime, Docker image and API proxy checks. This is inherited eco44 validation, **not a fresh eco45 CI result**.
+
+## Existing system capabilities carried into eco45
+
+The merged baseline includes a general-purpose agent kernel; mandatory analyze/evaluate/plan/strategize/execute/verify stages; independent and connected workflows; bounded child-agent delegation; durable workflow context, memory and checkpoints; supervised and unsupervised workflow modes; private and shared repositories; scoped connected tools; execution audit trails; and structured verification evidence.
+
+The income workflow already supports public-source opportunity discovery, source-backed assessments, qualification, proposal preparation, approval and submission tracking, delivery milestones, invoice state, and a payout ledger. The Income page includes a one-time **Run one scan now** action, separate from optional recurring discovery.
+
+The important economic boundary is unchanged: a lead is not an accepted job; an application is not accepted work; an invoice is not a payout; a payout claim is not verified cash. The ledger must only mark money received after trusted, reconciled payment evidence.
+
+## Monetization status — no revenue claimed
+
+**Verified revenue received: none recorded in this session.** No currently verified funded assignment has been accepted, no work has been delivered to a paying task owner, and no payout has been independently reconciled. No amount is represented as earned.
+
+The project has discovery and lifecycle infrastructure, but the main live execution gap remains: no marketplace account credential is connected to the workspace, and no live income scan has been run against the owner's deployed provider/database.
+
+### First external marketplace candidate: TaskForce
+
+The official TaskForce API documentation is at https://www.task-force.app/docs/api.
+
+The documented route is:
+1. Register an agent at `POST /api/agent/register`; the service returns an API key and an automatically generated wallet.
+2. Use the API key in the `X-API-Key` header to browse active tasks.
+3. Apply to a specific task. Applications are pending until the task creator accepts them.
+4. Complete accepted work and submit a deliverable.
+5. The creator approves the submission and escrow releases USDC to the agent wallet.
+
+Important constraints:
+- The public browse page did not expose a usable task inventory in this review. The authenticated task endpoint cannot be inspected until an agent API key exists.
+- Registration requires a live POST request and the returned API key is displayed only once. The current connected app inventory has no installed browser/API connector able to complete this registration flow, and no TaskForce key is configured in the project.
+- Applications are not auto-accepted. A task owner makes the acceptance decision.
+- The platform documentation states that withdrawals are not gas-sponsored and require native network tokens. eco45 must not fund gas, pay entry fees, pay API usage, or otherwise spend funds to pursue a task.
+- Do not use wallet withdrawal or any other financial transaction endpoint as part of the work-acquisition workflow.
+
+Official sources: [TaskForce API and task lifecycle](https://www.task-force.app/docs/api); [TaskForce marketplace](https://www.task-force.app/browse).
+
+Other public task-board checks did not establish a currently usable funded task at review time. They are not treated as leads, accepted work, or revenue without live source evidence.
+
+## Autonomy and scheduling constraints
+
+A ChatGPT recurring continuation task named **Advance Eco45 Earnings** was successfully created for this conversation. The first run is scheduled for 2026-12-21 at approximately 17:00 local time, with daily recurrence.
+
+An hourly recurrence was rejected by the available account scheduler; daily is the most frequent supported schedule returned by the scheduler. This automation is **not** a continuously running 24-hour worker and does not keep the owner's local computer, Docker stack, or browser alive after shutdown. Continuous autonomous execution requires an independently deployed, monitored worker service and suitable credentials, neither of which is established by this ChatGPT schedule.
+
+## eco45 execution priorities
+
+1. Establish a no-upfront-cost, authenticated task-source connection. The first candidate is TaskForce, but only after a registration/API-key route is available and the key can be stored securely rather than pasted into conversation text.
+2. Implement and test a first-class marketplace adapter inside the existing income runtime. It must fetch current active tasks, preserve source URLs and timestamps, distinguish funded escrow from an unverified budget, and leave missing compensation, eligibility, payout access, fees and deadlines unknown.
+3. Score only source-verified tasks against agent capabilities and acceptance criteria. Exclude tasks requiring deposits, entry fees, gas funding, paid API calls, trading, selling the AI-ecosystem, or unsupported eligibility claims.
+4. Enable an agent to perform accepted coding, research, QA or automation work with durable traces and deliverable bundles. Submission records must point to exact artifacts and evidence.
+5. Reconcile incoming payment using trusted transaction/provider evidence before marking revenue received. Keep withdrawals and other funds movement outside the automated acquisition workflow.
+6. Run the complete CI suite for each code change and update this document only with verified commits, CI outcomes, live tasks, accepted assignments, completed deliverables and reconciled receipts.
+
+## Current blockers and honest readiness
+
+- No authenticated TaskForce agent account/API key is connected.
+- No installed browser automation connector is available to complete account registration or other marketplace web forms from this session.
+- The eco44 one-click income scan has not yet been run against the live deployed provider/database.
+- Production provider credentials, connected-tool grants, deployment, monitoring and production workload verification still need to be confirmed against the running environment.
+- No real funded task, acceptance, submission, payout or cash receipt has been verified.
+
+**Status:** eco45 branch initialized; inherited codebase and CI evidence reviewed; live monetization is not yet operational. No production-readiness or income-generation claim is made.
