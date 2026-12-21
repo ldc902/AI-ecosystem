@@ -72,6 +72,14 @@ curl -i -H "Authorization: Bearer $APP_API_KEY" http://localhost:8080/api/v1/rea
 
 The health route is public. The readiness route uses the normal API-key middleware; omit the authorization header only when no application key is configured.
 
+For an explicit live model check, run one tool-free request against a selected enabled agent from the backend service:
+
+```bash
+docker compose exec backend python -m app.provider_preflight --agent-id YOUR_AGENT_ID
+```
+
+This optional preflight sends one small model request (up to 32 output tokens), may incur the provider's normal usage charge, and reports only status metadata. It does not run tools, change agent/workflow data, or test every provider. Without `--agent-id`, it chooses the first enabled agent with an enabled matching provider. A successful result verifies only that one agent's selected model can complete a request; it does not establish full production readiness.
+
 ## First-use setup
 
 1. Open **Tools** and configure at least one language-model provider, or enable the optional local Ollama profile.
