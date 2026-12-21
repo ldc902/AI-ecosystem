@@ -7,6 +7,16 @@
 
 This is the sole current progress record. The mandatory [owner directive](direct-instructions-from-the-owner.md) remains authoritative and unchanged. Superseded progress narratives are intentionally not retained here; implementation history remains available in Git.
 
+## This update: one-click, one-time income discovery from the app
+
+The Income page now exposes **Run one scan now** independently of the optional daily schedule. The action reuses or creates the general-purpose read-only Income Scout, creates or reuses the stable `income-discovery` workflow session, prevents a duplicate click while a scan is active, queues the task through the ordinary independent-agent API, and opens the live workflow view. It does not create a recurring schedule. Daily discovery remains a separate optional action.
+
+The scan uses the existing public research boundary: no applications, outreach, email, account creation, purchases, fees, publishing, or financial actions. Existing orchestrator logic converts retrieved public-page evidence into durable, unscored income leads. Unknown compensation and eligibility remain unknown; leads are not revenue.
+
+**Validation:** code revision `a35e75b535c03792649b698e0b3a8aa53d5614ea` passed push validation [50767732028](https://github.com/ldc902/AI-ecosystem/actions/runs/50767732028) and full PR validation [50767738420](https://github.com/ldc902/AI-ecosystem/actions/runs/50767738420). The PR run passed **1,218 backend tests with 6 warnings**, SQLite/PostgreSQL migration and recovery checks, isolated browser egress, sandbox policy, frontend type-check and production build, Next.js API rewrite/runtime smoke, standalone Docker image, and Docker/API proxy smoke tests. The push run passed the applicable frontend and Docker/API checks.
+
+**Runtime status:** the Income page action is implemented and CI-validated, but no scan has yet been executed against the owner's live configured provider/database from this repository session. The scan requires at least one enabled agent with a configured model and working research access. No live opportunity, accepted work, payout, or revenue is claimed.
+
 ## Owner requirements
 
 The system is a real multi-agent platform, not a demo. Every agent must be independently usable and general-purpose, with no role/domain capability allowlist. Each task follows analyze → evaluate → plan → strategize → execute → verify. Agents retain session context and hand off upstream queries, context, responses, and relevant memory. Standalone and connected DAG workflows coexist. Parent agents may create or reuse bounded child agents when that improves execution. Workflows support supervised and unsupervised operation. Agents have private repositories, workflows can have shared repositories, and connected tools remain permission-scoped.
