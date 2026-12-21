@@ -125,9 +125,34 @@ A successful live provider-preflight invocation for one operator-configured agen
 
 A green readiness `status` indicates database/schema readiness only. `execution_ready` additionally requires at least one enabled agent with a configured matching model provider and successful decryption of every provider credential preloaded by normal workflows. Partial model-provider coverage and private-repository coverage are reported separately; the readiness report does not claim that every enabled agent is runnable. The credential check proves stored Fernet decryptability, not that a remote provider accepts the key or that inference succeeds. The explicit provider-preflight confirmed one real request for `decision maker3`; it remains a one-agent provider check, not validation of full task execution or ecosystem readiness.
 
+## Operator-reported local provider benchmark (2026-12-21)
+
+After updating and rebuilding the backend image, the operator successfully ran the bounded benchmark for agent `decision maker3` (ID `0af13a18-7b6e-463f-bbbf-d1954cba7cf9`) using `ollama/qwen3:1.7b` with one warm-up and five measured calls. The command returned `status=passed`, `code=provider_benchmark_succeeded`, and `marker_confirmed=true`:
+
+- Warm-up latency: **20,001 ms**.
+- Measured latencies: **753, 681, 720, 624, 748 ms**.
+- Measured minimum: **624 ms**; median: **720 ms**; reported nearest-rank p95 / maximum: **753 ms**.
+- All five measured calls completed successfully.
+
+The measured range was 624–753 ms after warm-up. The first call was much slower, but the benchmark does not isolate whether model load, initialization, caching, or other local conditions caused that difference. With only five measured samples, the reported p95 is the maximum observed sample, not a reliable production-tail estimate. This validates repeated tool-free inference for one agent/model only; it is not evidence of successful planning, task delivery, tool use, multi-agent work, or production readiness.
+
+## Tool-free agent task-path preflight (new)
+
+Added `backend/app/agent_task_preflight.py` and `backend/tests/test_agent_task_preflight.py`. Run it for the configured agent with:
+
+```bash
+docker compose exec backend python -m app.agent_task_preflight --agent-id YOUR_AGENT_ID
+```
+
+Use `--task "Your task here"` to supply a bounded text task; without it, the diagnostic requests a concise five-step checklist. It exercises the existing `LLMService.plan_task`, `LLMService.complete`, and `LLMService.verify_task_result` stages in sequence, validates the plan with the existing structured-plan builder, and applies `enforce_verification_coverage` at the kernel boundary. It reports per-stage and total latency, aggregate token usage, plan source, candidate deliverable, and the evidence-backed verification object.
+
+The diagnostic is intentionally tool-free: it does not expose a tool schema, browser, integration, filesystem, or external-action capability, and it does not create a workflow run or write agent/provider records. It makes real provider calls (normally three, with a possible bounded verifier-repair call inside the existing verifier) and may incur normal model-usage charges. A model-planning failure or invalid plan uses the deterministic kernel fallback and is reported as `partial`, even if the candidate can subsequently be generated and verified. Missing acceptance-criterion coverage or verifier failure also remains partial. A `passed` result establishes only that one agent completed the text-only plan/generate/verify path; it does not establish tool-enabled execution, external artifact creation, independent supervisor review, multi-agent operation, OAuth, payout, or production deployment.
+
+The new regression tests cover the plan/generate/verify sequence, no database-record writes, planner fallback reporting, missing verification coverage, absent matching providers, and suppression of provider exception details. GitHub Actions validation for this code change is pending and will be recorded below once the run completes.
+
 ## Production blockers and next work
 
-1. Run the repeated benchmark on the configured Qwen3 agent (for example, `--warmup-runs 1 --runs 5`) and record measured median and p95 under controlled conditions. For cold-start comparisons, control the model/server restart separately because the command does not force an unload. Then measure representative real planning/execution tasks, including actual deliverables and independent verification across more than one configured agent.
+1. Run the new tool-free task-path preflight on the configured Qwen3 agent and record its actual planning, deliverable-generation, and verification result. Then run a representative tool-enabled task with a harmless, approved operation and inspect its actual artifact/tool trace; repeat across more than one configured agent and in a real multi-agent handoff.
 2. Configure OAuth applications and connected services needed for real workflows, and verify their live scopes, credentials, health, and permission boundaries.
 3. Deploy to a controlled environment with production secrets, HTTPS/reverse proxy, exact CORS origins, backups and restore drills, observability, retention policy, and resource/cost limits.
 4. Exercise independent execution, multi-agent handoffs, agent/group/workspace repository isolation, bounded child-agent creation, supervised review/revision, and checkpoint recovery against a real PostgreSQL deployment.
