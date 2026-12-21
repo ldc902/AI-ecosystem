@@ -97,3 +97,21 @@ These existing safeguards are reusable for the owner's preferred MBBank destinat
 - No real funded task, acceptance, submission, payout or cash receipt has been verified.
 
 **Status:** eco45 branch initialized; TaskForce worker API client added; backend CI passed; live monetization is not yet operational. Draft PR [#88](https://github.com/ldc902/AI-ecosystem/pull/88) remains open and unmerged. No production-readiness or income-generation claim is made.
+
+
+## Payout-aware opportunity assessment
+
+**Updated:** 2026-12-21. This development adds a payout-compatibility decision to the existing income assessment, so the platform can distinguish a financially attractive listing from one that can actually pay the owner's intended payout route.
+
+- Added `evaluate_payout_compatibility` in `backend/app/income_opportunities.py`.
+- Integrated its result into `build_income_opportunity_assessment` in `backend/app/income_discovery_runtime.py`.
+- The gate fails closed unless original source terms are verified. It only marks Payoneer or bank-transfer methods as compatible when the upfront cost is explicitly known to be zero.
+- Unknown payment method or upfront cost remains unknown. Crypto-wallet, network-gas, unsupported payout methods, and positive upfront costs are rejected for the current no-spend/fiat-payout objective.
+- The compatibility result is separate from expected economics and never marks income as received. The ledger's trusted payment-evidence requirements remain unchanged.
+- Added regression coverage for Payoneer, bank transfer, crypto/USDC wallet payout, unsupported payout methods, missing evidence, positive/unknown costs, invalid numeric values, and integration into the income assessment.
+
+**Code revisions:** `5d49be90a7b1de197c7d90a079d02678832b3df6`, `79ee2c7d0d435b41684c053ff8db79828ac572b7`, `a6d587e565f7daa2adc67f9a6aa7901afa71dae4`, and `1d116ea24e79dcbee79b4dc08a85410260090f4e`.
+
+**Validation status at update:** GitHub Actions PR run [50788661040](https://github.com/ldc902/AI-ecosystem/actions/runs/50788661040) is still running for head `1d116ea24e79dcbee79b4dc08a85410260090f4e`. The preceding superseded runs were cancelled after new commits were pushed. The prior TaskForce-only revision passed 1,237 backend tests with 6 warnings, but this does not validate the new payout gate. Do not treat the current change as CI-passed until run 50788661040 completes successfully.
+
+**Commercial status:** This is a source-evidence and opportunity-filtering improvement, not a live Payoneer integration. No platform account, paying client, funded task, accepted assignment, or cash receipt has been connected or verified. No revenue is claimed.
