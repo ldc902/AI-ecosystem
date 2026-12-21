@@ -317,6 +317,12 @@ def test_readiness_endpoint_returns_service_unavailable_when_database_is_down():
 
 
 def test_readiness_endpoint_counts_enabled_private_owners_from_database(monkeypatch):
+    monkeypatch.setattr(
+        main.settings,
+        "encryption_key",
+        Fernet.generate_key().decode("utf-8"),
+    )
+
     async def scenario():
         revision = "0064_income_ledger_destination_status"
         engine = create_async_engine("sqlite+aiosqlite:///:memory:")
