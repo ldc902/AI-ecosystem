@@ -166,3 +166,16 @@ def test_income_research_query_anchors_short_goals_to_actionable_opportunities()
     assert "remote jobs" in query
     assert "payout methods" in query
     assert "rather than entertainment or media-title matches" in query
+
+    documentary_drift = build_income_research_query(
+        "Let's make money",
+        "Let's Make Money documentary awards, director and financial system",
+    )
+    assert "Research direction:" not in documentary_drift
+    assert "documentary awards" not in documentary_drift
+
+    relevant_film_jobs = build_income_research_query(
+        "Let's make money",
+        "Remote jobs in film production with salary and applicant eligibility",
+    )
+    assert "Research direction: Remote jobs in film production" in relevant_film_jobs
