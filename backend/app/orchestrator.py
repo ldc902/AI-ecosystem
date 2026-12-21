@@ -66,6 +66,7 @@ from app.agent_planning import (
     record_work_unit_tool_result,
     finalize_work_unit_progress,
     render_work_unit_progress,
+    task_plan_token_budget,
 )
 from app.agent_runtime_snapshot import (
     apply_agent_runtime_snapshot,
@@ -4287,12 +4288,18 @@ class AgentOrchestrator:
                 if callable(planner):
                     try:
                         async with self._llm_semaphore:
+                            configured_plan_budget = min(
+                                1536, max(1024, int(agent.max_tokens or 1024))
+                            )
                             task_plan = await planner(
                                 agent=agent,
                                 provider=provider_for(agent),
                                 prompt=actual_prompt,
                                 context=model_context,
-                                max_tokens=min(1536, max(1024, int(agent.max_tokens or 1024))),
+                                max_tokens=task_plan_token_budget(
+                                    actual_prompt,
+                                    configured_plan_budget,
+                                ),
                                 usage_callback=usage_events.append,
                             )
                     except Exception as planning_error:
