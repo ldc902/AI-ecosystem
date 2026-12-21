@@ -611,6 +611,50 @@ def test_qwen3_does_not_receive_irrelevant_tools_for_plain_questions(monkeypatch
     assert captured["think"] is False
 
 
+def test_qwen3_text_completion_disables_thinking_mode(monkeypatch):
+    captured = {}
+
+    async def fake_acompletion(**kwargs):
+        captured.update(kwargs)
+        return SimpleNamespace(
+            choices=[
+                SimpleNamespace(
+                    message=SimpleNamespace(content="OK"),
+                )
+            ]
+        )
+
+    monkeypatch.setattr("app.llm.acompletion", fake_acompletion)
+    agent = Agent(
+        id="agent-qwen3-text-completion",
+        name="Qwen3 text completion",
+        role="General-purpose agent",
+        model="ollama/qwen3:1.7b",
+        system_prompt="Answer clearly.",
+    )
+    provider = ProviderRuntime(
+        provider_type="ollama",
+        api_base="http://localhost:11434",
+        api_key=None,
+        enabled=True,
+    )
+
+    result = asyncio.run(
+        LLMService().complete(
+            agent=agent,
+            provider=provider,
+            prompt="Reply with exactly OK",
+            context=[],
+            max_tokens=32,
+        )
+    )
+
+    assert result == "OK"
+    assert captured["model"] == "ollama/qwen3:1.7b"
+    assert captured["max_tokens"] == 32
+    assert captured["think"] is False
+
+
 def test_retrieved_web_evidence_is_delimited_and_citable():
     source = WebSource(
         source_id="researcher-S1",
