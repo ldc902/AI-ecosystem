@@ -17,6 +17,7 @@
 | Core agents and delegation | Implemented | Parent/child specialist lifecycle, bounded spawning, dependency-aware work units, private child memory and repositories. |
 | Session and workflow memory | Implemented | Private agent memory and participant-scoped workflow memory, bounded relevance-based recall and history. |
 | Data repositories | Implemented | Agent-private, group, workspace and user-shared scopes, plus shared-file version history. |
+| Monetization workflow | Implemented | Opportunity discovery/assessment, owner-qualified proposal preparation, exact-draft approval, manual submission handoff, delivery/invoice tracking and signed, idempotent verified-payout ledger. |
 | Tools repository | Implemented | MCP/OpenAPI/native integrations with per-agent read/write operation grants. |
 | Supervised review | Implemented | Independent reviewer, revision routing, reviewer retry and explicit user approval. |
 | Runtime deployment | Implemented in Compose | PostgreSQL, API, frontend, sandbox, browser proxy/worker and optional Ollama profile. |

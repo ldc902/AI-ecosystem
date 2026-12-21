@@ -1,6 +1,6 @@
 # AI Ecosystem
 
-A self-hosted, multi-agent workspace for creating general-purpose agents, connecting them into directed workflows, delegating bounded work to child agents, and running supervised or unsupervised operations.
+A self-hosted, multi-agent workspace for creating general-purpose agents, connecting them into directed workflows, delegating bounded work to child agents, and running supervised or unsupervised operations. It also includes evidence-gated income-opportunity workflows and a verified payout ledger.
 
 ## Start the stack
 

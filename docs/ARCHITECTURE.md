@@ -32,6 +32,18 @@ This document describes the implementation visible in the repository at the `eco
 - **Connected-tools repository:** `IntegrationConnection` stores connected MCP/OpenAPI services and native service integrations. `AgentIntegrationAccess` records per-agent operation and write grants. Tool discovery alone does not grant invocation authority.
 - **Privacy boundary:** Private memory and tool transcripts are not copied wholesale into shared workflow context. Handoff data is filtered and carries provenance.
 
+## Revenue-oriented operations
+
+The project already includes a revenue-supporting workflow rather than treating an opportunity estimate as income:
+
+- **Discovery and evidence:** `income_discovery_runtime.py` discovers and normalizes external opportunity leads. Assessments require source verification and recorded evidence; material unknowns keep the assessment incomplete rather than inventing economics.
+- **Qualification and proposal preparation:** Opportunity records move through explicit states. Proposal drafts are hash-bound to their destination; edits invalidate prior approval.
+- **Human approval and submission handoff:** Owners explicitly approve the exact draft and destination. The handoff is one-time and auditable; the current workflow does not silently submit applications or proposals to third parties.
+- **Delivery and invoicing:** Delivery milestones, invoice preparation/approval/issuance and payment reconciliation are tracked against the opportunity.
+- **Verified-income ledger:** Timestamped HMAC-signed provider webhooks are normalized into an idempotent payout ledger. Only verified credited/settled receipts count as received income; conflicting duplicate events are rejected.
+
+This supports the monetization objective with a verifiable operational trail. It is not a promise of revenue, and an assessed opportunity or prepared proposal is never counted as earned income.
+
 ## Supervision, autonomy and owner approval
 
 The saved workflow diagram exposes `supervised` and `unsupervised` modes and a workflow-level child-agent spawning switch. Current workflow persistence defaults to unsupervised mode, while the UI offers supervised mode as the review-and-approval path. Scheduled autonomy is persisted separately and has idempotency and failure limits.
@@ -54,6 +66,7 @@ Compose runs PostgreSQL, the FastAPI backend, Next.js frontend, a network-isolat
 | Parent-created child agents and constraints | `agent_core.py`, delegation contracts, dependency graph | Implemented with runtime caps and tests. |
 | Unsupervised and supervised operation | Workflow mode, persistent reviewer and decision endpoints | Implemented; supervised mode is opt-in in persisted workflow settings. |
 | Agent-private, all-agent shared and group-shared repositories | `WorkspaceRepository`, memory models, scoped authorization | Implemented; see current status for deployment validation still required. |
+| Monetization and income tracking | `income_discovery_runtime.py`, `income_opportunities.py`, `income_ledger.py`, payout webhook and invoice routes | Implemented as evidence-gated opportunity assessment, exact-draft owner approval, manual submission handoff, delivery/invoice tracking and verified payout reconciliation; not automatic third-party submission. |
 | Repository for connected tools | `IntegrationConnection`, native service catalogue, per-agent grants | Implemented as a connected integration/tool catalogue with agent-level access records. |
 
 ## Verification scope
