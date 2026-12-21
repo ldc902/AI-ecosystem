@@ -50,12 +50,49 @@ from app.orchestrator import (
     _apply_planned_specialist_dependencies,
     _persist_external_action_start,
     _prior_invocation_blocks_permission_prompt,
+    _tool_result_indicates_failure,
     RunExecutionLeaseLost,
     AGENT_BUDGET_TOOL_DESCRIPTION,
 )
 from app.schemas import RunCreate, WorkflowConnection, WorkflowExecutionSnapshot
 from app.products import BINARY_PRODUCT_FILE_PREFIX
 from app.web_research import WebResearchResult, WebSource
+
+
+@pytest.mark.parametrize(
+    "result",
+    [
+        {"blocked": True, "status": "blocked", "message": "Task intent did not permit this action."},
+        {"status": "blocked"},
+        {"status": "denied"},
+        {"status": "rejected"},
+        {"status": "not_dispatched"},
+        {"status": "outcome_unknown"},
+        {"status": "unavailable"},
+        {"success": False},
+        {"isError": True},
+        {"status_code": 403},
+        {"status_code": 503},
+    ],
+)
+def test_tool_result_failure_classification_rejects_blocked_or_uncertain_outcomes(result):
+    assert _tool_result_indicates_failure(result) is True
+
+
+@pytest.mark.parametrize(
+    "result",
+    [
+        {"status": "created", "success": True},
+        {"status": "scheduled", "success": True},
+        {"status": "diagnosed", "success": True},
+        {"status": "already_scheduled"},
+        {"duplicate": True, "executed": False, "status": "duplicate_suppressed"},
+        {"status": "truncated"},
+        {"status": "not_found", "count": 0},
+    ],
+)
+def test_tool_result_failure_classification_preserves_valid_nonfailure_outcomes(result):
+    assert _tool_result_indicates_failure(result) is False
 
 
 def test_specialist_dispatch_covers_all_eight_supported_plan_work_units():
