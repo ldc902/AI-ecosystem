@@ -2616,6 +2616,11 @@ function IncomePage ({
     }
   }
 
+  const openIncomeReviewSession = (lead: IncomeOpportunityLead) => {
+    saveWorkflowSessionId('income-' + lead.id)
+    onNavigate('workflow')
+  }
+
   const buildIncomeReviewMarkdown = (lead: IncomeOpportunityLead, run: Run) => [
     '# ' + lead.name,
     '',
@@ -3178,6 +3183,14 @@ function IncomePage ({
                           >
                             <Copy size={13} />
                             Copy report
+                          </button>
+                          <button
+                            className='button button-secondary button-small'
+                            type='button'
+                            onClick={() => openIncomeReviewSession(lead)}
+                          >
+                            <Workflow size={13} />
+                            Open review session
                           </button>
                           {reviewReportActionNotice?.runId === run.id && (
                             <span className='muted-note'>{reviewReportActionNotice.message}</span>

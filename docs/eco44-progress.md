@@ -35,6 +35,8 @@ The `eco44` branch includes:
 - A tool-free task-path diagnostic through `app.agent_task_preflight`, which exercises plan, generate, and verify stages without invoking tools or persisting task output.
 
 ## This update: reusable opportunity review deliverables
+Each saved report also links back to its persistent workflow session. Opening that session restores it in the workflow workspace so the owner can ask follow-up questions, inspect delegated work and continue the discussion with the same session memory.
+
 
 Completed agent-review reports can now be exported as Markdown files or copied to the clipboard directly from the income dashboard. Each export includes the opportunity title and original source URL, review run ID and status, review timestamp, final agent report, and recorded agent-step errors. In-progress runs remain non-exportable until a final report exists.
 
