@@ -319,3 +319,44 @@ def test_income_assessment_rejects_unverified_or_invalid_economic_inputs(overrid
     inputs.update(overrides)
     with pytest.raises(ValueError):
         build_income_opportunity_assessment(inputs)
+
+
+def test_income_assessment_integrates_owner_payout_compatibility():
+    from app.income_discovery_runtime import build_income_opportunity_assessment
+
+    base = {
+        "source_verified": True,
+        "evidence_note": "Official source confirms payment method, fees, and eligibility.",
+        "payout_currency": "USD",
+        "gross_payout": 100,
+        "estimated_hours": 4,
+        "direct_cost": 0,
+        "platform_fees": 0,
+        "success_probability": 0.8,
+        "payment_reliability": 0.9,
+        "execution_feasibility": 0.8,
+        "downside_risk": 0.1,
+        "lawful": True,
+        "platform_compliant": True,
+        "upfront_cost": 0,
+    }
+    compatible = build_income_opportunity_assessment({
+        **base,
+        "payout_method": "Payoneer",
+    })
+    assert compatible["assessment_status"] == "scored"
+    assert compatible["payout_compatibility"]["status"] == "compatible"
+    assert compatible["payout_compatibility"]["recommended_for_owner"] is True
+    assert compatible["actual_income_verified"] is False
+
+    crypto = build_income_opportunity_assessment({
+        **base,
+        "payout_currency": "USDC",
+        "payout_method": "USDC to Solana wallet",
+        "payout_asset_type": "crypto",
+        "requires_crypto_wallet": True,
+        "requires_network_gas": True,
+    })
+    assert crypto["payout_compatibility"]["status"] == "incompatible"
+    assert crypto["payout_compatibility"]["recommended_for_owner"] is False
+    assert crypto["score"] is not None  # Economics and payout compatibility remain separate.
