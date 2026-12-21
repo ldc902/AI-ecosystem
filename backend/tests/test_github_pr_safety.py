@@ -5,7 +5,7 @@ import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-from app.models import Agent, AgentToolAction, Base, Provider
+from app.models import Agent, AgentExecution, AgentToolAction, Base, Provider
 from app.orchestrator import AgentOrchestrator, _github_pull_request_merge_block_reason
 from app.schemas import RunCreate
 
