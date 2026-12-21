@@ -10,6 +10,7 @@ def _report(**overrides):
         "configured_model_providers": 1,
         "connected_tools": 2,
         "private_repositories": 3,
+        "agents_with_private_repositories": 3,
         "shared_repositories": 1,
         "workflow_mode": "supervised",
         "auto_spawn_enabled": True,
@@ -27,6 +28,7 @@ def test_kernel_readiness_requires_the_current_migration_head():
         configured_model_providers=None,
         connected_tools=None,
         private_repositories=None,
+        agents_with_private_repositories=None,
         shared_repositories=None,
         workflow_mode=None,
         auto_spawn_enabled=None,
@@ -62,6 +64,9 @@ def test_kernel_readiness_reports_all_core_subsystems_without_leaking_data():
     assert report["checks"]["tools_repository"]["connected_integrations"] == 2
     assert report["checks"]["data_repositories"] == {
         "agent_private_repositories": 3,
+        "enabled_agents_with_private_repositories": 3,
+        "missing_enabled_agent_private_repositories": 0,
+        "agent_private_repository_coverage_status": "complete",
         "shared_repositories": 1,
     }
     assert report["checks"]["workflow"] == {
@@ -77,11 +82,14 @@ def test_kernel_readiness_reports_all_core_subsystems_without_leaking_data():
 def test_readiness_normalizes_unknown_workflow_modes_and_reports_missing_private_repos():
     report = _report(
         workflow_mode="unexpected-mode",
-        private_repositories=1,
+        private_repositories=8,
+        agents_with_private_repositories=2,
     )
 
     assert report["checks"]["workflow"]["mode"] == "unknown"
-    assert any("agent-private repositories" in warning for warning in report["warnings"])
+    assert report["checks"]["data_repositories"]["missing_enabled_agent_private_repositories"] == 1
+    assert report["checks"]["data_repositories"]["agent_private_repository_coverage_status"] == "incomplete"
+    assert any("enabled agents lack a private repository" in warning for warning in report["warnings"])
 
 
 def test_empty_migration_heads_never_mark_the_kernel_ready():
@@ -112,3 +120,18 @@ def test_database_failure_is_not_reported_as_ready():
     assert report["status"] == "not_ready"
     assert report["execution_ready"] is False
     assert report["checks"]["database"]["status"] == "unavailable"
+
+
+def test_private_repository_coverage_uses_enabled_agent_owners_not_total_repository_count():
+    report = _report(
+        enabled_agents=4,
+        private_repositories=7,
+        agents_with_private_repositories=3,
+    )
+
+    repositories = report["checks"]["data_repositories"]
+    assert repositories["agent_private_repositories"] == 7
+    assert repositories["enabled_agents_with_private_repositories"] == 3
+    assert repositories["missing_enabled_agent_private_repositories"] == 1
+    assert repositories["agent_private_repository_coverage_status"] == "incomplete"
+    assert report["execution_ready"] is True

@@ -1451,6 +1451,7 @@ async def kernel_readiness(session: AsyncSession = Depends(get_session)):
     configured_model_providers = None
     connected_tools = None
     private_repositories = None
+    agents_with_private_repositories = None
     shared_repositories = None
     workflow_mode = None
     auto_spawn_enabled = None
@@ -1487,6 +1488,14 @@ async def kernel_readiness(session: AsyncSession = Depends(get_session)):
         ).all()
         scope_counts = {str(scope): int(count) for scope, count in repository_counts}
         private_repositories = scope_counts.get("agent", 0)
+        agents_with_private_repositories = int(await session.scalar(
+            select(func.count(WorkspaceRepository.id))
+            .join(Agent, WorkspaceRepository.owner_agent_id == Agent.id)
+            .where(
+                WorkspaceRepository.scope == "agent",
+                Agent.enabled.is_(True),
+            )
+        ) or 0)
         shared_repositories = sum(
             scope_counts.get(scope, 0)
             for scope in ("group", "workspace", "user_shared", "ecosystem")
@@ -1505,6 +1514,7 @@ async def kernel_readiness(session: AsyncSession = Depends(get_session)):
         configured_model_providers=configured_model_providers,
         connected_tools=connected_tools,
         private_repositories=private_repositories,
+        agents_with_private_repositories=agents_with_private_repositories,
         shared_repositories=shared_repositories,
         workflow_mode=workflow_mode,
         auto_spawn_enabled=auto_spawn_enabled,

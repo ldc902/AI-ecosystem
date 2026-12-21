@@ -28,6 +28,7 @@ def build_kernel_readiness_report(
     configured_model_providers: int | None,
     connected_tools: int | None,
     private_repositories: int | None,
+    agents_with_private_repositories: int | None,
     shared_repositories: int | None,
     workflow_mode: str | None,
     auto_spawn_enabled: bool | None,
@@ -59,14 +60,23 @@ def build_kernel_readiness_report(
         warnings.append(
             "No external tool integrations are connected; built-in and local capabilities may still be available."
         )
-    if (
-        schema_current
-        and enabled_agents is not None
-        and private_repositories is not None
-        and private_repositories < enabled_agents
-    ):
+    private_repository_coverage_known = (
+        enabled_agents is not None and agents_with_private_repositories is not None
+    )
+    missing_enabled_agent_repositories = (
+        max(0, enabled_agents - agents_with_private_repositories)
+        if private_repository_coverage_known else None
+    )
+    private_repository_coverage_status = (
+        "not_checked"
+        if missing_enabled_agent_repositories is None
+        else "complete"
+        if missing_enabled_agent_repositories == 0
+        else "incomplete"
+    )
+    if schema_current and (missing_enabled_agent_repositories or 0) > 0:
         warnings.append(
-            "There are fewer agent-private repositories than enabled agents; inspect agent repository provisioning."
+            "One or more enabled agents lack a private repository; inspect agent repository provisioning."
         )
 
     execution_ready = bool(
@@ -100,6 +110,9 @@ def build_kernel_readiness_report(
             },
             "data_repositories": {
                 "agent_private_repositories": private_repositories,
+                "enabled_agents_with_private_repositories": agents_with_private_repositories,
+                "missing_enabled_agent_private_repositories": missing_enabled_agent_repositories,
+                "agent_private_repository_coverage_status": private_repository_coverage_status,
                 "shared_repositories": shared_repositories,
             },
             "workflow": {

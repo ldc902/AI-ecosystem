@@ -4,7 +4,7 @@ A self-hosted, multi-agent workspace for creating general-purpose agents, connec
 
 ## Current project status — `eco44`
 
-**Updated: 2026-12-21.** This section is the single current progress and operating snapshot. The obsolete progress-history files remain deleted; the `docs/` directory retains the mandatory owner directive.
+**Updated: 2026-12-21.** The canonical requirement-by-requirement progress and operational snapshot is maintained in [docs/current-project-state.md](docs/current-project-state.md). Obsolete progress-history and architecture snapshots remain deleted; the `docs/` directory retains the mandatory owner directive.
 
 ### Implemented core
 
