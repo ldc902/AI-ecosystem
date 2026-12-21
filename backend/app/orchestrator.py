@@ -3551,11 +3551,13 @@ class AgentOrchestrator:
         worker_lease_token: str | None = None,
         preallocated_run_id: str | None = None,
         tool_preflight_mode: bool = False,
+        model_tool_preflight_mode: bool = False,
     ) -> RunRecord:
         session = _ContextBoundProxy(session, "session")
         if not request.agent_ids:
             raise ValueError("Add at least one agent box to the workflow.")
-        if tool_preflight_mode:
+        read_only_tool_preflight = bool(tool_preflight_mode or model_tool_preflight_mode)
+        if read_only_tool_preflight:
             if len(request.agent_ids) != 1:
                 raise ValueError("Read-only tool preflight requires exactly one agent.")
             if request.allow_auto_spawn:
@@ -3896,7 +3898,7 @@ class AgentOrchestrator:
         )
 
         github_oauth_integration = None
-        if not tool_preflight_mode:
+        if not read_only_tool_preflight:
             github_oauth_integration = next(
                 (
                     item
@@ -3939,12 +3941,12 @@ class AgentOrchestrator:
             return None
 
         google_workspace_account = (
-            None if tool_preflight_mode
+            None if read_only_tool_preflight
             else await session.get(WorkspaceOAuthAccount, "google")
         )
         google_workspace_oauth_integration = (
             await ensure_google_workspace_integration(session)
-            if google_workspace_account is not None and not tool_preflight_mode
+            if google_workspace_account is not None and not read_only_tool_preflight
             else None
         )
         google_workspace_access_by_agent = {}
@@ -3984,7 +3986,7 @@ class AgentOrchestrator:
                 session,
                 provider_overrides=providers,
             )
-            if github_remote_enabled and not tool_preflight_mode
+            if github_remote_enabled and not read_only_tool_preflight
             else []
         )
         provider_tool_integrations_by_id = {
@@ -4579,7 +4581,7 @@ class AgentOrchestrator:
                     "Skipped web research and external-service discovery; the requested "
                     "folder and PDF are created and committed in the local workspace repository."
                 )
-            elif tool_preflight_mode and resume_state is None:
+            elif read_only_tool_preflight and resume_state is None:
                 web_search_status = (
                     "Web research and external-service discovery were disabled by the read-only tool preflight."
                 )
@@ -4800,7 +4802,7 @@ class AgentOrchestrator:
             try:
                 enabled_integrations = (
                     []
-                    if tool_preflight_mode
+                    if read_only_tool_preflight
                     else list((await session.scalars(
                         select(IntegrationConnection).where(
                             IntegrationConnection.enabled.is_(True),
@@ -6981,7 +6983,7 @@ class AgentOrchestrator:
                         "Restricted this explicitly local-only PowerShell task to "
                         "workspace product operations and the isolated PowerShell sandbox."
                     )
-                if tool_preflight_mode:
+                if read_only_tool_preflight:
                     available_tools = _filter_read_only_tool_preflight_tools(available_tools)
                     tool_lookup.clear()
                     if not available_tools:
@@ -7731,7 +7733,7 @@ class AgentOrchestrator:
                             "no LLM tool-selection or web-research turn was needed."
                         )
 
-                if resume_state is None and not pending_tool_calls:
+                if resume_state is None and not pending_tool_calls and not model_tool_preflight_mode:
                     if tool_preflight_mode:
                         explicit_tool_request_text = actual_prompt
                         direct_tool_call = _explicit_workspace_product_list_call(
@@ -7916,7 +7918,7 @@ class AgentOrchestrator:
                                     }
                                 else:
                                     try:
-                                        if tool_preflight_mode:
+                                        if read_only_tool_preflight:
                                             _assert_read_only_tool_preflight_allowed(tool_name)
                                         raw_arguments = call.get("arguments") or "{}"
                                         arguments = (

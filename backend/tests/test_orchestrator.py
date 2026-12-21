@@ -6755,6 +6755,175 @@ def test_read_only_tool_preflight_rejects_multi_agent_or_delegating_requests():
     asyncio.run(scenario())
 
 
+
+def test_model_selects_only_the_allowlisted_read_only_workspace_tool(monkeypatch):
+    class ModelSelectedReadOnlyToolLLM(VerifiedTestLLMMixin):
+        def __init__(self):
+            self.turn = 0
+            self.tools_by_turn = []
+            self.histories = []
+
+        @staticmethod
+        def tool_call(call_id, name, arguments):
+            serialized = json.dumps(arguments)
+            return {
+                "tool_calls": [{"id": call_id, "name": name, "arguments": serialized}],
+                "assistant_message": {
+                    "role": "assistant",
+                    "content": None,
+                    "tool_calls": [{
+                        "id": call_id,
+                        "type": "function",
+                        "function": {"name": name, "arguments": serialized},
+                    }],
+                },
+            }
+
+        async def complete_with_tools(self, **kwargs):
+            self.turn += 1
+            names = [item["function"]["name"] for item in kwargs["tools"]]
+            self.tools_by_turn.append(names)
+            self.histories.append(list(kwargs.get("tool_history") or []))
+            assert names == ["list_workspace_products"]
+            if self.turn == 1:
+                return self.tool_call(
+                    "model-selected-read-only-products",
+                    "list_workspace_products",
+                    {"limit": 3},
+                )
+            results = [
+                item for item in kwargs.get("tool_history") or []
+                if item.get("role") == "tool"
+            ]
+            assert len(results) == 1
+            data = json.loads(results[0]["content"])
+            assert len(data["products"]) == 1
+            assert data["products"][0]["id"] == "model-selected-product"
+            return {
+                "tool_calls": [],
+                "content": "The model selected the permitted read-only tool and received one private product result.",
+                "assistant_message": {
+                    "role": "assistant",
+                    "content": "The read-only workspace listing was completed.",
+                },
+            }
+
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        agent = Agent(
+            id="model-selected-read-only-agent",
+            name="Model selected read-only auditor",
+            role="General purpose agent",
+            query="",
+            user_question="",
+            model="stub/test-model",
+            system_prompt="Use only the tools exposed to the current execution.",
+            enabled=True,
+            web_research_enabled=False,
+        )
+        product = WorkspaceProduct(
+            id="model-selected-product",
+            name="Private agent product",
+            description="Visible only to the selected agent.",
+            files={"README.md": "# Private agent product"},
+            created_by_agent_id=agent.id,
+            created_by_agent_name=agent.name,
+        )
+        provider = Provider(
+            id="model-selected-provider",
+            provider_type="stub",
+            name="Test provider",
+            api_key_encrypted="encrypted-test-key",
+            enabled=True,
+        )
+        connected_service = IntegrationConnection(
+            id="model-selected-connected-service",
+            name="Existing Connected Service",
+            base_url="https://example.invalid",
+            connector_type="openapi",
+            openapi_spec={
+                "openapi": "3.0.0",
+                "info": {"title": "Test Service", "version": "1.0.0"},
+                "paths": {
+                    "/status": {
+                        "get": {
+                            "operationId": "getStatus",
+                            "responses": {"200": {"description": "OK"}},
+                        }
+                    }
+                },
+            },
+            connection_status="connected",
+            enabled=True,
+        )
+        llm = ModelSelectedReadOnlyToolLLM()
+
+        async def reject_connected_service_setup(*args, **kwargs):
+            raise AssertionError(
+                "Model-selection preflight must not initialize connected-service inventories."
+            )
+
+        import app.orchestrator as orchestrator_module
+        monkeypatch.setattr(orchestrator_module, "decrypt_secret", lambda value: "test-provider-key")
+        monkeypatch.setattr(orchestrator_module, "ensure_provider_tool_integrations", reject_connected_service_setup)
+        monkeypatch.setattr(orchestrator_module, "ensure_workspace_agent_accesses", reject_connected_service_setup)
+        monkeypatch.setattr(orchestrator_module, "ensure_google_workspace_integration", reject_connected_service_setup)
+
+        async with sessions() as session:
+            session.add_all([agent, product, provider, connected_service])
+            await session.commit()
+            run = await AgentOrchestrator(llm).execute(
+                session,
+                RunCreate(
+                    agent_ids=[agent.id],
+                    agent_queries={
+                        agent.id: (
+                            "Call list_workspace_products exactly once with limit=3. "
+                            "Do not call any other tool."
+                        )
+                    },
+                    connections=[],
+                    allow_auto_spawn=False,
+                    operating_mode="unsupervised",
+                ),
+                tool_preflight_mode=True,
+                model_tool_preflight_mode=True,
+            )
+
+            assert run.status == "completed", run.result
+            assert llm.turn == 2
+            assert llm.tools_by_turn == [
+                ["list_workspace_products"],
+                ["list_workspace_products"],
+            ]
+            assert len(run.steps) == 1
+            verification = run.steps[0].execution_plan["verification"]
+            assert verification["status"] == "verified"
+            assert verification["verified"] is True
+            assert len(verification["checks"]) > 0
+
+            action_rows = list((await session.scalars(
+                select(AgentToolAction).where(AgentToolAction.run_id == run.id)
+            )).all())
+            assert len(action_rows) == 1
+            assert action_rows[0].tool_name == "list_workspace_products"
+            assert action_rows[0].status == "executed"
+            assert action_rows[0].arguments == {"limit": 3}
+            assert json.loads(action_rows[0].result)["products"][0]["id"] == product.id
+            assert await session.scalar(
+                select(AgentIntegrationAccess).where(
+                    AgentIntegrationAccess.integration_id == connected_service.id
+                )
+            ) is None
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
 def test_explicit_list_workspace_products_call_bypasses_model_tool_selection(monkeypatch):
     async def scenario():
         engine, sessions = _database()

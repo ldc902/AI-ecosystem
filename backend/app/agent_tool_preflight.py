@@ -72,6 +72,7 @@ async def run_agent_tool_preflight(
     session: AsyncSession,
     *,
     agent_id: str | None = None,
+    model_tool_selection: bool = False,
     llm_service: Any | None = None,
 ) -> dict[str, Any]:
     """Execute a one-agent, single-tool orchestrator diagnostic."""
@@ -135,6 +136,7 @@ async def run_agent_tool_preflight(
             session,
             request,
             tool_preflight_mode=True,
+            model_tool_preflight_mode=model_tool_selection,
         )
     except Exception as exc:
         return _failure(
@@ -202,6 +204,10 @@ async def run_agent_tool_preflight(
         status = "passed"
         code = "read_only_tool_dispatch_succeeded"
         message = (
+            "The model selected the agent-private read-only product-list tool, the orchestrator executed it, "
+            "and the independent verifier confirmed the recorded result."
+            if model_tool_selection
+            else
             "The orchestrator executed the agent-private read-only product-list tool and independently verified the result. "
             "The kernel selected the explicit tool route; model function-call selection was not tested."
         )
@@ -236,7 +242,7 @@ async def run_agent_tool_preflight(
         "verification_status": verification_status,
         "verification_check_count": len(verification.get("checks") or []),
         "verification_blocker_count": len(verification.get("blockers") or []),
-        "model_tool_selection_tested": False,
+        "model_tool_selection_tested": bool(model_tool_selection),
         "external_services_used": False,
         "workspace_products_mutated": False,
         "duration_ms": round((time.perf_counter() - started) * 1000),
@@ -248,6 +254,7 @@ async def run_all_agents_tool_preflight(
     *,
     max_agents: int = MAX_ALL_AGENT_TOOL_PREFLIGHTS,
     offset: int = 0,
+    model_tool_selection: bool = False,
     llm_service: Any | None = None,
 ) -> dict[str, Any]:
     """Run bounded, sequential read-only tool-dispatch checks."""
@@ -305,6 +312,7 @@ async def run_all_agents_tool_preflight(
         results.append(await run_agent_tool_preflight(
             session,
             agent_id=selected_id,
+            model_tool_selection=model_tool_selection,
             llm_service=llm_service,
         ))
 
@@ -336,7 +344,7 @@ async def run_all_agents_tool_preflight(
         ),
         "tool_name": "list_workspace_products",
         "sequential_execution": True,
-        "model_tool_selection_tested": False,
+        "model_tool_selection_tested": bool(model_tool_selection),
         "external_services_used": False,
         "workspace_products_mutated": False,
         "enabled_agent_count": enabled_count,
@@ -370,6 +378,7 @@ async def _run_cli(
     all_agents: bool = False,
     max_agents: int = MAX_ALL_AGENT_TOOL_PREFLIGHTS,
     offset: int = 0,
+    model_tool_selection: bool = False,
 ) -> int:
     async with SessionLocal() as session:
         if all_agents:
@@ -377,11 +386,13 @@ async def _run_cli(
                 session,
                 max_agents=max_agents,
                 offset=offset,
+                model_tool_selection=model_tool_selection,
             )
         else:
             result = await run_agent_tool_preflight(
                 session,
                 agent_id=agent_id,
+                model_tool_selection=model_tool_selection,
             )
     print(json.dumps(result, indent=2, sort_keys=True, ensure_ascii=False))
     return 0 if result.get("status") == "passed" else 1
@@ -416,6 +427,11 @@ def main() -> int:
         default=0,
         help="Zero-based offset into the stable enabled-agent list; use next_offset to continue.",
     )
+    parser.add_argument(
+        "--model-tool-selection",
+        action="store_true",
+        help="Let the configured model choose the single allowed read-only tool instead of using the deterministic kernel route.",
+    )
     args = parser.parse_args()
     if not 1 <= args.max_agents <= MAX_ALL_AGENT_TOOL_PREFLIGHTS:
         parser.error(
@@ -432,6 +448,7 @@ def main() -> int:
         all_agents=args.all_agents,
         max_agents=args.max_agents,
         offset=args.offset,
+        model_tool_selection=args.model_tool_selection,
     ))
 
 

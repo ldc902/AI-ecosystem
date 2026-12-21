@@ -53,11 +53,13 @@ A new operator-run command exercises a real one-agent orchestrator run through t
 docker compose exec backend python -m app.agent_tool_preflight --agent-id YOUR_AGENT_ID
 docker compose exec backend python -m app.agent_tool_preflight --all-agents
 docker compose exec backend python -m app.agent_tool_preflight --all-agents --max-agents 3 --offset 3
+docker compose exec backend python -m app.agent_tool_preflight --agent-id YOUR_AGENT_ID --model-tool-selection
+docker compose exec backend python -m app.agent_tool_preflight --all-agents --model-tool-selection
 ```
 
 The diagnostic has a server-enforced allowlist containing only `list_workspace_products`, which reads the selected agent's own private product warehouse. It disables web research, connected workflow edges, delegation, and all other tool schemas; the dispatcher separately rejects any unapproved tool call. It records a normal run, execution step, and tool-action audit entry. Normal internal repository initialization may occur, but connected-service inventory/permission synchronization is skipped. It does not modify workspace products, run code, invoke external services, publish content, send messages, or perform financial actions. The all-agent batch is sequential and capped at three; use `next_offset` to continue. Each agent may incur provider usage for planning and verification.
 
-**Scope limitation:** this exercises the orchestrator's deterministic explicit-tool route, the real local read-only handler, action persistence, and independent verification. It does not test model-selected function-call quality or connected external integrations.
+**Two execution paths:** by default, this exercises the kernel's deterministic explicit-tool route. Add `--model-tool-selection` to let the configured model choose the only exposed function and submit a real tool call through the orchestrator. Both paths share the same server-side allowlist, dispatch-time rejection guard, no-connector setup, and independent verification. The model-selected mode tests function-call choice against this one local read-only function; it does not test connected external integrations. Each selected model may incur provider usage for planning, tool selection, final response, and verification.
 
 **Validation:** final revision `7bc3863ff135f04ef938be70002068c2e18f4964` passed full PR run [50759118795](https://github.com/ldc902/AI-ecosystem/actions/runs/50759118795) and matching push run [50759109829](https://github.com/ldc902/AI-ecosystem/actions/runs/50759109829). Both passed **1,215 backend tests with 6 warnings**, SQLite and PostgreSQL migrations/recovery, public-browser egress isolation, sandbox policy tests, and (on the PR run) frontend type-check/build plus Next.js and Docker/API-proxy smoke tests.
 

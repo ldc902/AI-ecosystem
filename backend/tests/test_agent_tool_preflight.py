@@ -49,10 +49,15 @@ class RecordingOrchestrator:
         self.action_status = action_status
         self.verification_status = verification_status
 
-    async def execute(self, session, request, *, tool_preflight_mode=False):
+    async def execute(
+        self, session, request, *,
+        tool_preflight_mode=False,
+        model_tool_preflight_mode=False,
+    ):
         self.calls.append({
             "request": request,
             "tool_preflight_mode": tool_preflight_mode,
+            "model_tool_preflight_mode": model_tool_preflight_mode,
         })
         run = RunRecord(
             id="tool-preflight-run",
@@ -147,6 +152,31 @@ def test_agent_tool_preflight_uses_single_agent_read_only_orchestrator_mode(monk
     asyncio.run(scenario())
 
 
+
+def test_agent_tool_preflight_forwards_model_selection_mode(monkeypatch):
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+        runner = RecordingOrchestrator()
+        monkeypatch.setattr(agent_tool_preflight, "AgentOrchestrator", lambda: runner)
+        async with sessions() as session:
+            session.add_all([_agent(), _provider()])
+            await session.commit()
+            result = await agent_tool_preflight.run_agent_tool_preflight(
+                session,
+                agent_id="tool-preflight-agent",
+                model_tool_selection=True,
+            )
+            assert result["model_tool_selection_tested"] is True
+            assert "model selected" in result["message"]
+            assert runner.calls[0]["tool_preflight_mode"] is True
+            assert runner.calls[0]["model_tool_preflight_mode"] is True
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
 def test_agent_tool_preflight_is_partial_when_dispatch_or_verification_is_not_confirmed(monkeypatch):
     async def scenario():
         engine, sessions = _database()
@@ -202,7 +232,9 @@ def test_all_agent_tool_preflight_runs_sequential_stable_batches_and_offsets(mon
             await connection.run_sync(Base.metadata.create_all)
         calls = []
 
-        async def run_one(session, *, agent_id=None, llm_service=None):
+        async def run_one(
+            session, *, agent_id=None, model_tool_selection=False, llm_service=None
+        ):
             calls.append(agent_id)
             return {
                 "status": "passed",
