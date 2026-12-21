@@ -1449,6 +1449,7 @@ async def kernel_readiness(session: AsyncSession = Depends(get_session)):
 
     enabled_agents = None
     configured_model_providers = None
+    agents_with_configured_model_provider = None
     connected_tools = None
     private_repositories = None
     agents_with_private_repositories = None
@@ -1457,23 +1458,35 @@ async def kernel_readiness(session: AsyncSession = Depends(get_session)):
     auto_spawn_enabled = None
 
     if schema_current:
-        enabled_agents = int(await session.scalar(
-            select(func.count(Agent.id)).where(Agent.enabled.is_(True))
-        ) or 0)
+        enabled_agent_models = list((await session.scalars(
+            select(Agent.model).where(Agent.enabled.is_(True))
+        )).all())
+        enabled_agents = len(enabled_agent_models)
         # GitHub, fal.ai and Resend are service-only connectors, not LLM providers.
-        configured_model_providers = int(await session.scalar(
-            select(func.count(Provider.id)).where(
-                Provider.enabled.is_(True),
-                Provider.provider_type.notin_(("github", "fal", "fal_ai", "falai", "resend")),
-                or_(
-                    Provider.api_key_encrypted.is_not(None),
-                    and_(
-                        Provider.provider_type == "ollama",
-                        Provider.api_base.is_not(None),
+        # Match the runtime's exact model-prefix lookup: provider_for(agent) uses
+        # providers.get(agent.model.split("/", 1)[0]).
+        configured_provider_types = {
+            str(provider_type)
+            for provider_type in (await session.scalars(
+                select(Provider.provider_type).where(
+                    Provider.enabled.is_(True),
+                    Provider.provider_type.notin_(("github", "fal", "fal_ai", "falai", "resend")),
+                    or_(
+                        Provider.api_key_encrypted.is_not(None),
+                        and_(
+                            Provider.provider_type == "ollama",
+                            Provider.api_base.is_not(None),
+                        ),
                     ),
-                ),
-            )
-        ) or 0)
+                )
+            )).all()
+        }
+        configured_model_providers = len(configured_provider_types)
+        agents_with_configured_model_provider = sum(
+            1
+            for model in enabled_agent_models
+            if str(model or "").split("/", 1)[0] in configured_provider_types
+        )
         connected_tools = int(await session.scalar(
             select(func.count(IntegrationConnection.id)).where(
                 IntegrationConnection.enabled.is_(True),
@@ -1512,6 +1525,7 @@ async def kernel_readiness(session: AsyncSession = Depends(get_session)):
         head_revisions=head_revisions,
         enabled_agents=enabled_agents,
         configured_model_providers=configured_model_providers,
+        agents_with_configured_model_provider=agents_with_configured_model_provider,
         connected_tools=connected_tools,
         private_repositories=private_repositories,
         agents_with_private_repositories=agents_with_private_repositories,

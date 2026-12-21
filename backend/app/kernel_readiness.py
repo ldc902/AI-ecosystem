@@ -26,6 +26,7 @@ def build_kernel_readiness_report(
     head_revisions: list[str],
     enabled_agents: int | None,
     configured_model_providers: int | None,
+    agents_with_configured_model_provider: int | None,
     connected_tools: int | None,
     private_repositories: int | None,
     agents_with_private_repositories: int | None,
@@ -60,6 +61,39 @@ def build_kernel_readiness_report(
         warnings.append(
             "No external tool integrations are connected; built-in and local capabilities may still be available."
         )
+    model_compatibility_known = (
+        enabled_agents is not None
+        and agents_with_configured_model_provider is not None
+    )
+    agents_without_configured_model_provider = (
+        max(0, enabled_agents - agents_with_configured_model_provider)
+        if model_compatibility_known else None
+    )
+    agent_model_compatibility_status = (
+        "not_checked"
+        if agents_without_configured_model_provider is None
+        else "not_applicable"
+        if enabled_agents == 0
+        else "none_compatible"
+        if agents_with_configured_model_provider == 0
+        else "partial"
+        if agents_without_configured_model_provider > 0
+        else "complete"
+    )
+    if (
+        schema_current
+        and (enabled_agents or 0) > 0
+        and (agents_with_configured_model_provider or 0) == 0
+        and (configured_model_providers or 0) > 0
+    ):
+        warnings.append(
+            "No enabled agent selects a model backed by an enabled, configured language-model provider."
+        )
+    elif schema_current and (agents_without_configured_model_provider or 0) > 0:
+        warnings.append(
+            "One or more enabled agents select a model without a matching enabled, configured provider."
+        )
+
     private_repository_coverage_known = (
         enabled_agents is not None and agents_with_private_repositories is not None
     )
@@ -84,6 +118,7 @@ def build_kernel_readiness_report(
         and schema_current
         and (enabled_agents or 0) > 0
         and (configured_model_providers or 0) > 0
+        and (agents_with_configured_model_provider or 0) > 0
     )
     return {
         "status": "ready" if database_ok and schema_current else "not_ready",
@@ -102,6 +137,9 @@ def build_kernel_readiness_report(
             "model_providers": {
                 "status": component_status(configured_model_providers),
                 "configured_model_providers": configured_model_providers,
+                "agents_with_configured_model_provider": agents_with_configured_model_provider,
+                "agents_without_configured_model_provider": agents_without_configured_model_provider,
+                "agent_model_compatibility_status": agent_model_compatibility_status,
             },
             "tools_repository": {
                 "status": component_status(connected_tools),

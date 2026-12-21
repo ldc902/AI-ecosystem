@@ -21,6 +21,7 @@ def _report(**overrides):
         "head_revisions": ["0064_income_ledger_destination_status"],
         "enabled_agents": 3,
         "configured_model_providers": 1,
+        "agents_with_configured_model_provider": 3,
         "connected_tools": 2,
         "private_repositories": 3,
         "agents_with_private_repositories": 3,
@@ -39,6 +40,7 @@ def test_kernel_readiness_requires_the_current_migration_head():
         current_revisions=["0063_previous_revision"],
         enabled_agents=None,
         configured_model_providers=None,
+        agents_with_configured_model_provider=None,
         connected_tools=None,
         private_repositories=None,
         agents_with_private_repositories=None,
@@ -66,6 +68,44 @@ def test_kernel_can_be_operationally_healthy_before_agents_are_configured():
     assert report["checks"]["tools_repository"]["required_for_basic_execution"] is False
 
 
+def test_execution_readiness_requires_a_provider_matching_an_enabled_agent_model():
+    report = _report(
+        enabled_agents=3,
+        configured_model_providers=1,
+        agents_with_configured_model_provider=0,
+    )
+
+    assert report["status"] == "ready"
+    assert report["execution_ready"] is False
+    assert report["checks"]["model_providers"] == {
+        "status": "configured",
+        "configured_model_providers": 1,
+        "agents_with_configured_model_provider": 0,
+        "agents_without_configured_model_provider": 3,
+        "agent_model_compatibility_status": "none_compatible",
+    }
+    assert any(
+        "No enabled agent selects a model" in warning
+        for warning in report["warnings"]
+    )
+
+
+def test_partial_agent_model_coverage_is_reported_without_hiding_runnable_agents():
+    report = _report(
+        enabled_agents=3,
+        configured_model_providers=1,
+        agents_with_configured_model_provider=1,
+    )
+
+    assert report["execution_ready"] is True
+    assert report["checks"]["model_providers"]["agent_model_compatibility_status"] == "partial"
+    assert report["checks"]["model_providers"]["agents_without_configured_model_provider"] == 2
+    assert any(
+        "One or more enabled agents select a model" in warning
+        for warning in report["warnings"]
+    )
+
+
 def test_kernel_readiness_reports_all_core_subsystems_without_leaking_data():
     report = _report()
 
@@ -73,7 +113,13 @@ def test_kernel_readiness_reports_all_core_subsystems_without_leaking_data():
     assert report["execution_ready"] is True
     assert report["checks"]["schema"]["status"] == "current"
     assert report["checks"]["agent_kernel"]["enabled_agents"] == 3
-    assert report["checks"]["model_providers"]["configured_model_providers"] == 1
+    assert report["checks"]["model_providers"] == {
+        "status": "configured",
+        "configured_model_providers": 1,
+        "agents_with_configured_model_provider": 3,
+        "agents_without_configured_model_provider": 0,
+        "agent_model_compatibility_status": "complete",
+    }
     assert report["checks"]["tools_repository"]["connected_integrations"] == 2
     assert report["checks"]["data_repositories"] == {
         "agent_private_repositories": 3,
@@ -159,8 +205,15 @@ def test_readiness_endpoint_reports_real_private_repository_coverage(monkeypatch
             None,
             SimpleNamespace(all=lambda: [("agent", 4), ("group", 2), ("ecosystem", 1)]),
         ]),
-        scalars=AsyncMock(return_value=SimpleNamespace(all=lambda: [revision])),
-        scalar=AsyncMock(side_effect=[4, 2, 3, 3]),
+        scalars=AsyncMock(side_effect=[
+            SimpleNamespace(all=lambda: [revision]),
+            SimpleNamespace(all=lambda: [
+                "openai/model-a", "ollama/model-b",
+                "stub/model-c", "unconfigured/model-d",
+            ]),
+            SimpleNamespace(all=lambda: ["openai", "ollama"]),
+        ]),
+        scalar=AsyncMock(return_value=3),
         get=AsyncMock(return_value=SimpleNamespace(
             operating_mode="supervised",
             auto_spawn_enabled=True,
@@ -173,6 +226,14 @@ def test_readiness_endpoint_reports_real_private_repository_coverage(monkeypatch
     assert response.status_code == 200
     assert report["status"] == "ready"
     assert report["execution_ready"] is True
+    assert report["checks"]["agent_kernel"]["enabled_agents"] == 4
+    assert report["checks"]["model_providers"] == {
+        "status": "configured",
+        "configured_model_providers": 2,
+        "agents_with_configured_model_provider": 2,
+        "agents_without_configured_model_provider": 2,
+        "agent_model_compatibility_status": "partial",
+    }
     assert report["checks"]["data_repositories"] == {
         "agent_private_repositories": 4,
         "enabled_agents_with_private_repositories": 3,
@@ -241,7 +302,7 @@ def test_readiness_endpoint_counts_enabled_private_owners_from_database(monkeypa
                     Agent(
                         id="enabled-agent-with-repository",
                         name="Enabled agent with repository",
-                        model="stub/readiness",
+                        model="openai/readiness",
                         system_prompt="",
                         enabled=True,
                     ),
@@ -255,7 +316,7 @@ def test_readiness_endpoint_counts_enabled_private_owners_from_database(monkeypa
                     Agent(
                         id="disabled-agent-with-repository",
                         name="Disabled agent with repository",
-                        model="stub/readiness",
+                        model="openai/readiness",
                         system_prompt="",
                         enabled=False,
                     ),
@@ -308,7 +369,13 @@ def test_readiness_endpoint_counts_enabled_private_owners_from_database(monkeypa
     assert report["status"] == "ready"
     assert report["execution_ready"] is True
     assert report["checks"]["agent_kernel"]["enabled_agents"] == 2
-    assert report["checks"]["model_providers"]["configured_model_providers"] == 1
+    assert report["checks"]["model_providers"] == {
+        "status": "configured",
+        "configured_model_providers": 1,
+        "agents_with_configured_model_provider": 1,
+        "agents_without_configured_model_provider": 1,
+        "agent_model_compatibility_status": "partial",
+    }
     assert report["checks"]["data_repositories"] == {
         "agent_private_repositories": 2,
         "enabled_agents_with_private_repositories": 1,
