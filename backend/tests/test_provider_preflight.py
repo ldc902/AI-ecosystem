@@ -227,3 +227,87 @@ def test_provider_preflight_reports_missing_or_disabled_agent_and_provider():
         await engine.dispose()
 
     asyncio.run(scenario())
+
+
+
+def test_provider_preflight_benchmark_reports_warmup_and_measured_latency_without_writes(monkeypatch):
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        monkeypatch.setattr(provider_preflight, "decrypt_secret", lambda value: "decrypted-test-key")
+        llm = RecordingLLM()
+        async with sessions() as session:
+            session.add_all([_agent(), _provider()])
+            await session.commit()
+
+            before = await session.scalar(select(func.count(Agent.id)))
+            result = await provider_preflight.run_provider_preflight_benchmark(
+                session,
+                agent_id="preflight-agent",
+                runs=4,
+                warmup_runs=1,
+                llm_service=llm,
+            )
+            after = await session.scalar(select(func.count(Agent.id)))
+
+            assert result["status"] == "passed"
+            assert result["code"] == "provider_benchmark_succeeded"
+            assert result["marker_confirmed"] is True
+            assert result["warmup_runs_completed"] == 1
+            assert len(result["warmup_latencies_ms"]) == 1
+            assert result["measured_runs_completed"] == 4
+            assert len(result["measured_latencies_ms"]) == 4
+            assert result["min_latency_ms"] <= result["median_latency_ms"]
+            assert result["median_latency_ms"] <= result["p95_latency_ms"]
+            assert result["p95_latency_ms"] <= result["max_latency_ms"]
+            assert len(llm.calls) == 5
+            assert before == after == 1
+            assert "decrypted-test-key" not in str(result)
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_provider_preflight_benchmark_stops_when_a_warmup_request_fails(monkeypatch):
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        monkeypatch.setattr(provider_preflight, "decrypt_secret", lambda value: "decrypted-test-key")
+        llm = RecordingLLM(response=" ")
+        async with sessions() as session:
+            session.add_all([_agent(), _provider()])
+            await session.commit()
+
+            result = await provider_preflight.run_provider_preflight_benchmark(
+                session,
+                agent_id="preflight-agent",
+                runs=3,
+                warmup_runs=1,
+                llm_service=llm,
+            )
+
+            assert result["status"] == "failed"
+            assert result["phase"] == "warmup"
+            assert result["code"] == "empty_provider_response"
+            assert result["warmup_runs_completed"] == 0
+            assert result["measured_runs_completed"] == 0
+            assert len(llm.calls) == 1
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_provider_preflight_benchmark_rejects_unbounded_sample_counts():
+    async def scenario():
+        with pytest.raises(ValueError, match="runs must be an integer"):
+            await provider_preflight.run_provider_preflight_benchmark(None, runs=21)
+        with pytest.raises(ValueError, match="warmup_runs must be an integer"):
+            await provider_preflight.run_provider_preflight_benchmark(None, warmup_runs=6)
+
+    asyncio.run(scenario())
