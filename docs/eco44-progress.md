@@ -77,6 +77,10 @@ The command:
 
 A real provider may apply its normal usage charge for the one request. A successful result verifies only that the selected model completed one request; it does not establish that all agents, connected tools, multi-agent workflows, OAuth, payout flows, or deployment controls are working. The normal `GET /api/v1/readiness` route remains a configuration and credential-decryptability diagnostic and does not perform live inference.
 
+### Qwen3 local inference correction
+
+Live diagnostics confirmed that the configured Ollama endpoint was reachable and the requested Qwen3 model was installed. The native Ollama chat endpoint completed successfully, while the OpenAI-compatible completion returned an empty visible message when Qwen3 thinking mode was left enabled. The ordinary text-completion path now explicitly sends `think=false` for Ollama Qwen3 models, matching the already-established tool-capable completion path. A regression test verifies that the ordinary completion path forwards this setting with a small 32-token budget. The live provider preflight should be rerun after updating and rebuilding the backend image; no live inference success is claimed until that rerun passes.
+
 ## Platform and deployment architecture
 
 The project uses FastAPI, SQLAlchemy async persistence, Alembic migrations, PostgreSQL, Next.js, and Docker Compose. LiteLLM provides multi-provider model access. MCP and OpenAPI provide the connected-tool ecosystem. Browser and isolated sandbox workers are separate services.
