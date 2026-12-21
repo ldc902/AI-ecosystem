@@ -12727,3 +12727,65 @@ def test_workflow_agents_accept_independent_invocation_queries_and_keep_saved_de
         await engine.dispose()
 
     asyncio.run(scenario())
+
+
+def test_orchestrator_applies_adaptive_task_plan_budget_before_model_execution():
+    from app.agent_planning import build_fallback_task_plan
+
+    class BudgetCapturingLLM(StubLLM):
+        def __init__(self):
+            super().__init__()
+            self.planning_budgets = []
+
+        async def plan_task(
+            self,
+            agent,
+            provider,
+            prompt,
+            context=None,
+            max_tokens=1024,
+            usage_callback=None,
+        ):
+            self.planning_budgets.append((prompt, max_tokens))
+            return build_fallback_task_plan(prompt)
+
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        agent = _create_agents()[0]
+        agent.web_research_enabled = False
+        llm = BudgetCapturingLLM()
+
+        tasks = [
+            ("Hello", 512),
+            ("Please create a short 5-second video.", 768),
+            (
+                "Build a website, connect payment integrations, create promotional "
+                "videos, and develop a customer acquisition strategy.",
+                1200,
+            ),
+            ("Let's make money", 1200),
+        ]
+
+        async with sessions() as session:
+            session.add(agent)
+            await session.commit()
+
+            for task, expected_budget in tasks:
+                agent.query = task
+                await session.commit()
+                run = await AgentOrchestrator(llm).execute(
+                    session,
+                    RunCreate(
+                        agent_ids=[agent.id],
+                        operating_mode="unsupervised",
+                    ),
+                )
+                assert run.status == "completed"
+                assert llm.planning_budgets[-1] == (task, expected_budget)
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
