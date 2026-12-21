@@ -1463,17 +1463,23 @@ async def kernel_readiness(session: AsyncSession = Depends(get_session)):
             select(Agent.model).where(Agent.enabled.is_(True))
         )).all())
         enabled_agents = len(enabled_agent_models)
-        # GitHub, fal.ai and Resend are service-only connectors, not LLM providers.
-        # Match the runtime's exact model-prefix lookup: provider_for(agent) uses
-        # providers.get(agent.model.split("/", 1)[0]). The runtime decrypts every
-        # stored provider credential before constructing its ProviderRuntime, so
-        # readiness validates that operation without returning plaintext.
+        # The orchestrator preloads agent model providers plus shared service
+        # providers (OpenAI, fal.ai, Resend and GitHub) for ordinary workflows.
+        # Mirror that complete set: an unreadable optional adapter credential can
+        # still abort provider loading before the agent starts.
+        service_provider_types = {"openai", "fal", "fal_ai", "falai", "resend", "github"}
+        runtime_provider_types = service_provider_types.union(
+            str(model or "").split("/", 1)[0]
+            for model in enabled_agent_models
+            if str(model or "").split("/", 1)[0]
+        )
         provider_rows = list((await session.scalars(
             select(Provider).where(
                 Provider.enabled.is_(True),
-                Provider.provider_type.notin_(("github", "fal", "fal_ai", "falai", "resend")),
+                Provider.provider_type.in_(runtime_provider_types),
             )
         )).all())
+        service_only_provider_types = {"github", "fal", "fal_ai", "falai", "resend"}
         configured_provider_types: set[str] = set()
         unreadable_provider_credentials = 0
         for provider_row in provider_rows:
@@ -1487,6 +1493,8 @@ async def kernel_readiness(session: AsyncSession = Depends(get_session)):
                     unreadable_provider_credentials += 1
                     continue
 
+            if provider_row.provider_type in service_only_provider_types:
+                continue
             if provider_row.provider_type == "ollama":
                 # Ollama requires its API base but the runtime permits no API key.
                 if str(provider_row.api_base or "").strip():

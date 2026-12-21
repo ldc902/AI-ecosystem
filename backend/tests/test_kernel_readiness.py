@@ -150,7 +150,7 @@ def test_kernel_readiness_reports_all_core_subsystems_without_leaking_data():
 def test_readiness_reports_provider_credentials_that_cannot_be_decrypted():
     report = _report(unreadable_provider_credentials=2)
 
-    assert report["execution_ready"] is True
+    assert report["execution_ready"] is False
     assert report["checks"]["model_providers"]["unreadable_provider_credentials"] == 2
     assert report["checks"]["model_providers"]["credential_integrity_status"] == "unreadable"
     assert any("cannot be decrypted" in warning for warning in report["warnings"])
@@ -378,6 +378,13 @@ def test_readiness_endpoint_counts_enabled_private_owners_from_database(monkeypa
                         api_base=None,
                         enabled=True,
                     ),
+                    Provider(
+                        id="readiness-fal-provider",
+                        provider_type="fal",
+                        name="Image and video service",
+                        api_key_encrypted="encrypted-test-value",
+                        enabled=True,
+                    ),
                     WorkspaceRepository(
                         id="private-enabled",
                         name="Enabled agent private repository",
@@ -428,6 +435,12 @@ def test_readiness_endpoint_counts_enabled_private_owners_from_database(monkeypa
                 await session.commit()
                 ollama_response = await main.kernel_readiness(session)
                 ollama_report = json.loads(ollama_response.body)
+
+                fal_provider = await session.get(Provider, "readiness-fal-provider")
+                fal_provider.api_key_encrypted = main.encrypt_secret("fal-readiness-token")
+                await session.commit()
+                final_response = await main.kernel_readiness(session)
+                final_report = json.loads(final_response.body)
                 return (
                     first_response.status_code,
                     first_report,
@@ -435,6 +448,8 @@ def test_readiness_endpoint_counts_enabled_private_owners_from_database(monkeypa
                     openai_report,
                     ollama_response.status_code,
                     ollama_report,
+                    final_response.status_code,
+                    final_report,
                 )
         finally:
             await engine.dispose()
@@ -446,6 +461,8 @@ def test_readiness_endpoint_counts_enabled_private_owners_from_database(monkeypa
         openai_report,
         ollama_status_code,
         ollama_report,
+        final_status_code,
+        final_report,
     ) = asyncio.run(scenario())
 
     assert first_status_code == 200
@@ -456,14 +473,14 @@ def test_readiness_endpoint_counts_enabled_private_owners_from_database(monkeypa
         "agents_with_configured_model_provider": 0,
         "agents_without_configured_model_provider": 3,
         "agent_model_compatibility_status": "none_compatible",
-        "unreadable_provider_credentials": 2,
+        "unreadable_provider_credentials": 3,
         "credential_integrity_status": "unreadable",
     }
     assert any("cannot be decrypted" in item for item in first_report["warnings"])
     assert "readiness-token" not in json.dumps(first_report)
 
     assert openai_status_code == 200
-    assert openai_report["execution_ready"] is True
+    assert openai_report["execution_ready"] is False
     assert openai_report["checks"]["agent_kernel"]["enabled_agents"] == 3
     assert openai_report["checks"]["model_providers"] == {
         "status": "configured",
@@ -471,20 +488,25 @@ def test_readiness_endpoint_counts_enabled_private_owners_from_database(monkeypa
         "agents_with_configured_model_provider": 1,
         "agents_without_configured_model_provider": 2,
         "agent_model_compatibility_status": "partial",
-        "unreadable_provider_credentials": 1,
+        "unreadable_provider_credentials": 2,
         "credential_integrity_status": "unreadable",
-    }
-    assert openai_report["checks"]["data_repositories"] == {
-        "agent_private_repositories": 2,
-        "enabled_agents_with_private_repositories": 1,
-        "missing_enabled_agent_private_repositories": 2,
-        "agent_private_repository_coverage_status": "incomplete",
-        "shared_repositories": 2,
     }
 
     assert ollama_status_code == 200
-    assert ollama_report["execution_ready"] is True
+    assert ollama_report["execution_ready"] is False
     assert ollama_report["checks"]["model_providers"] == {
+        "status": "configured",
+        "configured_model_providers": 2,
+        "agents_with_configured_model_provider": 2,
+        "agents_without_configured_model_provider": 1,
+        "agent_model_compatibility_status": "partial",
+        "unreadable_provider_credentials": 1,
+        "credential_integrity_status": "unreadable",
+    }
+
+    assert final_status_code == 200
+    assert final_report["execution_ready"] is True
+    assert final_report["checks"]["model_providers"] == {
         "status": "configured",
         "configured_model_providers": 2,
         "agents_with_configured_model_provider": 2,
@@ -492,4 +514,11 @@ def test_readiness_endpoint_counts_enabled_private_owners_from_database(monkeypa
         "agent_model_compatibility_status": "partial",
         "unreadable_provider_credentials": 0,
         "credential_integrity_status": "valid",
+    }
+    assert final_report["checks"]["data_repositories"] == {
+        "agent_private_repositories": 2,
+        "enabled_agents_with_private_repositories": 1,
+        "missing_enabled_agent_private_repositories": 2,
+        "agent_private_repository_coverage_status": "incomplete",
+        "shared_repositories": 2,
     }

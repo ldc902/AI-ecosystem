@@ -132,6 +132,7 @@ def build_kernel_readiness_report(
         and (enabled_agents or 0) > 0
         and (configured_model_providers or 0) > 0
         and (agents_with_configured_model_provider or 0) > 0
+        and (unreadable_provider_credentials or 0) == 0
     )
     return {
         "status": "ready" if database_ok and schema_current else "not_ready",
