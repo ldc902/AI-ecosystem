@@ -36,8 +36,11 @@ Check service and kernel readiness:
 
 ```bash
 curl -fsS http://localhost:8080/api/v1/health
-curl -i http://localhost:8080/api/v1/readiness
+# When APP_API_KEY is configured:
+curl -i -H "Authorization: Bearer $APP_API_KEY" http://localhost:8080/api/v1/readiness
 ```
+
+The health route is public. The readiness route uses the normal API-key middleware; omit the authorization header only when no application key is configured.
 
 The readiness report distinguishes infrastructure readiness from execution readiness. A running database and current migrations make the service healthy; at least one enabled agent and one enabled language-model provider are also required before workflows can execute. Connected tools and shared repositories are reported as configuration inventory, not treated as prerequisites for basic local operation.
 
