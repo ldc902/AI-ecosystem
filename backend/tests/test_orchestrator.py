@@ -443,12 +443,10 @@ def test_every_agent_receives_and_can_execute_business_unit_economics():
 
 def test_one_general_purpose_agent_can_analyze_build_and_verify_a_product_in_one_run(monkeypatch):
     class MixedBusinessAndBuildLLM:
-        def __init__(self, requested_tool):
+        def __init__(self):
             self.turn = 0
-            self.requested_tool = requested_tool
             self.tools_by_turn = []
             self.histories = []
-            self.denied_result = None
 
         @staticmethod
         def result(call):
@@ -6764,10 +6762,12 @@ def test_read_only_tool_preflight_rejects_multi_agent_or_delegating_requests():
 )
 def test_model_selects_only_the_allowlisted_read_only_workspace_tool(monkeypatch, selected_tool):
     class ModelSelectedReadOnlyToolLLM(VerifiedTestLLMMixin):
-        def __init__(self):
+        def __init__(self, requested_tool):
             self.turn = 0
+            self.requested_tool = requested_tool
             self.tools_by_turn = []
             self.histories = []
+            self.denied_result = None
 
         @staticmethod
         def tool_call(call_id, name, arguments):
