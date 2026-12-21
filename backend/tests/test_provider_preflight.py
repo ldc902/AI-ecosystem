@@ -1,6 +1,7 @@
 import asyncio
 
 import pytest
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app import provider_preflight
@@ -64,7 +65,7 @@ def test_provider_preflight_runs_one_low_token_tool_free_inference_without_writi
             await session.commit()
 
             before = await session.scalar(
-                __import__("sqlalchemy").select(__import__("sqlalchemy").func.count(Agent.id))
+                select(func.count(Agent.id))
             )
             result = await provider_preflight.run_provider_preflight(
                 session,
