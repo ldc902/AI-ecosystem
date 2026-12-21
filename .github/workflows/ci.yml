@@ -50,11 +50,21 @@ jobs:
               - 'browser/**'
               - 'browser-proxy/**'
               - 'backend/app/browser.py'
+              - 'backend/app/orchestrator.py'
+              - 'backend/app/tooling.py'
+              - 'backend/app/llm.py'
               - 'backend/tests/test_browser*.py'
+              - 'backend/tests/test_orchestrator.py'
+              - '.github/workflows/ci.yml'
             sandbox:
               - 'sandbox/**'
               - 'backend/app/sandbox.py'
+              - 'backend/app/orchestrator.py'
+              - 'backend/app/tooling.py'
+              - 'backend/app/llm.py'
               - 'backend/tests/test_sandbox*.py'
+              - 'backend/tests/test_orchestrator.py'
+              - '.github/workflows/ci.yml'
 
   backend:
     name: Backend tests
