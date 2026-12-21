@@ -49,7 +49,7 @@ docker compose exec backend python -m app.agent_task_preflight --all-agents --of
 The offset is zero-based and the enabled-agent list is ordered by agent ID for stable pagination. Complete pages against an unchanged enabled-agent list; restart from offset 0 if agents are added, disabled, or removed between batch invocations. Use `--max-agents 1..10` to set a smaller batch. Each invocation reports:
 - `batch_status`: whether the selected agents passed, were partial, or failed.
 - `status`: whole-population status; it is `passed` only when one invocation covered and passed every enabled agent.
-- `agents_remaining_after_batch` and `next_offset`: pagination information.
+- `agents_before_offset`, `agents_not_in_batch_count`, `agents_remaining_after_batch`, and `next_offset`: explicit batch coverage and pagination information.
 - Aggregate input/output/total token usage and summed elapsed latency for the selected batch.
 
 The batch remains sequential and tool-free, does not persist task outputs or change agent/provider records, and can incur real model-usage charges. It still validates only the plan/generate/verify text path, not connected tools or external actions.
