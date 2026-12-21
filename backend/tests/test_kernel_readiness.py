@@ -314,6 +314,13 @@ def test_readiness_endpoint_counts_enabled_private_owners_from_database(monkeypa
                         enabled=True,
                     ),
                     Agent(
+                        id="enabled-agent-ollama-unconfigured",
+                        name="Enabled agent with an unconfigured Ollama provider",
+                        model="ollama/readiness",
+                        system_prompt="",
+                        enabled=True,
+                    ),
+                    Agent(
                         id="disabled-agent-with-repository",
                         name="Disabled agent with repository",
                         model="openai/readiness",
@@ -325,6 +332,15 @@ def test_readiness_endpoint_counts_enabled_private_owners_from_database(monkeypa
                         provider_type="openai",
                         name="OpenAI",
                         api_key_encrypted="encrypted-test-value",
+                        enabled=True,
+                    ),
+                    Provider(
+                        id="readiness-ollama-provider",
+                        provider_type="ollama",
+                        name="Ollama",
+                        # An encrypted key is insufficient without the Ollama API base URL.
+                        api_key_encrypted="encrypted-test-value",
+                        api_base=None,
                         enabled=True,
                     ),
                     WorkspaceRepository(
@@ -359,28 +375,55 @@ def test_readiness_endpoint_counts_enabled_private_owners_from_database(monkeypa
 
                 monkeypatch.setattr(main, "current_alembic_heads", lambda: [revision])
                 response = await main.kernel_readiness(session)
-                return response.status_code, json.loads(response.body)
+                first_report = json.loads(response.body)
+
+                # Ollama requires an API base even when an encrypted key is present.
+                # Once the base is configured, its API key is optional.
+                ollama_provider = await session.get(
+                    Provider, "readiness-ollama-provider"
+                )
+                ollama_provider.api_base = "http://ollama:11434"
+                ollama_provider.api_key_encrypted = None
+                await session.commit()
+                ollama_response = await main.kernel_readiness(session)
+                return (
+                    response.status_code,
+                    first_report,
+                    ollama_response.status_code,
+                    json.loads(ollama_response.body),
+                )
         finally:
             await engine.dispose()
 
-    status_code, report = asyncio.run(scenario())
+    status_code, report, ollama_status_code, ollama_report = asyncio.run(scenario())
 
     assert status_code == 200
     assert report["status"] == "ready"
     assert report["execution_ready"] is True
-    assert report["checks"]["agent_kernel"]["enabled_agents"] == 2
+    assert report["checks"]["agent_kernel"]["enabled_agents"] == 3
     assert report["checks"]["model_providers"] == {
         "status": "configured",
         "configured_model_providers": 1,
         "agents_with_configured_model_provider": 1,
-        "agents_without_configured_model_provider": 1,
+        "agents_without_configured_model_provider": 2,
         "agent_model_compatibility_status": "partial",
     }
     assert report["checks"]["data_repositories"] == {
         "agent_private_repositories": 2,
         "enabled_agents_with_private_repositories": 1,
-        "missing_enabled_agent_private_repositories": 1,
+        "missing_enabled_agent_private_repositories": 2,
         "agent_private_repository_coverage_status": "incomplete",
         "shared_repositories": 2,
     }
     assert any("enabled agents lack a private repository" in item for item in report["warnings"])
+    assert any("One or more enabled agents select a model" in item for item in report["warnings"])
+
+    assert ollama_status_code == 200
+    assert ollama_report["execution_ready"] is True
+    assert ollama_report["checks"]["model_providers"] == {
+        "status": "configured",
+        "configured_model_providers": 2,
+        "agents_with_configured_model_provider": 2,
+        "agents_without_configured_model_provider": 1,
+        "agent_model_compatibility_status": "partial",
+    }

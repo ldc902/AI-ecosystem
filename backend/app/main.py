@@ -1472,10 +1472,15 @@ async def kernel_readiness(session: AsyncSession = Depends(get_session)):
                     Provider.enabled.is_(True),
                     Provider.provider_type.notin_(("github", "fal", "fal_ai", "falai", "resend")),
                     or_(
-                        Provider.api_key_encrypted.is_not(None),
                         and_(
                             Provider.provider_type == "ollama",
                             Provider.api_base.is_not(None),
+                            Provider.api_base != "",
+                        ),
+                        and_(
+                            Provider.provider_type != "ollama",
+                            Provider.api_key_encrypted.is_not(None),
+                            Provider.api_key_encrypted != "",
                         ),
                     ),
                 )
