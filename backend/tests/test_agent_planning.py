@@ -2,7 +2,32 @@ from app.agent_planning import (
     TASK_PLAN_REQUIRED_SECTIONS,
     _task_plan_has_required_sections,
     build_fallback_task_plan,
+    task_plan_token_budget,
 )
+
+
+
+def test_task_plan_token_budget_reduces_short_queries_without_skipping_planning():
+    assert task_plan_token_budget("Hello", 1200) == 512
+    assert task_plan_token_budget("What is this project for?", 1200) == 512
+    assert task_plan_token_budget("Please create a short 5-second video.", 1200) == 768
+
+
+def test_task_plan_token_budget_preserves_full_capacity_for_complex_or_income_work():
+    multi_domain = (
+        "Build a website, connect payment integrations, create promotional videos, "
+        "and develop a customer acquisition strategy."
+    )
+    assert task_plan_token_budget(multi_domain, 1200) == 1200
+    assert task_plan_token_budget("Let's make money", 1200) == 1200
+    assert task_plan_token_budget("Design an unfamiliar system.\nThen implement and verify it.", 1200) == 1200
+    assert task_plan_token_budget("A highly detailed request " * 30, 1200) == 1200
+
+
+def test_task_plan_token_budget_respects_the_configured_ceiling():
+    assert task_plan_token_budget("Hello", 400) == 400
+    assert task_plan_token_budget("Create a simple image", 2048) == 768
+
 
 
 def test_fallback_plan_is_task_specific_and_contains_all_analysis_sections():
