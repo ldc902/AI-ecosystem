@@ -6702,6 +6702,59 @@ def test_explicit_local_only_powershell_task_receives_only_workspace_tools(monke
 
 
 
+
+def test_read_only_tool_preflight_rejects_multi_agent_or_delegating_requests():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+        async with sessions() as session:
+            first = Agent(
+                id="tool-preflight-one",
+                name="Tool Preflight One",
+                role="General agent",
+                query="",
+                model="stub/test-model",
+                system_prompt="",
+            )
+            second = Agent(
+                id="tool-preflight-two",
+                name="Tool Preflight Two",
+                role="General agent",
+                query="",
+                model="stub/test-model",
+                system_prompt="",
+            )
+            session.add_all([first, second])
+            await session.commit()
+
+            with pytest.raises(ValueError, match="exactly one agent"):
+                await AgentOrchestrator().execute(
+                    session,
+                    RunCreate(
+                        agent_ids=[first.id, second.id],
+                        allow_auto_spawn=False,
+                        operating_mode="unsupervised",
+                    ),
+                    tool_preflight_mode=True,
+                )
+
+            with pytest.raises(ValueError, match="cannot create or delegate"):
+                await AgentOrchestrator().execute(
+                    session,
+                    RunCreate(
+                        agent_ids=[first.id],
+                        allow_auto_spawn=True,
+                        operating_mode="unsupervised",
+                    ),
+                    tool_preflight_mode=True,
+                )
+            assert await session.scalar(select(RunRecord)) is None
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
 def test_explicit_list_workspace_products_call_bypasses_model_tool_selection():
     async def scenario():
         engine, sessions = _database()
@@ -6767,11 +6820,21 @@ def test_explicit_list_workspace_products_call_bypasses_model_tool_selection():
 
             run = await AgentOrchestrator(llm).execute(
                 session,
-                RunCreate(agent_ids=[agent.id]),
+                RunCreate(
+                    agent_ids=[agent.id],
+                    agent_queries={agent.id: query},
+                    connections=[],
+                    allow_auto_spawn=False,
+                    operating_mode="unsupervised",
+                ),
+                tool_preflight_mode=True,
             )
 
             assert run.status == "completed"
             assert llm.calls == 0
+            assert len(run.steps) == 1
+            assert run.steps[0].execution_plan["verification"]["status"] == "unavailable"
+            assert run.steps[0].execution_plan["verification"]["verified"] is False
             result = json.loads(run.result)
             assert len(result["products"]) == 1
             assert result["products"][0]["id"] == "explicit-list-product"
@@ -6795,6 +6858,17 @@ def test_explicit_list_workspace_products_call_bypasses_model_tool_selection():
         await engine.dispose()
 
     asyncio.run(scenario())
+
+
+
+def test_read_only_tool_preflight_dispatch_guard_rejects_every_other_tool():
+    from app.orchestrator import _assert_read_only_tool_preflight_allowed
+
+    assert _assert_read_only_tool_preflight_allowed("list_workspace_products") is None
+    with pytest.raises(ValueError, match="single-tool allowlist"):
+        _assert_read_only_tool_preflight_allowed("create_or_update_workspace_product")
+    with pytest.raises(ValueError, match="single-tool allowlist"):
+        _assert_read_only_tool_preflight_allowed("send_email")
 
 
 def test_agent_product_ownership_guard_rejects_products_from_other_warehouses():

@@ -44,6 +44,21 @@ docker compose exec backend python -m app.provider_preflight --all-agents --max-
 ```
 Use the returned `next_offset` for the next batch. A batch can pass while the overall status remains partial because other agents have not yet been tested. Each selected agent triggers a real provider request and may consume provider quota or incur charges. This check verifies model inference only; it does not validate that agent's complete tool-enabled task path.
 
+
+## Operator read-only tool-dispatch preflight
+
+A new operator-run command exercises a real one-agent orchestrator run through the normal internal tool dispatcher:
+
+```bash
+docker compose exec backend python -m app.agent_tool_preflight --agent-id YOUR_AGENT_ID
+docker compose exec backend python -m app.agent_tool_preflight --all-agents
+docker compose exec backend python -m app.agent_tool_preflight --all-agents --max-agents 3 --offset 3
+```
+
+The diagnostic has a server-enforced allowlist containing only `list_workspace_products`, which reads the selected agent's own private product warehouse. It disables web research, connected workflow edges, delegation, and all other tool schemas; the dispatcher separately rejects any unapproved tool call. It records a normal run, execution step, and tool-action audit entry. Normal internal repository initialization may occur, but it does not modify workspace products, run code, invoke external services, publish content, send messages, or perform financial actions. The all-agent batch is sequential and capped at three; use `next_offset` to continue. Each agent may incur provider usage for planning and verification.
+
+**Scope limitation:** this exercises the orchestrator's deterministic explicit-tool route, the real local read-only handler, action persistence, and independent verification. It does not test model-selected function-call quality or connected external integrations.
+
 ## This update: structured per-agent verification evidence
 
 The kernel now persists a bounded, machine-readable verification record inside each agent execution plan, alongside the existing human-readable verification report. The record includes a schema version, verified/incomplete/not-run state, normalized decision, summary, per-criterion status and evidence, and blockers. Text fields are bounded and passed through the existing secret-redaction routine before they are stored or included in run evidence exports.

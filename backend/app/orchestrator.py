@@ -2194,6 +2194,28 @@ def _build_minimal_workspace_pdf() -> str:
     return document.decode("ascii")
 
 
+READ_ONLY_TOOL_PREFLIGHT_ALLOWED_TOOL_NAMES = frozenset({"list_workspace_products"})
+
+
+def _filter_read_only_tool_preflight_tools(
+    available_tools: list[dict],
+) -> list[dict]:
+    """Expose only the agent-private, read-only workspace product listing."""
+    return [
+        definition
+        for definition in available_tools
+        if str((definition.get("function") or {}).get("name") or "")
+        in READ_ONLY_TOOL_PREFLIGHT_ALLOWED_TOOL_NAMES
+    ]
+
+
+def _assert_read_only_tool_preflight_allowed(tool_name: str) -> None:
+    if tool_name not in READ_ONLY_TOOL_PREFLIGHT_ALLOWED_TOOL_NAMES:
+        raise ValueError(
+            "Read-only tool preflight rejected a tool outside its single-tool allowlist."
+        )
+
+
 def _explicit_workspace_product_list_call(
     query: str,
     available_tools: list[dict],
@@ -3528,10 +3550,28 @@ class AgentOrchestrator:
         queued_run_lease_token: str | None = None,
         worker_lease_token: str | None = None,
         preallocated_run_id: str | None = None,
+        tool_preflight_mode: bool = False,
     ) -> RunRecord:
         session = _ContextBoundProxy(session, "session")
         if not request.agent_ids:
             raise ValueError("Add at least one agent box to the workflow.")
+        if tool_preflight_mode:
+            if len(request.agent_ids) != 1:
+                raise ValueError("Read-only tool preflight requires exactly one agent.")
+            if request.allow_auto_spawn:
+                raise ValueError("Read-only tool preflight cannot create or delegate to child agents.")
+            if request.connections not in (None, []):
+                raise ValueError("Read-only tool preflight cannot execute a connected workflow.")
+            if request.operating_mode != "unsupervised":
+                raise ValueError("Read-only tool preflight requires unsupervised one-agent execution.")
+            if any((
+                resume_run_id,
+                queued_run_id,
+                queued_run_lease_token,
+                worker_lease_token,
+                preallocated_run_id,
+            )):
+                raise ValueError("Read-only tool preflight cannot resume or attach to another run.")
 
         query = (
             select(Agent)
@@ -4533,6 +4573,13 @@ class AgentOrchestrator:
                 research_notes.append(
                     "Skipped web research and external-service discovery; the requested "
                     "folder and PDF are created and committed in the local workspace repository."
+                )
+            elif tool_preflight_mode and resume_state is None:
+                web_search_status = (
+                    "Web research and external-service discovery were disabled by the read-only tool preflight."
+                )
+                research_notes.append(
+                    "Skipped all web research and external-service discovery for the operator-invoked read-only tool preflight."
                 )
             elif local_only_powershell_task and resume_state is None:
                 web_search_status = (
@@ -6925,6 +6972,17 @@ class AgentOrchestrator:
                         "Restricted this explicitly local-only PowerShell task to "
                         "workspace product operations and the isolated PowerShell sandbox."
                     )
+                if tool_preflight_mode:
+                    available_tools = _filter_read_only_tool_preflight_tools(available_tools)
+                    tool_lookup.clear()
+                    if not available_tools:
+                        raise RuntimeError(
+                            "The read-only workspace product listing tool is not available in this runtime."
+                        )
+                    research_notes.append(
+                        "Read-only tool preflight restricted the runtime to the agent-private "
+                        "list_workspace_products tool; all other tools and external integrations were withheld."
+                    )
 
                 tool_call_count = int((resume_state or {}).get("tool_call_count", 0))
                 generated_image_count = int((resume_state or {}).get("generated_image_count", 0))
@@ -7665,34 +7723,41 @@ class AgentOrchestrator:
                         )
 
                 if resume_state is None and not pending_tool_calls:
-                    explicit_tool_request_text = " ".join(dict.fromkeys(
-                        part.strip()
-                        for part in (
-                            actual_prompt,
-                            str(agent.query or ""),
-                            str(agent.user_question or ""),
-                        )
-                        if part and part.strip()
-                    ))
-                    direct_tool_call = _explicit_workspace_product_list_call(
-                        explicit_tool_request_text,
-                        available_tools,
-                    )
-                    if direct_tool_call is None:
-                        direct_tool_call = _explicit_github_repository_diagnostic_call(
+                    if tool_preflight_mode:
+                        explicit_tool_request_text = actual_prompt
+                        direct_tool_call = _explicit_workspace_product_list_call(
                             explicit_tool_request_text,
                             available_tools,
                         )
-                    if direct_tool_call is None:
-                        direct_tool_call = _explicit_github_test_file_commit_call(
+                    else:
+                        explicit_tool_request_text = " ".join(dict.fromkeys(
+                            part.strip()
+                            for part in (
+                                actual_prompt,
+                                str(agent.query or ""),
+                                str(agent.user_question or ""),
+                            )
+                            if part and part.strip()
+                        ))
+                        direct_tool_call = _explicit_workspace_product_list_call(
                             explicit_tool_request_text,
                             available_tools,
                         )
-                    if direct_tool_call is None:
-                        direct_tool_call = _explicit_video_generation_call(
-                            explicit_user_task_text,
-                            available_tools,
-                        )
+                        if direct_tool_call is None:
+                            direct_tool_call = _explicit_github_repository_diagnostic_call(
+                                explicit_tool_request_text,
+                                available_tools,
+                            )
+                        if direct_tool_call is None:
+                            direct_tool_call = _explicit_github_test_file_commit_call(
+                                explicit_tool_request_text,
+                                available_tools,
+                            )
+                        if direct_tool_call is None:
+                            direct_tool_call = _explicit_video_generation_call(
+                                explicit_user_task_text,
+                                available_tools,
+                            )
                     # Bounded, unambiguous one-call requests should not depend on a
                     # small model choosing between similarly named tools. Native
                     # video generation still passes through the normal provider,
@@ -7842,6 +7907,8 @@ class AgentOrchestrator:
                                     }
                                 else:
                                     try:
+                                        if tool_preflight_mode:
+                                            _assert_read_only_tool_preflight_allowed(tool_name)
                                         raw_arguments = call.get("arguments") or "{}"
                                         arguments = (
                                             json.loads(raw_arguments)

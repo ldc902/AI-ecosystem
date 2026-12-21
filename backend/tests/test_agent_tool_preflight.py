@@ -1,0 +1,278 @@
+import asyncio
+import json
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+from app import agent_tool_preflight
+from app.models import Agent, AgentExecution, AgentToolAction, Base, Provider, RunRecord
+
+
+def _database():
+    engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+    return engine, async_sessionmaker(engine, expire_on_commit=False)
+
+
+def _agent(agent_id="tool-preflight-agent", name="Tool Preflight Agent"):
+    return Agent(
+        id=agent_id,
+        name=name,
+        role="General-purpose agent",
+        query="",
+        user_question="",
+        model="stub/test-model",
+        system_prompt="Use only capabilities authorized by the current run.",
+        enabled=True,
+        web_research_enabled=True,
+    )
+
+
+def _provider():
+    return Provider(
+        id="tool-preflight-provider",
+        provider_type="stub",
+        name="Stub Provider",
+        enabled=True,
+    )
+
+
+class RecordingOrchestrator:
+    def __init__(
+        self,
+        *,
+        action_tool="list_workspace_products",
+        action_status="executed",
+        verification_status="verified",
+    ):
+        self.calls = []
+        self.action_tool = action_tool
+        self.action_status = action_status
+        self.verification_status = verification_status
+
+    async def execute(self, session, request, *, tool_preflight_mode=False):
+        self.calls.append({
+            "request": request,
+            "tool_preflight_mode": tool_preflight_mode,
+        })
+        run = RunRecord(
+            id="tool-preflight-run",
+            prompt="Read-only tool preflight",
+            strategy="workflow",
+            status="completed",
+            result="{}",
+        )
+        session.add(run)
+        await session.flush()
+        result = json.dumps({"products": [{"id": "p-1"}, {"id": "p-2"}]})
+        session.add(AgentToolAction(
+            id="tool-preflight-action",
+            run_id=run.id,
+            agent_id=request.agent_ids[0],
+            agent_name="Tool Preflight Agent",
+            integration_id="internal-products",
+            integration_name="Internal product workspace",
+            tool_name=self.action_tool,
+            operation_id=self.action_tool,
+            http_method="INTERNAL",
+            path="/api/v1/products",
+            arguments={"limit": 5},
+            status=self.action_status,
+            result=result,
+        ))
+        session.add(AgentExecution(
+            id="tool-preflight-step",
+            run_id=run.id,
+            agent_id=request.agent_ids[0],
+            agent_name="Tool Preflight Agent",
+            model="stub/test-model",
+            phase="work",
+            status="completed",
+            input_summary="Read-only product-list test.",
+            execution_plan={
+                "source": "model",
+                "verification": {
+                    "schema_version": 1,
+                    "status": self.verification_status,
+                    "decision": "VERIFIED" if self.verification_status == "verified" else "NOT_RUN",
+                    "verified": self.verification_status == "verified",
+                    "summary": "Tool result checked.",
+                    "checks": [{"criterion": "The read-only tool ran.", "status": "VERIFIED", "evidence": "One action record exists."}]
+                    if self.verification_status == "verified" else [],
+                    "blockers": [],
+                },
+            },
+            output="Two products listed.",
+        ))
+        await session.commit()
+        return run
+
+
+def test_agent_tool_preflight_uses_single_agent_read_only_orchestrator_mode(monkeypatch):
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+        runner = RecordingOrchestrator()
+        monkeypatch.setattr(agent_tool_preflight, "AgentOrchestrator", lambda: runner)
+        async with sessions() as session:
+            session.add_all([_agent(), _provider()])
+            await session.commit()
+
+            result = await agent_tool_preflight.run_agent_tool_preflight(
+                session,
+                agent_id="tool-preflight-agent",
+            )
+
+            assert result["status"] == "passed"
+            assert result["code"] == "read_only_tool_dispatch_succeeded"
+            assert result["tool_name"] == "list_workspace_products"
+            assert result["tool_action_count"] == 1
+            assert result["tool_action_status"] == "executed"
+            assert result["product_count"] == 2
+            assert result["verification_status"] == "verified"
+            assert result["model_tool_selection_tested"] is False
+            assert result["external_services_used"] is False
+            assert result["workspace_products_mutated"] is False
+            assert len(runner.calls) == 1
+            call = runner.calls[0]
+            assert call["tool_preflight_mode"] is True
+            request = call["request"]
+            assert request.agent_ids == ["tool-preflight-agent"]
+            assert request.allow_auto_spawn is False
+            assert request.connections == []
+            assert request.operating_mode == "unsupervised"
+            assert request.agent_queries["tool-preflight-agent"] == agent_tool_preflight.DEFAULT_TASK
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_agent_tool_preflight_is_partial_when_dispatch_or_verification_is_not_confirmed(monkeypatch):
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+        runner = RecordingOrchestrator(verification_status="unavailable")
+        monkeypatch.setattr(agent_tool_preflight, "AgentOrchestrator", lambda: runner)
+        async with sessions() as session:
+            session.add_all([_agent(), _provider()])
+            await session.commit()
+            result = await agent_tool_preflight.run_agent_tool_preflight(
+                session,
+                agent_id="tool-preflight-agent",
+            )
+            assert result["status"] == "partial"
+            assert result["verification_status"] == "unavailable"
+            assert result["product_count"] == 2
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_agent_tool_preflight_does_not_start_a_run_without_a_matching_provider(monkeypatch):
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        def unexpected_runner():
+            raise AssertionError("The orchestrator must not run without an enabled matching provider.")
+
+        monkeypatch.setattr(agent_tool_preflight, "AgentOrchestrator", unexpected_runner)
+        async with sessions() as session:
+            session.add(_agent())
+            await session.commit()
+            result = await agent_tool_preflight.run_agent_tool_preflight(
+                session,
+                agent_id="tool-preflight-agent",
+            )
+            assert result["status"] == "failed"
+            assert result["code"] == "no_enabled_matching_provider"
+            assert result["provider_type"] == "stub"
+            assert await session.scalar(select(RunRecord)) is None
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_all_agent_tool_preflight_runs_sequential_stable_batches_and_offsets(monkeypatch):
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+        calls = []
+
+        async def run_one(session, *, agent_id=None, llm_service=None):
+            calls.append(agent_id)
+            return {
+                "status": "passed",
+                "agent_id": agent_id,
+                "duration_ms": 25,
+            }
+
+        monkeypatch.setattr(agent_tool_preflight, "run_agent_tool_preflight", run_one)
+        async with sessions() as session:
+            session.add_all([
+                _agent("agent-c", "Agent C"),
+                _agent("agent-a", "Agent A"),
+                _agent("agent-b", "Agent B"),
+            ])
+            await session.commit()
+
+            first = await agent_tool_preflight.run_all_agents_tool_preflight(
+                session,
+                max_agents=2,
+            )
+            second = await agent_tool_preflight.run_all_agents_tool_preflight(
+                session,
+                max_agents=2,
+                offset=first["next_offset"],
+            )
+
+            assert first["status"] == "partial"
+            assert first["batch_status"] == "passed"
+            assert first["selected_agent_count"] == 2
+            assert first["agents_remaining_after_batch"] == 1
+            assert first["next_offset"] == 2
+            assert second["status"] == "partial"
+            assert second["batch_status"] == "passed"
+            assert second["selected_agent_count"] == 1
+            assert second["next_offset"] is None
+            assert calls == ["agent-a", "agent-b", "agent-c"]
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_all_agent_tool_preflight_rejects_invalid_bounds_and_empty_population():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+        async with sessions() as session:
+            empty = await agent_tool_preflight.run_all_agents_tool_preflight(session)
+            assert empty["status"] == "failed"
+            assert empty["code"] == "no_enabled_agent"
+            for value in (0, 4, True, "2"):
+                try:
+                    await agent_tool_preflight.run_all_agents_tool_preflight(
+                        session,
+                        max_agents=value,
+                    )
+                except ValueError:
+                    pass
+                else:
+                    raise AssertionError("Invalid max_agents value was accepted.")
+            for value in (-1, True, "1"):
+                try:
+                    await agent_tool_preflight.run_all_agents_tool_preflight(
+                        session,
+                        offset=value,
+                    )
+                except ValueError:
+                    pass
+                else:
+                    raise AssertionError("Invalid offset was accepted.")
+        await engine.dispose()
+
+    asyncio.run(scenario())
