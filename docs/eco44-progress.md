@@ -59,6 +59,10 @@ The diagnostic has a server-enforced allowlist containing only `list_workspace_p
 
 **Scope limitation:** this exercises the orchestrator's deterministic explicit-tool route, the real local read-only handler, action persistence, and independent verification. It does not test model-selected function-call quality or connected external integrations.
 
+**Validation:** final revision `7bc3863ff135f04ef938be70002068c2e18f4964` passed full PR run [50759118795](https://github.com/ldc902/AI-ecosystem/actions/runs/50759118795) and matching push run [50759109829](https://github.com/ldc902/AI-ecosystem/actions/runs/50759109829). Both passed **1,215 backend tests with 6 warnings**, SQLite and PostgreSQL migrations/recovery, public-browser egress isolation, sandbox policy tests, and (on the PR run) frontend type-check/build plus Next.js and Docker/API-proxy smoke tests.
+
+**Runtime status:** the CLI is implemented and CI-tested, but it has not yet been run against the actual configured provider/database. No claim is made that the live agents passed this diagnostic, completed external work, or generated revenue.
+
 ## This update: structured per-agent verification evidence
 
 The kernel now persists a bounded, machine-readable verification record inside each agent execution plan, alongside the existing human-readable verification report. The record includes a schema version, verified/incomplete/not-run state, normalized decision, summary, per-criterion status and evidence, and blockers. Text fields are bounded and passed through the existing secret-redaction routine before they are stored or included in run evidence exports.
