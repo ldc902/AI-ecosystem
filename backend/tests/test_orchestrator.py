@@ -1467,6 +1467,50 @@ def _create_agents():
     ]
 
 
+def test_structured_execution_verification_record_is_bounded_and_redacts_secrets():
+    from app.orchestrator import _build_execution_verification_record
+
+    incomplete = _build_execution_verification_record(
+        {
+            "verified": True,
+            "decision": "VERIFIED",
+            "summary": "api_key=top-secret-value The result is incomplete.",
+            "checks": [{
+                "criterion": "Create and inspect the requested output.",
+                "status": "NOT_VERIFIED",
+                "evidence": "Bearer abcdef1234567890 was not required; no output exists.",
+            }],
+            "blockers": ["authorization: secret-token-value"],
+        },
+        status="incomplete",
+        error_type="VerifierError",
+    )
+    assert incomplete["status"] == "incomplete"
+    assert incomplete["verified"] is False
+    assert "top-secret-value" not in incomplete["summary"]
+    assert "abcdef1234567890" not in incomplete["checks"][0]["evidence"]
+    assert "secret-token-value" not in incomplete["blockers"][0]
+    assert incomplete["error_type"] == "VerifierError"
+
+    verified = _build_execution_verification_record(
+        {
+            "verified": True,
+            "decision": "VERIFIED",
+            "summary": "Every criterion was confirmed.",
+            "checks": [{
+                "criterion": "The requested output exists.",
+                "status": "VERIFIED",
+                "evidence": "A successful result was recorded.",
+            }],
+            "blockers": [],
+        },
+        status="verified",
+    )
+    assert verified["status"] == "verified"
+    assert verified["verified"] is True
+    assert verified["decision"] == "VERIFIED"
+
+
 def _database(database_url: str = "sqlite+aiosqlite:///:memory:"):
     engine = create_async_engine(database_url)
     return engine, async_sessionmaker(engine, expire_on_commit=False)
@@ -10997,6 +11041,14 @@ def test_orchestrator_rejects_verifier_adapter_that_omits_required_criteria():
             assert "INCOMPLETE / NOT VERIFIED" in step.output
             assert "Verifier omitted required acceptance criterion:" in step.output
             assert "NOT_VERIFIED" in step.output
+            verification_record = step.execution_plan["verification"]
+            assert verification_record["schema_version"] == 1
+            assert verification_record["status"] == "incomplete"
+            assert verification_record["verified"] is False
+            assert any(
+                item["status"] == "NOT_VERIFIED"
+                for item in verification_record["checks"]
+            )
         await engine.dispose()
 
     asyncio.run(scenario())

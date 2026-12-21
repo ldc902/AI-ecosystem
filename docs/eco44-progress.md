@@ -44,6 +44,14 @@ docker compose exec backend python -m app.provider_preflight --all-agents --max-
 ```
 Use the returned `next_offset` for the next batch. A batch can pass while the overall status remains partial because other agents have not yet been tested. Each selected agent triggers a real provider request and may consume provider quota or incur charges. This check verifies model inference only; it does not validate that agent's complete tool-enabled task path.
 
+## This update: structured per-agent verification evidence
+
+The kernel now persists a bounded, machine-readable verification record inside each agent execution plan, alongside the existing human-readable verification report. The record includes a schema version, verified/incomplete/not-run state, normalized decision, summary, per-criterion status and evidence, and blockers. Text fields are bounded and passed through the existing secret-redaction routine before they are stored or included in run evidence exports.
+
+A missing verifier/provider is now an explicit incomplete execution rather than a silent pass. A verifier exception records only the exception class in the structured record; its redacted diagnostic remains in the human-readable report. Downstream workflow inspection and run-deliverable exports can consume structured acceptance results without parsing Markdown. This does not replace independent runtime inspection or prove external state changes beyond their recorded tool evidence.
+
+Regression tests cover the persisted structured record, successful versus incomplete status, and redaction of bearer tokens and credential-like strings. Full CI validation for this revision is pending.
+
 ## Income review deliverables
 
 Each opportunity can be reviewed by an existing general-purpose agent in a dedicated persistent workflow session. The dashboard can load recent review reports, reopen the exact session, and export or copy completed reports as Markdown with source URL, run ID, status, timestamp, final report, and recorded step errors. This is research output only; it does not advance qualification, submission, invoice, or cash-ledger states.

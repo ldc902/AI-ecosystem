@@ -198,6 +198,84 @@ AGENT_BUDGET_TOOL_DESCRIPTION = (
 )
 
 
+def _build_execution_verification_record(
+    verification: object,
+    *,
+    status: str,
+    error_type: str | None = None,
+) -> dict[str, Any]:
+    """Persist a bounded, redacted, machine-readable verification result."""
+    payload = verification if isinstance(verification, dict) else {}
+    normalized_status = (
+        status if status in {"verified", "incomplete", "unavailable"} else "unavailable"
+    )
+    checks: list[dict[str, str]] = []
+    raw_checks = payload.get("checks")
+    if isinstance(raw_checks, list):
+        for item in raw_checks[:24]:
+            if not isinstance(item, dict):
+                continue
+            criterion = _redact_text(" ".join(str(item.get("criterion") or "").split()))[:500]
+            if not criterion:
+                continue
+            check_status = str(item.get("status") or "").strip().upper()
+            if check_status not in {"VERIFIED", "NOT_VERIFIED", "NOT_APPLICABLE"}:
+                check_status = "NOT_VERIFIED"
+            evidence = _redact_text(" ".join(str(item.get("evidence") or "").split()))[:1200]
+            checks.append({
+                "criterion": criterion,
+                "status": check_status,
+                "evidence": evidence,
+            })
+
+    raw_blockers = payload.get("blockers")
+    if isinstance(raw_blockers, str):
+        raw_blockers = [raw_blockers] if raw_blockers.strip() else []
+    blockers: list[str] = []
+    if isinstance(raw_blockers, list):
+        for item in raw_blockers[:24]:
+            blocker = _redact_text(" ".join(str(item or "").split()))[:500]
+            if blocker:
+                blockers.append(blocker)
+
+    summary = _redact_text(" ".join(str(payload.get("summary") or "").split()))[:1000]
+    record_verified = bool(
+        normalized_status == "verified"
+        and payload.get("verified") is True
+        and str(payload.get("decision") or "").strip().upper() == "VERIFIED"
+        and bool(checks)
+        and all(
+            item["status"] in {"VERIFIED", "NOT_APPLICABLE"} and bool(item["evidence"])
+            for item in checks
+        )
+        and not blockers
+    )
+    if normalized_status == "verified" and not record_verified:
+        normalized_status = "incomplete"
+    if not summary:
+        summary = {
+            "verified": "Every required acceptance criterion was verified.",
+            "incomplete": "The verification result is incomplete or does not contain sufficient evidence.",
+            "unavailable": "The verification stage did not run or was unavailable.",
+        }[normalized_status]
+
+    record: dict[str, Any] = {
+        "schema_version": 1,
+        "status": normalized_status,
+        "decision": (
+            "VERIFIED" if record_verified
+            else "INCOMPLETE" if normalized_status == "incomplete"
+            else "NOT_RUN"
+        ),
+        "verified": record_verified,
+        "summary": summary,
+        "checks": checks,
+        "blockers": blockers,
+    }
+    if error_type:
+        record["error_type"] = str(error_type)[:100]
+    return record
+
 
 def _attach_delegation_revision_audit(
     revision_history: list[dict] | None,
@@ -11857,6 +11935,8 @@ class AgentOrchestrator:
                         )
                 verification_report = ""
                 verification_failed = False
+                verification = None
+                verification_error_type = None
                 verifier = getattr(self.llm, "verify_task_result", None)
                 verification_provider = provider_for(agent)
                 if callable(verifier) and verification_provider is not None:
@@ -11921,6 +12001,7 @@ class AgentOrchestrator:
                         verification_report = "\n".join(verification_lines)[:5000]
                     except Exception as verification_error:
                         verification_failed = True
+                        verification_error_type = verification_error.__class__.__name__
                         verification_report = (
                             "Status: INCOMPLETE / NOT VERIFIED\n"
                             "Assessment: The post-execution verification pass failed: "
@@ -11971,10 +12052,32 @@ class AgentOrchestrator:
                         + "\n\n## Kernel verification\n"
                         + verification_report
                     )
+                else:
+                    # A run with neither a verifier nor a usable provider must
+                    # not silently mark the work step complete.
+                    verification_failed = True
+                    verification_report = (
+                        "Status: INCOMPLETE / NOT VERIFIED\n"
+                        "Assessment: No independent verifier or usable model provider "
+                        "was available for this work step."
+                    )
+                    research_notes.append(
+                        "Post-execution verification was unavailable because no verifier or usable provider was configured."
+                    )
+                    output = (
+                        str(output or "").rstrip()
+                        + "\n\n## Kernel verification\n"
+                        + verification_report
+                    )
                 progress_verification_status = (
                     "verified" if not verification_failed and verification_report
                     else "incomplete" if verification_report
                     else "unavailable"
+                )
+                execution_plan["verification"] = _build_execution_verification_record(
+                    verification,
+                    status=progress_verification_status,
+                    error_type=verification_error_type,
                 )
                 work_unit_progress = finalize_work_unit_progress(
                     work_unit_progress,
