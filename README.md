@@ -80,6 +80,18 @@ docker compose exec backend python -m app.provider_preflight --agent-id YOUR_AGE
 
 This optional preflight sends one small model request (up to 32 output tokens), may incur the provider's normal usage charge, and reports only status metadata. It does not run tools, change agent/workflow data, or test every provider. Without `--agent-id`, it chooses the first enabled agent with an enabled matching provider. A successful result verifies only that one agent's selected model can complete a request; it does not establish full production readiness.
 
+## Tool-free agent task-path preflight
+
+Exercise one enabled agent through the mandatory planning, text-generation, and independent verification stages:
+
+```bash
+docker compose exec backend python -m app.agent_task_preflight --agent-id YOUR_AGENT_ID
+```
+
+A custom text task can be supplied with `--task "Your task here"`. The default task requests a five-step checklist. The diagnostic calls the configured model for planning, deliverable generation, and verification; kernel-side acceptance-criteria coverage is enforced before it reports success. A kernel-generated fallback plan or an incomplete/unavailable verifier produces a partial result rather than a pass.
+
+This diagnostic intentionally exposes no tools, browser, integrations, filesystem, or external-action capability. It does not create workflow runs, change agent/provider records, or persist task output. It can make multiple real model requests and may incur normal provider usage charges. A pass validates the text-only task path for that agent; it does not validate connected-tool execution, file/media creation, multi-agent handoffs, supervised review, payout workflows, or production deployment.
+
 ## First-use setup
 
 1. Open **Tools** and configure at least one language-model provider, or enable the optional local Ollama profile.
