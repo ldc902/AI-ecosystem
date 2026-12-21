@@ -25,7 +25,7 @@ from app.agent_planning import (
 )
 from app.database import SessionLocal
 from app.llm import LLMService, ProviderRuntime
-from app.models import Agent, Provider
+from app.models import Agent, Provider, WorkspaceAgentConfiguration
 from app.security import decrypt_secret
 
 
@@ -179,6 +179,13 @@ async def run_agent_task_preflight(
         api_key=api_key,
         enabled=True,
     )
+    workspace_configuration = await session.get(
+        WorkspaceAgentConfiguration, "workspace"
+    )
+    agent.common_agent_configuration = str(
+        getattr(workspace_configuration, "common_context", "") or ""
+    ).strip()
+
     service = llm_service or LLMService()
     usage_events: list[dict] = []
     started = time.perf_counter()
