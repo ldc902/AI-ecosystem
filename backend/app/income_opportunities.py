@@ -280,3 +280,70 @@ def build_income_discovery_contract(task: str) -> str:
         "Keep advertised, estimated, earned, approved, and received amounts distinct. "
         "Only mark actual income verified when supported by trustworthy payment or account evidence.",
     ))[:7000]
+
+
+
+def evaluate_payout_compatibility(assessment: Mapping[str, Any]) -> dict[str, Any]:
+    """Fail closed unless source-verified terms support a no-upfront fiat payout.
+
+    The default owner payout routes are Payoneer and bank transfer. This is a
+    routing/eligibility assessment only; it never initiates a payment.
+    """
+    if not isinstance(assessment, Mapping):
+        raise TypeError("assessment must be a mapping")
+
+    def text_value(name: str) -> str:
+        value = assessment.get(name)
+        return " ".join(str(value or "").split()).casefold()
+
+    def result(status: str, reasons: list[str], method: str | None = None) -> dict[str, Any]:
+        return {
+            "status": status,
+            "normalized_method": method,
+            "accepted_methods": ["payoneer", "bank_transfer"],
+            "reasons": reasons,
+            "recommended_for_owner": status == "compatible",
+            "actual_income_verified": False,
+        }
+
+    if assessment.get("source_verified") is not True:
+        return result("unknown", ["source_terms_not_verified"])
+
+    method_text = text_value("payout_method")
+    currency = text_value("payout_currency").upper()
+    asset_type = text_value("payout_asset_type")
+    crypto_assets = {"BTC", "ETH", "USDC", "USDT", "SOL", "DAI", "USDE", "XRP"}
+    crypto_method = any(token in method_text for token in ("crypto", "wallet", "usdc", "usdt", "bitcoin", "ethereum", "solana"))
+    if (
+        asset_type == "crypto"
+        or currency in crypto_assets
+        or crypto_method
+        or assessment.get("requires_crypto_wallet") is True
+        or assessment.get("requires_network_gas") is True
+    ):
+        return result("incompatible", ["crypto_or_network_wallet_payout_not_supported"])
+
+    if not method_text:
+        return result("unknown", ["payout_method_not_published"])
+
+    normalized_method: str | None = None
+    if "payoneer" in method_text:
+        normalized_method = "payoneer"
+    elif any(token in method_text for token in (
+        "bank transfer", "bank wire", "wire transfer", "bank account",
+        "direct deposit", "local funds transfer", "ach", "sepa", "swift",
+    )):
+        normalized_method = "bank_transfer"
+
+    if normalized_method is None:
+        return result("incompatible", ["payout_method_not_in_owner_supported_routes"])
+
+    upfront_cost = assessment.get("upfront_cost")
+    if isinstance(upfront_cost, bool) or not isinstance(upfront_cost, (int, float)):
+        return result("unknown", ["upfront_cost_not_verified"], normalized_method)
+    if not math.isfinite(float(upfront_cost)) or float(upfront_cost) < 0:
+        raise ValueError("upfront_cost must be a finite non-negative number.")
+    if float(upfront_cost) > 0:
+        return result("incompatible", ["upfront_payment_required"], normalized_method)
+
+    return result("compatible", ["source_verified_fiat_route", "zero_upfront_cost"], normalized_method)
