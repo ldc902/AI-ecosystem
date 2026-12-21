@@ -69,7 +69,11 @@ def build_kernel_readiness_report(
         if unreadable_provider_credentials > 0
         else "valid"
     )
-    if schema_current and (unreadable_provider_credentials or 0) > 0:
+    if schema_current and unreadable_provider_credentials is None:
+        warnings.append(
+            "Provider credential integrity could not be checked; execution readiness is withheld."
+        )
+    elif schema_current and unreadable_provider_credentials > 0:
         warnings.append(
             "One or more enabled providers loaded by normal workflows have credentials that cannot be decrypted with the current ENCRYPTION_KEY."
         )
@@ -132,7 +136,8 @@ def build_kernel_readiness_report(
         and (enabled_agents or 0) > 0
         and (configured_model_providers or 0) > 0
         and (agents_with_configured_model_provider or 0) > 0
-        and (unreadable_provider_credentials or 0) == 0
+        and unreadable_provider_credentials is not None
+        and unreadable_provider_credentials == 0
     )
     return {
         "status": "ready" if database_ok and schema_current else "not_ready",

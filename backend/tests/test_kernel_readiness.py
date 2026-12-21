@@ -160,6 +160,18 @@ def test_readiness_reports_provider_credentials_that_cannot_be_decrypted():
     assert "api_key" not in serialized
 
 
+def test_execution_readiness_is_withheld_when_provider_credential_integrity_is_not_checked():
+    report = _report(unreadable_provider_credentials=None)
+
+    assert report["status"] == "ready"
+    assert report["execution_ready"] is False
+    assert report["checks"]["model_providers"]["credential_integrity_status"] == "not_checked"
+    assert any(
+        "credential integrity could not be checked" in warning.lower()
+        for warning in report["warnings"]
+    )
+
+
 def test_readiness_normalizes_unknown_workflow_modes_and_reports_missing_private_repos():
     report = _report(
         workflow_mode="unexpected-mode",
