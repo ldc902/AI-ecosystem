@@ -1,0 +1,112 @@
+"""Operational readiness diagnostics for the AI ecosystem kernel.
+
+The readiness report is intentionally metadata-only: it never returns credentials,
+agent prompts, integration URLs, repository contents, or user data.
+"""
+from __future__ import annotations
+
+from pathlib import Path
+
+from alembic.config import Config
+from alembic.script import ScriptDirectory
+
+
+def current_alembic_heads() -> list[str]:
+    """Return migration heads from this checkout, independent of process CWD."""
+    migration_dir = Path(__file__).resolve().parent.parent / "alembic"
+    config = Config()
+    config.set_main_option("script_location", str(migration_dir))
+    return sorted(ScriptDirectory.from_config(config).get_heads())
+
+
+def build_kernel_readiness_report(
+    *,
+    database_ok: bool,
+    current_revisions: list[str],
+    head_revisions: list[str],
+    enabled_agents: int | None,
+    configured_model_providers: int | None,
+    connected_tools: int | None,
+    private_repositories: int | None,
+    shared_repositories: int | None,
+    workflow_mode: str | None,
+    auto_spawn_enabled: bool | None,
+) -> dict:
+    """Build a safe, operator-facing report without exposing workspace data."""
+    current = sorted(set(str(item) for item in current_revisions))
+    heads = sorted(set(str(item) for item in head_revisions))
+    schema_current = bool(heads) and current == heads
+
+    mode = str(workflow_mode or "unsupervised").strip().lower()
+    if mode not in {"supervised", "unsupervised"}:
+        mode = "unknown"
+
+    def component_status(value: int | None) -> str:
+        if value is None:
+            return "not_checked"
+        return "configured" if value > 0 else "needs_configuration"
+
+    warnings: list[str] = []
+    if not database_ok:
+        warnings.append("The database is unavailable.")
+    elif not schema_current:
+        warnings.append("Database migrations are not at the current application head.")
+    if schema_current and enabled_agents == 0:
+        warnings.append("Create or enable at least one agent before executing workflows.")
+    if schema_current and configured_model_providers == 0:
+        warnings.append("Configure an enabled language-model provider before executing agents.")
+    if schema_current and connected_tools == 0:
+        warnings.append(
+            "No external tool integrations are connected; built-in and local capabilities may still be available."
+        )
+    if (
+        schema_current
+        and enabled_agents is not None
+        and private_repositories is not None
+        and private_repositories < enabled_agents
+    ):
+        warnings.append(
+            "There are fewer agent-private repositories than enabled agents; inspect agent repository provisioning."
+        )
+
+    execution_ready = bool(
+        database_ok
+        and schema_current
+        and (enabled_agents or 0) > 0
+        and (configured_model_providers or 0) > 0
+    )
+    return {
+        "status": "ready" if database_ok and schema_current else "not_ready",
+        "execution_ready": execution_ready,
+        "checks": {
+            "database": {"status": "ok" if database_ok else "unavailable"},
+            "schema": {
+                "status": "current" if schema_current else "out_of_date",
+                "current_revisions": current,
+                "head_revisions": heads,
+            },
+            "agent_kernel": {
+                "status": component_status(enabled_agents),
+                "enabled_agents": enabled_agents,
+            },
+            "model_providers": {
+                "status": component_status(configured_model_providers),
+                "configured_model_providers": configured_model_providers,
+            },
+            "tools_repository": {
+                "status": component_status(connected_tools),
+                "connected_integrations": connected_tools,
+                "required_for_basic_execution": False,
+            },
+            "data_repositories": {
+                "agent_private_repositories": private_repositories,
+                "shared_repositories": shared_repositories,
+            },
+            "workflow": {
+                "mode": mode,
+                "automatic_child_agent_creation_enabled": auto_spawn_enabled,
+            },
+        },
+        "warnings": warnings,
+        "privacy": "Counts and configuration state only; secrets, prompts, URLs, and repository data are never returned.",
+    }
